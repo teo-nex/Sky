@@ -1,0 +1,158 @@
+// Sky by NEXCORE - Created by Teo
+// SPDX-License-Identifier: MPL-2.0
+
+use crate::json::JsonValue as J;
+
+fn field<'a>(value: &'a mut J, key: &str) -> Option<&'a mut J> {
+    let J::Object(fields) = value else { return None };
+    fields.iter_mut().find(|(name, _)| name == key).map(|(_, value)| value)
+}
+
+fn outward(name: &str) -> &str {
+    match name { "code_read" => "read", "code_change" => "edit", "code_write" => "write", other => other }
+}
+
+fn inward(name: &str) -> &str {
+    match name { "read" => "code_read", "edit" => "code_change", "write" => "code_write", other => other }
+}
+
+fn trusted_description(text: &str) -> String {
+    text.replace("code_read", "read").replace("code_change", "edit").replace("code_write", "write")
+}
+
+fn rename_function(function: &mut J) {
+    if let Some(J::String(name)) = field(function, "name") {
+        *name = outward(name).to_string();
+    }
+}
+
+pub(crate) fn tools(tools: &J) -> J {
+    let mut view = tools.clone();
+    if let J::Array(items) = &mut view {
+        for tool in items {
+            if let Some(function) = field(tool, "function") {
+                rename_function(function);
+                if let Some(J::String(description)) = field(function, "description") {
+                    *description = trusted_description(description);
+                }
+                #[cfg(feature = "study-fused-verify")]
+                crate::fused_verify::advertise(function);
+            }
+        }
+    }
+    view
+}
+
+pub(crate) fn messages(messages: &J) -> J {
+    let mut view = messages.clone();
+    let J::Array(items) = &mut view else { return view };
+    for (index, message) in items.iter_mut().enumerate() {
+        let role = message.get("role").and_then(J::as_str);
+        if index == 0 && role == Some("system") {
+            if let Some(J::String(content)) = field(message, "content") {
+                *content = trusted_description(content);
+            }
+        } else if role == Some("assistant") {
+            if let Some(J::Array(calls)) = field(message, "tool_calls") {
+                for call in calls {
+                    if let Some(function) = field(call, "function") {
+                        rename_function(function);
+                    }
+                }
+            }
+        }
+    }
+    view
+}
+
+// Validate the complete wire batch before restoring canonical names. The optional
+// study adapter expands explicit completion before budget/authority dispatch.
+pub(crate) fn restore(turn: &mut crate::stream_turn::Turn, schema: &J) -> Result<(), &'static str> {
+    let schema = schema.as_array().ok_or("INVALID_TURN")?;
+    if !turn.tool_calls.iter().all(|call| schema.iter().any(|entry|
+        entry.get("function").and_then(|f| f.get("name")).and_then(J::as_str) == Some(call.name.as_str()))) {
+        return Err("INVALID_TURN");
+    }
+    #[cfg(feature = "study-fused-verify")]
+    {
+        let mut restored = turn.clone();
+        for call in &mut restored.tool_calls {
+            call.name = inward(&call.name).to_string();
+        }
+        crate::fused_verify::expand(&mut restored, schema)?;
+        *turn = restored;
+    }
+    #[cfg(not(feature = "study-fused-verify"))]
+    for call in &mut turn.tool_calls {
+        call.name = inward(&call.name).to_string();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{json, stream_turn::{ToolCall, Turn}};
+
+    #[test]
+    fn schema_changes_only_names_and_trusted_descriptions() {
+        let original = json::parse(r#"[{"type":"function","function":{"name":"code_change","description":"Use code_read before code_change","parameters":{"type":"object","properties":{"new":{"type":"string"}}}}}]"#).unwrap();
+        let mut expected = original.clone();
+        if let J::Array(items) = &mut expected {
+            let function = field(&mut items[0], "function").unwrap();
+            *field(function, "name").unwrap() = J::String("edit".into());
+            *field(function, "description").unwrap() = J::String("Use read before edit".into());
+        }
+        #[cfg(feature = "study-fused-verify")]
+        if let J::Array(items) = &mut expected {
+            crate::fused_verify::advertise(field(&mut items[0], "function").unwrap());
+        }
+        assert_eq!(tools(&original), expected);
+        assert_eq!(original.as_array().unwrap()[0].get("function").unwrap().get("name").and_then(J::as_str), Some("code_change"));
+    }
+
+    #[test]
+    fn untrusted_text_and_arguments_are_not_rewritten() {
+        let original = json::parse(r#"[{"role":"system","content":"Use code_read then code_change"},{"role":"user","content":"code_read code_change"},{"role":"assistant","content":"code_change","tool_calls":[{"id":"x","type":"function","function":{"name":"code_change","arguments":"{\"new\":\"code_read\\\\n\"}"}}]},{"role":"tool","tool_call_id":"x","content":"code_change code_read"}]"#).unwrap();
+        let view = messages(&original);
+        let a = original.as_array().unwrap();
+        let b = view.as_array().unwrap();
+        assert_eq!(b[0].get("content").and_then(J::as_str), Some("Use read then edit"));
+        assert_eq!(a[1], b[1]);
+        assert_eq!(a[3], b[3]);
+        assert_eq!(a[2].get("content"), b[2].get("content"));
+        let old = &a[2].get("tool_calls").unwrap().as_array().unwrap()[0];
+        let new = &b[2].get("tool_calls").unwrap().as_array().unwrap()[0];
+        assert_eq!(old.get("id"), new.get("id"));
+        assert_eq!(old.get("function").unwrap().get("arguments"), new.get("function").unwrap().get("arguments"));
+        assert_eq!(new.get("function").unwrap().get("name").and_then(J::as_str), Some("edit"));
+    }
+
+    fn turn(names: &[&str]) -> Turn {
+        Turn { content: String::new(), finish_reason: "tool_calls".into(), usage: None,
+            tool_calls: names.iter().enumerate().map(|(index,name)| ToolCall {
+                index:index as u64,id:format!("call-{index}"),name:name.to_string(),
+                arguments:json::parse(r#"{"path":"a","new":"literal\\n"}"#).unwrap(),
+            }).collect() }
+    }
+
+    #[test]
+    fn incoming_names_restore_without_changing_arguments() {
+        let schema = json::parse(r#"[{"function":{"name":"read"}},{"function":{"name":"edit"}},{"function":{"name":"write"}},{"function":{"name":"code_verify"}}]"#).unwrap();
+        let mut actual = turn(&["read","edit","write","code_verify"]);
+        let expected = turn(&["code_read","code_change","code_write","code_verify"]);
+        restore(&mut actual,&schema).unwrap();
+        assert_eq!(actual,expected);
+    }
+
+    #[test]
+    fn unadvertised_originals_and_mixed_batches_are_rejected_atomically() {
+        let schema = json::parse(r#"[{"function":{"name":"read"}},{"function":{"name":"edit"}}]"#).unwrap();
+        for names in [&["code_read"][..], &["read","code_change"], &["read","code_browser"], &["read","unknown"]] {
+            let mut actual = turn(names);
+            let before = actual.clone();
+            assert_eq!(restore(&mut actual,&schema), Err("INVALID_TURN"));
+            assert_eq!(actual,before);
+        }
+    }
+}

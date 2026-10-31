@@ -1,0 +1,630 @@
+// Sky by NEXCORE · Created by Teo
+// Copyright (c) 2026 Teo
+// SPDX-License-Identifier: MPL-2.0
+
+pub use crate::command_spec::CommandPaths;
+use crate::sealed::PolicyRow;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandReceipt {
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub wall_seconds: f64,
+    pub stdout: String,
+    pub stderr: String,
+    pub output_truncated: bool,
+}
+
+pub const SANDBOX_UNAVAILABLE: &str = "SANDBOX_UNAVAILABLE";
+pub const OUTPUT_LIMIT: &str = "OUTPUT_LIMIT";
+pub const COMMAND_FAILED: &str = "COMMAND_FAILED";
+pub const UNSUPPORTED_PLATFORM: &str = "UNSUPPORTED_PLATFORM";
+
+#[cfg(not(target_os = "macos"))]
+pub fn execute_until(_row: &PolicyRow, _paths: &CommandPaths,
+    _cancel: &std::sync::atomic::AtomicBool, _deadline: crate::model_client::Deadline,
+) -> Result<CommandReceipt, String> {
+    Err(UNSUPPORTED_PLATFORM.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn execute(_row: &PolicyRow, _paths: &CommandPaths) -> Result<CommandReceipt, String> {
+    Err(UNSUPPORTED_PLATFORM.to_string())
+}
+
+#[cfg(target_os = "macos")]
+pub use macos_impl::{execute, execute_until};
+
+#[cfg(target_os = "macos")]
+mod macos_impl {
+    use super::*;
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    const MAX_TOTAL_OUTPUT_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB
+    const MAX_UNICODE_CHARS: usize = 12000;
+    const RLIMIT_FSIZE: i32 = 1;
+
+    #[repr(C)]
+    struct Rlimit {
+        rlim_cur: u64,
+        rlim_max: u64,
+    }
+
+    unsafe extern "C" {
+        fn fchdir(fd: i32) -> i32;
+        fn kill(pid: i32, sig: i32) -> i32;
+        fn setrlimit(resource: i32, rlp: *const Rlimit) -> i32;
+    }
+
+    struct ProcessGroupGuard {
+        pid: i32,
+        armed: bool,
+    }
+
+    impl ProcessGroupGuard {
+        fn new(pid: u32) -> Self {
+            Self {
+                pid: pid as i32,
+                armed: true,
+            }
+        }
+
+        fn disarm(&mut self) {
+            self.armed = false;
+        }
+
+        fn kill_group(&mut self) {
+            if self.armed {
+                self.armed = false;
+                if self.pid > 0 {
+                    unsafe {
+                        kill(-self.pid, 9);
+                    }
+                }
+            }
+        }
+
+        fn stop_owned(&mut self, child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+            match child.try_wait() {
+                Err(e) => {
+                    self.disarm();
+                    Err(e)
+                }
+                Ok(Some(status)) => {
+                    self.disarm();
+                    Ok(status)
+                }
+                Ok(None) => {
+                    self.kill_group();
+                    match child.kill() {
+                        Ok(()) => {
+                            let cleanup_deadline = Instant::now() + Duration::from_secs(2);
+                            loop {
+                                if let Some(status) = child.try_wait()? {
+                                    self.disarm();
+                                    break Ok(status);
+                                }
+                                if Instant::now() >= cleanup_deadline {
+                                    break Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "owned child cleanup deadline"));
+                                }
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                        }
+                        Err(kill_err) => match child.try_wait() {
+                            Ok(Some(status)) => {
+                                self.disarm();
+                                Ok(status)
+                            }
+                            Ok(None) => Err(kill_err),
+                            Err(e) => Err(e),
+                        },
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for ProcessGroupGuard {
+        fn drop(&mut self) {
+            self.kill_group();
+        }
+    }
+
+    fn create_exclusive_output_file(scratch_dir: &Path, prefix: &str) -> Result<(PathBuf, File), String> {
+        let pid = std::process::id();
+        for _ in 0..100 {
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let now_nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let file_name = format!(".sky_{}_{}_{}_{}.out", prefix, pid, now_nanos, seq);
+            let path = scratch_dir.join(file_name);
+
+            let mut opts = OpenOptions::new();
+            opts.read(true).write(true).create_new(true).mode(0o600);
+            match opts.open(&path) {
+                Ok(file) => return Ok((path, file)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("{}: {}", COMMAND_FAILED, e)),
+            }
+        }
+        Err(format!("{}: cannot allocate unique scratch output file", COMMAND_FAILED))
+    }
+
+    fn remove_exclusive_output_file(
+        scratch_root: &crate::native_fs::Root,
+        path: &Path,
+        held: &File,
+    ) -> Result<(), String> {
+        scratch_root
+            .verify_visible_root()
+            .map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
+        use std::os::unix::fs::MetadataExt;
+        let held_meta = held.metadata().map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
+        let visible_meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
+        if !held_meta.file_type().is_file()
+            || visible_meta.file_type().is_symlink()
+            || !visible_meta.file_type().is_file()
+        {
+            return Err(format!("{}: invalid output file type on removal", COMMAND_FAILED));
+        }
+        if held_meta.nlink() != 1 || visible_meta.nlink() != 1 {
+            return Err(format!("{}: invalid output file link count on removal", COMMAND_FAILED));
+        }
+        if held_meta.dev() != visible_meta.dev() || held_meta.ino() != visible_meta.ino() {
+            return Err(format!("{}: output file identity mismatch on removal", COMMAND_FAILED));
+        }
+        if visible_meta.dev() != scratch_root.dev {
+            return Err(format!("{}: scratch device mismatch on removal", COMMAND_FAILED));
+        }
+        fs::remove_file(path).map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
+        Ok(())
+    }
+
+    fn check_execution(cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline) -> Result<(), String> {
+        if cancel.load(Ordering::Relaxed) { return Err("CANCELLED".to_string()); }
+        if Instant::now() >= deadline { return Err("BUDGET_EXHAUSTED".to_string()); }
+        Ok(())
+    }
+
+    fn probe_sandbox_backend(plan: &crate::command_spec::Plan,
+        cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
+    ) -> Result<(), String> {
+        check_execution(cancel, deadline)?;
+        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        cmd.arg("-p")
+            .arg(&plan.profile)
+            .arg("/bin/echo")
+            .arg("sky-backend-ready");
+        cmd.env_clear();
+        for (k, v) in &plan.environment {
+            cmd.env(k, v);
+        }
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+        cmd.process_group(0);
+
+        let cwd_fd = plan.cwd_root.fd.as_raw_fd();
+        unsafe {
+            cmd.pre_exec(move || {
+                let rlim = Rlimit {
+                    rlim_cur: MAX_TOTAL_OUTPUT_BYTES,
+                    rlim_max: MAX_TOTAL_OUTPUT_BYTES,
+                };
+                if setrlimit(RLIMIT_FSIZE, &rlim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if fchdir(cwd_fd) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+
+        let mut child = cmd.spawn().map_err(|_| SANDBOX_UNAVAILABLE.to_string())?;
+        let mut guard = ProcessGroupGuard::new(child.id());
+
+        let start = Instant::now();
+        let timeout = Duration::from_secs(5);
+        let mut exited = false;
+
+        while start.elapsed() < timeout {
+            if let Err(error) = check_execution(cancel, deadline) {
+                let _ = guard.stop_owned(&mut child);
+                return Err(error);
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    guard.disarm();
+                    exited = true;
+                    if !status.success() {
+                        return Err(SANDBOX_UNAVAILABLE.to_string());
+                    }
+                    break;
+                }
+                Ok(None) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => {
+                    let _ = guard.stop_owned(&mut child);
+                    return Err(SANDBOX_UNAVAILABLE.to_string());
+                }
+            }
+        }
+
+        if !exited {
+            let _ = guard.stop_owned(&mut child);
+            return Err(SANDBOX_UNAVAILABLE.to_string());
+        }
+
+        let mut stdout_buf = Vec::new();
+        if let Some(mut out) = child.stdout.take() {
+            let _ = out.read_to_end(&mut stdout_buf);
+        }
+        let _ = guard.stop_owned(&mut child);
+
+        let stdout_str = String::from_utf8_lossy(&stdout_buf);
+        if stdout_str.trim() != "sky-backend-ready" {
+            return Err(SANDBOX_UNAVAILABLE.to_string());
+        }
+
+        Ok(())
+    }
+
+    fn read_bounded_output(file: &mut File, max_bytes: usize) -> Result<(Vec<u8>, bool), String> {
+        use std::io::Seek;
+        file.seek(std::io::SeekFrom::Start(0)).map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
+
+        let mut buf = Vec::with_capacity(std::cmp::min(max_bytes, 65536));
+        let mut chunk = [0u8; 8192];
+        let mut total_read = 0usize;
+        let mut truncated = false;
+
+        loop {
+            let to_read = std::cmp::min(chunk.len(), max_bytes - total_read);
+            if to_read == 0 {
+                let extra = file.read(&mut chunk[..1]).map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
+                if extra > 0 {
+                    truncated = true;
+                }
+                break;
+            }
+            let n = file.read(&mut chunk[..to_read]).map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            total_read += n;
+        }
+
+        Ok((buf, truncated))
+    }
+
+    pub(crate) fn truncate_unicode_lossy(bytes: &[u8], max_chars: usize) -> (String, bool) {
+        let s = String::from_utf8_lossy(bytes);
+        let char_count = s.chars().count();
+        if char_count <= max_chars {
+            (s.into_owned(), false)
+        } else {
+            let truncated_s: String = s.chars().take(max_chars).collect();
+            (truncated_s, true)
+        }
+    }
+
+    pub fn execute(row: &PolicyRow, paths: &CommandPaths) -> Result<CommandReceipt, String> {
+        execute_until(row, paths, &std::sync::atomic::AtomicBool::new(false), crate::model_client::Deadline::Unlimited)
+    }
+
+    pub fn execute_until(row: &PolicyRow, paths: &CommandPaths,
+        cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
+    ) -> Result<CommandReceipt, String> {
+        check_execution(cancel, deadline)?;
+        let mut plan = crate::command_spec::prepare(row, paths)?;
+
+        if plan.profile.matches("(allow process-fork)").count() != 1 {
+            return Err(crate::command_spec::INVALID_COMMAND.to_string());
+        }
+        plan.profile = plan.profile.replacen("(allow process-fork)", "(deny process-fork)", 1);
+
+        // Roots verified before probe
+        plan.verify_roots()?;
+
+        // Sandbox backend availability probe BEFORE TARGET
+        probe_sandbox_backend(&plan, cancel, deadline)?;
+        check_execution(cancel, deadline)?;
+
+        // Roots verified after probe and before real spawn
+        plan.verify_roots()?;
+
+        // Create exclusive scratch output files
+        let (stdout_path, mut stdout_file) = create_exclusive_output_file(&plan.scratch, "stdout")?;
+        let (stderr_path, mut stderr_file) = match create_exclusive_output_file(&plan.scratch, "stderr") {
+            Ok(pair) => pair,
+            Err(e) => {
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                return Err(e);
+            }
+        };
+
+        let stdout_write_handle = match stdout_file.try_clone() {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                return Err(format!("{}: {}", COMMAND_FAILED, e));
+            }
+        };
+
+        let stderr_write_handle = match stderr_file.try_clone() {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                return Err(format!("{}: {}", COMMAND_FAILED, e));
+            }
+        };
+
+        // Spawn target command
+        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        cmd.arg("-p")
+            .arg(&plan.profile)
+            .arg(&plan.executable)
+            .args(&plan.arguments);
+        cmd.env_clear();
+        for (k, v) in &plan.environment {
+            cmd.env(k, v);
+        }
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::from(stdout_write_handle));
+        cmd.stderr(Stdio::from(stderr_write_handle));
+        cmd.process_group(0);
+
+        let cwd_fd = plan.cwd_root.fd.as_raw_fd();
+        unsafe {
+            cmd.pre_exec(move || {
+                let rlim = Rlimit {
+                    rlim_cur: MAX_TOTAL_OUTPUT_BYTES,
+                    rlim_max: MAX_TOTAL_OUTPUT_BYTES,
+                };
+                if setrlimit(RLIMIT_FSIZE, &rlim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if fchdir(cwd_fd) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+
+        // Roots verified before spawn
+        if let Err(e) = plan.verify_roots().and_then(|_| check_execution(cancel, deadline)) {
+            let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+            let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+            return Err(e);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                return Err(format!("{}: {}", COMMAND_FAILED, e));
+            }
+        };
+
+        let mut guard = ProcessGroupGuard::new(child.id());
+        let start_time = Instant::now();
+        let timeout_duration = Duration::from_secs(plan.timeout);
+
+        let mut timed_out = false;
+        let mut interrupted = None;
+        let mut exit_status = None;
+
+        while start_time.elapsed() < timeout_duration {
+            if let Err(error) = check_execution(cancel, deadline) {
+                interrupted = Some(error);
+                break;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    guard.disarm();
+                    exit_status = Some(status);
+                    break;
+                }
+                Ok(None) => {
+                    // Periodic poll under deadline: verify output metadata
+                    use std::os::unix::fs::MetadataExt;
+                    let meta_out = match stdout_file.metadata() {
+                        Ok(m) => m,
+                        Err(e) => {
+                            let _ = guard.stop_owned(&mut child);
+                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                            return Err(format!("{}: {}", COMMAND_FAILED, e));
+                        }
+                    };
+                    let meta_err = match stderr_file.metadata() {
+                        Ok(m) => m,
+                        Err(e) => {
+                            let _ = guard.stop_owned(&mut child);
+                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                            return Err(format!("{}: {}", COMMAND_FAILED, e));
+                        }
+                    };
+                    if !meta_out.file_type().is_file() || meta_out.nlink() != 1
+                        || !meta_err.file_type().is_file() || meta_err.nlink() != 1 {
+                        let _ = guard.stop_owned(&mut child);
+                        let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                        let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                        return Err(format!("{}: invalid output metadata", COMMAND_FAILED));
+                    }
+                    let total_bytes = match meta_out.len().checked_add(meta_err.len()) {
+                        Some(sum) => sum,
+                        None => {
+                            let _ = guard.stop_owned(&mut child);
+                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                            return Err(OUTPUT_LIMIT.to_string());
+                        }
+                    };
+                    if total_bytes > MAX_TOTAL_OUTPUT_BYTES {
+                        let _ = guard.stop_owned(&mut child);
+                        let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                        let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                        return Err(OUTPUT_LIMIT.to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => {
+                    let _ = guard.stop_owned(&mut child);
+                    let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                    let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                    return Err(format!("{}: {}", COMMAND_FAILED, e));
+                }
+            }
+        }
+
+        if exit_status.is_none() {
+            // Timeout row timeout -> kill only -OWN childpid SIGKILL 9, wait/reap
+            timed_out = interrupted.is_none();
+            match guard.stop_owned(&mut child) {
+                Ok(s) => exit_status = Some(s),
+                Err(e) => {
+                    let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                    let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                    return Err(format!("{}: {}", COMMAND_FAILED, e));
+                }
+            }
+        }
+
+        let wall_seconds = start_time.elapsed().as_secs_f64();
+
+        // Verify Plan roots at end
+        if let Err(e) = plan.verify_roots() {
+            let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+            let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+            return Err(e);
+        }
+
+        // Verify output metadata: ordinary, nlink 1, combined <= 16MiB
+        use std::os::unix::fs::MetadataExt;
+        let meta_out = match stdout_file.metadata() {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                return Err(format!("{}: {}", COMMAND_FAILED, e));
+            }
+        };
+        let meta_err = match stderr_file.metadata() {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                return Err(format!("{}: {}", COMMAND_FAILED, e));
+            }
+        };
+
+        if !meta_out.file_type().is_file() || meta_out.nlink() != 1
+            || !meta_err.file_type().is_file() || meta_err.nlink() != 1 {
+            let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+            let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+            return Err(format!("{}: invalid output metadata", COMMAND_FAILED));
+        }
+
+        if meta_out.len() + meta_err.len() > MAX_TOTAL_OUTPUT_BYTES {
+            let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+            let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+            return Err(OUTPUT_LIMIT.to_string());
+        }
+
+        // Read bounded bytes
+        let (raw_stdout, trunc_out_bytes) = match read_bounded_output(&mut stdout_file, MAX_TOTAL_OUTPUT_BYTES as usize) {
+            Ok(res) => res,
+            Err(e) => {
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                return Err(e);
+            }
+        };
+
+        let remaining_limit = (MAX_TOTAL_OUTPUT_BYTES as usize).saturating_sub(raw_stdout.len());
+        let (raw_stderr, trunc_err_bytes) = match read_bounded_output(&mut stderr_file, remaining_limit) {
+            Ok(res) => res,
+            Err(e) => {
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                return Err(e);
+            }
+        };
+
+        // Cleanup output files after child group stopped, root identity checks; failclosed static error
+        let rm_out = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+        let rm_err = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+        if let Err(e) = rm_out {
+            let _ = rm_err;
+            return Err(e);
+        }
+        if let Err(e) = rm_err {
+            return Err(e);
+        }
+
+        if let Some(error) = interrupted { return Err(error); }
+        check_execution(cancel, deadline)?;
+
+        let (stdout_str, trunc_out_char) = truncate_unicode_lossy(&raw_stdout, MAX_UNICODE_CHARS);
+        let (stderr_str, trunc_err_char) = truncate_unicode_lossy(&raw_stderr, MAX_UNICODE_CHARS);
+
+        let output_truncated = trunc_out_bytes || trunc_err_bytes || trunc_out_char || trunc_err_char;
+
+        let exit_code = exit_status.and_then(|s| s.code());
+
+        Ok(CommandReceipt {
+            exit_code,
+            timed_out,
+            wall_seconds,
+            stdout: stdout_str,
+            stderr: stderr_str,
+            output_truncated,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_truncate_unicode_lossy_helper() {
+        #[cfg(target_os = "macos")]
+        {
+            use macos_impl::truncate_unicode_lossy;
+            let normal = "hello world".as_bytes();
+            let (res, trunc) = truncate_unicode_lossy(normal, 5);
+            assert_eq!(res, "hello");
+            assert!(trunc);
+
+            let invalid_utf8 = b"hello\xFF\xFEworld";
+            let (res_inv, trunc_inv) = truncate_unicode_lossy(invalid_utf8, 100);
+            assert!(res_inv.contains('\u{FFFD}'));
+            assert!(!trunc_inv);
+
+            let unicode_sample = "Привет, мир! 🚀".as_bytes();
+            let (res_u, trunc_u) = truncate_unicode_lossy(unicode_sample, 7);
+            assert_eq!(res_u, "Привет,");
+            assert!(trunc_u);
+        }
+    }
+}

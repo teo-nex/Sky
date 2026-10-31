@@ -1,0 +1,675 @@
+// Sky by NEXCORE · Created by Teo
+// Copyright (c) 2026 Teo
+// SPDX-License-Identifier: MPL-2.0
+
+pub const MAX_HEADERS_BYTES: usize = 16_384;
+pub const MAX_LINE_BYTES: usize = 8_192;
+pub const MAX_BODY_BYTES: usize = 16_777_216;
+
+pub const HTTP_STATUS_ERROR: &str = "HTTP_STATUS_ERROR";
+pub const HTTP_TRUNCATED: &str = "HTTP_TRUNCATED";
+pub const HTTP_MALFORMED: &str = "HTTP_MALFORMED";
+pub const HTTP_OVERSIZE: &str = "HTTP_OVERSIZE";
+pub const HTTP_POISONED: &str = "HTTP_POISONED";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Framing {
+    ContentLength(usize),
+    Chunked,
+    Eof,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChunkState {
+    Size,
+    Data(usize),
+    DataCrlf,
+    Trailers,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Headers,
+    Body,
+    Complete,
+    Poisoned,
+}
+
+pub struct Decoder {
+    state: State,
+    status: Option<u16>,
+    framing: Option<Framing>,
+    header_buf: Vec<u8>,
+    headers_bytes_parsed: usize,
+    body_bytes_read: usize,
+    chunk_state: ChunkState,
+    chunk_rem: usize,
+    chunk_ext_buf: Vec<u8>,
+    error: Option<String>,
+}
+
+impl Decoder {
+    pub fn new() -> Self {
+        Decoder {
+            state: State::Headers,
+            status: None,
+            framing: None,
+            header_buf: Vec::new(),
+            headers_bytes_parsed: 0,
+            body_bytes_read: 0,
+            chunk_state: ChunkState::Size,
+            chunk_rem: 0,
+            chunk_ext_buf: Vec::new(),
+            error: None,
+        }
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.state == State::Complete
+    }
+
+    pub fn status(&self) -> Option<u16> {
+        self.status
+    }
+
+    fn fail<T>(&mut self, err: &str) -> Result<T, String> {
+        self.state = State::Poisoned;
+        let s = err.to_string();
+        self.error = Some(s.clone());
+        Err(s)
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        if self.state == State::Poisoned {
+            return Err(self.error.clone().unwrap_or_else(|| HTTP_POISONED.to_string()));
+        }
+
+        if self.state == State::Complete {
+            if !bytes.is_empty() {
+                return self.fail(HTTP_MALFORMED);
+            }
+            return Ok(Vec::new());
+        }
+
+        let mut out = Vec::new();
+        let mut idx = 0;
+
+        while idx < bytes.len() {
+            if self.state == State::Headers {
+                let b = bytes[idx];
+                idx += 1;
+
+                if self.headers_bytes_parsed + self.header_buf.len() + 1 > MAX_HEADERS_BYTES {
+                    return self.fail(HTTP_OVERSIZE);
+                }
+                self.header_buf.push(b);
+
+                if self.header_buf.len() > MAX_LINE_BYTES && !self.header_buf.contains(&b'\n') {
+                    return self.fail(HTTP_OVERSIZE);
+                }
+
+                if self.header_buf.ends_with(b"\r\n\r\n") {
+                    self.parse_headers()?;
+                    self.header_buf.clear();
+                    if self.state == State::Complete {
+                        if idx < bytes.len() {
+                            return self.fail(HTTP_MALFORMED);
+                        }
+                        return Ok(out);
+                    }
+                }
+            } else if self.state == State::Body {
+                let framing = match self.framing {
+                    Some(f) => f,
+                    None => return self.fail(HTTP_MALFORMED),
+                };
+
+                match framing {
+                    Framing::ContentLength(total_cl) => {
+                        let remaining_cl = total_cl - self.body_bytes_read;
+                        let available = bytes.len() - idx;
+                        let to_take = available.min(remaining_cl);
+
+                        if self.body_bytes_read + to_take > MAX_BODY_BYTES {
+                            return self.fail(HTTP_OVERSIZE);
+                        }
+
+                        out.extend_from_slice(&bytes[idx..idx + to_take]);
+                        idx += to_take;
+                        self.body_bytes_read += to_take;
+
+                        if self.body_bytes_read == total_cl {
+                            self.state = State::Complete;
+                            if idx < bytes.len() {
+                                return self.fail(HTTP_MALFORMED);
+                            }
+                        }
+                    }
+                    Framing::Eof => {
+                        let available = bytes.len() - idx;
+                        if self.body_bytes_read + available > MAX_BODY_BYTES {
+                            return self.fail(HTTP_OVERSIZE);
+                        }
+                        out.extend_from_slice(&bytes[idx..idx + available]);
+                        self.body_bytes_read += available;
+                        idx += available;
+                    }
+                    Framing::Chunked => {
+                        match self.chunk_state {
+                            ChunkState::Size => {
+                                let b = bytes[idx];
+                                idx += 1;
+
+                                if self.header_buf.len() + 1 > MAX_LINE_BYTES {
+                                    return self.fail(HTTP_OVERSIZE);
+                                }
+                                self.header_buf.push(b);
+
+                                if self.header_buf.ends_with(b"\r\n") {
+                                    let line = &self.header_buf[..self.header_buf.len() - 2];
+                                    let (size_part, ext_part) = match line.iter().position(|&c| c == b';') {
+                                        Some(pos) => (&line[..pos], Some(&line[pos + 1..])),
+                                        None => (line, None),
+                                    };
+
+                                    if let Some(ext) = ext_part {
+                                        for &eb in ext {
+                                            if !is_safe_ascii_or_ht(eb) {
+                                                return self.fail(HTTP_MALFORMED);
+                                            }
+                                        }
+                                    }
+
+                                    if size_part.is_empty() || size_part.len() > 16 {
+                                        return self.fail(HTTP_MALFORMED);
+                                    }
+
+                                    let mut chunk_len: u64 = 0;
+                                    for &c in size_part {
+                                        let val = match c {
+                                            b'0'..=b'9' => (c - b'0') as u64,
+                                            b'a'..=b'f' => (c - b'a' + 10) as u64,
+                                            b'A'..=b'F' => (c - b'A' + 10) as u64,
+                                            _ => return self.fail(HTTP_MALFORMED),
+                                        };
+                                        chunk_len = match chunk_len.checked_mul(16).and_then(|v| v.checked_add(val)) {
+                                            Some(v) => v,
+                                            None => return self.fail(HTTP_OVERSIZE),
+                                        };
+                                    }
+
+                                    if chunk_len > MAX_BODY_BYTES as u64 {
+                                        return self.fail(HTTP_OVERSIZE);
+                                    }
+                                    let clen = chunk_len as usize;
+                                    if self.body_bytes_read + clen > MAX_BODY_BYTES {
+                                        return self.fail(HTTP_OVERSIZE);
+                                    }
+
+                                    self.header_buf.clear();
+
+                                    if clen == 0 {
+                                        self.chunk_state = ChunkState::Trailers;
+                                    } else {
+                                        self.chunk_rem = clen;
+                                        self.chunk_state = ChunkState::Data(clen);
+                                    }
+                                }
+                            }
+                            ChunkState::Data(_) => {
+                                let available = bytes.len() - idx;
+                                let to_take = available.min(self.chunk_rem);
+
+                                out.extend_from_slice(&bytes[idx..idx + to_take]);
+                                idx += to_take;
+                                self.chunk_rem -= to_take;
+                                self.body_bytes_read += to_take;
+
+                                if self.chunk_rem == 0 {
+                                    self.chunk_state = ChunkState::DataCrlf;
+                                }
+                            }
+                            ChunkState::DataCrlf => {
+                                let b = bytes[idx];
+                                idx += 1;
+                                self.header_buf.push(b);
+                                if self.header_buf.len() == 2 {
+                                    if self.header_buf != b"\r\n" {
+                                        return self.fail(HTTP_MALFORMED);
+                                    }
+                                    self.header_buf.clear();
+                                    self.chunk_state = ChunkState::Size;
+                                }
+                            }
+                            ChunkState::Trailers => {
+                                let b = bytes[idx];
+                                idx += 1;
+
+                                if self.headers_bytes_parsed + self.header_buf.len() + 1 > MAX_HEADERS_BYTES {
+                                    return self.fail(HTTP_OVERSIZE);
+                                }
+                                if self.header_buf.len() + 1 > MAX_LINE_BYTES {
+                                    return self.fail(HTTP_OVERSIZE);
+                                }
+                                self.header_buf.push(b);
+
+                                if self.header_buf.ends_with(b"\r\n") {
+                                    let line_len = self.header_buf.len();
+                                    self.headers_bytes_parsed += line_len;
+                                    if self.header_buf == b"\r\n" {
+                                        self.header_buf.clear();
+                                        self.chunk_state = ChunkState::Done;
+                                        self.state = State::Complete;
+                                        if idx < bytes.len() {
+                                            return self.fail(HTTP_MALFORMED);
+                                        }
+                                    } else {
+                                        let mut line_buf = std::mem::take(&mut self.header_buf);
+                                        let line = &line_buf[..line_len - 2];
+                                        let res = Self::check_trailer_line(line);
+                                        line_buf.clear();
+                                        self.header_buf = line_buf;
+                                        if let Err(e) = res {
+                                            return self.fail(&e);
+                                        }
+                                    }
+                                }
+                            }
+                            ChunkState::Done => {
+                                return self.fail(HTTP_MALFORMED);
+                            }
+                        }
+                    }
+                }
+            } else {
+                return self.fail(HTTP_MALFORMED);
+            }
+        }
+
+        Ok(out)
+    }
+
+    fn check_trailer_line(line: &[u8]) -> Result<(), String> {
+        let colon_pos = match line.iter().position(|&b| b == b':') {
+            Some(p) => p,
+            None => return Err(HTTP_MALFORMED.to_string()),
+        };
+        let key = &line[..colon_pos];
+        if key.is_empty() || !is_valid_token(key) {
+            return Err(HTTP_MALFORMED.to_string());
+        }
+        let val = &line[colon_pos + 1..];
+        for &vb in val {
+            if !is_safe_ascii_or_ht(vb) {
+                return Err(HTTP_MALFORMED.to_string());
+            }
+        }
+
+        if key.eq_ignore_ascii_case(b"content-length")
+            || key.eq_ignore_ascii_case(b"transfer-encoding")
+            || key.eq_ignore_ascii_case(b"trailer")
+        {
+            return Err(HTTP_MALFORMED.to_string());
+        }
+
+        Ok(())
+    }
+
+    fn parse_headers(&mut self) -> Result<(), String> {
+        self.headers_bytes_parsed += self.header_buf.len();
+
+        let raw = self.header_buf.clone();
+        let content = &raw[..raw.len() - 4];
+
+        let mut lines = Vec::new();
+        let mut start = 0;
+        let mut i = 0;
+        while i + 1 < content.len() {
+            if content[i] == b'\r' && content[i + 1] == b'\n' {
+                lines.push(&content[start..i]);
+                start = i + 2;
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        if start <= content.len() {
+            lines.push(&content[start..]);
+        }
+
+        if lines.is_empty() {
+            return self.fail(HTTP_MALFORMED);
+        }
+
+        let status_line = lines[0];
+        if status_line.is_empty() || status_line.len() > MAX_LINE_BYTES {
+            return self.fail(HTTP_OVERSIZE);
+        }
+
+        let status_code = self.parse_status_line(status_line)?;
+        self.status = Some(status_code);
+
+        let mut seen_cl = false;
+        let mut cl_value: Option<usize> = None;
+        let mut seen_te = false;
+        let mut is_te_chunked = false;
+
+        for &line in &lines[1..] {
+            if line.len() > MAX_LINE_BYTES {
+                return self.fail(HTTP_OVERSIZE);
+            }
+            if line.is_empty() {
+                return self.fail(HTTP_MALFORMED);
+            }
+            if line[0] == b' ' || line[0] == b'\t' {
+                return self.fail(HTTP_MALFORMED);
+            }
+
+            let colon_pos = match line.iter().position(|&b| b == b':') {
+                Some(p) => p,
+                None => return self.fail(HTTP_MALFORMED),
+            };
+
+            let key = &line[..colon_pos];
+            if key.is_empty() || !is_valid_token(key) {
+                return self.fail(HTTP_MALFORMED);
+            }
+
+            let value = &line[colon_pos + 1..];
+            for &vb in value {
+                if !is_safe_ascii_or_ht(vb) {
+                    return self.fail(HTTP_MALFORMED);
+                }
+            }
+
+            let trimmed_val = trim_sp_ht(value);
+
+            if key.eq_ignore_ascii_case(b"content-length") {
+                if seen_cl {
+                    return self.fail(HTTP_MALFORMED);
+                }
+                seen_cl = true;
+
+                if trimmed_val.is_empty() {
+                    return self.fail(HTTP_MALFORMED);
+                }
+                for &b in trimmed_val {
+                    if !b.is_ascii_digit() {
+                        return self.fail(HTTP_MALFORMED);
+                    }
+                }
+                let s_val = match std::str::from_utf8(trimmed_val) {
+                    Ok(s) => s,
+                    Err(_) => return self.fail(HTTP_MALFORMED),
+                };
+                let parsed_cl: usize = match s_val.parse() {
+                    Ok(v) => v,
+                    Err(_) => return self.fail(HTTP_OVERSIZE),
+                };
+                if parsed_cl > MAX_BODY_BYTES {
+                    return self.fail(HTTP_OVERSIZE);
+                }
+                cl_value = Some(parsed_cl);
+            } else if key.eq_ignore_ascii_case(b"transfer-encoding") {
+                if seen_te {
+                    return self.fail(HTTP_MALFORMED);
+                }
+                seen_te = true;
+
+                if trimmed_val.eq_ignore_ascii_case(b"chunked") {
+                    is_te_chunked = true;
+                } else {
+                    return self.fail(HTTP_MALFORMED);
+                }
+            }
+        }
+
+        if seen_cl && seen_te {
+            return self.fail(HTTP_MALFORMED);
+        }
+
+        if status_code != 200 {
+            return self.fail(HTTP_STATUS_ERROR);
+        }
+
+        if seen_te {
+            if !is_te_chunked {
+                return self.fail(HTTP_MALFORMED);
+            }
+            self.framing = Some(Framing::Chunked);
+            self.state = State::Body;
+        } else if let Some(cl) = cl_value {
+            self.framing = Some(Framing::ContentLength(cl));
+            if cl == 0 {
+                self.state = State::Complete;
+            } else {
+                self.state = State::Body;
+            }
+        } else {
+            self.framing = Some(Framing::Eof);
+            self.state = State::Body;
+        }
+
+        Ok(())
+    }
+
+    fn parse_status_line(&mut self, line: &[u8]) -> Result<u16, String> {
+        let parts: Vec<&[u8]> = line.splitn(3, |&b| b == b' ').collect();
+        if parts.len() < 2 {
+            return self.fail(HTTP_MALFORMED);
+        }
+
+        let proto = parts[0];
+        if proto != b"HTTP/1.1" && proto != b"HTTP/1.0" {
+            return self.fail(HTTP_MALFORMED);
+        }
+
+        let code_bytes = parts[1];
+        if code_bytes.len() != 3 || !code_bytes.iter().all(|b| b.is_ascii_digit()) {
+            return self.fail(HTTP_MALFORMED);
+        }
+
+        let code_str = match std::str::from_utf8(code_bytes) {
+            Ok(s) => s,
+            Err(_) => return self.fail(HTTP_MALFORMED),
+        };
+
+        let status_code: u16 = match code_str.parse() {
+            Ok(c) => c,
+            Err(_) => return self.fail(HTTP_MALFORMED),
+        };
+
+        if parts.len() == 3 {
+            for &b in parts[2] {
+                if !is_safe_ascii_or_ht(b) {
+                    return self.fail(HTTP_MALFORMED);
+                }
+            }
+        }
+
+        Ok(status_code)
+    }
+
+    pub fn finish(&mut self) -> Result<(), String> {
+        if self.state == State::Poisoned {
+            return Err(self.error.clone().unwrap_or_else(|| HTTP_POISONED.to_string()));
+        }
+
+        if self.state == State::Complete {
+            return Ok(());
+        }
+
+        match self.state {
+            State::Headers => self.fail(HTTP_TRUNCATED),
+            State::Body => {
+                match self.framing {
+                    Some(Framing::Eof) => {
+                        self.state = State::Complete;
+                        Ok(())
+                    }
+                    Some(Framing::ContentLength(_)) => self.fail(HTTP_TRUNCATED),
+                    Some(Framing::Chunked) => self.fail(HTTP_TRUNCATED),
+                    None => self.fail(HTTP_TRUNCATED),
+                }
+            }
+            State::Poisoned => Err(self.error.clone().unwrap_or_else(|| HTTP_POISONED.to_string())),
+            State::Complete => Ok(()),
+        }
+    }
+}
+
+fn is_valid_token(s: &[u8]) -> bool {
+    s.iter().all(|&b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!'
+                    | b'#'
+                    | b'$'
+                    | b'%'
+                    | b'&'
+                    | b'\''
+                    | b'*'
+                    | b'+'
+                    | b'-'
+                    | b'.'
+                    | b'^'
+                    | b'_'
+                    | b'`'
+                    | b'|'
+                    | b'~'
+            )
+    })
+}
+
+fn is_safe_ascii_or_ht(b: u8) -> bool {
+    b == b'\t' || (b >= 0x20 && b <= 0x7E)
+}
+
+fn trim_sp_ht(mut s: &[u8]) -> &[u8] {
+    while let Some((&first, rest)) = s.split_first() {
+        if first == b' ' || first == b'\t' {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&last, rest)) = s.split_last() {
+        if last == b' ' || last == b'\t' {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_content_length_normal_and_fragmented() {
+        let mut d = Decoder::new();
+        let chunk1 = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nHe";
+        let out1 = d.push(chunk1).expect("push chunk1");
+        assert_eq!(out1, b"He");
+        assert_eq!(d.status(), Some(200));
+        assert!(!d.is_complete());
+
+        let chunk2 = b"llo";
+        let out2 = d.push(chunk2).expect("push chunk2");
+        assert_eq!(out2, b"llo");
+        assert!(d.is_complete());
+        assert!(d.finish().is_ok());
+
+        // Trailing byte rejection
+        assert!(d.push(b"x").is_err());
+    }
+
+    #[test]
+    fn test_content_length_zero() {
+        let mut d = Decoder::new();
+        let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        let out = d.push(resp).expect("cl 0");
+        assert!(out.is_empty());
+        assert!(d.is_complete());
+        assert!(d.finish().is_ok());
+    }
+
+    #[test]
+    fn test_eof_body() {
+        let mut d = Decoder::new();
+        let resp1 = b"HTTP/1.0 200 OK\r\nConnection: close\r\n\r\nData 1";
+        let out1 = d.push(resp1).expect("eof chunk1");
+        assert_eq!(out1, b"Data 1");
+        assert!(!d.is_complete());
+
+        let out2 = d.push(b" Data 2").expect("eof chunk2");
+        assert_eq!(out2, b" Data 2");
+        assert!(!d.is_complete());
+
+        d.finish().expect("finish eof");
+        assert!(d.is_complete());
+    }
+
+    #[test]
+    fn test_chunked_normal_and_trailers() {
+        let mut d = Decoder::new();
+        let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        assert_eq!(d.push(head).unwrap(), b"");
+        assert!(!d.is_complete());
+
+        assert_eq!(d.push(b"5\r\nHello\r\n").unwrap(), b"Hello");
+        assert!(!d.is_complete());
+
+        assert_eq!(d.push(b"6;ext=foo\r\n World\r\n").unwrap(), b" World");
+        assert!(!d.is_complete());
+
+        let end_chunks = b"0\r\nX-Trailer: custom\r\n\r\n";
+        assert_eq!(d.push(end_chunks).unwrap(), b"");
+        assert!(d.is_complete());
+        assert!(d.finish().is_ok());
+    }
+
+    #[test]
+    fn test_chunked_forbidden_trailers() {
+        let mut d = Decoder::new();
+        let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nContent-Length: 10\r\n\r\n";
+        assert!(d.push(head).is_err());
+    }
+
+    #[test]
+    fn test_status_error() {
+        let mut d = Decoder::new();
+        let resp = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+        let err = d.push(resp).unwrap_err();
+        assert_eq!(err, HTTP_STATUS_ERROR);
+        assert_eq!(d.status(), Some(404));
+        assert!(d.push(b"").is_err());
+        assert!(d.finish().is_err());
+    }
+
+    #[test]
+    fn test_duplicate_content_length() {
+        let mut d = Decoder::new();
+        let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nHello";
+        assert!(d.push(resp).is_err());
+    }
+
+    #[test]
+    fn test_cl_and_te_conflict() {
+        let mut d = Decoder::new();
+        let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nHello\r\n0\r\n\r\n";
+        assert!(d.push(resp).is_err());
+    }
+
+    #[test]
+    fn test_incomplete_finish() {
+        let mut d = Decoder::new();
+        d.push(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nHello").unwrap();
+        let err = d.finish().unwrap_err();
+        assert_eq!(err, HTTP_TRUNCATED);
+    }
+}

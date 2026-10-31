@@ -1,0 +1,356 @@
+// Sky by NEXCORE · Created by Teo
+// Copyright (c) 2026 Teo
+// SPDX-License-Identifier: MPL-2.0
+use crate::apply_plan::{Plan, Row};
+use crate::file_state::MAX_CAPTURE_PER_FILE;
+use crate::native_fs::{FileSnapshot, Root};
+use crate::workspace::Prepared;
+#[derive(Debug)]
+pub(crate) struct Outcome {
+status: String,
+rollback: String,
+error: Option<String>,
+revision: String,
+applied_paths: Vec<String>,
+compensated_paths: Vec<String>,
+indeterminate_paths: Vec<String>,
+}
+impl Outcome {
+pub(crate) fn status(&self) -> &str {
+&self.status
+}
+pub(crate) fn rollback(&self) -> &str {
+&self.rollback
+}
+pub(crate) fn error(&self) -> Option<&str> {
+self.error.as_deref()
+}
+pub(crate) fn revision(&self) -> &str {
+&self.revision
+}
+pub(crate) fn applied_paths(&self) -> &[String] {
+&self.applied_paths
+}
+pub(crate) fn compensated_paths(&self) -> &[String] {
+&self.compensated_paths
+}
+pub(crate) fn indeterminate_paths(&self) -> &[String] {
+&self.indeterminate_paths
+}
+}
+pub(crate) fn apply_row(source: &Root, row: &Row) -> Result<Option<FileSnapshot>, String> {
+match (row.before(), row.after()) {
+(None, Some(after)) => {
+let snap = source.create(row.path(), &after.bytes, after.mode & 0o7777)?;
+Ok(Some(snap))
+}
+(Some(before), Some(after)) => {
+let snap = source.replace_captured(row.path(), before, &after.bytes)?;
+Ok(Some(snap))
+}
+(Some(before), None) => {
+source.remove_captured(row.path(), before)?;
+Ok(None)
+}
+(None, None) => Err(format!("row for '{}' has neither before nor after", row.path())),
+}
+}
+enum AppliedAction {
+Created {
+path: String,
+after: FileSnapshot,
+},
+Replaced {
+path: String,
+before: FileSnapshot,
+after: FileSnapshot,
+},
+Deleted {
+path: String,
+before: FileSnapshot,
+},
+}
+impl AppliedAction {
+fn path(&self) -> &str {
+match self {
+Self::Created { path, .. } => path,
+Self::Replaced { path, .. } => path,
+Self::Deleted { path, .. } => path,
+}
+}
+}
+pub(crate) fn execute(producer: &mut Prepared, plan: &mut Plan) -> Outcome {
+let revision = plan.revision().to_string();
+if let Err(e) = plan.verify_current(producer) {
+return Outcome {
+status: "failed".to_string(),
+rollback: "not-needed".to_string(),
+error: Some(e),
+revision,
+applied_paths: Vec::new(),
+compensated_paths: Vec::new(),
+indeterminate_paths: Vec::new(),
+};
+}
+let rows: Vec<Row> = plan.rows().to_vec();
+if rows.is_empty() {
+return Outcome {
+status: "applied".to_string(),
+rollback: "not-needed".to_string(),
+error: None,
+revision,
+applied_paths: Vec::new(),
+compensated_paths: Vec::new(),
+indeterminate_paths: Vec::new(),
+};
+}
+let mut successful_actions: Vec<AppliedAction> = Vec::new();
+let mut applied_paths: Vec<String> = Vec::new();
+for row in rows {
+if let Err(e) = plan.verify_current(producer) {
+return compensate_and_fail(producer, plan, &revision, successful_actions, None, e);
+}
+producer.ready = false;
+let action_result = apply_row(&producer.state.source, &row);
+let own_snap = match action_result {
+Ok(snap) => snap,
+Err(e) => {
+return compensate_and_fail(
+producer,
+plan,
+&revision,
+successful_actions,
+Some(row),
+e,
+);
+}
+};
+let action = match (row.before(), &own_snap) {
+(None, Some(after)) => AppliedAction::Created {
+path: row.path().to_string(),
+after: after.clone(),
+},
+(Some(before), Some(after)) => AppliedAction::Replaced {
+path: row.path().to_string(),
+before: before.clone(),
+after: after.clone(),
+},
+(Some(before), None) => AppliedAction::Deleted {
+path: row.path().to_string(),
+before: before.clone(),
+},
+_ => unreachable!(),
+};
+successful_actions.push(action);
+applied_paths.push(row.path().to_string());
+if let Err(e) = plan.record(producer, row.path(), own_snap) {
+return compensate_and_fail(producer, plan, &revision, successful_actions, None, e);
+}
+}
+if let Err(e) = plan.verify_current(producer) {
+return compensate_and_fail(producer, plan, &revision, successful_actions, None, e);
+}
+Outcome {
+status: "applied".to_string(),
+rollback: "not-needed".to_string(),
+error: None,
+revision,
+applied_paths,
+compensated_paths: Vec::new(),
+indeterminate_paths: Vec::new(),
+}
+}
+fn compensate_and_fail(
+producer: &Prepared,
+plan: &Plan,
+revision: &str,
+mut successful_actions: Vec<AppliedAction>,
+failed_row: Option<Row>,
+error_msg: String,
+) -> Outcome {
+let applied_paths: Vec<String> = successful_actions.iter().map(|action| action.path().to_string()).collect();
+let source = &producer.state.source;
+let mut compensated_paths = Vec::new();
+let mut indeterminate_paths = Vec::new();
+let mut has_failure = false;
+if let Some(ref row) = failed_row {
+let mut row_ok = false;
+if plan.verify_locations(producer).is_ok() {
+match source.read(row.path(), MAX_CAPTURE_PER_FILE) {
+Ok(current_snap) => {
+if &current_snap == row.before() && plan.verify_locations(producer).is_ok() {
+row_ok = true;
+}
+}
+Err(_) => {}
+}
+}
+if !row_ok {
+indeterminate_paths.push(row.path().to_string());
+has_failure = true;
+}
+}
+let mut restored_expectations: Vec<(String, Option<FileSnapshot>)> = Vec::new();
+while let Some(act) = successful_actions.pop() {
+let path = act.path().to_string();
+if plan.verify_locations(producer).is_err() {
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+let pre_undo_snap = match source.read(&path, MAX_CAPTURE_PER_FILE) {
+Ok(s) => s,
+Err(_) => {
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+};
+match act {
+AppliedAction::Created { path, after } => {
+if pre_undo_snap != Some(after) {
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+let remove_res = match pre_undo_snap {
+Some(ref current_target) => source.remove_captured(&path, current_target),
+None => Err("expected file to be present".to_string()),
+};
+if remove_res.is_err() {
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+if plan.verify_locations(producer).is_err() {
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+match source.read(&path, MAX_CAPTURE_PER_FILE) {
+Ok(None) => {
+compensated_paths.push(path.clone());
+restored_expectations.push((path, None));
+}
+_ => {
+indeterminate_paths.push(path);
+has_failure = true;
+}
+}
+}
+AppliedAction::Replaced {
+path,
+before,
+after,
+} => {
+if pre_undo_snap != Some(after) {
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+let replace_res = match pre_undo_snap {
+Some(ref current_target) => {
+source.replace_captured(&path, current_target, &before.bytes)
+}
+None => Err("expected file to be present".to_string()),
+};
+let restored_snap = match replace_res {
+Ok(s) => s,
+Err(_) => {
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+};
+if restored_snap.bytes != before.bytes
+|| restored_snap.sha256 != before.sha256
+|| (restored_snap.mode & 0o7777) != (before.mode & 0o7777)
+{
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+if plan.verify_locations(producer).is_err() {
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+compensated_paths.push(path.clone());
+restored_expectations.push((path, Some(restored_snap)));
+}
+AppliedAction::Deleted { path, before } => {
+if pre_undo_snap.is_some() {
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+let create_res =
+source.create(&path, &before.bytes, before.mode & 0o7777);
+let restored_snap = match create_res {
+Ok(s) => s,
+Err(_) => {
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+};
+if restored_snap.bytes != before.bytes
+|| restored_snap.sha256 != before.sha256
+|| (restored_snap.mode & 0o7777) != (before.mode & 0o7777)
+{
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+if plan.verify_locations(producer).is_err() {
+indeterminate_paths.push(path);
+has_failure = true;
+continue;
+}
+compensated_paths.push(path.clone());
+restored_expectations.push((path, Some(restored_snap)));
+}
+}
+}
+if !has_failure {
+if plan.verify_locations(producer).is_err() {
+has_failure = true;
+} else {
+for (path, exp_snap) in &restored_expectations {
+match source.read(path, MAX_CAPTURE_PER_FILE) {
+Ok(actual) => {
+if &actual != exp_snap {
+has_failure = true;
+indeterminate_paths.push(path.clone());
+break;
+}
+}
+Err(_) => {
+has_failure = true;
+indeterminate_paths.push(path.clone());
+break;
+}
+}
+}
+if plan.verify_locations(producer).is_err() {
+has_failure = true;
+}
+}
+}
+let rollback = if has_failure {
+"indeterminate"
+} else if compensated_paths.is_empty() {
+"not-needed"
+} else {
+"owned-restored"
+};
+Outcome {
+status: "failed".to_string(),
+rollback: rollback.to_string(),
+error: Some(error_msg),
+revision: revision.to_string(),
+applied_paths,
+compensated_paths,
+indeterminate_paths,
+}
+}

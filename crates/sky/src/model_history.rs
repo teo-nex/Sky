@@ -1,0 +1,1181 @@
+// Sky by NEXCORE · Created by Teo
+// Copyright (c) 2026 Teo
+// SPDX-License-Identifier: MPL-2.0
+
+use crate::json::JsonValue;
+
+pub const INVALID_ARGUMENT: &str = "INVALID_ARGUMENT";
+pub const CONTEXT_LIMIT: &str = "CONTEXT_LIMIT";
+
+fn escaped_str_len(s: &str, remaining: usize) -> Result<usize, &'static str> {
+    if s.len() > remaining {
+        return Err(CONTEXT_LIMIT);
+    }
+    let mut len: usize = 2;
+    if len > remaining {
+        return Err(CONTEXT_LIMIT);
+    }
+    for ch in s.chars() {
+        let esc = match ch {
+            '"' | '\\' | '\x08' | '\t' | '\n' | '\x0C' | '\r' => 2usize,
+            c if (c as u32) <= 0x1f => 6usize,
+            c => c.len_utf8(),
+        };
+        len = len.checked_add(esc).ok_or(CONTEXT_LIMIT)?;
+        if len > remaining {
+            return Err(CONTEXT_LIMIT);
+        }
+    }
+    Ok(len)
+}
+
+pub fn validate_initial(messages: &JsonValue, max_bytes: usize) -> Result<(), &'static str> {
+    if max_bytes < 1 || max_bytes > 192_000 {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    let arr = match messages.as_array() {
+        Some(a) => a,
+        None => return Err(INVALID_ARGUMENT),
+    };
+
+    if arr.is_empty() || arr.len() > 64 {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    // Canonical byte length of JSON array of messages:
+    // '[' + msg_0 + ',' + msg_1 + ... + ']'
+    // Starts with 2 for '[' and ']'
+    let mut total_bytes: usize = 2;
+    if total_bytes > max_bytes {
+        return Err(CONTEXT_LIMIT);
+    }
+    let mut is_first = true;
+
+    for item in arr {
+        let entries = match item.as_object() {
+            Some(e) => e,
+            None => return Err(INVALID_ARGUMENT),
+        };
+
+        if entries.len() != 2 {
+            return Err(INVALID_ARGUMENT);
+        }
+
+        let mut role_val: Option<&str> = None;
+        let mut content_val: Option<&str> = None;
+
+        for (k, v) in entries {
+            match k.as_str() {
+                "role" => {
+                    if role_val.is_some() {
+                        return Err(INVALID_ARGUMENT);
+                    }
+                    let r = match v.as_str() {
+                        Some(s) => s,
+                        None => return Err(INVALID_ARGUMENT),
+                    };
+                    if r != "system" && r != "user" {
+                        return Err(INVALID_ARGUMENT);
+                    }
+                    role_val = Some(r);
+                }
+                "content" => {
+                    if content_val.is_some() {
+                        return Err(INVALID_ARGUMENT);
+                    }
+                    let c = match v.as_str() {
+                        Some(s) => s,
+                        None => return Err(INVALID_ARGUMENT),
+                    };
+                    if c.is_empty() {
+                        return Err(INVALID_ARGUMENT);
+                    }
+                    content_val = Some(c);
+                }
+                _ => return Err(INVALID_ARGUMENT),
+            }
+        }
+
+        let role_str = match role_val {
+            Some(r) => r,
+            None => return Err(INVALID_ARGUMENT),
+        };
+
+        let content_str = match content_val {
+            Some(c) => c,
+            None => return Err(INVALID_ARGUMENT),
+        };
+
+        if !is_first {
+            // ',' between elements in JSON array
+            total_bytes = total_bytes.checked_add(1).ok_or(CONTEXT_LIMIT)?;
+            if total_bytes > max_bytes {
+                return Err(CONTEXT_LIMIT);
+            }
+        } else {
+            is_first = false;
+        }
+
+        // Object serialized format in canonical JSON:
+        // Object braces: "{" and "}" -> 2 bytes
+        // Between two entries: "," -> 1 byte
+        // Each entry: '"' + key + '":' + escaped_value
+        // key "role" is 6 bytes: '"' + "role" + '":' -> 1 + 4 + 2 = 7 bytes
+        // key "content" is 9 bytes: '"' + "content" + '":' -> 1 + 7 + 2 = 10 bytes
+        // Sum of fixed bytes for object = 2 ('{' '}') + 1 (',') + 7 + 10 = 20 bytes
+        // Plus role escaped value len, plus content escaped value len.
+        let rem_before_obj = max_bytes.checked_sub(total_bytes).ok_or(CONTEXT_LIMIT)?;
+        let rem_role = rem_before_obj.checked_sub(20).ok_or(CONTEXT_LIMIT)?;
+        let role_len = escaped_str_len(role_str, rem_role)?;
+
+        let rem_content = rem_role.checked_sub(role_len).ok_or(CONTEXT_LIMIT)?;
+        let content_len = escaped_str_len(content_str, rem_content)?;
+
+        let msg_bytes = 20usize
+            .checked_add(role_len).ok_or(CONTEXT_LIMIT)?
+            .checked_add(content_len).ok_or(CONTEXT_LIMIT)?;
+
+        total_bytes = total_bytes.checked_add(msg_bytes).ok_or(CONTEXT_LIMIT)?;
+
+        if total_bytes > max_bytes {
+            return Err(CONTEXT_LIMIT);
+        }
+    }
+
+    Ok(())
+}
+
+pub fn validate_resume_layout(
+    messages: &JsonValue,
+    max_tool_calls: usize,
+) -> Result<(), &'static str> {
+    if max_tool_calls > 128 && max_tool_calls != usize::MAX {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    let arr = match messages.as_array() {
+        Some(a) => a,
+        None => return Err(INVALID_ARGUMENT),
+    };
+
+    if arr.is_empty() || arr.len() > 256 {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    let mut idx = 0;
+    while idx < arr.len() {
+        let entries = match arr[idx].as_object() {
+            Some(e) => e,
+            None => return Err(INVALID_ARGUMENT),
+        };
+
+        if entries.len() == 2 {
+            // Check prefix message
+            let mut role_val: Option<&str> = None;
+            let mut content_val: Option<&str> = None;
+
+            for (k, v) in entries {
+                match k.as_str() {
+                    "role" => {
+                        if role_val.is_some() {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        let r = match v.as_str() {
+                            Some(s) => s,
+                            None => return Err(INVALID_ARGUMENT),
+                        };
+                        if r != "system" && r != "user" {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        role_val = Some(r);
+                    }
+                    "content" => {
+                        if content_val.is_some() {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        let c = match v.as_str() {
+                            Some(s) => s,
+                            None => return Err(INVALID_ARGUMENT),
+                        };
+                        if c.is_empty() || c.len() > 192_000 {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        content_val = Some(c);
+                    }
+                    _ => return Err(INVALID_ARGUMENT),
+                }
+            }
+
+            if role_val.is_none() || content_val.is_none() {
+                return Err(INVALID_ARGUMENT);
+            }
+
+            idx += 1;
+            if idx > 64 {
+                return Err(INVALID_ARGUMENT);
+            }
+        } else {
+            break;
+        }
+    }
+
+    let prefix_len = idx;
+    if prefix_len < 1 || prefix_len > 64 {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    // Now check tail pairs
+    let mut total_calls: usize = 0;
+    let mut seen_ids: Vec<&str> = Vec::new();
+
+    while idx < arr.len() {
+
+        // Assistant message
+        let entries = match arr[idx].as_object() {
+            Some(e) => e,
+            None => return Err(INVALID_ARGUMENT),
+        };
+        if entries.len() != 3 {
+            return Err(INVALID_ARGUMENT);
+        }
+
+        let mut role_seen = false;
+        let mut content_seen = false;
+        let mut tool_calls_val: Option<&Vec<JsonValue>> = None;
+
+        for (k, v) in entries {
+            match k.as_str() {
+                "role" => {
+                    if role_seen {
+                        return Err(INVALID_ARGUMENT);
+                    }
+                    match v.as_str() {
+                        Some("assistant") => role_seen = true,
+                        _ => return Err(INVALID_ARGUMENT),
+                    }
+                }
+                "content" => {
+                    if content_seen {
+                        return Err(INVALID_ARGUMENT);
+                    }
+                    match v {
+                        JsonValue::Null => content_seen = true,
+                        JsonValue::String(s) => {
+                            if s.len() > 192_000 {
+                                return Err(INVALID_ARGUMENT);
+                            }
+                            content_seen = true;
+                        }
+                        _ => return Err(INVALID_ARGUMENT),
+                    }
+                }
+                "tool_calls" => {
+                    if tool_calls_val.is_some() {
+                        return Err(INVALID_ARGUMENT);
+                    }
+                    let tc_arr = match v.as_array() {
+                        Some(a) => a,
+                        None => return Err(INVALID_ARGUMENT),
+                    };
+                    if tc_arr.is_empty() || tc_arr.len() > 128 {
+                        return Err(INVALID_ARGUMENT);
+                    }
+                    tool_calls_val = Some(tc_arr);
+                }
+                _ => return Err(INVALID_ARGUMENT),
+            }
+        }
+
+        if !role_seen || !content_seen {
+            return Err(INVALID_ARGUMENT);
+        }
+
+        let tool_calls = match tool_calls_val {
+            Some(tc) => tc,
+            None => return Err(INVALID_ARGUMENT),
+        };
+
+        let group_calls_len = tool_calls.len();
+        if max_tool_calls != usize::MAX
+            && (total_calls + group_calls_len > 128 || total_calls + group_calls_len > max_tool_calls)
+        {
+            return Err(INVALID_ARGUMENT);
+        }
+
+        let group_start_call_idx = total_calls;
+
+        for call in tool_calls {
+            let call_entries = match call.as_object() {
+                Some(e) => e,
+                None => return Err(INVALID_ARGUMENT),
+            };
+            if call_entries.len() != 3 {
+                return Err(INVALID_ARGUMENT);
+            }
+
+            let mut id_val: Option<&str> = None;
+            let mut type_seen = false;
+            let mut function_val: Option<&Vec<(String, JsonValue)>> = None;
+
+            for (k, v) in call_entries {
+                match k.as_str() {
+                    "id" => {
+                        if id_val.is_some() {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        let id_str = match v.as_str() {
+                            Some(s) => s,
+                            None => return Err(INVALID_ARGUMENT),
+                        };
+                        if id_str.len() > 256 {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        if crate::tool_call_id::validate(id_str).is_err() {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        id_val = Some(id_str);
+                    }
+                    "type" => {
+                        if type_seen {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        match v.as_str() {
+                            Some("function") => type_seen = true,
+                            _ => return Err(INVALID_ARGUMENT),
+                        }
+                    }
+                    "function" => {
+                        if function_val.is_some() {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        let f_entries = match v.as_object() {
+                            Some(e) => e,
+                            None => return Err(INVALID_ARGUMENT),
+                        };
+                        if f_entries.len() != 2 {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        function_val = Some(f_entries);
+                    }
+                    _ => return Err(INVALID_ARGUMENT),
+                }
+            }
+
+            let id_str = match id_val {
+                Some(id) => id,
+                None => return Err(INVALID_ARGUMENT),
+            };
+            if !type_seen {
+                return Err(INVALID_ARGUMENT);
+            }
+            let f_entries = match function_val {
+                Some(f) => f,
+                None => return Err(INVALID_ARGUMENT),
+            };
+
+            let mut name_seen = false;
+            let mut args_seen = false;
+
+            for (k, v) in f_entries {
+                match k.as_str() {
+                    "name" => {
+                        if name_seen {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        let n = match v.as_str() {
+                            Some(s) => s,
+                            None => return Err(INVALID_ARGUMENT),
+                        };
+                        match n {
+                            "code_read" | "code_search" | "code_change" | "code_write" | "code_run"
+                            | "code_verify" | "code_task" | "code_browser" | "code_computer" | "code_tools" => name_seen = true,
+                            _ => return Err(INVALID_ARGUMENT),
+                        }
+                    }
+                    "arguments" => {
+                        if args_seen {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        let a = match v.as_str() {
+                            Some(s) => s,
+                            None => return Err(INVALID_ARGUMENT),
+                        };
+                        if a.len() > 192_000 {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        args_seen = true;
+                    }
+                    _ => return Err(INVALID_ARGUMENT),
+                }
+            }
+
+            if !name_seen || !args_seen {
+                return Err(INVALID_ARGUMENT);
+            }
+
+            // Check global ID uniqueness
+            for prev_id in &seen_ids {
+                if *prev_id == id_str {
+                    return Err(INVALID_ARGUMENT);
+                }
+            }
+
+            seen_ids.push(id_str);
+            total_calls += 1;
+        }
+
+        idx += 1;
+
+        // Exactly group_calls_len tool messages must follow in order
+        if idx + group_calls_len > arr.len() {
+            return Err(INVALID_ARGUMENT);
+        }
+
+        for call_i in 0..group_calls_len {
+            let expected_id = seen_ids[group_start_call_idx + call_i];
+            let tool_entries = match arr[idx + call_i].as_object() {
+                Some(e) => e,
+                None => return Err(INVALID_ARGUMENT),
+            };
+            if tool_entries.len() != 3 {
+                return Err(INVALID_ARGUMENT);
+            }
+
+            let mut role_seen = false;
+            let mut tool_call_id_seen = false;
+            let mut content_seen = false;
+
+            for (k, v) in tool_entries {
+                match k.as_str() {
+                    "role" => {
+                        if role_seen {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        match v.as_str() {
+                            Some("tool") => role_seen = true,
+                            _ => return Err(INVALID_ARGUMENT),
+                        }
+                    }
+                    "tool_call_id" => {
+                        if tool_call_id_seen {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        let tid = match v.as_str() {
+                            Some(s) => s,
+                            None => return Err(INVALID_ARGUMENT),
+                        };
+                        if tid != expected_id {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        tool_call_id_seen = true;
+                    }
+                    "content" => {
+                        if content_seen {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        let c = match v.as_str() {
+                            Some(s) => s,
+                            None => return Err(INVALID_ARGUMENT),
+                        };
+                        if c.len() > 192_000 {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        content_seen = true;
+                    }
+                    _ => return Err(INVALID_ARGUMENT),
+                }
+            }
+
+            if !role_seen || !tool_call_id_seen || !content_seen {
+                return Err(INVALID_ARGUMENT);
+            }
+        }
+
+        idx += group_calls_len;
+    }
+
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum LexVal<'a> {
+    Str(&'a str, usize),
+    Num(u64),
+}
+
+fn parse_lex_key(bytes: &[u8], pos: &mut usize) -> Result<&'static str, &'static str> {
+    if *pos >= bytes.len() || bytes[*pos] != b'"' {
+        return Err(INVALID_ARGUMENT);
+    }
+    *pos += 1;
+    let start = *pos;
+    while *pos < bytes.len() && bytes[*pos] != b'"' {
+        let b = bytes[*pos];
+        if b <= 0x1f || b == b'\\' {
+            return Err(INVALID_ARGUMENT);
+        }
+        *pos += 1;
+    }
+    if *pos >= bytes.len() {
+        return Err(INVALID_ARGUMENT);
+    }
+    let key_bytes = &bytes[start..*pos];
+    *pos += 1;
+    match key_bytes {
+        b"action" => Ok("action"),
+        b"content" => Ok("content"),
+        b"end" => Ok("end"),
+        b"id" => Ok("id"),
+        b"new" => Ok("new"),
+        b"old" => Ok("old"),
+        b"path" => Ok("path"),
+        b"query" => Ok("query"),
+        b"start" => Ok("start"),
+        b"text" => Ok("text"),
+        _ => Err(INVALID_ARGUMENT),
+    }
+}
+
+fn parse_lex_string<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<(&'a str, usize), &'static str> {
+    if *pos >= bytes.len() || bytes[*pos] != b'"' {
+        return Err(INVALID_ARGUMENT);
+    }
+    *pos += 1;
+    let start = *pos;
+    let mut i = *pos;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            let s_bytes = &bytes[start..i];
+            let s = std::str::from_utf8(s_bytes).map_err(|_| INVALID_ARGUMENT)?;
+            *pos = i + 1;
+            return Ok((s, i - start));
+        } else if b == b'\\' {
+            i += 1;
+            if i >= bytes.len() {
+                return Err(INVALID_ARGUMENT);
+            }
+            match bytes[i] {
+                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {
+                    i += 1;
+                }
+                b'u' => {
+                    i += 1;
+                    if i + 4 > bytes.len() {
+                        return Err(INVALID_ARGUMENT);
+                    }
+                    let mut hex = 0u16;
+                    for _ in 0..4 {
+                        let c = bytes[i];
+                        i += 1;
+                        let digit = match c {
+                            b'0'..=b'9' => (c - b'0') as u16,
+                            b'a'..=b'f' => (c - b'a' + 10) as u16,
+                            b'A'..=b'F' => (c - b'A' + 10) as u16,
+                            _ => return Err(INVALID_ARGUMENT),
+                        };
+                        hex = (hex << 4) | digit;
+                    }
+                    if (0xd800..=0xdbff).contains(&hex) {
+                        // High surrogate, must be followed immediately by \uDC00..\uDFFF
+                        if i + 6 > bytes.len() || bytes[i] != b'\\' || bytes[i + 1] != b'u' {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                        i += 2;
+                        let mut low = 0u16;
+                        for _ in 0..4 {
+                            let c = bytes[i];
+                            i += 1;
+                            let digit = match c {
+                                b'0'..=b'9' => (c - b'0') as u16,
+                                b'a'..=b'f' => (c - b'a' + 10) as u16,
+                                b'A'..=b'F' => (c - b'A' + 10) as u16,
+                                _ => return Err(INVALID_ARGUMENT),
+                            };
+                            low = (low << 4) | digit;
+                        }
+                        if !(0xdc00..=0xdfff).contains(&low) {
+                            return Err(INVALID_ARGUMENT);
+                        }
+                    } else if (0xdc00..=0xdfff).contains(&hex) {
+                        return Err(INVALID_ARGUMENT);
+                    }
+                }
+                _ => return Err(INVALID_ARGUMENT),
+            }
+        } else if b <= 0x1f {
+            return Err(INVALID_ARGUMENT);
+        } else {
+            i += 1;
+        }
+    }
+    Err(INVALID_ARGUMENT)
+}
+
+fn parse_lex_positive_u64(bytes: &[u8], pos: &mut usize) -> Result<u64, &'static str> {
+    if *pos >= bytes.len() {
+        return Err(INVALID_ARGUMENT);
+    }
+    let first = bytes[*pos];
+    if !first.is_ascii_digit() || first == b'0' {
+        return Err(INVALID_ARGUMENT);
+    }
+    let mut val: u64 = 0;
+    while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
+        let digit = (bytes[*pos] - b'0') as u64;
+        val = val
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(digit))
+            .ok_or(INVALID_ARGUMENT)?;
+        *pos += 1;
+    }
+    Ok(val)
+}
+
+pub fn validate_resume_arguments(
+    name: &str,
+    arguments: &str,
+    max_bytes: usize,
+) -> Result<(), &'static str> {
+    if !(1..=192_000).contains(&max_bytes) {
+        return Err(INVALID_ARGUMENT);
+    }
+    if arguments.len() > max_bytes {
+        return Err(CONTEXT_LIMIT);
+    }
+
+    if name == "code_tools" {
+        let parsed = crate::json::parse(arguments).map_err(|_| INVALID_ARGUMENT)?;
+        if crate::json::stringify(&parsed) != arguments {
+            return Err(INVALID_ARGUMENT);
+        }
+        return crate::model_economy::validate_load_arguments(&parsed).map_err(|_| INVALID_ARGUMENT);
+    }
+
+    if let Some(kind) = match name {
+        "code_browser" => Some(crate::ui_guard::UiKind::Browser),
+        "code_computer" => Some(crate::ui_guard::UiKind::Computer),
+        _ => None,
+    } {
+        let parsed = crate::json::parse(arguments).map_err(|_| INVALID_ARGUMENT)?;
+        if crate::json::stringify(&parsed) != arguments {
+            return Err(INVALID_ARGUMENT);
+        }
+        return crate::ui_guard::validate_tool_arguments(kind, &parsed).map_err(|_| INVALID_ARGUMENT);
+    }
+
+    match name {
+        "code_read" | "code_search" | "code_change" | "code_write" | "code_run" | "code_verify" | "code_task" => {}
+        _ => return Err(INVALID_ARGUMENT),
+    }
+
+    let bytes = arguments.as_bytes();
+    if bytes.is_empty() || bytes[0] != b'{' {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    let mut pos = 1;
+    if pos < bytes.len() && bytes[pos] == b'}' {
+        pos += 1;
+        if pos != bytes.len() {
+            return Err(INVALID_ARGUMENT);
+        }
+        return match name {
+            "code_verify" => Ok(()),
+            _ => Err(INVALID_ARGUMENT),
+        };
+    }
+
+    let mut count = 0usize;
+    let mut keys: [&'static str; 4] = ["", "", "", ""];
+    let mut vals: [Option<LexVal>; 4] = [None, None, None, None];
+
+    loop {
+        if count >= 4 {
+            return Err(INVALID_ARGUMENT);
+        }
+        let key = parse_lex_key(bytes, &mut pos)?;
+        // Check strict ascending unique order
+        if count > 0 && key <= keys[count - 1] {
+            return Err(INVALID_ARGUMENT);
+        }
+        if pos >= bytes.len() || bytes[pos] != b':' {
+            return Err(INVALID_ARGUMENT);
+        }
+        pos += 1;
+        if pos >= bytes.len() {
+            return Err(INVALID_ARGUMENT);
+        }
+        let val = if bytes[pos] == b'"' {
+            let (s, raw_len) = parse_lex_string(bytes, &mut pos)?;
+            LexVal::Str(s, raw_len)
+        } else if bytes[pos].is_ascii_digit() {
+            let num = parse_lex_positive_u64(bytes, &mut pos)?;
+            LexVal::Num(num)
+        } else {
+            return Err(INVALID_ARGUMENT);
+        };
+        keys[count] = key;
+        vals[count] = Some(val);
+        count += 1;
+
+        if pos >= bytes.len() {
+            return Err(INVALID_ARGUMENT);
+        }
+        if bytes[pos] == b',' {
+            pos += 1;
+            continue;
+        } else if bytes[pos] == b'}' {
+            pos += 1;
+            break;
+        } else {
+            return Err(INVALID_ARGUMENT);
+        }
+    }
+
+    if pos != bytes.len() {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    let get_val = |k: &str| -> Option<LexVal> {
+        for i in 0..count {
+            if keys[i] == k {
+                return vals[i];
+            }
+        }
+        None
+    };
+
+    match name {
+        "code_read" => {
+            // keys: path required string, start/end optional positive u64; end>=start when both. ONLY these keys.
+            for i in 0..count {
+                match keys[i] {
+                    "end" | "path" | "start" => {}
+                    _ => return Err(INVALID_ARGUMENT),
+                }
+            }
+            let path_val = get_val("path").ok_or(INVALID_ARGUMENT)?;
+            match path_val {
+                LexVal::Str(_, _) => {}
+                _ => return Err(INVALID_ARGUMENT),
+            }
+            let start_val = get_val("start");
+            let end_val = get_val("end");
+            let s_num = match start_val {
+                Some(LexVal::Num(n)) => Some(n),
+                Some(_) => return Err(INVALID_ARGUMENT),
+                None => None,
+            };
+            let e_num = match end_val {
+                Some(LexVal::Num(n)) => Some(n),
+                Some(_) => return Err(INVALID_ARGUMENT),
+                None => None,
+            };
+            if let (Some(s), Some(e)) = (s_num, e_num) {
+                if e < s {
+                    return Err(INVALID_ARGUMENT);
+                }
+            }
+            Ok(())
+        }
+        "code_search" => {
+            // query required nonempty string, conservatively <=4000 raw encoded value bytes; path optional string; ONLY query/path.
+            for i in 0..count {
+                match keys[i] {
+                    "path" | "query" => {}
+                    _ => return Err(INVALID_ARGUMENT),
+                }
+            }
+            let q_val = get_val("query").ok_or(INVALID_ARGUMENT)?;
+            match q_val {
+                LexVal::Str(s, raw_len) => {
+                    if s.is_empty() || raw_len > 4000 {
+                        return Err(INVALID_ARGUMENT);
+                    }
+                }
+                _ => return Err(INVALID_ARGUMENT),
+            }
+            if let Some(p_val) = get_val("path") {
+                match p_val {
+                    LexVal::Str(_, _) => {}
+                    _ => return Err(INVALID_ARGUMENT),
+                }
+            }
+            Ok(())
+        }
+        "code_write" => {
+            if count != 2 || keys[0] != "content" || keys[1] != "path" {
+                return Err(INVALID_ARGUMENT);
+            }
+            match (get_val("content"), get_val("path")) {
+                (Some(LexVal::Str(_, _)), Some(LexVal::Str(_, _))) => Ok(()),
+                _ => Err(INVALID_ARGUMENT),
+            }
+        }
+        "code_change" => {
+            // action create|replace|delete; path and new REQUIRED strings; old optional create/delete, REQUIRED nonempty replace; delete new exactly empty. ONLY action/new/old/path.
+            for i in 0..count {
+                match keys[i] {
+                    "action" | "new" | "old" | "path" => {}
+                    _ => return Err(INVALID_ARGUMENT),
+                }
+            }
+            let act_val = get_val("action").ok_or(INVALID_ARGUMENT)?;
+            let action = match act_val {
+                LexVal::Str(s, _) => s,
+                _ => return Err(INVALID_ARGUMENT),
+            };
+            if action != "create" && action != "replace" && action != "delete" {
+                return Err(INVALID_ARGUMENT);
+            }
+            let new_val = get_val("new").ok_or(INVALID_ARGUMENT)?;
+            let new_str = match new_val {
+                LexVal::Str(s, _) => s,
+                _ => return Err(INVALID_ARGUMENT),
+            };
+            let path_val = get_val("path").ok_or(INVALID_ARGUMENT)?;
+            match path_val {
+                LexVal::Str(_, _) => {}
+                _ => return Err(INVALID_ARGUMENT),
+            }
+            let old_val = get_val("old");
+            let old_str = match old_val {
+                Some(LexVal::Str(s, _)) => Some(s),
+                Some(_) => return Err(INVALID_ARGUMENT),
+                None => None,
+            };
+
+            match action {
+                "create" => Ok(()),
+                "replace" => {
+                    match old_str {
+                        Some(s) if !s.is_empty() => Ok(()),
+                        _ => Err(INVALID_ARGUMENT),
+                    }
+                }
+                "delete" => {
+                    if !new_str.is_empty() {
+                        return Err(INVALID_ARGUMENT);
+                    }
+                    Ok(())
+                }
+                _ => Err(INVALID_ARGUMENT),
+            }
+        }
+        "code_run" => {
+            // id required string, ONLY id.
+            if count != 1 || keys[0] != "id" {
+                return Err(INVALID_ARGUMENT);
+            }
+            match vals[0] {
+                Some(LexVal::Str(_, _)) => Ok(()),
+                _ => Err(INVALID_ARGUMENT),
+            }
+        }
+        "code_verify" => {
+            // exact {} -> handled above, if count > 0 it's invalid.
+            Err(INVALID_ARGUMENT)
+        }
+        "code_task" => {
+            // action status|diff|finish|request_context|blocked; text optional status/diff/finish, required nonempty handoffs; ONLY action/text, no offset.
+            for i in 0..count {
+                match keys[i] {
+                    "action" | "text" => {}
+                    _ => return Err(INVALID_ARGUMENT),
+                }
+            }
+            let act_val = get_val("action").ok_or(INVALID_ARGUMENT)?;
+            let action = match act_val {
+                LexVal::Str(s, _) => s,
+                _ => return Err(INVALID_ARGUMENT),
+            };
+            let text_val = get_val("text");
+            let text_str = match text_val {
+                Some(LexVal::Str(s, _)) => Some(s),
+                Some(_) => return Err(INVALID_ARGUMENT),
+                None => None,
+            };
+
+            match action {
+                "status" | "diff" | "finish" => Ok(()),
+                "request_context" | "blocked" => {
+                    match text_str {
+                        Some(s) if !s.is_empty() => Ok(()),
+                        _ => Err(INVALID_ARGUMENT),
+                    }
+                }
+                _ => Err(INVALID_ARGUMENT),
+            }
+        }
+        _ => Err(INVALID_ARGUMENT),
+    }
+}
+
+pub fn validate_resume(
+    messages: &JsonValue,
+    max_bytes: usize,
+    max_tool_calls: usize,
+) -> Result<(), &'static str> {
+    if max_bytes < 1 || max_bytes > 192_000 {
+        return Err(INVALID_ARGUMENT);
+    }
+    if max_tool_calls > 128 && max_tool_calls != usize::MAX {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    let arr = match messages.as_array() {
+        Some(a) => a,
+        None => return Err(INVALID_ARGUMENT),
+    };
+
+    if arr.is_empty() || arr.len() > 256 {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    validate_resume_layout(messages, max_tool_calls)?;
+
+    let mut total_bytes: usize = 2;
+    if total_bytes > max_bytes {
+        return Err(CONTEXT_LIMIT);
+    }
+
+    let mut is_first = true;
+    for item in arr {
+        if !is_first {
+            total_bytes = total_bytes.checked_add(1).ok_or(CONTEXT_LIMIT)?;
+            if total_bytes > max_bytes {
+                return Err(CONTEXT_LIMIT);
+            }
+        } else {
+            is_first = false;
+        }
+
+        let entries = match item.as_object() {
+            Some(e) => e,
+            None => return Err(INVALID_ARGUMENT),
+        };
+
+        if entries.len() == 2 {
+            let mut role_str = "";
+            let mut content_str = "";
+            for (k, v) in entries {
+                match k.as_str() {
+                    "role" => {
+                        role_str = v.as_str().ok_or(INVALID_ARGUMENT)?;
+                    }
+                    "content" => {
+                        content_str = v.as_str().ok_or(INVALID_ARGUMENT)?;
+                    }
+                    _ => return Err(INVALID_ARGUMENT),
+                }
+            }
+
+            let rem = max_bytes.checked_sub(total_bytes).ok_or(CONTEXT_LIMIT)?;
+            let rem_after_fixed = rem.checked_sub(20).ok_or(CONTEXT_LIMIT)?;
+            let role_len = escaped_str_len(role_str, rem_after_fixed)?;
+            let rem_after_role = rem_after_fixed.checked_sub(role_len).ok_or(CONTEXT_LIMIT)?;
+            let content_len = escaped_str_len(content_str, rem_after_role)?;
+
+            let msg_bytes = 20usize
+                .checked_add(role_len).ok_or(CONTEXT_LIMIT)?
+                .checked_add(content_len).ok_or(CONTEXT_LIMIT)?;
+
+            total_bytes = total_bytes.checked_add(msg_bytes).ok_or(CONTEXT_LIMIT)?;
+            if total_bytes > max_bytes {
+                return Err(CONTEXT_LIMIT);
+            }
+        } else if entries.len() == 3 {
+            let role_val = item.get("role").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
+            if role_val == "assistant" {
+                let role_str = role_val;
+                let content_val = item.get("content").ok_or(INVALID_ARGUMENT)?;
+                let tool_calls = item.get("tool_calls").and_then(|v| v.as_array()).ok_or(INVALID_ARGUMENT)?;
+
+                let rem = max_bytes.checked_sub(total_bytes).ok_or(CONTEXT_LIMIT)?;
+                let rem_after_fixed = rem.checked_sub(34).ok_or(CONTEXT_LIMIT)?;
+                let role_len = escaped_str_len(role_str, rem_after_fixed)?;
+                let rem_after_role = rem_after_fixed.checked_sub(role_len).ok_or(CONTEXT_LIMIT)?;
+
+                let (content_bytes, rem_after_content) = match content_val {
+                    JsonValue::Null => (4usize, rem_after_role.checked_sub(4).ok_or(CONTEXT_LIMIT)?),
+                    JsonValue::String(s) => {
+                        let c_len = escaped_str_len(s, rem_after_role)?;
+                        let r = rem_after_role.checked_sub(c_len).ok_or(CONTEXT_LIMIT)?;
+                        (c_len, r)
+                    }
+                    _ => return Err(INVALID_ARGUMENT),
+                };
+
+                let mut calls_array_bytes: usize = 2; // '[' + ']'
+                let mut current_rem = rem_after_content.checked_sub(2).ok_or(CONTEXT_LIMIT)?;
+
+                let mut tc_first = true;
+                for tc in tool_calls {
+                    if !tc_first {
+                        calls_array_bytes = calls_array_bytes.checked_add(1).ok_or(CONTEXT_LIMIT)?;
+                        current_rem = current_rem.checked_sub(1).ok_or(CONTEXT_LIMIT)?;
+                    } else {
+                        tc_first = false;
+                    }
+
+                    let tc_id = tc.get("id").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
+                    let tc_type = tc.get("type").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
+                    let func_obj = tc.get("function").ok_or(INVALID_ARGUMENT)?;
+                    let fn_name = func_obj.get("name").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
+                    let fn_args = func_obj.get("arguments").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
+
+                    // Call object overhead: 27, function object overhead: 22 -> 49 fixed bytes
+                    let rem_call = current_rem.checked_sub(49).ok_or(CONTEXT_LIMIT)?;
+                    let id_len = escaped_str_len(tc_id, rem_call)?;
+                    let rem_type = rem_call.checked_sub(id_len).ok_or(CONTEXT_LIMIT)?;
+                    let type_len = escaped_str_len(tc_type, rem_type)?;
+                    let rem_name = rem_type.checked_sub(type_len).ok_or(CONTEXT_LIMIT)?;
+                    let name_len = escaped_str_len(fn_name, rem_name)?;
+                    let rem_args = rem_name.checked_sub(name_len).ok_or(CONTEXT_LIMIT)?;
+                    let args_len = escaped_str_len(fn_args, rem_args)?;
+
+                    let single_call_bytes = 49usize
+                        .checked_add(id_len).ok_or(CONTEXT_LIMIT)?
+                        .checked_add(type_len).ok_or(CONTEXT_LIMIT)?
+                        .checked_add(name_len).ok_or(CONTEXT_LIMIT)?
+                        .checked_add(args_len).ok_or(CONTEXT_LIMIT)?;
+
+                    calls_array_bytes = calls_array_bytes.checked_add(single_call_bytes).ok_or(CONTEXT_LIMIT)?;
+                    current_rem = rem_args.checked_sub(args_len).ok_or(CONTEXT_LIMIT)?;
+                }
+
+                let msg_bytes = 34usize
+                    .checked_add(role_len).ok_or(CONTEXT_LIMIT)?
+                    .checked_add(content_bytes).ok_or(CONTEXT_LIMIT)?
+                    .checked_add(calls_array_bytes).ok_or(CONTEXT_LIMIT)?;
+
+                total_bytes = total_bytes.checked_add(msg_bytes).ok_or(CONTEXT_LIMIT)?;
+                if total_bytes > max_bytes {
+                    return Err(CONTEXT_LIMIT);
+                }
+            } else if role_val == "tool" {
+                let role_str = role_val;
+                let content_str = item.get("content").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
+                let tool_call_id_str = item.get("tool_call_id").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
+
+                let rem = max_bytes.checked_sub(total_bytes).ok_or(CONTEXT_LIMIT)?;
+                let rem_after_fixed = rem.checked_sub(36).ok_or(CONTEXT_LIMIT)?;
+                let role_len = escaped_str_len(role_str, rem_after_fixed)?;
+                let rem_after_role = rem_after_fixed.checked_sub(role_len).ok_or(CONTEXT_LIMIT)?;
+                let content_len = escaped_str_len(content_str, rem_after_role)?;
+                let rem_after_content = rem_after_role.checked_sub(content_len).ok_or(CONTEXT_LIMIT)?;
+                let tcid_len = escaped_str_len(tool_call_id_str, rem_after_content)?;
+
+                let msg_bytes = 36usize
+                    .checked_add(role_len).ok_or(CONTEXT_LIMIT)?
+                    .checked_add(content_len).ok_or(CONTEXT_LIMIT)?
+                    .checked_add(tcid_len).ok_or(CONTEXT_LIMIT)?;
+
+                total_bytes = total_bytes.checked_add(msg_bytes).ok_or(CONTEXT_LIMIT)?;
+                if total_bytes > max_bytes {
+                    return Err(CONTEXT_LIMIT);
+                }
+            } else {
+                return Err(INVALID_ARGUMENT);
+            }
+        } else {
+            return Err(INVALID_ARGUMENT);
+        }
+    }
+
+    // Byte validation completed and fits within max_bytes.
+    // Now validate arguments for each assistant tool call.
+    let mut i = 0usize;
+    while i < arr.len() {
+        let item = &arr[i];
+        if item.get("role").and_then(|v| v.as_str()) == Some("assistant") {
+            if let Some(tool_calls) = item.get("tool_calls").and_then(|v| v.as_array()) {
+                let call_count = tool_calls.len();
+                for (call_idx, tc) in tool_calls.iter().enumerate() {
+                    let tc_id = tc.get("id").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
+                    let func_obj = tc.get("function").ok_or(INVALID_ARGUMENT)?;
+                    let fn_name = func_obj.get("name").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
+                    let fn_args = func_obj.get("arguments").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
+
+                    let mut rejected_valid = false;
+                    let ui_kind = match fn_name {
+                        "code_browser" => Some(crate::ui_guard::UiKind::Browser),
+                        "code_computer" => Some(crate::ui_guard::UiKind::Computer),
+                        _ => None,
+                    };
+
+                    if let Some(kind) = ui_kind {
+                        let result_idx = i + 1 + call_idx;
+                        if result_idx < arr.len() {
+                            let res_msg = &arr[result_idx];
+                            if res_msg.get("role").and_then(|v| v.as_str()) == Some("tool")
+                                && res_msg.get("tool_call_id").and_then(|v| v.as_str()) == Some(tc_id)
+                            {
+                                if let Some(content_str) = res_msg.get("content").and_then(|v| v.as_str()) {
+                                    if let Ok(res_val) = crate::json::parse(content_str) {
+                                        if crate::json::stringify(&res_val) == content_str
+                                            && crate::ui_guard::validate_tool_result(tc_id, kind, &res_val).is_ok()
+                                            && res_val.get("ok") == Some(&JsonValue::Bool(false))
+                                            && res_val.get("code").and_then(|v| v.as_str()) == Some("INVALID_ARGUMENTS")
+                                        {
+                                            if let Ok(arg_val) = crate::json::parse(fn_args) {
+                                                if crate::json::stringify(&arg_val) == fn_args {
+                                                    if let Some(obj) = arg_val.as_object() {
+                                                        let mut unique = true;
+                                                        for j in 1..obj.len() {
+                                                            if obj[j].0 <= obj[j - 1].0 {
+                                                                unique = false;
+                                                                break;
+                                                            }
+                                                        }
+                                                        if unique {
+                                                            rejected_valid = true;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // A failed write is history, not permission to execute malformed arguments.
+                    if fn_name == "code_write" {
+                        if let Some(res_msg) = arr.get(i + 1 + call_idx) {
+                            if res_msg.get("role").and_then(JsonValue::as_str) == Some("tool")
+                                && res_msg.get("tool_call_id").and_then(JsonValue::as_str) == Some(tc_id)
+                            {
+                                if let (Ok(arguments), Some(content)) = (
+                                    crate::json::parse(fn_args), res_msg.get("content").and_then(JsonValue::as_str))
+                                {
+                                    if let (Some(fields), Ok(result)) = (arguments.as_object(), crate::json::parse(content)) {
+                                        let call = crate::stream_turn::ToolCall { index: call_idx as u64,
+                                            id: tc_id.to_string(), name: fn_name.to_string(), arguments: arguments.clone() };
+                                        rejected_valid = crate::json::stringify(&arguments) == fn_args
+                                            && fields.windows(2).all(|pair| pair[0].0 < pair[1].0)
+                                            && crate::json::stringify(&result) == content
+                                            && result.get("ok") == Some(&JsonValue::Bool(false))
+                                            && result.get("code").and_then(JsonValue::as_str) == Some("INVALID_ARGUMENTS")
+                                            && crate::model_tool_result::ph_public_result(&call, &result, &[], max_bytes).is_ok();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !rejected_valid {
+                        validate_resume_arguments(fn_name, fn_args, max_bytes)?;
+                    }
+                }
+                i += 1 + call_count;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    Ok(())
+}

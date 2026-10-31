@@ -1,0 +1,579 @@
+{
+  "snapshot": "v177",
+  "source_archive_sha256": "c149836da3fe0c03a8b8fc0b9f0e18f1022ae035316cc60262d1cd6e09258c72",
+  "binary_sha256": "456b52fdf14360ef6cfd43908eb7d3b65fbe9d0cd903900e08d735f808fe9f76",
+  "files": [
+    {
+      "path": "crates/sky/Cargo.lock",
+      "sha256": "ef449650c3965d97ad9c7213228d54141d8527b4015b98d0e512d19f5ce40fd8",
+      "size": 152
+    },
+    {
+      "path": "crates/sky/Cargo.toml",
+      "sha256": "25ffa673c67d0f18e5ec1076801b9112a3c9b1449da63ac3fd1e0beffe85657b",
+      "size": 624
+    },
+    {
+      "path": "crates/sky/src/apply_plan.rs",
+      "sha256": "b9f8303f7bb694640497b43027346e9ee63a2dad6d20019775416f94071636d1",
+      "size": 13199
+    },
+    {
+      "path": "crates/sky/src/approval.rs",
+      "sha256": "8c3bc21ace876e2a43820531506fa9996df151050e152cb94523e7b2934d5bfa",
+      "size": 9452
+    },
+    {
+      "path": "crates/sky/src/approval_apply.rs",
+      "sha256": "6d74c43fbba45024484eba10c4ac7a378ec92e978e5e067143adc58b7114a031",
+      "size": 15472
+    },
+    {
+      "path": "crates/sky/src/artifact_capture.rs",
+      "sha256": "af122138b3a48101e1935fd91fc698ea6c20b8b1c19574817205b11743f41df1",
+      "size": 9167
+    },
+    {
+      "path": "crates/sky/src/artifacts.rs",
+      "sha256": "f89e8e2cb528e3969c4e0597a7b1ca30b30b12c4ed2610d5c29308a483291d66",
+      "size": 18383
+    },
+    {
+      "path": "crates/sky/src/backups.rs",
+      "sha256": "616e991575d57a936655eb1f5d3ea05413381d0c30b367167de82b8c564eaf02",
+      "size": 7630
+    },
+    {
+      "path": "crates/sky/src/capture_boundary_tests.rs",
+      "sha256": "3faa22879d21139544ee0ac0835d5db506dfca98572cee608d1cbd83541f9e72",
+      "size": 4840
+    },
+    {
+      "path": "crates/sky/src/checks.rs",
+      "sha256": "040405da95bc739ea2b03931f998694e739c6af10ac8bbacd2d26897f4147893",
+      "size": 22083
+    },
+    {
+      "path": "crates/sky/src/command.rs",
+      "sha256": "44055ac3d0c1b5fdb34d8a80dcf97085e8691a0581f2a8c30c445e7ebe393bf0",
+      "size": 25405
+    },
+    {
+      "path": "crates/sky/src/command_spec.rs",
+      "sha256": "cc89b376e6137196d20f231b91d7babee747000d96f9f1888b1a1a3e11b46050",
+      "size": 24971
+    },
+    {
+      "path": "crates/sky/src/contract.rs",
+      "sha256": "944f184c03cb27a86a6143e78ceadbc11e6aedb6e4c2d217ac0e4437fe422484",
+      "size": 30275
+    },
+    {
+      "path": "crates/sky/src/envelope.rs",
+      "sha256": "1afb6879eec8f4e67127d9f197041a0daaba0ad54053e06680d7184937718beb",
+      "size": 18953
+    },
+    {
+      "path": "crates/sky/src/execution_budget.rs",
+      "sha256": "7edb5bc82c8a263bf106630c5d5ce8571407806429e634e4f3cf54b71a68c9d5",
+      "size": 4433
+    },
+    {
+      "path": "crates/sky/src/file_state.rs",
+      "sha256": "bc25d3b9d35fb37fb2c7aa751aae436b8f8007c106990d2634b4a1bf11791b90",
+      "size": 20556
+    },
+    {
+      "path": "crates/sky/src/fused_verify.rs",
+      "sha256": "f8d2732ece2eb356edc216decae166b9306682a0c3433f0e881f8db99a12da43",
+      "size": 15232
+    },
+    {
+      "path": "crates/sky/src/guest_transport.rs",
+      "sha256": "48afdd35b86d18a457b63b05fabb7a1320495aa26af2631e5c94a35ee7db1f10",
+      "size": 43473
+    },
+    {
+      "path": "crates/sky/src/http_body.rs",
+      "sha256": "12e3dd6150bc32d953de81e114745622693c7831d931e10d46fcd9814003d6b3",
+      "size": 23686
+    },
+    {
+      "path": "crates/sky/src/independent_review.rs",
+      "sha256": "cb0a48bdf3e1a63ad7e8d0642220a3a1421dac6aba92c16eb0af66f979fc2506",
+      "size": 16753
+    },
+    {
+      "path": "crates/sky/src/jev_client.rs",
+      "sha256": "03638565214a3d98ffb29b74ad0a32f1a86093260a5713838b4a7ba3251421aa",
+      "size": 20293
+    },
+    {
+      "path": "crates/sky/src/json.rs",
+      "sha256": "d175c721cdf279f4aecb96dbd975903a43fb398d9d8805a0fc4ec20d5832dd28",
+      "size": 22143
+    },
+    {
+      "path": "crates/sky/src/lib.rs",
+      "sha256": "23ce3a56e0ab33a0d8ea4a155979013e6ca3c7f19d5650a268e97de286368555",
+      "size": 2534
+    },
+    {
+      "path": "crates/sky/src/main.rs",
+      "sha256": "c6fb72841d3a9345dd0aad1e22fbe93ae1fb59c36ad8977de76e61eb62ba8ba5",
+      "size": 71802
+    },
+    {
+      "path": "crates/sky/src/model_catalog.rs",
+      "sha256": "72dc323cf31aa2d1f93f15f809d2943cf694edbbd10d21c69563e27f333f7a0e",
+      "size": 12450
+    },
+    {
+      "path": "crates/sky/src/model_cli_args.rs",
+      "sha256": "44a3b3d0baf5837b3f40d3b4cbd7f202ac0ec0f747cee6ed5ffdd9fb7cefc389",
+      "size": 6117
+    },
+    {
+      "path": "crates/sky/src/model_cli_input.rs",
+      "sha256": "d564fe0142b12d9d806d0741ae0ef3c942e2ad171082d8f4a3e09db716d94ee4",
+      "size": 3517
+    },
+    {
+      "path": "crates/sky/src/model_cli_runtime.rs",
+      "sha256": "1d3fededbc922f8e9a40a211a12ca69cb199dd3b78227c6f7079c96feb3f6583",
+      "size": 78253
+    },
+    {
+      "path": "crates/sky/src/model_client.rs",
+      "sha256": "b4661dc9a070d3da828a83280158467b636bef6bd9a524f14290dc94a4c74668",
+      "size": 34863
+    },
+    {
+      "path": "crates/sky/src/model_completion.rs",
+      "sha256": "fd861c3cebe63e74069c9d5f840c810f810f6c73f0d563fbc7cbe9691555c0c0",
+      "size": 4736
+    },
+    {
+      "path": "crates/sky/src/model_economy.rs",
+      "sha256": "cbffffa851745ea3ab7f9621f16ce9ef9b4b11135eaea137ad0036d3bd909acb",
+      "size": 44061
+    },
+    {
+      "path": "crates/sky/src/model_guidance.rs",
+      "sha256": "a46750c06b2c92c55103e6d96bed6ee7cb9466bca57a619b5881c85aeaa6ff5d",
+      "size": 6941
+    },
+    {
+      "path": "crates/sky/src/model_history.rs",
+      "sha256": "9ade58baac1574a39794ea46e6d3cccac33cecba20d4102a674c43e1142a938e",
+      "size": 45103
+    },
+    {
+      "path": "crates/sky/src/model_interface.rs",
+      "sha256": "1056bf1381c972a5d59debacfe446384b8d86e8c0c46be053e4948dabaf6ce6c",
+      "size": 2414
+    },
+    {
+      "path": "crates/sky/src/model_loop.rs",
+      "sha256": "bb89c79cf788375d1295e8b570e56f0f9f5220a612aeaee8efdab4da87a8747e",
+      "size": 60553
+    },
+    {
+      "path": "crates/sky/src/model_names.rs",
+      "sha256": "85e35207237a79b315db0b6b40da3c532afb9e53bd48bdd6ddfb74d879a413ca",
+      "size": 7062
+    },
+    {
+      "path": "crates/sky/src/model_plan.rs",
+      "sha256": "ccfe741f19b3b6d9e86671a49e0f55c95d9b2462546e9d89215c27dd8f4b4627",
+      "size": 13482
+    },
+    {
+      "path": "crates/sky/src/model_profile.rs",
+      "sha256": "040931cc49357ebf501a9a65c23b9d9171e082c96c7909f164914dbff76fd44c",
+      "size": 4904
+    },
+    {
+      "path": "crates/sky/src/model_request.rs",
+      "sha256": "ae18d9758a8026002a2d3a4851ccfec8a61985f0507c5dcf099076d6b82f7c8a",
+      "size": 7351
+    },
+    {
+      "path": "crates/sky/src/model_resume_checkpoint.rs",
+      "sha256": "1f50cc869cc55f23b48c7e8d4bba57031d8ac709a0c2327e4345cb115028007e",
+      "size": 22237
+    },
+    {
+      "path": "crates/sky/src/model_review.rs",
+      "sha256": "5ea17f045d41a44ebc55e61ab3c76cdf35b56f97c390e9d746bdb0fe972e86d1",
+      "size": 10533
+    },
+    {
+      "path": "crates/sky/src/model_tool_result.rs",
+      "sha256": "6992fca708b13d9cae86e31cc9eee2e9cc2c3425b37b2a4b3ac4b8fabf948e9e",
+      "size": 86357
+    },
+    {
+      "path": "crates/sky/src/model_wire.rs",
+      "sha256": "1d33409c38f90f66b396f712746a6cacc34a5b98cc4a60048eabe720dbad38b8",
+      "size": 13671
+    },
+    {
+      "path": "crates/sky/src/native_computer_cli.rs",
+      "sha256": "6682fa26d7a4df9559fd437d479773fc9f5113a7d28cc1fec54b631241851134",
+      "size": 10510
+    },
+    {
+      "path": "crates/sky/src/native_computer_engine.rs",
+      "sha256": "c3def5e60d8aef459c45f72dd8e5ebef5210eb0a457d93c6cb69cd12832cb405",
+      "size": 44800
+    },
+    {
+      "path": "crates/sky/src/native_create.rs",
+      "sha256": "f834c1c03b5999d1b4f0fef9f30d58d6096c9635aca8b22ecd231334689be74e",
+      "size": 17800
+    },
+    {
+      "path": "crates/sky/src/native_fs.rs",
+      "sha256": "0db768abe9503a4aefa17326c0d27ce7a997db4afe1228db68275df31d2d211f",
+      "size": 36927
+    },
+    {
+      "path": "crates/sky/src/native_macos_computer.rs",
+      "sha256": "4ed5fe15e26a78fcc4d2d254ae223ab4d507a085bd4d901c304c8905ac360587",
+      "size": 87384
+    },
+    {
+      "path": "crates/sky/src/native_mutation.rs",
+      "sha256": "2c747d4f267961e6c7b81ffb5988d783f5cbdb1c6fc41055313012b12ae41330",
+      "size": 41560
+    },
+    {
+      "path": "crates/sky/src/native_preflight.rs",
+      "sha256": "d1652f0873ba5bcdcb23da470ae422313320d1d3711f54e9d3e8e5f7cfe88977",
+      "size": 5389
+    },
+    {
+      "path": "crates/sky/src/native_snapshot_tests.rs",
+      "sha256": "b8c1813d620733b404b1bdc480f3e7dbc865dfcaf1a37f456b48911904a1de0b",
+      "size": 11488
+    },
+    {
+      "path": "crates/sky/src/native_stage_lock.rs",
+      "sha256": "6d79e0734de77861ae739f8d1bf0f88be36faa733a2f99c251d4340a1e607cef",
+      "size": 3042
+    },
+    {
+      "path": "crates/sky/src/oci_probe.rs",
+      "sha256": "3b484e5b8fd490771862daa60794c8ea49984a2c5cf974bd8c237bd5a5cbe153",
+      "size": 332428
+    },
+    {
+      "path": "crates/sky/src/oci_roles.rs",
+      "sha256": "f17bf488b9bb964aa639a88e067366cbd49542c9c010a90c8f54d9f637147801",
+      "size": 33116
+    },
+    {
+      "path": "crates/sky/src/oci_vm.rs",
+      "sha256": "7d9d0e1d36ea5bf4a957abe138eda67e9a6e5eb3b06ea7c38f8e51b5cd3853f6",
+      "size": 125906
+    },
+    {
+      "path": "crates/sky/src/one_turn.rs",
+      "sha256": "e876de6ecfdc149fca796f9d40050961068d728521b50c5ed865f5703fcabf1e",
+      "size": 17389
+    },
+    {
+      "path": "crates/sky/src/patch_text.rs",
+      "sha256": "a5cb547d7ddb2b39b3995750b71445e02962a9c16742e344f6368bf9817348aa",
+      "size": 6567
+    },
+    {
+      "path": "crates/sky/src/plan_cli.rs",
+      "sha256": "9776aa19b7436ef022e6007a96e24a6b081d82087b284b5c1c89bb40c8248446",
+      "size": 9351
+    },
+    {
+      "path": "crates/sky/src/private_state.rs",
+      "sha256": "2ce3bc94cd4f4b7304b33c168c8b44b3a328a58d8a20b6b3b59a25c6388b7026",
+      "size": 9739
+    },
+    {
+      "path": "crates/sky/src/private_tree.rs",
+      "sha256": "8300acb3cbe80865bd5926fbfc8b7c520e092222ac1687094fb6388451b0c032",
+      "size": 7926
+    },
+    {
+      "path": "crates/sky/src/reasoning_routing.rs",
+      "sha256": "6cff2be642dedf632e84b9c263ba94d7357e3569e840e026f1b779429745de44",
+      "size": 11374
+    },
+    {
+      "path": "crates/sky/src/review_checks.rs",
+      "sha256": "851dfa056a1a9a3aa4e1422469e0fc180707c61674fafcb52471b06cb38dfb23",
+      "size": 1286
+    },
+    {
+      "path": "crates/sky/src/review_clone.rs",
+      "sha256": "a4292a59df5c1a2e252404ad84a8c41dfc1948462ad6e4709a3f7f185bd3a103",
+      "size": 10081
+    },
+    {
+      "path": "crates/sky/src/revision.rs",
+      "sha256": "2bde65a3ffec505c06f697395ce5c99f9b7eeab28986ba9974c151e5f9e0c32a",
+      "size": 22386
+    },
+    {
+      "path": "crates/sky/src/runtime_setup.rs",
+      "sha256": "edef29134237e2bb2c173deb016cf9b882d112e1aefd8119e36af638639dbf02",
+      "size": 35141
+    },
+    {
+      "path": "crates/sky/src/sealed.rs",
+      "sha256": "13ac441e8bbdfed62a0a9b37f8af762352534571fca63f062c6379a18e1c65f4",
+      "size": 45021
+    },
+    {
+      "path": "crates/sky/src/search_read.rs",
+      "sha256": "be9c9e456aa65137a0ee79c49820b5d0fa51191e4f09824809abaa7b25104b66",
+      "size": 5564
+    },
+    {
+      "path": "crates/sky/src/session.rs",
+      "sha256": "87850b6333e4f84b6adf63e821449b3559c675e13b7db062188ba0e9c0dfa3cb",
+      "size": 24522
+    },
+    {
+      "path": "crates/sky/src/session_change.rs",
+      "sha256": "3ebf57f1631856c17db70d935e605a8f46d541f93e8acb8a7fac6aecbf727bc0",
+      "size": 11601
+    },
+    {
+      "path": "crates/sky/src/sha256.rs",
+      "sha256": "a75530a84b4868777003b7ed7e76dd26294d3aeaca66c2226625282374863d92",
+      "size": 6716
+    },
+    {
+      "path": "crates/sky/src/source_actions.rs",
+      "sha256": "23f72ecdb6d09ba1eeec175bf841d89ff673b5460ef56b0c7652463e119ee076",
+      "size": 8388
+    },
+    {
+      "path": "crates/sky/src/source_prefill.rs",
+      "sha256": "9936b8e3c254716595bf0ef12198d5b7dfbf6b408d2b997a10624d0de2401e2e",
+      "size": 13536
+    },
+    {
+      "path": "crates/sky/src/sse.rs",
+      "sha256": "81f11e92372ae64f30051b878dcfd805e7f3448affbc39655ec6c6956fea9cbc",
+      "size": 10272
+    },
+    {
+      "path": "crates/sky/src/stream_turn.rs",
+      "sha256": "4ff0e831c091870df84f0d53560abce6dccc67cd440dfac8a53bb655b482f96d",
+      "size": 15810
+    },
+    {
+      "path": "crates/sky/src/tool_call_id.rs",
+      "sha256": "d5e72cc6ecdfbf57c2b9a36554c3de5ee6c8ced4b9e1fdbf61837b6c43270b35",
+      "size": 434
+    },
+    {
+      "path": "crates/sky/src/tool_protocol.rs",
+      "sha256": "0d0712dc75ae49425c91331cbb64679a31774a64bfcd1dbcb174d0b2d4626435",
+      "size": 24367
+    },
+    {
+      "path": "crates/sky/src/tool_text.rs",
+      "sha256": "f2a77cb405de58a2211cce09460d8ae015d732c7cdbbf06729a7ea4822affb3d",
+      "size": 9770
+    },
+    {
+      "path": "crates/sky/src/turn_gate.rs",
+      "sha256": "a6eeb8ba37b6fa489b8014b5f38831723b90d0d7e4caa7b748f8dfe6d036af13",
+      "size": 7086
+    },
+    {
+      "path": "crates/sky/src/ui_guard.rs",
+      "sha256": "6743e9504bb49c070a190712958675e6a5affb874e059240b2be79c241528b37",
+      "size": 77558
+    },
+    {
+      "path": "crates/sky/src/ui_host.rs",
+      "sha256": "aeba102a46934549eb3b247ccaddb42918fea591503658c11e786c29d8446e6c",
+      "size": 48465
+    },
+    {
+      "path": "crates/sky/src/ui_host_cli.rs",
+      "sha256": "e9327fc1e29594abc469cb01415e4b79d735d2bda21f3dda1b22dcfc42022844",
+      "size": 46103
+    },
+    {
+      "path": "crates/sky/src/ui_host_request.rs",
+      "sha256": "3d44dd15f94c37b6b52897b5bc13f00fcca5cc1ed0d5c1bd7739fc797c8a88a9",
+      "size": 42208
+    },
+    {
+      "path": "crates/sky/src/ui_privacy.rs",
+      "sha256": "95548664831bb95311f808663e7c45dd37370014c99041dd932f71fc436f2643",
+      "size": 14952
+    },
+    {
+      "path": "crates/sky/src/verified_snapshot_tests.rs",
+      "sha256": "e1f5581fd5cef551cbf269bfafeb704b0e966f61605b2f026d3d060211c2edb9",
+      "size": 4510
+    },
+    {
+      "path": "crates/sky/src/worker_tools.rs",
+      "sha256": "3fc434611fa0e194bf4b564a6f0146d980c94025b3af6f41c4057575ab0d8d72",
+      "size": 66646
+    },
+    {
+      "path": "crates/sky/src/workspace.rs",
+      "sha256": "35bf7ccc00eef08145f627999c356fbb3fef623a7fb31dbfe35d9dc955e53199",
+      "size": 18718
+    },
+    {
+      "path": "crates/sky/tests/browser_host_bootstrap.mjs",
+      "sha256": "2dc97e6dacec78fc7627c31a2fb8264cf7a9b450f4d683c8951376ac8f79300a",
+      "size": 16090
+    },
+    {
+      "path": "crates/sky/tests/browser_host_cli.mjs",
+      "sha256": "fc40d7bb6e83ac1f058ad7e3ee5b597c94ca4f787bb65caa308c45ec04283738",
+      "size": 6696
+    },
+    {
+      "path": "crates/sky/tests/cli_help.py",
+      "sha256": "9f47f66952e56726915f73451e60e3bfbaf2e2459ea69fa9d93d5fff7537cecc",
+      "size": 2634
+    },
+    {
+      "path": "crates/sky/tests/command_cancel_runtime.rs",
+      "sha256": "badc3d5fa07283284881628fa9980d3c9d9c0c8668a9a0c7c4a0258ae73af61f",
+      "size": 3130
+    },
+    {
+      "path": "crates/sky/tests/contract_briefing_cli.py",
+      "sha256": "443195591e4ad9437d0f52d80b5d78cf69892a616c8e0691feb40f6917ae0e02",
+      "size": 12412
+    },
+    {
+      "path": "crates/sky/tests/economy_cli.py",
+      "sha256": "1832b861a20fd5e431ae71a860fb2dfbe5fd8cd4cfc015b293a9be13ef568973",
+      "size": 8665
+    },
+    {
+      "path": "crates/sky/tests/economy_delivery_cli.py",
+      "sha256": "7d9ab4285d9e51449e2986b75ae1b32460696b4b836b1e33f803b6e05849e02b",
+      "size": 8892
+    },
+    {
+      "path": "crates/sky/tests/economy_python.py",
+      "sha256": "adfe49b650838711a08829a22d4b9176ff79a2d641c78303b5c5e6d05926e34d",
+      "size": 4068
+    },
+    {
+      "path": "crates/sky/tests/file_recovery_cli.py",
+      "sha256": "3ff6f2832fbfd7a616be336eb2103d3e53351b7c1e9ea5a70df58805aed5b826",
+      "size": 8980
+    },
+    {
+      "path": "crates/sky/tests/fused_verify_cli.py",
+      "sha256": "e7a98fe68d52e5ed73a6c7dbb8ce704e61d0a6f922dd03ea458caed8055beac9",
+      "size": 13708
+    },
+    {
+      "path": "crates/sky/tests/identity_home_stability.rs",
+      "sha256": "8b02b24452dc1e728500467d3ed22b0c65f3aa87c7722c3e4cf378ac27ec8d18",
+      "size": 7269
+    },
+    {
+      "path": "crates/sky/tests/native_preflight_cli.py",
+      "sha256": "0ce7ac4a473c94c27e60880c587a8411b16b9b1ad9dff682a7ba047472315e13",
+      "size": 7517
+    },
+    {
+      "path": "crates/sky/tests/post_write_receipts.rs",
+      "sha256": "186a504b2f3e191968496bd1ab9775b679218d3c34ef2b1284ff44d9ff3adc66",
+      "size": 5656
+    },
+    {
+      "path": "crates/sky/tests/prefill_policy_cli.py",
+      "sha256": "dff244d3f2c7f4c7ccbb263c435a3c2d58c8fdd79e7d5158f9788337f29e9de2",
+      "size": 7053
+    },
+    {
+      "path": "crates/sky/tests/provider_status_loopback.rs",
+      "sha256": "4c6f2447d9e8a6ac19273881ffc1d03ead4c3446223203a7c8e7db2e06e92945",
+      "size": 9203
+    },
+    {
+      "path": "crates/sky/tests/quality_contracts_v2_cli.py",
+      "sha256": "8be69c1093209b971f929e3600969fe5b23d67852c6febbef955652606abd61f",
+      "size": 8522
+    },
+    {
+      "path": "crates/sky/tests/quality_recovery_cli.py",
+      "sha256": "d4de87dba6b7ea286ae086417702960b051aa30cc6c3522577244172b3754528",
+      "size": 9758
+    },
+    {
+      "path": "crates/sky/tests/reasoning-mapping-fixtures.json",
+      "sha256": "39e14bccffe6bfe612cdb599afdc31219c88a39aa0475979cf6b5cd849d9591c",
+      "size": 14049
+    },
+    {
+      "path": "crates/sky/tests/recreate_mode_cli.py",
+      "sha256": "e8711837b1c5f1a0b5281544fbe93b98439774ac825f7aa0d9b97bdf9bf2b5bc",
+      "size": 3570
+    },
+    {
+      "path": "crates/sky/tests/rejected_turn_cli.py",
+      "sha256": "f04f8e443e69daedd852c58ed954991877d5220243f78aedb55eb45273bdbdd4",
+      "size": 15071
+    },
+    {
+      "path": "crates/sky/tests/source_prefill_cli.py",
+      "sha256": "cc8233e2f7e961afc86c91e7a249c367864c5fd1d9cf83d003291dded82cc16a",
+      "size": 10174
+    },
+    {
+      "path": "crates/sky/tests/startup_wait_cases/mod.rs",
+      "sha256": "ae4fd3b0ab5d75fa5a3d64d99b008b5180a2c1ed4168eda04ee6bf0613b67e8c",
+      "size": 11203
+    },
+    {
+      "path": "crates/sky/tests/ui_deadline_cancel_runtime.rs",
+      "sha256": "2e26f3423f3a29ce695669dc330cd3fd204dbe90f3670ec54e3b94ff19a8e15b",
+      "size": 14143
+    },
+    {
+      "path": "crates/sky/tests/ui_release_regressions.mjs",
+      "sha256": "c337e9193827197f412841a2504e7a00aaa0210f640899ebada0092f781dfaad",
+      "size": 8353
+    },
+    {
+      "path": "crates/sky/tests/ui_schema_guidance.rs",
+      "sha256": "d06ce11df8eb9625d0ee4b4c79fb437f7afe1f8a3d3443d24ef74b349d263c5e",
+      "size": 1441
+    },
+    {
+      "path": "crates/sky/tests/verify_diagnostics_projection.rs",
+      "sha256": "6c4c0e79fd6aa7a1381b144be4f93348e9ae97ebe68eef37d006f0ec1f88de2a",
+      "size": 10515
+    },
+    {
+      "path": "crates/sky/tests/verify_metadata_cli.py",
+      "sha256": "3f54bb13bd3765d0f933fc782a342d584d7cba2aa7ce3ba11b7c42c3b7d841dd",
+      "size": 9947
+    },
+    {
+      "path": "crates/sky/tests/whole_write_guards.rs",
+      "sha256": "b58a647ab47015d5843e48298abe82d8a1454492a54400729f4142b6878e78c4",
+      "size": 15738
+    }
+  ],
+  "imported_at": 1793474857.323321,
+  "source_unchanged": true
+}

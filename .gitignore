@@ -1,0 +1,11 @@
+target/
+**/target/
+raw/
+runs/
+archives/
+*.log
+*.sqlite*
+.env*
+auth.json
+credentials*
+.DS_Store

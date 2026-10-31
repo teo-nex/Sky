@@ -1,0 +1,21 @@
+[package]
+name = "sky"
+version = "0.1.0-rc.1"
+edition = "2024"
+license = "MPL-2.0"
+
+[dependencies]
+
+[features]
+study-source-prefill-core = []
+study-input-prefill = ["study-source-prefill-core"]
+study-input-prefill-wide = ["study-input-prefill"]
+study-input-prefill-many = ["study-input-prefill-wide"]
+study-source-prefill = ["study-source-prefill-core", "study-fused-verify"]
+study-identity-home-stability = []
+study-fused-verify = []
+study-prefill-references = ["study-input-prefill-many"]
+study-post-write-receipt = []
+study-stream-budget = []
+study-batch-complete = ["study-fused-verify"]
+study-denied-read-recovery = []

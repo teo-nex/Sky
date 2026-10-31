@@ -1,0 +1,109 @@
+// Sky by NEXCORE · Created by Teo
+// Copyright (c) 2026 Teo
+// SPDX-License-Identifier: MPL-2.0
+
+pub mod apply_plan;
+pub mod approval;
+pub mod approval_apply;
+pub mod artifact_capture;
+pub mod artifacts;
+pub mod backups;
+pub mod checks;
+pub mod command;
+pub mod command_spec;
+pub mod contract;
+pub mod envelope;
+pub mod file_state;
+pub mod http_body;
+pub mod independent_review;
+pub mod json;
+pub mod model_client;
+pub mod reasoning_routing;
+pub mod model_economy;
+pub mod native_create;
+pub mod native_fs;
+pub mod native_mutation;
+pub mod native_stage_lock;
+pub mod patch_text;
+pub mod private_state;
+pub mod private_tree;
+pub mod review_checks;
+pub mod review_clone;
+pub mod revision;
+pub mod sealed;
+pub mod session;
+pub mod session_change;
+pub mod sha256;
+pub mod source_actions;
+pub mod sse;
+pub mod stream_turn;
+pub mod tool_protocol;
+pub mod tool_text;
+pub mod workspace;
+mod execution_budget;
+pub mod worker_tools;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_contract_roundtrip_and_validation() {
+        let contract_json = r#"{
+            "schema_version": 1,
+            "task_id": "test-task-1",
+            "goal": "Ensure valid execution",
+            "inputs": ["Cargo.toml"],
+            "scope": {
+                "write": ["Cargo.toml"]
+            }
+        }"#;
+
+        let parsed = contract::parse_contract(contract_json).expect("should parse valid contract");
+        assert_eq!(parsed.schema_version, 1);
+        assert_eq!(parsed.task_id, "test-task-1");
+        assert_eq!(parsed.inputs, vec!["Cargo.toml"]);
+        assert_eq!(parsed.write_scope, vec!["Cargo.toml"]);
+    }
+}
+pub mod tool_call_id;
+pub mod turn_gate;
+pub mod one_turn;
+pub mod model_history;
+pub mod model_loop;
+pub mod model_request;
+pub mod model_cli_args;
+pub mod model_cli_input;
+pub mod model_cli_runtime;
+pub mod model_resume_checkpoint;
+pub mod model_profile;
+pub mod model_catalog;
+pub mod model_guidance;
+pub mod model_plan;
+pub mod model_review;
+pub mod plan_cli;
+pub mod runtime_setup;
+pub mod ui_guard;
+pub mod jev_client;
+pub mod ui_privacy;
+pub mod ui_host_request;
+pub mod ui_host;
+pub mod ui_host_cli;
+pub mod native_computer_engine;
+pub mod native_macos_computer;
+pub mod native_computer_cli;
+pub mod oci_roles;
+pub mod model_tool_result;
+mod model_wire;
+mod model_names;
+#[cfg(feature = "study-fused-verify")]
+mod fused_verify;
+mod model_interface;
+mod model_completion;
+mod native_preflight;
+#[cfg(target_os = "macos")]
+mod guest_transport;
+pub mod oci_probe;
+pub mod oci_vm;
+
+mod search_read;

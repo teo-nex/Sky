@@ -1,0 +1,746 @@
+[
+  {
+    "profile": null,
+    "requested": null,
+    "expected": {
+      "requested_effort": null,
+      "effective_effort": null,
+      "status": "unknown",
+      "source": "legacy_unknown"
+    }
+  },
+  {
+    "profile": null,
+    "requested": "none",
+    "expected": {
+      "requested_effort": "none",
+      "effective_effort": "none",
+      "status": "unknown",
+      "source": "legacy_unknown"
+    }
+  },
+  {
+    "profile": null,
+    "requested": "minimal",
+    "expected": {
+      "requested_effort": "minimal",
+      "effective_effort": "minimal",
+      "status": "unknown",
+      "source": "legacy_unknown"
+    }
+  },
+  {
+    "profile": null,
+    "requested": "low",
+    "expected": {
+      "requested_effort": "low",
+      "effective_effort": "low",
+      "status": "unknown",
+      "source": "legacy_unknown"
+    }
+  },
+  {
+    "profile": null,
+    "requested": "medium",
+    "expected": {
+      "requested_effort": "medium",
+      "effective_effort": "medium",
+      "status": "unknown",
+      "source": "legacy_unknown"
+    }
+  },
+  {
+    "profile": null,
+    "requested": "high",
+    "expected": {
+      "requested_effort": "high",
+      "effective_effort": "high",
+      "status": "unknown",
+      "source": "legacy_unknown"
+    }
+  },
+  {
+    "profile": null,
+    "requested": "xhigh",
+    "expected": {
+      "requested_effort": "xhigh",
+      "effective_effort": "xhigh",
+      "status": "unknown",
+      "source": "legacy_unknown"
+    }
+  },
+  {
+    "profile": null,
+    "requested": "max",
+    "expected": {
+      "requested_effort": "max",
+      "effective_effort": "max",
+      "status": "unknown",
+      "source": "legacy_unknown"
+    }
+  },
+  {
+    "profile": {
+      "supported": false
+    },
+    "requested": null,
+    "expected": {
+      "requested_effort": null,
+      "effective_effort": null,
+      "status": "unsupported",
+      "source": "unsupported_profile"
+    }
+  },
+  {
+    "profile": {
+      "supported": false
+    },
+    "requested": "none",
+    "expected": {
+      "requested_effort": "none",
+      "effective_effort": null,
+      "status": "unsupported",
+      "source": "unsupported_profile"
+    }
+  },
+  {
+    "profile": {
+      "supported": false
+    },
+    "requested": "minimal",
+    "expected": {
+      "requested_effort": "minimal",
+      "effective_effort": null,
+      "status": "unsupported",
+      "source": "unsupported_profile"
+    }
+  },
+  {
+    "profile": {
+      "supported": false
+    },
+    "requested": "low",
+    "expected": {
+      "requested_effort": "low",
+      "effective_effort": null,
+      "status": "unsupported",
+      "source": "unsupported_profile"
+    }
+  },
+  {
+    "profile": {
+      "supported": false
+    },
+    "requested": "medium",
+    "expected": {
+      "requested_effort": "medium",
+      "effective_effort": null,
+      "status": "unsupported",
+      "source": "unsupported_profile"
+    }
+  },
+  {
+    "profile": {
+      "supported": false
+    },
+    "requested": "high",
+    "expected": {
+      "requested_effort": "high",
+      "effective_effort": null,
+      "status": "unsupported",
+      "source": "unsupported_profile"
+    }
+  },
+  {
+    "profile": {
+      "supported": false
+    },
+    "requested": "xhigh",
+    "expected": {
+      "requested_effort": "xhigh",
+      "effective_effort": null,
+      "status": "unsupported",
+      "source": "unsupported_profile"
+    }
+  },
+  {
+    "profile": {
+      "supported": false
+    },
+    "requested": "max",
+    "expected": {
+      "requested_effort": "max",
+      "effective_effort": null,
+      "status": "unsupported",
+      "source": "unsupported_profile"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "requested": null,
+    "expected": {
+      "requested_effort": null,
+      "effective_effort": null,
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "requested": "none",
+    "expected": {
+      "requested_effort": "none",
+      "effective_effort": "low",
+      "status": "mapped",
+      "source": "ladder_ceiling"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "requested": "minimal",
+    "expected": {
+      "requested_effort": "minimal",
+      "effective_effort": "low",
+      "status": "mapped",
+      "source": "ladder_ceiling"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "requested": "low",
+    "expected": {
+      "requested_effort": "low",
+      "effective_effort": "low",
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "requested": "medium",
+    "expected": {
+      "requested_effort": "medium",
+      "effective_effort": "medium",
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "requested": "high",
+    "expected": {
+      "requested_effort": "high",
+      "effective_effort": "high",
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "requested": "xhigh",
+    "expected": {
+      "requested_effort": "xhigh",
+      "effective_effort": "high",
+      "status": "mapped",
+      "source": "ladder_max"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "requested": "max",
+    "expected": {
+      "requested_effort": "max",
+      "effective_effort": "high",
+      "status": "mapped",
+      "source": "ladder_max"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "requested": null,
+    "expected": {
+      "requested_effort": null,
+      "effective_effort": null,
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "requested": "none",
+    "expected": {
+      "requested_effort": "none",
+      "effective_effort": "low",
+      "status": "mapped",
+      "source": "ladder_ceiling"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "requested": "minimal",
+    "expected": {
+      "requested_effort": "minimal",
+      "effective_effort": "low",
+      "status": "mapped",
+      "source": "ladder_ceiling"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "requested": "low",
+    "expected": {
+      "requested_effort": "low",
+      "effective_effort": "low",
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "requested": "medium",
+    "expected": {
+      "requested_effort": "medium",
+      "effective_effort": "high",
+      "status": "mapped",
+      "source": "ladder_ceiling"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "requested": "high",
+    "expected": {
+      "requested_effort": "high",
+      "effective_effort": "high",
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "requested": "xhigh",
+    "expected": {
+      "requested_effort": "xhigh",
+      "effective_effort": "max",
+      "status": "mapped",
+      "source": "ladder_ceiling"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "requested": "max",
+    "expected": {
+      "requested_effort": "max",
+      "effective_effort": "max",
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "max"
+      ],
+      "effort_map": {
+        "medium": "max"
+      }
+    },
+    "requested": null,
+    "expected": {
+      "requested_effort": null,
+      "effective_effort": null,
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "max"
+      ],
+      "effort_map": {
+        "medium": "max"
+      }
+    },
+    "requested": "none",
+    "expected": {
+      "requested_effort": "none",
+      "effective_effort": "low",
+      "status": "mapped",
+      "source": "ladder_ceiling"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "max"
+      ],
+      "effort_map": {
+        "medium": "max"
+      }
+    },
+    "requested": "minimal",
+    "expected": {
+      "requested_effort": "minimal",
+      "effective_effort": "low",
+      "status": "mapped",
+      "source": "ladder_ceiling"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "max"
+      ],
+      "effort_map": {
+        "medium": "max"
+      }
+    },
+    "requested": "low",
+    "expected": {
+      "requested_effort": "low",
+      "effective_effort": "low",
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "max"
+      ],
+      "effort_map": {
+        "medium": "max"
+      }
+    },
+    "requested": "medium",
+    "expected": {
+      "requested_effort": "medium",
+      "effective_effort": "max",
+      "status": "mapped",
+      "source": "effort_map"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "max"
+      ],
+      "effort_map": {
+        "medium": "max"
+      }
+    },
+    "requested": "high",
+    "expected": {
+      "requested_effort": "high",
+      "effective_effort": "max",
+      "status": "mapped",
+      "source": "ladder_ceiling"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "max"
+      ],
+      "effort_map": {
+        "medium": "max"
+      }
+    },
+    "requested": "xhigh",
+    "expected": {
+      "requested_effort": "xhigh",
+      "effective_effort": "max",
+      "status": "mapped",
+      "source": "ladder_ceiling"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "low",
+        "max"
+      ],
+      "effort_map": {
+        "medium": "max"
+      }
+    },
+    "requested": "max",
+    "expected": {
+      "requested_effort": "max",
+      "effective_effort": "max",
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "none"
+      ],
+      "effort_map": {
+        "low": "none",
+        "medium": "none",
+        "high": "none",
+        "xhigh": "none",
+        "max": "none"
+      }
+    },
+    "requested": null,
+    "expected": {
+      "requested_effort": null,
+      "effective_effort": null,
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "none"
+      ],
+      "effort_map": {
+        "low": "none",
+        "medium": "none",
+        "high": "none",
+        "xhigh": "none",
+        "max": "none"
+      }
+    },
+    "requested": "none",
+    "expected": {
+      "requested_effort": "none",
+      "effective_effort": "none",
+      "status": "exact",
+      "source": "exact"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "none"
+      ],
+      "effort_map": {
+        "low": "none",
+        "medium": "none",
+        "high": "none",
+        "xhigh": "none",
+        "max": "none"
+      }
+    },
+    "requested": "minimal",
+    "expected": {
+      "requested_effort": "minimal",
+      "effective_effort": "none",
+      "status": "mapped",
+      "source": "ladder_max"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "none"
+      ],
+      "effort_map": {
+        "low": "none",
+        "medium": "none",
+        "high": "none",
+        "xhigh": "none",
+        "max": "none"
+      }
+    },
+    "requested": "low",
+    "expected": {
+      "requested_effort": "low",
+      "effective_effort": "none",
+      "status": "mapped",
+      "source": "effort_map"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "none"
+      ],
+      "effort_map": {
+        "low": "none",
+        "medium": "none",
+        "high": "none",
+        "xhigh": "none",
+        "max": "none"
+      }
+    },
+    "requested": "medium",
+    "expected": {
+      "requested_effort": "medium",
+      "effective_effort": "none",
+      "status": "mapped",
+      "source": "effort_map"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "none"
+      ],
+      "effort_map": {
+        "low": "none",
+        "medium": "none",
+        "high": "none",
+        "xhigh": "none",
+        "max": "none"
+      }
+    },
+    "requested": "high",
+    "expected": {
+      "requested_effort": "high",
+      "effective_effort": "none",
+      "status": "mapped",
+      "source": "effort_map"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "none"
+      ],
+      "effort_map": {
+        "low": "none",
+        "medium": "none",
+        "high": "none",
+        "xhigh": "none",
+        "max": "none"
+      }
+    },
+    "requested": "xhigh",
+    "expected": {
+      "requested_effort": "xhigh",
+      "effective_effort": "none",
+      "status": "mapped",
+      "source": "effort_map"
+    }
+  },
+  {
+    "profile": {
+      "supported_efforts": [
+        "none"
+      ],
+      "effort_map": {
+        "low": "none",
+        "medium": "none",
+        "high": "none",
+        "xhigh": "none",
+        "max": "none"
+      }
+    },
+    "requested": "max",
+    "expected": {
+      "requested_effort": "max",
+      "effective_effort": "none",
+      "status": "mapped",
+      "source": "effort_map"
+    }
+  }
+]

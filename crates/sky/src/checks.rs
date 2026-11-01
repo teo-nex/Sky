@@ -19,6 +19,11 @@ pub const CHECK_DENIED: &str = "CHECK_DENIED";
 pub const UNSUPPORTED_CHECK_CAPABILITY: &str = "UNSUPPORTED_CHECK_CAPABILITY";
 pub const CHECK_MUTATED_WORKSPACE: &str = "CHECK_MUTATED_WORKSPACE";
 
+#[cfg(target_os="windows")]
+pub const LOCAL_CHECK_CAPABILITY:&str="windows-native-agent-linux-oci";
+#[cfg(not(target_os="windows"))]
+pub const LOCAL_CHECK_CAPABILITY:&str="single-process";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckReceipt {
     contract_digest: String,
@@ -390,7 +395,7 @@ pub fn run_check_until(prepared: &Prepared, id: &str,
         id: id.to_string(),
         effective_argv,
         revision: initial_rev,
-        capability: "single-process".to_string(),
+        capability: crate::checks::LOCAL_CHECK_CAPABILITY.to_string(),
         command: cmd_receipt,
         passed,
     })

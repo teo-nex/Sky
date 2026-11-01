@@ -66,7 +66,7 @@ impl Review {
         let receipt_value = JsonValue::Object(vec![
             ("schema_version".to_string(), JsonValue::Number("1".to_string())),
             ("status".to_string(), JsonValue::String("verified".to_string())),
-            ("capability".to_string(), JsonValue::String("single-process".to_string())),
+            ("capability".to_string(), JsonValue::String(crate::checks::LOCAL_CHECK_CAPABILITY.to_string())),
             ("stage".to_string(), JsonValue::String("independent-review".to_string())),
             ("package_digest".to_string(), JsonValue::String(package.digest().to_string())),
             ("contract_digest".to_string(), JsonValue::String(authority.digest.clone())),

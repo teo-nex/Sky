@@ -452,7 +452,7 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
         let fields = vec![
             ("command".to_string(), command_val),
             ("revision".to_string(), JsonValue::String(initial_rev)),
-            ("capability".to_string(), JsonValue::String("single-process".to_string())),
+            ("capability".to_string(), JsonValue::String(crate::checks::LOCAL_CHECK_CAPABILITY.to_string())),
         ];
 
         if failed {
@@ -1203,7 +1203,7 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
     fn native_capability(&self) -> &'static str {
         match &self.native {
             Some(_) => "native-rootless-oci",
-            None => "single-process",
+            None => crate::checks::LOCAL_CHECK_CAPABILITY,
         }
     }
 

@@ -5441,6 +5441,10 @@ pub(crate) fn native_creation_intent_write(
     argv: &[&str],
     boot: &Capture,
 ) -> Result<NativeCreationIntent, &'static str> {
+    #[cfg(not(target_os = "macos"))]
+    { Err(UNSUPPORTED_PLATFORM) }
+    #[cfg(target_os = "macos")]
+    {
     use std::os::unix::fs::MetadataExt;
 
     if !cfg!(target_os = "macos") {
@@ -5675,6 +5679,7 @@ pub(crate) fn native_creation_intent_write(
         source_dev: source.dev,
         source_inode: source.inode,
     })
+    }
 }
 
 // Sky by NEXCORE · Created by Teo
@@ -5717,6 +5722,10 @@ fn validate_creation_inputs(
     intent: &NativeCreationIntent,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<([u8; 32], String, String), &'static str> {
+    #[cfg(not(target_os = "macos"))]
+    { Err(UNSUPPORTED_PLATFORM) }
+    #[cfg(target_os = "macos")]
+    {
     use std::os::unix::fs::MetadataExt;
 
     if cancel.load(std::sync::atomic::Ordering::Acquire) {
@@ -5921,6 +5930,7 @@ fn validate_creation_inputs(
     }
 
     Ok((boundary_digest, boot_uuid, intent.record.sha256.clone()))
+    }
 }
 
 fn check_pinned_permissions_clean(
@@ -5929,6 +5939,10 @@ fn check_pinned_permissions_clean(
     context: &crate::oci_roles::Context<'_>,
     intent: &NativeCreationIntent,
 ) -> Result<(), &'static str> {
+    #[cfg(not(target_os = "macos"))]
+    { Err(UNSUPPORTED_PLATFORM) }
+    #[cfg(target_os = "macos")]
+    {
     use std::os::unix::fs::MetadataExt;
 
     source.verify_visible_root()
@@ -5984,6 +5998,7 @@ fn check_pinned_permissions_clean(
     }
 
     Ok(())
+    }
 }
 
 pub(crate) fn native_creation_attempt_claim(
@@ -5996,6 +6011,10 @@ pub(crate) fn native_creation_attempt_claim(
     intent: &NativeCreationIntent,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<NativeCreationAttempt, &'static str> {
+    #[cfg(not(target_os = "macos"))]
+    { Err(UNSUPPORTED_PLATFORM) }
+    #[cfg(target_os = "macos")]
+    {
     check_context_bounds(context)?;
     check_argv_bounds(argv)?;
     check_capture_bounds(boot)?;
@@ -6090,6 +6109,7 @@ pub(crate) fn native_creation_attempt_claim(
         source_dev: source.dev,
         source_inode: source.inode,
     })
+    }
 }
 
 pub(crate) fn native_creation_attempt_verify(
@@ -6754,6 +6774,7 @@ pub(crate) fn native_creation_task_collect(
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
+#[cfg(target_os = "macos")]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -6807,6 +6828,10 @@ fn check_root_meta(
     expected_gid: u32,
     must_be_0700: bool,
 ) -> Result<(), &'static str> {
+    #[cfg(not(target_os = "macos"))]
+    { Err(UNSUPPORTED_PLATFORM) }
+    #[cfg(target_os = "macos")]
+    {
     let cloned_fd = match root.fd.try_clone() {
         Ok(f) => f,
         Err(_) => return Err(INVALID_NATIVE_SCOPE),
@@ -6832,6 +6857,7 @@ fn check_root_meta(
         }
     }
     Ok(())
+    }
 }
 
 fn verify_all_held_roots(
@@ -6901,6 +6927,10 @@ fn verify_all_held_roots(
 }
 
 fn sync_root_dir(root: &crate::native_fs::Root) -> Result<(), &'static str> {
+    #[cfg(not(target_os = "macos"))]
+    { Err(UNSUPPORTED_PLATFORM) }
+    #[cfg(target_os = "macos")]
+    {
     let cloned_fd = match root.fd.try_clone() {
         Ok(f) => f,
         Err(_) => return Err(INVALID_NATIVE_SCOPE),
@@ -6910,6 +6940,7 @@ fn sync_root_dir(root: &crate::native_fs::Root) -> Result<(), &'static str> {
         return Err(INVALID_NATIVE_SCOPE);
     }
     Ok(())
+    }
 }
 
 pub(crate) fn native_stage_prepare<'a>(

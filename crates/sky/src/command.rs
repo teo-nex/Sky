@@ -326,7 +326,154 @@ mod macos_impl {
         execute_until(row, paths, &std::sync::atomic::AtomicBool::new(false), crate::model_client::Deadline::Unlimited)
     }
 
+    // Isolated v348 study adapter. No runtime selection or macOS execution fallback.
     pub fn execute_until(row: &PolicyRow, paths: &CommandPaths,
+        cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
+    ) -> Result<CommandReceipt, String> {
+        use crate::json::{JsonValue as J, stringify, parse};
+        use std::io::Write;
+        const SSD: &str = "/Volumes/SSD_1TB/Sky-Workspace-20261030";
+        const PYTHON: &str = "/Volumes/SSD_1TB/Sky-Workspace-20261030/workspace/sky-mini-swe-v348/.venv/bin/python";
+        const HELPER: &str = "/Volumes/SSD_1TB/Sky-Workspace-20261030/workspace/sky-mini-swe-v348/sky_oci_command.py";
+        const CLEANUP: Duration = Duration::from_secs(20);
+        const PROTOCOL_LIMIT: usize = 256_000;
+        check_execution(cancel, deadline)?;
+        let started = Instant::now();
+        let normalized = (row.argv.len() == 4 && row.argv[1] == "-I" && row.argv[2] == "-c")
+            || (row.argv.len() == 5 && row.argv[1] == "-I" && row.argv[2] == "-B" && row.argv[3] == "-c");
+        if !normalized || row.argv[0] != "python3" || row.argv.iter().any(|v| v.is_empty() || v.len() > 4000 || v.contains('\0'))
+            || row.cwd != "." || !(1..=120).contains(&row.timeout) || !paths.extra_read.is_empty() {
+            return Err(crate::command_spec::INVALID_COMMAND.to_string());
+        }
+        for path in [&paths.workspace, &paths.scratch] {
+            if !path.starts_with(SSD) || fs::canonicalize(path).map_err(|_| COMMAND_FAILED.to_string())? != *path {
+                return Err(crate::command_spec::INVALID_PATH.to_string());
+            }
+        }
+        if paths.workspace.starts_with(&paths.scratch) || paths.scratch.starts_with(&paths.workspace) {
+            return Err(crate::command_spec::INVALID_PATH.to_string());
+        }
+        let workspace_root = crate::native_fs::Root::open(&paths.workspace).map_err(|_| COMMAND_FAILED.to_string())?;
+        let scratch_root = crate::native_fs::Root::open(&paths.scratch).map_err(|_| COMMAND_FAILED.to_string())?;
+        let verify = || workspace_root.verify_visible_root().and_then(|_| scratch_root.verify_visible_root());
+        verify().map_err(|_| COMMAND_FAILED.to_string())?;
+        let hard_end = match deadline {
+            crate::model_client::Deadline::At(end) => end,
+            crate::model_client::Deadline::Unlimited => started + Duration::from_secs(row.timeout) + CLEANUP,
+        };
+        let work_end = std::cmp::min(started + Duration::from_secs(row.timeout),
+            hard_end.checked_sub(CLEANUP).ok_or_else(|| "BUDGET_EXHAUSTED".to_string())?);
+        let remaining = work_end.saturating_duration_since(Instant::now()).as_secs_f64();
+        if remaining <= 0.0 { return Err("BUDGET_EXHAUSTED".to_string()); }
+        let request = stringify(&J::Object(vec![
+            ("schema".into(), J::Number("1".into())),
+            ("argv".into(), J::Array(row.argv.iter().cloned().map(J::String).collect())),
+            ("cwd".into(), J::String(row.cwd.clone())),
+            ("workspace".into(), J::String(paths.workspace.to_str().ok_or(COMMAND_FAILED)?.into())),
+            ("scratch".into(), J::String(paths.scratch.to_str().ok_or(COMMAND_FAILED)?.into())),
+            ("timeout".into(), J::Number(remaining.to_string())),
+        ]));
+        let (out_path, mut out_file) = create_exclusive_output_file(&paths.scratch, "oci_stdout")?;
+        let (err_path, mut err_file) = match create_exclusive_output_file(&paths.scratch, "oci_stderr") {
+            Ok(pair) => pair,
+            Err(e) => { let _ = remove_exclusive_output_file(&scratch_root, &out_path, &out_file); return Err(e); }
+        };
+        let result = (|| -> Result<CommandReceipt, String> {
+            let mut cmd = Command::new(PYTHON);
+            cmd.arg("-B").arg(HELPER).env_clear()
+                .env("PATH", &paths.scratch).env("HOME", &paths.scratch).env("TMPDIR", &paths.scratch)
+                .env("PYTHONDONTWRITEBYTECODE", "1").current_dir(&paths.scratch)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::from(out_file.try_clone().map_err(|_| COMMAND_FAILED.to_string())?))
+                .stderr(Stdio::from(err_file.try_clone().map_err(|_| COMMAND_FAILED.to_string())?))
+                .process_group(0);
+            verify().map_err(|_| COMMAND_FAILED.to_string())?;
+            check_execution(cancel, deadline)?;
+            let mut child = cmd.spawn().map_err(|_| COMMAND_FAILED.to_string())?;
+            let mut guard = ProcessGroupGuard::new(child.id());
+            if child.stdin.take().ok_or(COMMAND_FAILED)?.write_all(request.as_bytes()).is_err() {
+                unsafe { kill(child.id() as i32, 15); }
+                return Err(COMMAND_FAILED.to_string());
+            }
+            let mut stopped: Option<(String, Instant)> = None;
+            let mut forced = false;
+            let status = loop {
+                if let Some(status) = child.try_wait().map_err(|_| COMMAND_FAILED.to_string())? {
+                    guard.disarm(); break status;
+                }
+                let now = Instant::now();
+                if stopped.is_none() {
+                    let reason = if cancel.load(Ordering::Relaxed) { Some("CANCELLED") }
+                        else if now >= work_end {
+                            Some(if work_end < started + Duration::from_secs(row.timeout) { "BUDGET_EXHAUSTED" } else { "ROW_TIMEOUT" })
+                        } else { None };
+                    let out_size = out_file.metadata().map_err(|_| COMMAND_FAILED.to_string())?.len();
+                    let err_size = err_file.metadata().map_err(|_| COMMAND_FAILED.to_string())?.len();
+                    let reason = if out_size > PROTOCOL_LIMIT as u64 || err_size > 65536 { Some(OUTPUT_LIMIT) } else { reason };
+                    if let Some(reason) = reason {
+                        // Parent/helper own container cleanup; terminate Python gracefully first.
+                        unsafe { kill(child.id() as i32, 15); }
+                        let grace = std::cmp::min(now + CLEANUP, hard_end.checked_sub(Duration::from_millis(100)).unwrap_or(hard_end));
+                        stopped = Some((reason.into(), grace));
+                    }
+                }
+                if let Some((_, grace)) = &stopped {
+                    if now >= *grace && !forced {
+                        unsafe { kill(-(child.id() as i32), 9); }
+                        let _ = child.kill();
+                        forced = true;
+                    }
+                }
+                if now >= hard_end {
+                    unsafe { kill(-(child.id() as i32), 9); }
+                    let _ = child.kill();
+                    let _ = child.try_wait();
+                    return Err(COMMAND_FAILED.to_string());
+                }
+                std::thread::sleep(std::cmp::min(Duration::from_millis(20), hard_end.saturating_duration_since(now)));
+            };
+            verify().map_err(|_| COMMAND_FAILED.to_string())?;
+            if forced { return Err(COMMAND_FAILED.to_string()); }
+            if let Some((reason, _)) = stopped {
+                return match reason.as_str() {
+                    "ROW_TIMEOUT" => Ok(CommandReceipt { exit_code: None, timed_out: true,
+                        wall_seconds: started.elapsed().as_secs_f64(), stdout: String::new(), stderr: String::new(), output_truncated: false }),
+                    _ => Err(reason),
+                };
+            }
+            check_execution(cancel, deadline)?;
+            if !status.success() { return Err(COMMAND_FAILED.to_string()); }
+            let (raw, truncated) = read_bounded_output(&mut out_file, PROTOCOL_LIMIT)?;
+            let (_, stderr_truncated) = read_bounded_output(&mut err_file, 65536)?;
+            if truncated || stderr_truncated { return Err(OUTPUT_LIMIT.to_string()); }
+            let text = std::str::from_utf8(&raw).map_err(|_| COMMAND_FAILED.to_string())?;
+            let value = parse(text).map_err(|_| COMMAND_FAILED.to_string())?;
+            if value.as_object().ok_or(COMMAND_FAILED)?.len() != 6 { return Err(COMMAND_FAILED.to_string()); }
+            let exit_code = match value.get("exit_code").ok_or(COMMAND_FAILED)? {
+                J::Null => None,
+                v => Some(i32::try_from(v.as_i64().ok_or(COMMAND_FAILED)?).map_err(|_| COMMAND_FAILED.to_string())?),
+            };
+            let timed_out = value.get("timed_out").and_then(J::as_bool).ok_or(COMMAND_FAILED)?;
+            let wall_seconds = value.get("wall_seconds").and_then(J::as_f64).ok_or(COMMAND_FAILED)?;
+            if !wall_seconds.is_finite() || wall_seconds < 0.0 { return Err(COMMAND_FAILED.to_string()); }
+            let stdout = value.get("stdout").and_then(J::as_str).ok_or(COMMAND_FAILED)?;
+            let stderr = value.get("stderr").and_then(J::as_str).ok_or(COMMAND_FAILED)?;
+            let output_truncated = value.get("output_truncated").and_then(J::as_bool).ok_or(COMMAND_FAILED)?;
+            if stdout.len().saturating_add(stderr.len()) > MAX_TOTAL_OUTPUT_BYTES as usize { return Err(OUTPUT_LIMIT.to_string()); }
+            let (stdout, cut_out) = truncate_unicode_lossy(stdout.as_bytes(), MAX_UNICODE_CHARS);
+            let (stderr, cut_err) = truncate_unicode_lossy(stderr.as_bytes(), MAX_UNICODE_CHARS);
+            Ok(CommandReceipt { exit_code, timed_out, wall_seconds: started.elapsed().as_secs_f64(), stdout, stderr,
+                output_truncated: output_truncated || cut_out || cut_err })
+        })();
+        let cleanup_out = remove_exclusive_output_file(&scratch_root, &out_path, &out_file);
+        let cleanup_err = remove_exclusive_output_file(&scratch_root, &err_path, &err_file);
+        cleanup_out?; cleanup_err?;
+        result
+    }
+
+    // Retained as source history only. Never selected by the v348 adapter.
+    #[allow(dead_code)]
+    fn execute_until_macos_legacy(row: &PolicyRow, paths: &CommandPaths,
         cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
     ) -> Result<CommandReceipt, String> {
         check_execution(cancel, deadline)?;

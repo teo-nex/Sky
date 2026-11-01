@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "revision": "v351-windows-r13",
+  "platform": "windows",
+  "base_commit": "c4cbb58db03fa20c83d2fb923451ab41df5db4ea",
+  "source_files_byte_equal": 142,
+  "source_inventory_sha256": "bcdb79d99d6f74d93cacc16ecce3ba6dc8689694126e8bb8a381870c8ab67d60",
+  "qualification_source_manifest_sha256": "5ba9ed1430bf9c69ad3e34f6e89529e541354e65c89cae24f465287d01414e58",
+  "qualified_binary_sha256": "e7a55f2ef2cffa8e62e758d6127362e403b8dac4e0629598ca336d3bdf29f652",
+  "study_features": [
+    "study-batch-complete",
+    "study-denied-read-recovery",
+    "study-fused-verify",
+    "study-input-prefill",
+    "study-input-prefill-many",
+    "study-input-prefill-wide",
+    "study-prefill-references",
+    "study-source-prefill-core",
+    "study-stream-budget"
+  ],
+  "native_test_evidence_sha256": "3814071952750b1f168410774ff1576d0c49dedf258c5d3b15ab7cac62b79007",
+  "native_tests_passed": 30,
+  "native_test_evidence_file": "BINARY-FREEZE-r13.json",
+  "runtime_helpers_included": false,
+  "model_results_included": false,
+  "raw_research_data_included": false,
+  "publication_is_model_acceptance": false
+}

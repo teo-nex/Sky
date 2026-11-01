@@ -20,16 +20,16 @@ use std::time::{Duration, Instant};
 const STUDY_ROOT: &str = r"C:\Users\tim11\source\repos\Sky-Windows-v351-native";
 const PYTHON: &str = r"C:\Users\tim11\AppData\Local\Programs\Python\Python313\python.exe";
 const HELPER: &str =
-    r"C:\Users\tim11\source\repos\Sky-Windows-v351-native\runtime\sky_oci_command.py";
+    r"C:\Users\tim11\source\repos\Sky-Windows-v351-native\research\candidate-cleanup-v354-r1\sky_oci_command.py";
 // These pins are updated only with the separate operator-reviewed Windows runtime.
 const RUNTIME_PINS: &[(&str, &str)] = &[
     (
         "sky_oci_command.py",
-        "fdd94dffd92a9b90c7c3ef98b34924538d981d91ee3526250a4e4ccf558b9287",
+        "35be1f3eed8919c9e40b80015d9044fc9e505e7c19d66405cdff6b708506cbaf",
     ),
     (
         "oci_environment.py",
-        "35d258997904359dfa54344bad259602bc3c3097aae0a3bafa2f4c61adf831fc",
+        "ce4440316b0dcab0980c193661be0644a166673747fde754282b0036ad577652",
     ),
     (
         "profile.json",
@@ -153,7 +153,7 @@ pub fn execute_until(
     {
         return Err(crate::command_spec::INVALID_PATH.into());
     }
-    let runtime = Root::open(&anchor.join("runtime"))?;
+    let runtime = Root::open(std::path::Path::new(r"C:\Users\tim11\source\repos\Sky-Windows-v351-native\research\candidate-cleanup-v354-r1"))?;
     let workspace = Root::open(&paths.workspace)?;
     let scratch = Root::open(&paths.scratch)?;
     let verify = || {

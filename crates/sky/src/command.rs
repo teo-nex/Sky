@@ -20,20 +20,26 @@ pub const OUTPUT_LIMIT: &str = "OUTPUT_LIMIT";
 pub const COMMAND_FAILED: &str = "COMMAND_FAILED";
 pub const UNSUPPORTED_PLATFORM: &str = "UNSUPPORTED_PLATFORM";
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn execute_until(_row: &PolicyRow, _paths: &CommandPaths,
     _cancel: &std::sync::atomic::AtomicBool, _deadline: crate::model_client::Deadline,
 ) -> Result<CommandReceipt, String> {
     Err(UNSUPPORTED_PLATFORM.to_string())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn execute(_row: &PolicyRow, _paths: &CommandPaths) -> Result<CommandReceipt, String> {
     Err(UNSUPPORTED_PLATFORM.to_string())
 }
 
 #[cfg(target_os = "macos")]
 pub use macos_impl::{execute, execute_until};
+
+#[cfg(target_os = "windows")]
+#[path = "command_windows.rs"]
+mod windows_impl;
+#[cfg(target_os = "windows")]
+pub use windows_impl::{execute, execute_until};
 
 #[cfg(target_os = "macos")]
 mod macos_impl {

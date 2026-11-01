@@ -13,7 +13,9 @@ use std::ffi::c_int;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::Read;
+#[cfg(target_os = "macos")]
 use std::os::unix::fs::MetadataExt;
+#[cfg(target_os = "macos")]
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 
@@ -51,6 +53,7 @@ pub struct FileSnapshot {
 #[derive(Debug)]
 pub struct Root {
     pub(crate) path: PathBuf,
+    #[cfg(target_os = "macos")]
     pub(crate) fd: OwnedFd,
     pub(crate) dev: u64,
     pub(crate) inode: u64,
@@ -426,6 +429,9 @@ fn err_str(e: &std::io::Error) -> String {
 
 #[cfg(not(target_os = "macos"))]
 impl Root {
+    pub(crate) fn verify_visible_root(&self) -> Result<(), String> {
+        Err("UNSUPPORTED_PLATFORM".into())
+    }
     pub fn open(_path: &Path) -> Result<Self, String> {
         Err("native_fs is only supported on macOS".to_string())
     }

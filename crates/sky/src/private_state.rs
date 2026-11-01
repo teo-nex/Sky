@@ -5,7 +5,9 @@
 use crate::native_fs::Root;
 use std::ffi::CString;
 use std::fs::File;
+#[cfg(target_os = "macos")]
 use std::os::unix::fs::MetadataExt;
+#[cfg(target_os = "macos")]
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 

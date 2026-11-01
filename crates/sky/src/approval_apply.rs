@@ -189,7 +189,7 @@ impl Approval {
         let outcome: Outcome = source_actions::execute(producer, &mut plan);
 
         Ok(ApplyReceipt {
-            capability: "single-process",
+            capability: crate::checks::LOCAL_CHECK_CAPABILITY,
 
             status: outcome.status().to_string(),
             rollback: outcome.rollback().to_string(),

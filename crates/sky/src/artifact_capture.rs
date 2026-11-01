@@ -227,6 +227,6 @@ pub(crate) fn capture(prepared: &Prepared) -> Result<Capture, String> {
     })
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 #[path = "capture_boundary_tests.rs"]
 mod boundary_tests;

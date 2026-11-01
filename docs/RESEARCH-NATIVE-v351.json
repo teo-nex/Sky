@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "revision": "v351-linux",
+  "platform": "linux",
+  "base_commit": "c4cbb58db03fa20c83d2fb923451ab41df5db4ea",
+  "source_files_byte_equal": 124,
+  "source_inventory_sha256": "4c2ff3afb97179c31341f796aceef8d9ee18dc578db46e7ba5dfcd5dac82d596",
+  "qualification_source_manifest_sha256": "fa716b63589f2a387b8afe326754bc0be8e24793257348277561ab2cd2b30218",
+  "qualified_binary_sha256": "85a21d02bd7d5b20e830bd534972649f9c5ec29408b957612c7b108ff6d37d9e",
+  "study_features": [
+    "study-batch-complete",
+    "study-denied-read-recovery",
+    "study-fused-verify",
+    "study-input-prefill",
+    "study-input-prefill-many",
+    "study-input-prefill-wide",
+    "study-prefill-references",
+    "study-source-prefill-core",
+    "study-stream-budget"
+  ],
+  "native_test_evidence_sha256": "d0c5d72ee2765725ddbea8381aa7c95be0b48b2ead5add78c1a5cc7b0e174d5c",
+  "native_tests_passed": 86,
+  "native_test_evidence_file": "FINAL-CORE-RESULT.json",
+  "runtime_helpers_included": false,
+  "model_results_included": false,
+  "raw_research_data_included": false,
+  "publication_is_model_acceptance": false
+}

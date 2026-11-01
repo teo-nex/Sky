@@ -7,7 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::Path;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use crate::contract::security_name_fold;
@@ -33,27 +33,22 @@ pub struct Snapshot {
 
 #[derive(Debug)]
 struct SecureRootDescriptor {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     _file: File,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     dev: u64,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     ino: u64,
 }
 
 impl SecureRootDescriptor {
     fn open(project: &Path) -> Result<Self, String> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            const O_NOFOLLOW_ANY: i32 = 0x2000_0000;
-            const O_DIRECTORY: i32 = 0x0010_0000;
-            const O_NONBLOCK: i32 = 0x0000_0004;
+            const O_DIRECTORY: i32 = if cfg!(target_os = "linux") { 0o200000 } else { 0x0010_0000 };
+            const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x0000_0004 };
 
-            let mut options = OpenOptions::new();
-            options.read(true);
-            options.custom_flags(O_NOFOLLOW_ANY | O_DIRECTORY | O_NONBLOCK);
-
-            let file = options.open(project).map_err(|e| {
+            let file = secure_open(project, O_DIRECTORY | O_NONBLOCK).map_err(|e| {
                 format!(
                     "cannot securely open project root directory '{}': {e}",
                     project.display()
@@ -101,7 +96,7 @@ impl SecureRootDescriptor {
                 ino: meta.ino(),
             })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = project;
             Err("secure snapshot is only supported on macOS".to_string())
@@ -109,7 +104,7 @@ impl SecureRootDescriptor {
     }
 
     fn verify_current(&self, project: &Path) -> Result<(), String> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let current = SecureRootDescriptor::open(project)?;
             if current.dev != self.dev || current.ino != self.ino {
@@ -120,7 +115,7 @@ impl SecureRootDescriptor {
             }
             Ok(())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = project;
             Err("secure snapshot is only supported on macOS".to_string())
@@ -139,17 +134,11 @@ fn open_and_read_regular_file(
     path_display: &str,
     max_bytes: u64,
 ) -> Result<(Vec<u8>, FileMetaInfo), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        const O_NOFOLLOW_ANY: i32 = 0x2000_0000;
-        const O_NONBLOCK: i32 = 0x0000_0004;
+        const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x0000_0004 };
 
-        let mut options = OpenOptions::new();
-        options.read(true);
-        options.custom_flags(O_NOFOLLOW_ANY | O_NONBLOCK);
-
-        let mut file = options
-            .open(path)
+        let mut file = secure_open(path, O_NONBLOCK)
             .map_err(|e| format!("cannot open file '{}': {e}", path_display))?;
 
         let meta_before = file
@@ -230,8 +219,7 @@ fn open_and_read_regular_file(
             ));
         }
 
-        let _ = options
-            .open(path)
+        let _ = secure_open(path, O_NONBLOCK)
             .map_err(|e| format!("cannot re-verify file path '{}': {e}", path_display))?;
 
         Ok((
@@ -242,7 +230,7 @@ fn open_and_read_regular_file(
             },
         ))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (path, path_display, max_bytes);
         Err("secure file read is only supported on macOS".to_string())
@@ -628,4 +616,10 @@ mod tests {
 
         let _ = fs::remove_dir_all(&project);
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn secure_open(path: &Path, flags: i32) -> std::io::Result<std::fs::File> {
+    #[cfg(target_os = "linux")] { crate::linux_posix::open_nofollow(path, flags) }
+    #[cfg(target_os = "macos")] { OpenOptions::new().read(true).custom_flags(0x2000_0000 | flags).open(path) }
 }

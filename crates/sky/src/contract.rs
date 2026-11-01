@@ -7,7 +7,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::Path;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use crate::json::parse;
@@ -31,17 +31,11 @@ pub struct OperatorCaps {
 }
 
 pub fn read_control_file(path: &Path) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        const O_NOFOLLOW_ANY: i32 = 0x2000_0000;
-        const O_NONBLOCK: i32 = 0x0000_0004;
+        const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x0000_0004 };
 
-        let mut options = OpenOptions::new();
-        options.read(true);
-        options.custom_flags(O_NOFOLLOW_ANY | O_NONBLOCK);
-
-        let mut file = options
-            .open(path)
+        let mut file = secure_open(path, O_NONBLOCK)
             .map_err(|e| format!("cannot open control file '{}': {e}", path.display()))?;
 
         let meta_before = file
@@ -124,13 +118,12 @@ pub fn read_control_file(path: &Path) -> Result<String, String> {
             ));
         }
 
-        let _ = options
-            .open(path)
+        let _ = secure_open(path, O_NONBLOCK)
             .map_err(|e| format!("cannot re-verify control file path '{}': {e}", path.display()))?;
 
         String::from_utf8(buf).map_err(|e| format!("control file '{}' is not valid UTF-8: {e}", path.display()))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = path;
         Err("secure control file read is only supported on macOS".to_string())
@@ -693,9 +686,9 @@ mod tests {
         fs::write(&file_path, "{\"test\": 123}").unwrap();
 
         let res = read_control_file(&file_path);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert_eq!(res.unwrap(), "{\"test\": 123}");
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         assert!(res.is_err());
 
         let _ = fs::remove_dir_all(&dir);
@@ -770,4 +763,10 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn secure_open(path: &Path, flags: i32) -> std::io::Result<std::fs::File> {
+    #[cfg(target_os = "linux")] { crate::linux_posix::open_nofollow(path, flags) }
+    #[cfg(target_os = "macos")] { OpenOptions::new().read(true).custom_flags(0x2000_0000 | flags).open(path) }
 }

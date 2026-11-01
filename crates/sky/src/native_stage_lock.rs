@@ -12,36 +12,36 @@ use crate::oci_probe::CANCELLED;
 
 const INVALID_NATIVE_SCOPE: &str = "INVALID_NATIVE_SCOPE";
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::ffi::c_int;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const LOCK_EX: c_int = 2;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const LOCK_NB: c_int = 4;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const LOCK_UN: c_int = 8;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const EINTR: i32 = 4;
-#[cfg(target_os = "macos")]
-const EWOULDBLOCK: i32 = 35;
-#[cfg(target_os = "macos")]
-const EAGAIN: i32 = 35;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const EWOULDBLOCK: i32 = if cfg!(target_os = "linux") { 11 } else { 35 };
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const EAGAIN: i32 = if cfg!(target_os = "linux") { 11 } else { 35 };
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 unsafe extern "C" {
     fn flock(fd: c_int, operation: c_int) -> c_int;
 }
 
 pub(crate) struct StageLock {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     root: Root,
 }
 
 impl Drop for StageLock {
     fn drop(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             unsafe {
                 flock(self.root.fd.as_raw_fd(), LOCK_UN);
@@ -54,7 +54,7 @@ pub(crate) fn acquire(
     shared: &Root,
     cancel: &AtomicBool,
 ) -> Result<StageLock, &'static str> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         if cancel.load(Ordering::Relaxed) {
             return Err(CANCELLED);
@@ -111,7 +111,7 @@ pub(crate) fn acquire(
         })
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = shared;
         let _ = cancel;

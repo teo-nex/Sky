@@ -20,23 +20,23 @@ pub const OUTPUT_LIMIT: &str = "OUTPUT_LIMIT";
 pub const COMMAND_FAILED: &str = "COMMAND_FAILED";
 pub const UNSUPPORTED_PLATFORM: &str = "UNSUPPORTED_PLATFORM";
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn execute_until(_row: &PolicyRow, _paths: &CommandPaths,
     _cancel: &std::sync::atomic::AtomicBool, _deadline: crate::model_client::Deadline,
 ) -> Result<CommandReceipt, String> {
     Err(UNSUPPORTED_PLATFORM.to_string())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn execute(_row: &PolicyRow, _paths: &CommandPaths) -> Result<CommandReceipt, String> {
     Err(UNSUPPORTED_PLATFORM.to_string())
 }
 
-#[cfg(target_os = "macos")]
-pub use macos_impl::{execute, execute_until};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use study_impl::{execute, execute_until};
 
-#[cfg(target_os = "macos")]
-mod macos_impl {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod study_impl {
     use super::*;
     use std::fs::{self, File, OpenOptions};
     use std::io::Read;
@@ -332,9 +332,18 @@ mod macos_impl {
     ) -> Result<CommandReceipt, String> {
         use crate::json::{JsonValue as J, stringify, parse};
         use std::io::Write;
+        #[cfg(target_os = "macos")]
         const SSD: &str = "/Volumes/SSD_1TB/Sky-Workspace-20261030";
+        #[cfg(target_os = "macos")]
         const PYTHON: &str = "/Volumes/SSD_1TB/Sky-Workspace-20261030/workspace/sky-mini-swe-v348/.venv/bin/python";
+        #[cfg(target_os = "macos")]
         const HELPER: &str = "/Volumes/SSD_1TB/Sky-Workspace-20261030/workspace/sky-mini-swe-v348/sky_oci_command.py";
+        #[cfg(target_os = "linux")]
+        const SSD: &str = "/home/teosss/sky-cross-platform-v351/linux-native";
+        #[cfg(target_os = "linux")]
+        const PYTHON: &str = "/usr/bin/python3";
+        #[cfg(target_os = "linux")]
+        const HELPER: &str = "/home/teosss/sky-cross-platform-v351/linux-native/sky_oci_command.py";
         const CLEANUP: Duration = Duration::from_secs(20);
         const PROTOCOL_LIMIT: usize = 256_000;
         check_execution(cancel, deadline)?;
@@ -755,9 +764,9 @@ mod tests {
 
     #[test]
     fn test_truncate_unicode_lossy_helper() {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            use macos_impl::truncate_unicode_lossy;
+            use study_impl::truncate_unicode_lossy;
             let normal = "hello world".as_bytes();
             let (res, trunc) = truncate_unicode_lossy(normal, 5);
             assert_eq!(res, "hello");

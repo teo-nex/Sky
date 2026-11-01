@@ -48,6 +48,9 @@ unsafe extern "C" {
     fn fchmod(fd: c_int, mode: u16) -> c_int;
 }
 
+#[cfg(target_os = "linux")]
+use crate::linux_posix::{openat, unlinkat, fchmod, renameatx_np, O_RDONLY, O_RDWR, O_NONBLOCK, O_CREAT, O_EXCL, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC, RENAME_EXCL};
+
 const MAX_CREATE_LIMIT: usize = 4_194_304;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -146,7 +149,7 @@ impl Root {
         let mut published_leaf = false;
 
         let res = (|| -> Result<FileSnapshot, String> {
-            let chmod_res = unsafe { fchmod(temp_file.as_raw_fd(), mode as u16) };
+            let chmod_res = unsafe { fchmod(temp_file.as_raw_fd(), mode as _) };
             if chmod_res != 0 {
                 return Err(format!(
                     "failed to fchmod temporary file: {}",

@@ -10,8 +10,13 @@ use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
 #[cfg(target_os = "macos")]
+type Mode = u16;
+#[cfg(target_os = "linux")]
+type Mode = u32;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 unsafe extern "C" {
-    fn mkdirat(fd: std::ffi::c_int, path: *const std::ffi::c_char, mode: u16) -> std::ffi::c_int;
+    fn mkdirat(fd: std::ffi::c_int, path: *const std::ffi::c_char, mode: Mode) -> std::ffi::c_int;
 }
 
 /// Pure lexical validator for absolute private paths.
@@ -63,14 +68,14 @@ pub fn validate_lexical_path(path: &Path) -> Result<(&str, &str), String> {
 /// Ensures strict isolation from source, validates ancestor chains,
 /// verifies root descriptors, sets permission 0700, and returns the new Root.
 pub fn create(source: &Root, private: &Path) -> Result<Root, String> {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = source;
         let _ = private;
         return Err("private_state allocator is only supported on macOS".to_string());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         // 1. Initial source verification gate
         source.verify_visible_root()?;

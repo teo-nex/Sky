@@ -6,10 +6,11 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, time, uuid
 from pathlib import Path
 
-VERSION='0.1.0-beta.2'
+VERSION='0.1.0-beta.2-agent.1'
 sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/'runtime'))
+sys.path.insert(0,str(BASE))
 IMAGE='python@sha256:47f36929d95852c8aa959380eeeea761ba7411ebe793d090da4cd518ac3af237'
 def save(path,value):
     path=Path(path)
@@ -144,12 +145,20 @@ def run(a):
     try:
         with (run/'stdout.json').open('xb') as out,(run/'stderr.log').open('xb') as err:
             proc=subprocess.Popen(cmd,stdout=out,stderr=err)
-            try:rc=proc.wait(timeout=630)
+            try:
+                while proc.poll() is None:
+                    if getattr(a,'cancel_file',None) and Path(a.cancel_file).exists():
+                        raise KeyboardInterrupt
+                    if time.monotonic()-started>630:raise subprocess.TimeoutExpired(cmd,630)
+                    time.sleep(0.05)
+                rc=proc.returncode
             except (KeyboardInterrupt,subprocess.TimeoutExpired):
-                cancel=run/'state/cancel'
-                if cancel.is_file():cancel.write_bytes(b'1')
-                try:proc.wait(timeout=25)
-                except subprocess.TimeoutExpired:proc.terminate();proc.wait(timeout=20)
+                until=time.monotonic()+25
+                while proc.poll() is None and time.monotonic()<until:
+                    cancel=run/'state/cancel'
+                    if cancel.is_file() and not cancel.is_symlink() and cancel.stat().st_nlink==1:cancel.write_bytes(b'1')
+                    time.sleep(0.05)
+                if proc.poll() is None:proc.terminate();proc.wait(timeout=20)
                 raise ValueError('Run cancelled/timed out; partial artifacts retained at '+str(run))
         response=read(run/'stdout.json');candidate=run/'state/prepared/workspace';ok=rc==0 and verified(response,check_ids)
         if ok:
@@ -199,9 +208,18 @@ def main():
     s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model',required=True);s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
     sub.add_parser('doctor')
     r=sub.add_parser('run');r.add_argument('--project',required=True);r.add_argument('--task',required=True);r.add_argument('--write',action='append',default=[]);r.add_argument('--create',action='append',default=[]);r.add_argument('--check',action='append',required=True);r.add_argument('--check-timeout',type=int,choices=range(1,121),default=120,metavar='1..120');r.add_argument('--apply',action='store_true');r.add_argument('--stdio',action='store_true',help='Use framed SSH stdio relay; gateway key stays on the parent')
+    r.add_argument('--cancel-file',help=argparse.SUPPRESS)
     u=sub.add_parser('uninstall');u.add_argument('--yes',action='store_true');u.add_argument('--purge',action='store_true')
+    import agent
+    agent.parsers(sub)
     a=p.parse_args()
-    try:return {'setup':setup,'doctor':doctor,'run':run,'uninstall':uninstall}[a.command](a) or 0
+    try:
+        if a.command in ('agent-init','agent-doctor','agent-remove','serve'):
+            handler={'agent-init':agent.init,'agent-doctor':agent.doctor,'agent-remove':agent.remove,'serve':agent.serve}[a.command]
+            value=handler(sys.modules[__name__],a)
+            if value is not None:print(json.dumps(value,ensure_ascii=True))
+            return 0
+        return {'setup':setup,'doctor':doctor,'run':run,'uninstall':uninstall}[a.command](a) or 0
     except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as e:
         print(json.dumps({'ok':False,'error':str(e),'next_step':'Run doctor; include run RESULT.json/stderr.log in a private bug report. Never attach keys.'}),file=sys.stderr);return 2
 if __name__=='__main__':sys.exit(main())

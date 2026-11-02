@@ -1,0 +1,46 @@
+# Sky Agent First — headless integration
+
+The `0.1.0-beta.2-agent.1` package adds a project-local MCP adapter to the accepted beta.2 native core. It does not change the native core or retroactively extend any research result. Python 3.11+, an existing Docker installation and an operator-pinned toolchain image remain required. Windows workers execute checks in Linux OCI through Docker Desktop.
+
+Install into a **new** directory using `install.py`, then run `sky.py setup` as described in README.en.md. Provide a local OpenAI-compatible gateway and its key through the environment. The gateway must be available on the same machine as this MCP server. A remote gateway bridge for MCP is not included; the separate `run --stdio` operator transport remains available. Never put keys in project configuration or prompts.
+
+## Project onboarding
+
+Replace absolute paths and choose acceptance commands and writable paths for your repository:
+
+```sh
+python -I -B /absolute/sky/sky.py agent-init --project /absolute/project --write src/example.py --check 'python3 -I -B tests.py' --max-jobs 8 --max-parallel 2 --codex
+python -I -B /absolute/sky/sky.py agent-doctor --project /absolute/project
+```
+
+On Windows use `python -I -B C:\path\sky\sky.py` and Windows absolute paths; acceptance commands still name tools in the pinned Linux image. The commands are parsed into argv, without a shell. Add repeated `--write`, `--create` and `--check` options as needed. `--create` accepts only absent files beneath existing directories.
+
+`agent-init` writes a bounded `.sky-agent/policy.json` and appends parent instructions to `AGENTS.md`, retaining exact originals for removal. `--codex` also adds `.codex/config.toml`: a stdio `sky` MCP server, `[agents] enabled = false`, and both `features.multi_agent = false` and `features.multi_agent_v2 = false`. Existing `[agents]`/`[features]` settings or an existing Sky server cause an explicit merge conflict before any write. Home/global configuration, PATH, auth and services are never edited. Trust/reload the project in the client, then call `sky_policy`; a file written or a successful doctor is not proof that the client loaded it. Client policies and command-line overrides may take precedence.
+
+## Five tools
+
+| Tool | Operation |
+| --- | --- |
+| `sky_policy` | Inspect the operator-fixed model/configuration hashes, writable scope, checks and limits. |
+| `sky_submit` | Submit `{request_id, task}`; no authority overrides. |
+| `sky_status` | Poll RUNNING, SUCCEEDED, FAILED or CANCELLED. |
+| `sky_cancel` | Request cooperative cancellation; poll to a terminal receipt. |
+| `sky_result` | Retrieve the candidate and evidence paths; inspect before applying. |
+
+Submission IDs are idempotent for the same task, persist across normal server restarts and reject reuse for a different task. The lifetime job budget is not reset by restarting. Concurrency is bounded; full admission fails instead of hiding a queue. No automatic retry, fallback, nested worker or auto-apply is offered. EOF/SIGTERM requests cooperative cancellation and drains owned workers. Abandoned locks or jobs without final receipts require inspection; they are not silently retried. Evidence remains under the installation's `runs` directory.
+
+The operator fixes files, checks and model before delegation. Per worker: 32 requests, 96 tool calls, 600 seconds, 192,000 context characters and 12,000 output tokens per request. This is an upper bound, not a reservation or financial price. Use `sky_result` to distinguish verified delivery from a failed/cancelled attempt.
+
+## Enforcement boundary
+
+The parent instructions require every additional coding agent to go through Sky, with no direct model/agent fallback. Codex configuration disables its native multi-agent tools in clients that honor the documented setting. **This is not an OS sandbox for the parent.** A parent with shell/network access can bypass an editable project policy. Sky enforces the worker's sealed file scope, checks and budgets; stronger parent bypass prevention needs a separately restricted client/tool gateway. This package does not claim it.
+
+To undo the integration:
+
+```sh
+python -I -B /absolute/sky/sky.py agent-remove --project /absolute/project
+```
+
+Removal refuses edited policy/configuration/backups or unknown integration files, restores exact originals and keeps job evidence. Stop the client/server before removal.
+
+Compatibility references: [Codex configuration](https://learn.chatgpt.com/docs/config-file/config-reference), [subagent settings](https://learn.chatgpt.com/docs/agent-configuration/subagents), [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). This is a headless tool named Sky in the client, with no separate desktop window. Both native multi-agent backends are disabled explicitly because an enabled v2 feature can take precedence over legacy settings. Reloading/trusting the actual client remains a separate acceptance step.

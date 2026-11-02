@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
+#[cfg(target_os = "macos")]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -151,6 +152,10 @@ struct RustToolchain {
 }
 
 fn validate_toolchain_file(path: &Path) -> Result<(), ()> {
+    #[cfg(not(target_os = "macos"))]
+    { Err(()) }
+    #[cfg(target_os = "macos")]
+    {
     let s = validate_raw_path_string(path).map_err(|_| ())?;
     if s.is_empty() || s.contains('\0') || !path.is_absolute() {
         return Err(());
@@ -174,6 +179,7 @@ fn validate_toolchain_file(path: &Path) -> Result<(), ()> {
         return Err(());
     }
     Ok(())
+    }
 }
 
 fn find_rust_toolchain() -> Option<RustToolchain> {
@@ -228,6 +234,10 @@ fn resolve_executable(
     argv0: &str,
     toolchain: Option<&RustToolchain>,
 ) -> Result<(PathBuf, bool), String> {
+    #[cfg(not(target_os = "macos"))]
+    { Err(UNSUPPORTED_PLATFORM.to_string()) }
+    #[cfg(target_os = "macos")]
+    {
     if argv0 == "cargo" || argv0 == "rustc" || argv0 == "rustdoc" {
         if let Some(tc) = toolchain {
             let p = match argv0 {
@@ -283,6 +293,7 @@ fn resolve_executable(
     }
 
     Err(INVALID_COMMAND.to_string())
+    }
 }
 
 pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {

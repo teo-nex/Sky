@@ -157,7 +157,7 @@ impl Package {
         let manifest_val = JsonValue::Object(vec![
             ("schema_version".to_string(), JsonValue::Number("1".to_string())),
             ("status".to_string(), JsonValue::String("verified".to_string())),
-            ("capability".to_string(), JsonValue::String("single-process".to_string())),
+            ("capability".to_string(), JsonValue::String(crate::checks::LOCAL_CHECK_CAPABILITY.to_string())),
             ("contract_digest".to_string(), JsonValue::String(authority.digest.clone())),
             ("operator_sha256".to_string(), JsonValue::String(authority.operator_sha256.clone())),
             ("revision".to_string(), JsonValue::String(post_checks_capture.revision.clone())),

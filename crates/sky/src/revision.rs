@@ -33,6 +33,8 @@ pub struct Snapshot {
 
 #[derive(Debug)]
 struct SecureRootDescriptor {
+    #[cfg(target_os = "windows")]
+    root: crate::native_fs::Root,
     #[cfg(target_os = "macos")]
     _file: File,
     #[cfg(target_os = "macos")]
@@ -43,6 +45,8 @@ struct SecureRootDescriptor {
 
 impl SecureRootDescriptor {
     fn open(project: &Path) -> Result<Self, String> {
+        #[cfg(target_os = "windows")]
+        { return Ok(Self { root: crate::native_fs::Root::open(project)? }); }
         #[cfg(target_os = "macos")]
         {
             const O_NOFOLLOW_ANY: i32 = 0x2000_0000;
@@ -101,7 +105,7 @@ impl SecureRootDescriptor {
                 ino: meta.ino(),
             })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = project;
             Err("secure snapshot is only supported on macOS".to_string())
@@ -109,6 +113,13 @@ impl SecureRootDescriptor {
     }
 
     fn verify_current(&self, project: &Path) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            self.root.verify_visible_root()?;
+            let current=crate::native_fs::Root::open(project)?;
+            if current.dev!=self.root.dev || current.inode!=self.root.inode{return Err("snapshot root drift".into());}
+            return Ok(());
+        }
         #[cfg(target_os = "macos")]
         {
             let current = SecureRootDescriptor::open(project)?;
@@ -120,7 +131,7 @@ impl SecureRootDescriptor {
             }
             Ok(())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = project;
             Err("secure snapshot is only supported on macOS".to_string())
@@ -139,6 +150,14 @@ fn open_and_read_regular_file(
     path_display: &str,
     max_bytes: u64,
 ) -> Result<(Vec<u8>, FileMetaInfo), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let parent: std::path::PathBuf=path.parent().ok_or("snapshot parent absent")?.components().collect();
+        let root=crate::native_fs::Root::open(&parent)?;
+        let leaf=path.file_name().and_then(|n|n.to_str()).ok_or("snapshot leaf absent")?;
+        let value=root.read(leaf,max_bytes as usize)?.ok_or("snapshot leaf absent")?;
+        return Ok((value.bytes,FileMetaInfo{dev:value.dev,ino:value.inode}));
+    }
     #[cfg(target_os = "macos")]
     {
         const O_NOFOLLOW_ANY: i32 = 0x2000_0000;
@@ -242,7 +261,7 @@ fn open_and_read_regular_file(
             },
         ))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (path, path_display, max_bytes);
         Err("secure file read is only supported on macOS".to_string())

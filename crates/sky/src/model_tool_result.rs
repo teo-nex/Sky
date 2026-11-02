@@ -795,8 +795,8 @@ fn pc_receipt_semantics(
         return Err(PROTOCOL_ERROR);
     }
     let cap_f = pr_field(pairs, "capability")?;
-    let cap_s = pr_string(cap_f, 19, bound)?;
-    if cap_s != "single-process" && cap_s != "native-rootless-oci" {
+    let cap_s = pr_string(cap_f, crate::checks::LOCAL_CHECK_CAPABILITY.len().max(19), bound)?;
+    if cap_s != crate::checks::LOCAL_CHECK_CAPABILITY && cap_s != "native-rootless-oci" {
         return Err(PROTOCOL_ERROR);
     }
     let argv_f = pr_field(pairs, "effective_argv")?;
@@ -1636,14 +1636,14 @@ pub fn validate(
                 let _ = pr_command(cmd, max_bytes)?;
                 let _ = pr_hex(pr_field(root_kvs, "revision")?, max_bytes)?;
                 let cap = pr_string(pr_field(root_kvs, "capability")?, 32, max_bytes)?;
-                if cap != "single-process" && cap != "native-rootless-oci" {
+                if cap != crate::checks::LOCAL_CHECK_CAPABILITY && cap != "native-rootless-oci" {
                     return Err(PROTOCOL_ERROR);
                 }
             }
             RvTool::CodeVerify => {
                 let rev = pr_hex(pr_field(root_kvs, "revision")?, max_bytes)?;
                 let cap = pr_string(pr_field(root_kvs, "capability")?, 32, max_bytes)?;
-                if cap != "single-process" && cap != "native-rootless-oci" {
+                if cap != crate::checks::LOCAL_CHECK_CAPABILITY && cap != "native-rootless-oci" {
                     return Err(PROTOCOL_ERROR);
                 }
                 let chk_val = pr_field(root_kvs, "checks")?;
@@ -1749,7 +1749,7 @@ pub fn validate(
             let _ = pr_command(cmd, max_bytes)?;
             let _ = pr_hex(pr_field(root_kvs, "revision")?, max_bytes)?;
             let cap = pr_string(pr_field(root_kvs, "capability")?, 32, max_bytes)?;
-            if cap != "single-process" && cap != "native-rootless-oci" {
+            if cap != crate::checks::LOCAL_CHECK_CAPABILITY && cap != "native-rootless-oci" {
                 return Err(PROTOCOL_ERROR);
             }
         }
@@ -2090,7 +2090,7 @@ pub fn ph_public_result(
                 return Err(PROTOCOL_ERROR);
             }
             let _ = pr_hex(rev_v, max)?;
-            if pr_string(cap_v, 64, max)? != "single-process"
+            if pr_string(cap_v, 64, max)? != crate::checks::LOCAL_CHECK_CAPABILITY
                 && pr_string(cap_v, 64, max)? != "native-rootless-oci"
             {
                 return Err(PROTOCOL_ERROR);

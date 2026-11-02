@@ -7,6 +7,21 @@
       <stop offset=".72" stop-color="#e4b879"/>
       <stop offset="1" stop-color="#bd894b"/>
     </linearGradient>
+    <radialGradient id="star-light" gradientUnits="userSpaceOnUse" cx="286" cy="28" r="90">
+      <stop stop-color="#fffef5"/>
+      <stop offset=".26" stop-color="#fff6df"/>
+      <stop offset=".65" stop-color="#ffe4b4"/>
+      <stop offset="1" stop-color="#f4c47d"/>
+    </radialGradient>
+    <filter id="star-glow" filterUnits="userSpaceOnUse" x="202" y="-76" width="168" height="160" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="7" result="halo"/>
+      <feFlood flood-color="#f2b568" flood-opacity=".38"/>
+      <feComposite in2="halo" operator="in" result="outer-glow"/>
+      <feGaussianBlur in="SourceAlpha" stdDeviation="2" result="aura"/>
+      <feFlood flood-color="#ffdda8" flood-opacity=".72"/>
+      <feComposite in2="aura" operator="in" result="inner-glow"/>
+      <feMerge><feMergeNode in="outer-glow"/><feMergeNode in="inner-glow"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
   </defs>
   <g fill="none" stroke="url(#gold)" stroke-width="8" stroke-linecap="square" stroke-linejoin="round">
     <path d="M101 28H43C26 28 16 36 16 49S26 70 43 70H74C91 70 101 78 101 91S91 112 74 112H16"/>
@@ -15,6 +30,6 @@
   </g>
   <g transform="translate(-25 0)">
   <path d="M230 25C255 30 276 45 286 72C296 45 317 30 342 25C316 42 301 59 296 78C291 98 288 115 286 140C284 115 281 98 276 78C271 59 256 42 230 25Z" fill="url(#gold)"/>
-  <path d="M286 -62C287.2 13 289 25 301 27C313 29 331 25 349 22C327 28 307 31 298 36C290 40 288 48 286 59C284 48 282 40 274 36C265 31 245 28 223 22C241 25 259 29 271 27C283 25 284.8 13 286 -62Z" fill="url(#gold)"/>
+  <path d="M286 -62C287.2 13 289 25 301 27C313 29 331 25 349 22C327 28 307 31 298 36C290 40 288 48 286 59C284 48 282 40 274 36C265 31 245 28 223 22C241 25 259 29 271 27C283 25 284.8 13 286 -62Z" fill="url(#star-light)" filter="url(#star-glow)"/>
   </g>
 </svg>

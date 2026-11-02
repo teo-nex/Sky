@@ -1,16 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 128" role="img" aria-labelledby="title">
-  <title id="title">Sky</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -76 335 232" role="img" aria-labelledby="sky-title">
+  <title id="sky-title">Sky</title>
   <defs>
-    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="0" y1="12" x2="0" y2="116">
-      <stop stop-color="#f9dca9"/>
-      <stop offset=".52" stop-color="#e4b879"/>
+    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="0" y1="-62" x2="0" y2="140">
+      <stop stop-color="#d4a76b"/>
+      <stop offset=".43" stop-color="#f9dca9"/>
+      <stop offset=".72" stop-color="#e4b879"/>
       <stop offset="1" stop-color="#bd894b"/>
     </linearGradient>
   </defs>
-  <g fill="none" stroke="url(#gold)" stroke-width="9" stroke-linecap="square" stroke-linejoin="round">
+  <g fill="none" stroke="url(#gold)" stroke-width="8" stroke-linecap="square" stroke-linejoin="round">
     <path d="M101 28H43C26 28 16 36 16 49S26 70 43 70H74C91 70 101 78 101 91S91 112 74 112H16"/>
-    <path d="M135 28V112M204 28L135 70L208 112"/>
-    <path d="M232 28L269 72V112M269 72L307 33"/>
+    <path d="M135 28V112"/>
+    <path d="M197 35L135 87M158 68L208 112" stroke-linecap="butt"/>
   </g>
-  <path d="M316 6L321.1 17.3L333.4 18.6L324.2 26.9L326.7 39L316 32.9L305.3 39L307.8 26.9L298.6 18.6L310.9 17.3Z" fill="url(#gold)"/>
+  <g transform="translate(-25 0)">
+  <path d="M230 25C255 30 276 45 286 72C296 45 317 30 342 25C316 42 301 59 296 78C291 98 288 115 286 140C284 115 281 98 276 78C271 59 256 42 230 25Z" fill="url(#gold)"/>
+  <path d="M286 -62C287.2 13 289 25 301 27C313 29 331 25 349 22C327 28 307 31 298 36C290 40 288 48 286 59C284 48 282 40 274 36C265 31 245 28 223 22C241 25 259 29 271 27C283 25 284.8 13 286 -62Z" fill="url(#gold)"/>
+  </g>
 </svg>

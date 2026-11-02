@@ -1,5 +1,4 @@
-<p align="center"><img src="site/assets/star.svg" width="60" alt="Sky star"></p>
-<h1 align="center">Sky</h1>
+<h1 align="center"><img src="site/assets/sky-logo.svg" width="280" alt="Sky"></h1>
 <p align="center"><strong>Beyond the limits.</strong><br>Scoped workers. Explicit checks. Verifiable delivery.</p>
 <p align="center"><a href="docs/PLATFORMS.md">Platforms</a> · <a href="docs/RESEARCH.md">Research</a> · <a href="docs/DEVELOPMENT.ru.md">Development</a> · <a href="site/">Website source</a></p>
 

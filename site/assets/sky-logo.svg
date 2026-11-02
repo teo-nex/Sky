@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 128" role="img" aria-labelledby="title">
+  <title id="title">Sky</title>
+  <defs>
+    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="0" y1="12" x2="0" y2="116">
+      <stop stop-color="#f9dca9"/>
+      <stop offset=".52" stop-color="#e4b879"/>
+      <stop offset="1" stop-color="#bd894b"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="url(#gold)" stroke-width="9" stroke-linecap="square" stroke-linejoin="round">
+    <path d="M101 28H43C26 28 16 36 16 49S26 70 43 70H74C91 70 101 78 101 91S91 112 74 112H16"/>
+    <path d="M135 28V112M204 28L135 70L208 112"/>
+    <path d="M232 28L269 72V112M269 72L307 33"/>
+  </g>
+  <path d="M316 6L321.1 17.3L333.4 18.6L324.2 26.9L326.7 39L316 32.9L305.3 39L307.8 26.9L298.6 18.6L310.9 17.3Z" fill="url(#gold)"/>
+</svg>

@@ -20,23 +20,23 @@ pub mod json;
 pub mod model_client;
 pub mod reasoning_routing;
 pub mod model_economy;
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), path = "native_create_unsupported.rs")]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", target_os = "windows")), path = "native_create_unsupported.rs")]
 #[cfg_attr(target_os = "windows", path = "native_create_windows.rs")]
 pub mod native_create;
 #[cfg_attr(target_os = "windows", path = "native_fs_windows.rs")]
 pub mod native_fs;
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), path = "native_mutation_unsupported.rs")]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", target_os = "windows")), path = "native_mutation_unsupported.rs")]
 #[cfg_attr(target_os = "windows", path = "native_mutation_windows.rs")]
 pub mod native_mutation;
 pub mod native_stage_lock;
 pub mod patch_text;
 #[cfg_attr(target_os = "windows", path = "private_state_windows.rs")]
 pub mod private_state;
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), path = "private_tree_unsupported.rs")]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", target_os = "windows")), path = "private_tree_unsupported.rs")]
 #[cfg_attr(target_os = "windows", path = "private_tree_windows.rs")]
 pub mod private_tree;
 pub mod review_checks;
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), path = "review_clone_unsupported.rs")]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", target_os = "windows")), path = "review_clone_unsupported.rs")]
 #[cfg_attr(target_os = "windows", path = "review_clone_windows.rs")]
 pub mod review_clone;
 pub mod revision;
@@ -118,3 +118,7 @@ pub mod oci_probe;
 pub mod oci_vm;
 
 mod search_read;
+
+#[cfg(target_os = "linux")]
+mod linux_posix;
+pub(crate) mod beta_runtime;

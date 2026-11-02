@@ -244,14 +244,14 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.len() == 1 && args[0] == "capabilities" {
         #[cfg(target_os = "windows")]
-        println!("{{\"os\":\"windows\",\"arch\":\"{}\",\"native_agent_process\":true,\"native_agent_execution\":false,\"execution_backend\":\"linux-oci-via-fixed-helper\",\"untrusted_host_execution\":false,\"native_rooted_files\":true,\"native_contract_seal\":true,\"workspace_mutation\":\"exclusive-in-place\",\"crash_atomic_replace\":false,\"source_apply\":false,\"platform_build\":\"v351-research\"}}", std::env::consts::ARCH);
+        println!("{{\"os\":\"windows\",\"arch\":\"{}\",\"native_agent_process\":true,\"native_agent_execution\":false,\"execution_backend\":\"linux-oci-via-installed-helper\",\"untrusted_host_execution\":false,\"native_rooted_files\":true,\"native_contract_seal\":true,\"workspace_mutation\":\"exclusive-in-place\",\"crash_atomic_replace\":false,\"source_apply\":false,\"platform_build\":\"0.1.0-beta.1\"}}", std::env::consts::ARCH);
         #[cfg(not(target_os = "windows"))]
-        println!("{{\"os\":\"{}\",\"arch\":\"{}\",\"native_agent_execution\":{},\"platform_build\":\"v351-research\"}}", std::env::consts::OS, std::env::consts::ARCH, cfg!(target_os = "macos"));
+        println!("{{\"os\":\"{}\",\"arch\":\"{}\",\"native_agent_execution\":{},\"platform_build\":\"0.1.0-beta.1\"}}", std::env::consts::OS, std::env::consts::ARCH, cfg!(target_os = "macos"));
         return;
     }
     #[cfg(not(target_os = "macos"))]
     if matches!(args.first().map(String::as_str), Some("plan" | "runtime" | "computer-host")) ||
-        (!cfg!(target_os = "windows") && matches!(args.first().map(String::as_str),Some("contract"|"model"|"tools"))) {
+        (!cfg!(any(target_os = "windows", target_os = "linux")) && matches!(args.first().map(String::as_str),Some("contract"|"model"|"tools"))) {
         println!("{{\"ok\":false,\"code\":\"UNSUPPORTED_PLATFORM\",\"execution_authority\":false}}");
         exit(2);
     }

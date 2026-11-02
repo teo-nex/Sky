@@ -13,9 +13,7 @@ use std::ffi::c_int;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::Read;
-#[cfg(target_os = "macos")]
 use std::os::unix::fs::MetadataExt;
-#[cfg(target_os = "macos")]
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 
@@ -39,6 +37,14 @@ const O_NOFOLLOW_ANY: c_int = 0x2000_0000;
 #[cfg(target_os = "macos")]
 const ENOENT: i32 = 2;
 
+#[cfg(target_os = "linux")]
+use crate::linux_posix::{open, openat, O_RDONLY, O_NONBLOCK, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC, ENOENT};
+
+#[cfg(target_os = "macos")]
+const ROOT_OPEN_FLAGS: c_int = O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC;
+#[cfg(target_os = "linux")]
+const ROOT_OPEN_FLAGS: c_int = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+
 const MAX_READ_LIMIT: usize = 4_194_304;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +59,6 @@ pub struct FileSnapshot {
 #[derive(Debug)]
 pub struct Root {
     pub(crate) path: PathBuf,
-    #[cfg(target_os = "macos")]
     pub(crate) fd: OwnedFd,
     pub(crate) dev: u64,
     pub(crate) inode: u64,
@@ -65,7 +70,7 @@ unsafe extern "C" {
     fn openat(fd: c_int, path: *const c_char, oflag: c_int, ...) -> c_int;
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Root {
     /// Opens and pins an ordinary root directory with an owned descriptor.
     pub fn open(path: &Path) -> Result<Self, String> {
@@ -81,7 +86,7 @@ impl Root {
         let raw_fd = unsafe {
             open(
                 c_path.as_ptr(),
-                O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC,
+                ROOT_OPEN_FLAGS,
             )
         };
         if raw_fd < 0 {
@@ -129,7 +134,7 @@ impl Root {
         let raw_fd = unsafe {
             open(
                 c_path.as_ptr(),
-                O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC,
+                ROOT_OPEN_FLAGS,
             )
         };
         if raw_fd < 0 {
@@ -427,11 +432,8 @@ fn err_str(e: &std::io::Error) -> String {
     e.to_string()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl Root {
-    pub(crate) fn verify_visible_root(&self) -> Result<(), String> {
-        Err("UNSUPPORTED_PLATFORM".into())
-    }
     pub fn open(_path: &Path) -> Result<Self, String> {
         Err("native_fs is only supported on macOS".to_string())
     }
@@ -594,7 +596,7 @@ mod tests {
 }
 
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Root {
     pub fn read_oci_machine_config(&self) -> Result<Option<FileSnapshot>, String> {
         self.verify_visible_root()?;
@@ -608,7 +610,7 @@ impl Root {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl Root {
     pub fn read_oci_machine_config(&self) -> Result<Option<FileSnapshot>, String> {
         Err("native_fs is only supported on macOS".to_string())
@@ -617,7 +619,7 @@ impl Root {
 
 
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Root {
     pub fn read_oci_connections(&self) -> Result<Option<FileSnapshot>, String> {
         self.verify_visible_root()?;
@@ -631,7 +633,7 @@ impl Root {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl Root {
     pub fn read_oci_connections(&self) -> Result<Option<FileSnapshot>, String> {
         Err("native_fs is only supported on macOS".to_string())
@@ -651,13 +653,13 @@ pub struct StageExpected<'a> {
 }
 
 pub struct StageSnapshot {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     retained_root: Root,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pinned_meta: StageMetadataPin,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[derive(Copy, Clone, PartialEq, Eq)]
 struct StageMetadataPin {
     dev: u64,
@@ -712,7 +714,7 @@ fn stage_validate_domain(expected: &StageExpected<'_>) -> Result<(), &'static st
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn stage_fd_metadata(fd: &std::os::unix::io::OwnedFd) -> Result<StageMetadataPin, &'static str> {
     let dup_fd = match fd.try_clone() {
         Ok(f) => f,
@@ -758,7 +760,7 @@ fn stage_fd_metadata(fd: &std::os::unix::io::OwnedFd) -> Result<StageMetadataPin
 pub fn read_stage_constraints(expected: &StageExpected<'_>) -> Result<StageSnapshot, &'static str> {
     stage_validate_domain(expected)?;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let retained_root = match Root::open(expected.host_stage) {
             Ok(r) => r,
@@ -805,7 +807,7 @@ pub fn read_stage_constraints(expected: &StageExpected<'_>) -> Result<StageSnaps
         })
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Err(STAGE_FAILED)
     }
@@ -813,7 +815,7 @@ pub fn read_stage_constraints(expected: &StageExpected<'_>) -> Result<StageSnaps
 
 impl StageSnapshot {
     pub fn verify_current(&self) -> Result<(), &'static str> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             if self.retained_root.verify_visible_root().is_err() {
                 return Err(STALE_STAGE);
@@ -849,7 +851,7 @@ impl StageSnapshot {
             Ok(())
         }
 
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             Err(STALE_STAGE)
         }
@@ -894,7 +896,7 @@ struct IdentityFilePin {
 // size and timestamps do not identify the Podman identity file. Continue to
 // pin the directory object, ownership and permissions; pin the identity file
 // itself with the full metadata check above.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[derive(Copy, Clone, PartialEq, Eq)]
 struct IdentityHomePin {
     dev: u64,
@@ -907,19 +909,19 @@ struct IdentityHomePin {
 }
 
 pub struct IdentitySnapshot {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     _home_root: Root,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     _file: std::fs::File,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     home_pin: IdentityHomePin,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     file_pin: IdentityFilePin,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     expected_uid: u32,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     expected_gid: u32,
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     _unused: (),
 }
 
@@ -981,7 +983,7 @@ fn identity_validate_domain(expected: &IdentityExpected<'_>) -> Result<(), &'sta
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn identity_file_stat(file: &std::fs::File, expected_uid: u32, expected_gid: u32) -> Result<IdentityFilePin, ()> {
     use std::os::unix::fs::MetadataExt;
     let meta = match file.metadata() {
@@ -1029,16 +1031,21 @@ fn identity_file_stat(file: &std::fs::File, expected_uid: u32, expected_gid: u32
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn identity_open_file(path: &std::path::Path) -> Result<std::fs::File, ()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    opts.custom_flags(O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC);
-    opts.open(path).map_err(|_| ())
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true)
+            .custom_flags(O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC).open(path).map_err(|_| ())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_posix::open_nofollow(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC).map_err(|_| ())
+    }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn identity_check_home_pin(
     root: &Root,
     expected_uid: u32,
@@ -1073,7 +1080,7 @@ fn identity_check_home_pin(
 pub fn read_identity_constraints(expected: &IdentityExpected<'_>) -> Result<IdentitySnapshot, &'static str> {
     identity_validate_domain(expected)?;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let home_root = Root::open(expected.home).map_err(|_| IDENTITY_FAILED)?;
         home_root.verify_visible_root().map_err(|_| IDENTITY_FAILED)?;
@@ -1119,7 +1126,7 @@ pub fn read_identity_constraints(expected: &IdentityExpected<'_>) -> Result<Iden
         })
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Err(IDENTITY_FAILED)
     }
@@ -1127,7 +1134,7 @@ pub fn read_identity_constraints(expected: &IdentityExpected<'_>) -> Result<Iden
 
 impl IdentitySnapshot {
     pub fn verify_current(&self) -> Result<(), &'static str> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             self._home_root.verify_visible_root().map_err(|_| STALE_IDENTITY)?;
 
@@ -1159,7 +1166,7 @@ impl IdentitySnapshot {
             Ok(())
         }
 
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             Err(STALE_IDENTITY)
         }

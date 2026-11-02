@@ -20,29 +20,23 @@ pub const OUTPUT_LIMIT: &str = "OUTPUT_LIMIT";
 pub const COMMAND_FAILED: &str = "COMMAND_FAILED";
 pub const UNSUPPORTED_PLATFORM: &str = "UNSUPPORTED_PLATFORM";
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub fn execute_until(_row: &PolicyRow, _paths: &CommandPaths,
     _cancel: &std::sync::atomic::AtomicBool, _deadline: crate::model_client::Deadline,
 ) -> Result<CommandReceipt, String> {
     Err(UNSUPPORTED_PLATFORM.to_string())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub fn execute(_row: &PolicyRow, _paths: &CommandPaths) -> Result<CommandReceipt, String> {
     Err(UNSUPPORTED_PLATFORM.to_string())
 }
 
-#[cfg(target_os = "macos")]
-pub use macos_impl::{execute, execute_until};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use study_impl::{execute, execute_until};
 
-#[cfg(target_os = "windows")]
-#[path = "command_windows.rs"]
-mod windows_impl;
-#[cfg(target_os = "windows")]
-pub use windows_impl::{execute, execute_until};
-
-#[cfg(target_os = "macos")]
-mod macos_impl {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod study_impl {
     use super::*;
     use std::fs::{self, File, OpenOptions};
     use std::io::Read;
@@ -338,9 +332,8 @@ mod macos_impl {
     ) -> Result<CommandReceipt, String> {
         use crate::json::{JsonValue as J, stringify, parse};
         use std::io::Write;
-        const SSD: &str = "/Volumes/SSD_1TB/Sky-Workspace-20261030";
-        const PYTHON: &str = "/Volumes/SSD_1TB/Sky-Workspace-20261030/workspace/sky-mini-swe-v348/.venv/bin/python";
-        const HELPER: &str = "/Volumes/SSD_1TB/Sky-Workspace-20261030/workspace/sky-mini-swe-v348/sky_oci_command.py";
+        let runtime = crate::beta_runtime::Runtime::open()?;
+        let anchor = runtime.base.join("runs");
         const CLEANUP: Duration = Duration::from_secs(20);
         const PROTOCOL_LIMIT: usize = 256_000;
         check_execution(cancel, deadline)?;
@@ -352,7 +345,7 @@ mod macos_impl {
             return Err(crate::command_spec::INVALID_COMMAND.to_string());
         }
         for path in [&paths.workspace, &paths.scratch] {
-            if !path.starts_with(SSD) || fs::canonicalize(path).map_err(|_| COMMAND_FAILED.to_string())? != *path {
+            if !path.starts_with(&anchor) || fs::canonicalize(path).map_err(|_| COMMAND_FAILED.to_string())? != *path {
                 return Err(crate::command_spec::INVALID_PATH.to_string());
             }
         }
@@ -361,7 +354,7 @@ mod macos_impl {
         }
         let workspace_root = crate::native_fs::Root::open(&paths.workspace).map_err(|_| COMMAND_FAILED.to_string())?;
         let scratch_root = crate::native_fs::Root::open(&paths.scratch).map_err(|_| COMMAND_FAILED.to_string())?;
-        let verify = || workspace_root.verify_visible_root().and_then(|_| scratch_root.verify_visible_root());
+        let verify = || runtime.verify().and_then(|_| workspace_root.verify_visible_root()).and_then(|_| scratch_root.verify_visible_root());
         verify().map_err(|_| COMMAND_FAILED.to_string())?;
         let hard_end = match deadline {
             crate::model_client::Deadline::At(end) => end,
@@ -385,8 +378,8 @@ mod macos_impl {
             Err(e) => { let _ = remove_exclusive_output_file(&scratch_root, &out_path, &out_file); return Err(e); }
         };
         let result = (|| -> Result<CommandReceipt, String> {
-            let mut cmd = Command::new(PYTHON);
-            cmd.arg("-B").arg(HELPER).env_clear()
+            let mut cmd = Command::new(&runtime.python);
+            cmd.arg("-B").arg(&runtime.helper).env_clear()
                 .env("PATH", &paths.scratch).env("HOME", &paths.scratch).env("TMPDIR", &paths.scratch)
                 .env("PYTHONDONTWRITEBYTECODE", "1").current_dir(&paths.scratch)
                 .stdin(Stdio::piped())
@@ -761,9 +754,9 @@ mod tests {
 
     #[test]
     fn test_truncate_unicode_lossy_helper() {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            use macos_impl::truncate_unicode_lossy;
+            use study_impl::truncate_unicode_lossy;
             let normal = "hello world".as_bytes();
             let (res, trunc) = truncate_unicode_lossy(normal, 5);
             assert_eq!(res, "hello");
@@ -781,3 +774,9 @@ mod tests {
         }
     }
 }
+
+#[cfg(target_os = "windows")]
+#[path="command_windows.rs"]
+mod windows_impl;
+#[cfg(target_os = "windows")]
+pub use windows_impl::{execute,execute_until};

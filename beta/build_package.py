@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Package an already built native binary. Never downloads dependencies or keys."""
+import argparse,gzip,hashlib,io,json,os,shutil,tarfile,tomllib,zipfile
+from pathlib import Path
+FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery'
+ROOT=Path(__file__).resolve().parent.parent
+VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
+def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+def build(binary,platform,out):
+    out.mkdir(exist_ok=False,parents=False)
+    p=out/('sky-'+VERSION+'-'+platform);p.mkdir();(p/'bin').mkdir()
+    data=binary.read_bytes()
+    if platform.startswith('windows') and data[:2]!=b'MZ':raise ValueError('Expected native PE executable')
+    if platform.startswith('linux') and data[:4]!=b'\x7fELF':raise ValueError('Expected native ELF executable')
+    for n in ['sky.py','install.py','README.en.md','README.ru.md']:shutil.copyfile(ROOT/'beta'/n,p/n)
+    for n in ['runtime','example']:shutil.copytree(ROOT/'beta'/n,p/n,ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copyfile(ROOT/'LICENSE',p/'LICENSE')
+    core=p/'bin'/('sky-core.exe' if platform.startswith('windows') else 'sky-core');core.write_bytes(data);core.chmod(0o755)
+    source={f.relative_to(ROOT).as_posix():sha(f) for f in sorted((ROOT/'crates/sky/src').glob('*.rs'))}
+    source.update({n:sha(ROOT/n) for n in ['crates/sky/Cargo.toml','crates/sky/Cargo.lock']})
+    (p/'SOURCE.json').write_text(json.dumps({'repository':'https://github.com/teo-nex/Sky','tag':'v'+VERSION,'features':FEATURES,'native_sources':source},indent=2)+'\n')
+    files={f.relative_to(p).as_posix():sha(f) for f in sorted(p.rglob('*')) if f.is_file()}
+    (p/'MANIFEST.json').write_text(json.dumps({'version':VERSION,'platform':platform,'files':files},indent=2)+'\n')
+    if platform.startswith('windows'):
+        archive=out/(p.name+'.zip')
+        with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED) as z:
+            for f in sorted(p.rglob('*')):
+                if f.is_file():
+                    info=zipfile.ZipInfo(p.name+'/'+f.relative_to(p).as_posix(),date_time=(2026,11,2,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=(0o100755 if f==core else 0o100644)<<16;z.writestr(info,f.read_bytes())
+    else:
+        archive=out/(p.name+'.tar.gz')
+        with archive.open('xb') as raw,gzip.GzipFile(fileobj=raw,mode='wb',mtime=0,filename='') as gz,tarfile.open(fileobj=gz,mode='w') as t:
+            for f in sorted(p.rglob('*')):
+                if f.is_file():
+                    info=tarfile.TarInfo(p.name+'/'+f.relative_to(p).as_posix());b=f.read_bytes();info.size=len(b);info.mode=0o755 if f==core else 0o644;info.mtime=0;t.addfile(info,io.BytesIO(b))
+    return {'archive':str(archive),'sha256':sha(archive),'files':len(files),'binary_sha256':sha(core)}
+if __name__=='__main__':
+    a=argparse.ArgumentParser();a.add_argument('--binary',type=Path,required=True);a.add_argument('--platform',choices=['windows-x86_64','linux-x86_64'],required=True);a.add_argument('--output',type=Path,required=True);v=a.parse_args();print(json.dumps(build(v.binary,v.platform,v.output)))

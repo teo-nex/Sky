@@ -833,11 +833,12 @@ impl Root {
         Ok(visible)
     }
     fn require_workspace_mutation(&self) -> Result<(), String> {
+        let exe=std::env::current_exe().map_err(|_| "BETA_EXECUTABLE_PATH")?;
+        let base=exe.parent().and_then(|p|p.parent()).ok_or("BETA_INSTALL_PATH")?;
+        let text=base.to_str().ok_or("BETA_INSTALL_PATH")?;
+        let base=std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text));
         if self.path.file_name().and_then(|s| s.to_str()) != Some("workspace")
-            || !self
-                .path
-                .starts_with(r"C:\Users\tim11\source\repos\Sky-Windows-v351-native")
-        {
+            || !self.path.starts_with(base.join("runs")) {
             return Err("WINDOWS_SOURCE_APPLY_UNSUPPORTED".into());
         }
         self.verify_private_acl()

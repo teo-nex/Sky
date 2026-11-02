@@ -51,6 +51,9 @@ unsafe extern "C" {
     fn fchmod(fd: c_int, mode: u16) -> c_int;
 }
 
+#[cfg(target_os = "linux")]
+use crate::linux_posix::{openat, unlinkat, fchmod, renameatx_np, O_RDONLY, O_RDWR, O_NONBLOCK, O_CREAT, O_EXCL, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC, RENAME_SWAP2, RENAME_EXCL4};
+
 const MAX_REPLACE_LIMIT: usize = 4_194_304;
 static REPLACE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -452,7 +455,7 @@ impl Root {
         let new_ino = temp_meta.ino();
 
         let stage_res = (|| -> Result<(), String> {
-            let chmod_res = unsafe { fchmod(temp_file.as_raw_fd(), (orig_meta.mode & 0o777) as u16) };
+            let chmod_res = unsafe { fchmod(temp_file.as_raw_fd(), (orig_meta.mode & 0o777) as _) };
             if chmod_res != 0 {
                 return Err(format!(
                     "failed to fchmod temporary file: {}",
@@ -1057,14 +1060,14 @@ mod tests {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const LOCK_EX: c_int = 2;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const LOCK_NB: c_int = 4;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const LOCK_UN: c_int = 8;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 unsafe extern "C" {
     fn flock(fd: c_int, operation: c_int) -> c_int;
 }
@@ -1076,7 +1079,7 @@ pub(crate) struct ApplyLock {
 
 impl Drop for ApplyLock {
     fn drop(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         unsafe {
             flock(self.file.as_raw_fd(), LOCK_UN);
         }

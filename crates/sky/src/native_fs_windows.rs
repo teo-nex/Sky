@@ -748,7 +748,7 @@ impl Root {
                 .map_err(|_| "non-Unicode directory name")?;
             segment(&name)?;
             names.push(name);
-            if names.len() > 1024 {
+            if names.len() > 8192 {
                 return Err("private tree entries exceeded".into());
             }
         }

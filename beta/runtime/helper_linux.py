@@ -11,6 +11,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from oci_environment import OCIEnvironment, PROFILE, canonical_path, inventory, load_profile, save
+from check_output import present
 
 FIXED_DEPLOYMENT = str(Path(__file__).resolve())
 FIELDS = frozenset(('exit_code', 'timed_out', 'wall_seconds', 'stdout', 'stderr', 'output_truncated'))
@@ -54,9 +55,9 @@ def run_request(request, profile=PROFILE, *, environment_factory=OCIEnvironment,
         if remaining <= 0:
             raise TimeoutError('Command setup exhausted timeout')
         result = env.execute_argv(request['argv'], timeout=remaining)
-        output = result['output']
+        output, limited = present(result['output'], result['extra']['output_limited'], root)
         receipt.update(exit_code=result['returncode'], timed_out=result['extra']['timed_out'],
-                       stdout=output[:12000], output_truncated=len(output) > 12000 or result['extra']['output_limited'])
+                       stdout=output, output_truncated=limited)
         if not env.scope_valid or inventory(project) != before:
             receipt.update(exit_code=None, stderr='Read-only Sky check changed snapshot or host workspace')
     except BaseException as exc:
@@ -99,7 +100,8 @@ def main():
     except BaseException as exc:
         receipt = {'exit_code': None, 'timed_out': isinstance(exc, TimeoutError), 'wall_seconds': 0.0,
                    'stdout': '', 'stderr': type(exc).__name__ + ': ' + str(exc)[:1500], 'output_truncated': False}
-    print(json.dumps(receipt, ensure_ascii=False), flush=True)
+    # Keep the wire protocol independent of the host's stdout locale.
+    print(json.dumps(receipt, ensure_ascii=True), flush=True)
 
 
 if __name__ == '__main__':

@@ -2,10 +2,15 @@
 from __future__ import annotations
 import base64, hashlib, os, re, stat
 from pathlib import Path, PurePosixPath
-MAX_FILE=2*1024**2
-MAX_TOTAL=4*1024**2
-MAX_FILES=128
-FORBIDDEN={'private','reference','.git','__pycache__','.env','credentials','secrets'}
+MAX_FILE=4*1024**2
+MAX_TOTAL=32*1024**2
+MAX_FILES=2048
+FORBIDDEN={'private','reference','.git','.hg','.svn','__pycache__','.env','credentials','secrets','.ssh','.aws','.azure','.gnupg','.npmrc','.pypirc','.netrc','.git-credentials'}
+PUBLIC_DOT={'.github','.cargo','.gitignore','.gitattributes','.editorconfig','.clippy.toml','.eslintrc.json','.eslintrc','.prettierrc','.prettierrc.json','.npmignore'}
+IGNORED=FORBIDDEN|{'node_modules','target','vendor','.venv','venv','.next','.cache','dist','build','.tox','.pytest_cache'}
+def excluded(component):
+    n=component.casefold()
+    return (component.startswith('.') and component not in PUBLIC_DOT) or n in IGNORED or n.startswith('.env.') or n.endswith(('.pem','.key','.p12','.pfx'))
 
 def sha(data):return hashlib.sha256(data).hexdigest()
 
@@ -13,7 +18,7 @@ def relative(name):
     if not isinstance(name,str) or not name or len(name)>240 or '\\' in name or ':' in name or any(ord(c)<32 for c in name):
         raise ValueError('Invalid portable relative path')
     p=PurePosixPath(name)
-    if p.is_absolute() or p.as_posix()!=name or any(c in ('','..','.') or c.rstrip(' .')!=c or c.lower() in FORBIDDEN or c.startswith('.') or re.fullmatch(r'(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?',c,re.I) for c in p.parts):
+    if p.is_absolute() or p.as_posix()!=name or any(c in ('','..','.') or c.rstrip(' .')!=c or (c.startswith('.') and c not in PUBLIC_DOT) or c.lower() in FORBIDDEN or c.lower().startswith('.env.') or c.lower().endswith(('.pem','.key','.p12','.pfx')) or re.fullmatch(r'(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?',c,re.I) for c in p.parts):
         raise ValueError('Unsafe/private/nonportable project path')
     return name
 

@@ -1,117 +1,115 @@
-# Sky 0.1.0-beta.1 — closed beta
+# Sky 0.1.0-beta.2 — repository beta
 
-A unified Windows/Linux CLI for bounded Python project tasks. Native Rust core,
-standard-library Python launcher, networkless Linux containers for checks.
-The Windows agent is native PE; its executor is Linux OCI via Docker Desktop.
-
-## Requirements
-
-- Windows x86_64 with Python 3.11+ and Docker Desktop running Linux containers,
-  or Linux x86_64 with Python 3.11+ and access to the existing Docker socket.
-- A local OpenAI-compatible gateway at `http://127.0.0.1:PORT/v1`, with a model
-  supporting streamed tool calls. Acceptance covers `codex/gpt-6-luna` and
-  `commandcode/deepseek/deepseek-v4.1-flash` through OmniRoute.
-- 5 GiB free disk space. Internet access for the gateway and, initially, the
-  pinned Python container image. Rust is not needed to install binary packages.
-- A trusted project copy without credentials. Tests run without network or package
-  installation; include dependencies in the pinned image only in a future release.
+A native Windows/Linux Rust agent with a standard-library Python launcher.
+Repository checks can use Go, Rust/Cargo, JavaScript/Node/npm, TypeScript or Python
+when their toolchains and dependencies are in the selected Linux OCI image.
+On Windows the agent is native PE; checks use Linux containers through Docker
+Desktop. This is not native Windows process isolation.
 
 ## Install
 
-Download the platform archive and SHA256SUMS from the private GitHub prerelease.
-Verify the archive SHA-256 against SHA256SUMS before extraction. Linux:
+Requirements: x86_64, Python 3.11+, working Docker Linux containers, 5 GiB free,
+and a local OpenAI-compatible streaming gateway. Binary installation needs no Rust.
+Verify the platform archive against the private release's SHA256SUMS, extract it:
 
 ```sh
-sha256sum -c SHA256SUMS --ignore-missing
-# Extract the Linux tar.gz; cd into its extracted directory.
-python3 -I -B install.py --prefix "$HOME/sky-beta"
-python3 -I -B "$HOME/sky-beta/sky.py" setup --model codex/gpt-6-luna --pull-image
-python3 -I -B "$HOME/sky-beta/sky.py" doctor
+python3 -I -B install.py --prefix "$HOME/sky-beta-2"
+# For the dependency-free Python example only:
+python3 -I -B "$HOME/sky-beta-2/sky.py" setup --model codex/gpt-6-luna --pull-image
+python3 -I -B "$HOME/sky-beta-2/sky.py" doctor
 ```
 
-Windows PowerShell (compare the printed checksum with SHA256SUMS):
+Windows: use `python` and Windows paths. Installation requires a NEW destination.
+No elevation, global PATH, SSH, network, Docker daemon or gateway changes.
+Set `SKY_API_KEY` in the current shell through your existing secret manager.
+Only its variable name is saved. Never put credentials in a task or repository.
 
-```powershell
-Get-FileHash .\sky-0.1.0-beta.1-windows-x86_64.zip -Algorithm SHA256
-# Expand the zip; cd into its extracted directory.
-python -I -B install.py --prefix "$HOME\sky-beta"
-python -I -B "$HOME\sky-beta\sky.py" setup --model codex/gpt-6-luna --pull-image
-python -I -B "$HOME\sky-beta\sky.py" doctor
-```
+## Toolchains and dependencies
 
-The destination must be NEW and its parent must exist. No admin elevation,
-PATH, SSH, firewall, gateway, Docker daemon or global configuration changes.
-The image is pinned by digest. `--pull-image` explicitly authorizes its download.
-`doctor` checks the package and actual container lifecycle; it makes zero model calls.
-A missing gateway key in doctor is expected until you set the environment below.
-
-## First real task
-
-Copy `example/` from the package to a separate writable project directory.
-Its starter intentionally fails the included 15 tests. Read its README.
-Provide your gateway key in `SKY_API_KEY` in the current shell, using your
-existing secret manager. Sky saves the variable name, never its value.
-Do not paste credentials into task text or project files.
+For non-Python repositories build the supplied `images/Dockerfile.polyglot` on
+an existing Docker host. Its Python, Node, Go and Rust sources use registry digests;
+build-essential packages resolve at build time. Archive the build log and inspect
+output for your exact environment. This optional image is roughly 1.5 GB.
 
 ```sh
-python3 -I -B "$HOME/sky-beta/sky.py" run --project /absolute/path/to/ledger-demo --task "Implement the requirements in README.md" --write ledger/aggregate.py --write ledger/cli.py --check "python3 -B -m unittest discover -s tests -v" --apply
+docker build -f images/Dockerfile.polyglot -t sky-toolchains:beta2 .
+docker image inspect sky-toolchains:beta2 --format '{{.Id}}'
 ```
 
-Windows: use `python` and Windows paths with the same arguments. Without `--apply`,
-Sky retains a checked candidate and leaves the original project unchanged.
-With `--apply`, only the explicitly writable existing files are replaced after
-checks and a source drift check; original copies remain in the run's `originals/`.
-A multi-file apply is not a filesystem transaction: interruption may leave a partial
-apply. Keep your project in version control and inspect the diff.
-
-`--write` can be repeated. Only existing files can be written in this beta.
-The model receives the task and a file inventory, then reads files itself.
-There is no source preload. Dotfiles, .git, secrets/, private/, credentials/,
-reference/, node_modules/, target/ and __pycache__/ are excluded. This is a
-convenience filter, NOT a secret detector: inspect the selected project first.
-Selected source content is sent to your configured model provider.
-
-Limits: 128 files, 2 MiB/file, 4 MiB total; 32 model requests, 96 tool calls,
-600-second worker budget, 192,000 UTF-8 context bytes, 12,000 maximum output
-per request, high reasoning. Failures are retained; no automatic quality retry
-or provider fallback. Check commands must start with python/python3 and execute
-inside a nonroot, networkless, read-only-rootfs, capability-dropped Linux container.
-This does not sandbox the operator's own gateway, Python installation or Docker access.
-
-## Evidence and errors
-
-Each run retains contract, operator policy, source snapshot, native response,
-check receipts, candidate, originals (if applied), RESULT.json and stderr.log
-under the installation's runs/. These can contain project code and model output.
-Keep them private. A result is successful only after explicit code_verify completion
-and successful checks; HTTP 200 or a plausible source file alone is insufficient.
-Interrupt with Ctrl+C; partial evidence stays. A deadline may leave upstream usage
-unknown. Never interpret missing usage as zero or as a financial price.
-
-For private bug reports include OS, Python/Docker versions, package checksum,
-RESULT.json and a redacted stderr.log. Do not attach environment dumps, keys,
-private project files or raw model traces without reviewing them.
-
-## Remove / update
-
-Save any evidence first. Updates install in a NEW versioned directory; no in-place
-runtime update. Remove only this installation:
+Use that immutable `sha256:...` ID below. On a TRUSTED project, explicitly prepare
+network dependencies before running the agent:
 
 ```sh
-python3 -I -B /path/to/sky-beta/sky.py uninstall --yes --purge
+python3 -I -B prepare_image.py --project /absolute/repository --base sha256:BASE_ID --tag sky-project:beta2 --output /absolute/new-build-evidence
+# Select the resulting IMAGE ID, not the mutable tag:
+python3 -I -B "$HOME/sky-beta-2/sky.py" setup --model codex/gpt-6-luna --image sha256:RESULT_ID
 ```
 
-Omit --purge to refuse removal while run artifacts exist. Your external project,
-Docker image, Python and gateway remain. Docker images are never removed automatically.
+Setup is immutable per installation; use a NEW installation to change image/model. Dependency preparation supports root package-lock.json (npm ci), Cargo.lock
+(cargo fetch --locked), and go.mod (go mod download). Missing npm/Cargo locks need
+explicit `--allow-unlocked`; generated locks stay in the image. Historical npm peer
+conflicts need explicit `--legacy-peer-deps`. npm lifecycle scripts are disabled.
+Workspaces, native npm addons, Python dependencies and other layouts may require a
+custom Dockerfile. Include Python 3 at `/usr/local/bin/python3`, build tools and all
+dependencies. Images with declared volumes are rejected. No dependency download
+or toolchain fallback occurs during agent checks. Preparation can contact package
+registries and retains selected project source in a LOCAL image/context: review it
+for secrets, do not publish it. Root manifests are not a universal workspace resolver.
 
-## Scope of acceptance
+## Work on a repository
 
-This is an operator-assisted closed beta for small Python projects, not a signed,
-self-contained installer or an arbitrary-repository product. Windows packages are
-unsigned. Existing Docker/Python/gateway prerequisites must be configured by the
-operator. Do not disable platform security controls to launch a package.
-Acceptance is from new install/project directories on two already configured hosts,
-not a fresh OS, broad compatibility certification or a token-saving benchmark.
-Historical studies describe their own pinned versions; their percentages are not
-new beta results. Source is in the private repository at the release tag under
-crates/sky and beta/. The runtime uses no third-party Python packages.
+```sh
+python3 -I -B "$HOME/sky-beta-2/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..." --apply
+# Other sealed checks: cargo test --offline; npm test; node --test; tsc --noEmit;
+# python3 -B -m unittest discover -s tests -v
+```
+
+Repeat `--write` and `--check` as needed. Every declared check must pass. Use
+`--create path/new.ts` for an absent file under an existing directory. Check argv
+is parsed without a host shell; use an existing project script for pipelines.
+`--check-timeout` is 1–120 seconds per check, default 120. A model receives the task
+and inventory, then reads source itself. Source is not preloaded.
+
+Checks run on a disposable `/scratch/check-project` copy so compilers can write
+outputs; they cannot alter the attested source. Only explicitly permitted source
+changes are candidates for delivery. Build artifacts/caches are not delivered.
+The container is nonroot, networkless, read-only rootfs, no host mounts, no extra
+capabilities, no new privileges, 2 CPUs, 2 GiB RAM, 128 processes. `/scratch` is a
+1 GiB executable tmpfs for compiled tests; `/work` is the attested source snapshot.
+Go and Cargo compilation concurrency is capped at two. These are per-check limits,
+not a claim that arbitrary build systems fit. Existing Docker access itself is
+outside this sandbox.
+
+Captured check logs are retained as `CHECK-OUTPUT.txt` with a SHA256 receipt. Long logs are presented to the model as an explicitly labelled excerpt. A real capture limit, timeout, nonzero exit, scope violation or cleanup failure still fails the check.
+
+## Boundaries and evidence
+
+Up to 2048 selected files, 4 MiB/file, 32 MiB total, 256 writable/created paths;
+32 model requests, 96 tool calls, 600 seconds, 192,000 UTF-8 context bytes,
+12,000 maximum output tokens per request, high reasoning. Large repositories must
+be narrowed to a suitable ordinary subtree; symlinks, submodules, LFS payloads,
+new directory trees and platform-specific Windows build commands are not supported.
+Executable source bits are normalized; invoke scripts through their interpreter.
+
+.git, caches, build outputs, credentials directories, .env variants and private key
+extensions are filtered. Known public dot-configs such as .github, .cargo,
+.gitignore, .editorconfig and .eslintrc.json are included. This is a convenience
+filter, NOT a secret detector. Review your copy before sending selected contents
+to your model provider. Unknown hidden files remain excluded.
+
+Without `--apply`, original files remain unchanged. Apply requires all checks,
+explicit final `code_verify`, exact file scope and source hashes. Existing originals
+are backed up in runs/*/originals; newly created paths are recorded. Multi-file apply
+is not transactional: keep version control and inspect the diff. Ctrl+C retains
+partial evidence. No automatic quality retries or provider fallback.
+
+Each run keeps its selection hashes, sealed checks, native response, candidate,
+check receipts, RESULT.json and logs. Keep these private. HTTP 200 is not success;
+missing upstream usage is unknown, never zero or a monetary price. `doctor` tests
+an actual container lifecycle with zero model calls. Updates use a NEW directory.
+Removal: `python3 -I -B /path/sky.py uninstall --yes --purge` after saving evidence;
+only the owned installation is removed, not your project or Docker images.
+
+See [the acceptance record](https://github.com/teo-nex/Sky/blob/v0.1.0-beta.2/docs/CLOSED-BETA.md) for exact versions, real upstream
+repositories and failures. This operator-assisted, unsigned closed beta is not a
+universal repository certification, fresh-OS install test or token-saving benchmark.

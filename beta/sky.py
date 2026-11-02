@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Sky closed beta: explicit project scope, native core, networkless Python checks.
+"""Sky closed beta: explicit project scope, native core, networkless repository checks.
 SPDX-License-Identifier: MPL-2.0
 """
 from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, time, uuid
 from pathlib import Path
 
-VERSION='0.1.0-beta.1'
+VERSION='0.1.0-beta.2'
 sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/'runtime'))
@@ -34,27 +34,24 @@ def setup(a):
     if (BASE/'config.json').exists():raise ValueError('Already configured; use a fresh installation to change the beta configuration.')
     if not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1',a.base_url) or not 1<=int(a.base_url.split(':')[-1].split('/')[0])<=65535:raise ValueError('Use a local OpenAI-compatible HTTP gateway: http://127.0.0.1:PORT/v1')
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}',a.key_env):raise ValueError('Invalid API-key environment variable name')
-    r=docker('image','inspect',IMAGE)
+    if not re.fullmatch(r'(?:sha256:[0-9a-f]{64}|[a-z0-9./:_-]+@sha256:[0-9a-f]{64})',a.image):raise ValueError('--image requires an exact image digest; mutable tags are forbidden')
+    r=docker('image','inspect',a.image)
     if r.returncode and a.pull_image:
-        r=docker('pull','--platform','linux/amd64',IMAGE)
+        r=docker('pull','--platform','linux/amd64',a.image)
         if r.returncode:raise ValueError('Pinned image pull failed; check Docker/registry access.')
-        r=docker('image','inspect',IMAGE)
-    if r.returncode:raise ValueError('Pinned Python image is missing. Re-run setup with --pull-image to download it.')
+        r=docker('image','inspect',a.image)
+    if r.returncode:raise ValueError('Pinned toolchain image is missing. Re-run setup with --pull-image to download it.')
     image=json.loads(r.stdout)[0]
-    if image['Architecture']!='amd64' or image['Os']!='linux' or image['Config'].get('Volumes'):raise ValueError('Expected volume-free linux/amd64 Python image')
+    if image['Architecture']!='amd64' or image['Os']!='linux' or image['Config'].get('Volumes'):raise ValueError('Expected volume-free linux/amd64 toolchain image')
     (BASE/'runs').mkdir(mode=0o700)
-    profile={'schema':1,'experiment':'sky-closed-beta','image':('docker.io/library/'+IMAGE if os.name=='nt' else IMAGE),'image_id':image['Id'],
-             'architecture':'amd64','os':'linux','image_env':image['Config']['Env'],'uid':1000,'gid':1000,'allowed_workspace_root':str(BASE/'runs')}
-    if os.name!='nt':
-        candidates=[n for n in image.get('RepoDigests',[]) if n.endswith(IMAGE.split('@')[1])]
-        if not candidates:raise ValueError('Pinned repository digest is absent from local image metadata')
-        profile['image']=candidates[0]
+    from image_profile import make_profile
+    profile=make_profile(image,BASE/'runs')
     save(BASE/'runtime/profile.json',profile)
     (BASE/'runtime/python.path').write_text(str(Path(sys.executable).resolve())+'\n',encoding='utf-8')
     if os.name!='nt':(BASE/'runtime/python.path').chmod(0o600)
     save(BASE/'config.json',{'base_url':a.base_url,'model':a.model,'api_key_env':a.key_env,'max_output_tokens':12000,'reasoning_effort':'high',
          'economy':{'selective_inputs':True,'prefill_sources':False,'prefill_references':False}})
-    print(json.dumps({'ok':True,'version':VERSION,'configured':True,'image':IMAGE,'credentials_saved':False}))
+    print(json.dumps({'ok':True,'version':VERSION,'configured':True,'image':profile['image_id'],'credentials_saved':False}))
 def doctor(a):
     verify();config=read(BASE/'config.json')
     from oci_environment import OCIEnvironment
@@ -72,19 +69,26 @@ def doctor(a):
          'model_calls':0,'container_cleanup_verified':True}
     save(run/'RESULT.json',out);print(json.dumps(out))
 def selected(project):
-    from general_project import relative
-    files={}
-    for p in sorted(project.rglob('*')):
-        parts=p.relative_to(project).parts
-        if any(n.startswith('.') or n in {'__pycache__','node_modules','target','private','secrets','credentials','reference'} for n in parts):continue
-        if p.is_symlink() or getattr(p.lstat(),'st_file_attributes',0)&0x400:raise ValueError('Symlinks/reparse points are not supported: '+str(p))
-        if p.is_dir():continue
-        name=relative(p.relative_to(project).as_posix())
-        if not p.is_file() or p.stat().st_nlink!=1:raise ValueError('Only ordinary single-link project files are supported')
-        files[name]=p
-    if not files or len(files)>128 or sum(p.stat().st_size for p in files.values())>4194304 or any(p.stat().st_size>2097152 for p in files.values()):raise ValueError('Beta limit: 1–128 files, 2 MiB/file, 4 MiB total')
+    from general_project import relative,excluded,canonical,MAX_FILES,MAX_FILE,MAX_TOTAL
+    canonical(project);files={};total=0;folded=set()
+    for root,dirs,names in os.walk(project,topdown=True,followlinks=False):
+        for name in list(dirs):
+            p=Path(root)/name
+            if excluded(name):dirs.remove(name);continue
+            canonical(p)
+        dirs.sort()
+        for name in sorted(names):
+            if excluded(name):continue
+            p=Path(root)/name;canonical(p);n=relative(p.relative_to(project).as_posix())
+            if not p.is_file() or p.stat().st_nlink!=1:raise ValueError('Only ordinary single-link project files are supported')
+            if n.casefold() in folded:raise ValueError('Case-colliding project paths')
+            folded.add(n.casefold());total+=p.stat().st_size;files[n]=p
+            if len(files)>MAX_FILES or total>MAX_TOTAL or p.stat().st_size>MAX_FILE:raise ValueError('Repository limit: 2048 files, 4 MiB/file, 32 MiB total')
+    if not files:raise ValueError('No selected project files')
     return files
-def verified(response):
+
+def verified(response,check_ids=None):
+    check_ids=set(check_ids or ['acceptance'])
     turns=response.get('turns') or []
     if response.get('error') or not turns:return False
     last=turns[-1];calls=last.get('tool_calls') or [];results=last.get('tool_results') or []
@@ -93,33 +97,34 @@ def verified(response):
             and calls[-1].get('name')=='code_verify'
             and calls[-1].get('arguments',{}).get('complete') is True
             and results[-1].get('id')==calls[-1].get('id')
-            and {r.get('id') for r in results[-1].get('checks',[])}=={'acceptance'}
+            and {r.get('id') for r in results[-1].get('checks',[])}==check_ids
             and all(r.get('passed') is True for r in results[-1]['checks']))
 
 def run(a):
     verify();config=read(BASE/'config.json');project=Path(a.project).resolve(strict=True)
     if project==BASE or project.is_relative_to(BASE) or BASE.is_relative_to(project):raise ValueError('Project and installation must be disjoint')
     if shutil.disk_usage(BASE).free<5*1024**3:raise ValueError('At least 5 GiB free disk space is required')
-    files=selected(project);writable=sorted(set(a.write))
+    files=selected(project);writable=sorted(set(a.write+a.create));creates=set(a.create)
     from general_project import relative
-    if not writable or any(relative(n) not in files for n in writable):raise ValueError('--write must name existing selected files')
-    command=shlex.split(a.check)
-    if not command or command[0] not in ('python','python3'):raise ValueError('This beta supports Python checks only (python3 …)')
-    command[0]='python3'
-    check_code='import subprocess; subprocess.run('+repr(command)+',check=True)'
-    if len(check_code)>3900:raise ValueError('Check command too long')
+    if not writable or len(writable)>256 or any(relative(n) not in files for n in a.write):raise ValueError('--write must name existing selected files (maximum 256 writable paths)')
+    if any(relative(n) in files or (project/n).exists() or not (project/n).parent.is_dir() for n in creates):raise ValueError('--create must name absent files under existing project directories')
+    if len(files)+len(creates)>2048:raise ValueError('New files exceed the repository file limit')
+    from check_runner import parse_command,wrapper
+    commands=[parse_command(text) for text in a.check]
+    checks=[{'id':'acceptance' if len(commands)==1 else 'check'+str(i+1),'argv':wrapper(command),'cwd':'.','timeout':a.check_timeout} for i,command in enumerate(commands)]
+    check_ids=[c['id'] for c in checks]
     run=BASE/'runs'/('run-'+uuid.uuid4().hex);run.mkdir(mode=0o700);public=run/'project';public.mkdir()
     baseline={n:digest(p) for n,p in files.items()}
     for n,p in files.items():
         d=public/n;d.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,d)
         if os.name!='nt':d.chmod(0o644)
     budget={'model_calls':32,'tool_calls':96,'seconds':600,'context_chars':192000}
-    check={'id':'acceptance','argv':['python3','-I','-B','-c',check_code],'cwd':'.','timeout':60}
     goal=a.task+'\nRead selected files yourself. Only change: '+', '.join(writable)+'. Run the acceptance check and finish with code_verify complete=true.'
-    draft={'schema_version':2,'task_id':'beta-project','goal':goal,'inputs':sorted(files),'scope':{'write':writable},'commands':['run_acceptance'],
-           'checks':['acceptance'],'context':{'summary':'Read selected project files; do not preload source.'},'budgets':budget,
-           'requirements':[{'text':a.task,'source':'user','checks':['acceptance']}]}
-    operator={'read':sorted(files),'write':writable,'checks':[check],'commands':[check|{'id':'run_acceptance'}],'budgets':budget}
+    draft={'schema_version':2,'task_id':'beta-project','goal':goal,'inputs':sorted(files),'scope':{'write':writable},'commands':['run_'+c for c in check_ids],
+           'checks':check_ids,'context':{'summary':'Read selected project files; do not preload source.'},'budgets':budget,
+           'requirements':[{'text':a.task,'source':'user','checks':check_ids}]}
+    operator={'read':sorted(files),'write':writable,'checks':checks,'commands':[c|{'id':'run_'+c['id']} for c in checks],'budgets':budget}
+    save(run/'SELECTION.json',{'source':str(project),'selected_files':baseline,'checks':commands,'dependency_source':'operator-pinned image; offline at runtime','build_workspace':'disposable /scratch/check-project','preload_sources':False})
     save(run/'draft.json',draft);save(run/'operator.json',operator)
     seal=subprocess.run([str(core()),'contract','seal','--project',str(public),'--contract',str(run/'draft.json'),'--operator',str(run/'operator.json')],capture_output=True,encoding='utf-8',timeout=30)
     (run/'seal.stdout').write_text(seal.stdout);(run/'seal.stderr').write_text(seal.stderr)
@@ -146,22 +151,27 @@ def run(a):
                 try:proc.wait(timeout=25)
                 except subprocess.TimeoutExpired:proc.terminate();proc.wait(timeout=20)
                 raise ValueError('Run cancelled/timed out; partial artifacts retained at '+str(run))
-        response=read(run/'stdout.json');candidate=run/'state/prepared/workspace';ok=rc==0 and verified(response)
+        response=read(run/'stdout.json');candidate=run/'state/prepared/workspace';ok=rc==0 and verified(response,check_ids)
         if ok:
-            if set(selected(candidate))!=set(files):raise ValueError('Candidate file set changed')
+            if set(selected(candidate))!=set(files)|creates:raise ValueError('Candidate file set changed')
             if any(digest(candidate/n)!=sha for n,sha in baseline.items() if n not in writable):raise ValueError('Candidate changed read-only inputs')
         applied=False
         if ok and a.apply:
             current=selected(project)
             if set(current)!=set(files) or any(digest(p)!=baseline[n] for n,p in current.items()):raise ValueError('Source project changed during run; refusing apply')
+            if any((project/n).exists() for n in creates):raise ValueError('New-file destination appeared during run; refusing apply')
             backup=run/'originals';backup.mkdir()
+            save(backup/'CREATED.json',sorted(creates))
             for n in writable:
+                if n in creates:continue
                 dest=backup/n;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(project/n,dest)
             for n in writable:
                 dest=project/n;stage=dest.with_name(dest.name+'.sky-'+uuid.uuid4().hex)
                 try:
                     with stage.open('xb') as f:f.write((candidate/n).read_bytes())
-                    shutil.copymode(dest,stage);os.replace(stage,dest)
+                    if n not in creates:shutil.copymode(dest,stage)
+                    else:stage.chmod(0o644)
+                    os.replace(stage,dest)
                 finally:
                     if stage.exists():stage.unlink()
             applied=True
@@ -184,11 +194,11 @@ def uninstall(a):
     if runs.exists() and any(runs.iterdir()) and not a.purge:raise ValueError('Run artifacts exist. Archive them, then use uninstall --yes --purge.')
     shutil.rmtree(BASE);print(json.dumps({'ok':True,'removed':str(BASE),'global_settings_changed':False}))
 def main():
-    p=argparse.ArgumentParser(description='Sky closed beta — bounded Python project work. Docker + Python 3.11+ required.');p.add_argument('--version',action='version',version=VERSION)
+    p=argparse.ArgumentParser(description='Sky closed beta — bounded repository work. Docker + Python 3.11+ required.');p.add_argument('--version',action='version',version=VERSION)
     sub=p.add_subparsers(dest='command',required=True)
-    s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model',required=True);s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true')
+    s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model',required=True);s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
     sub.add_parser('doctor')
-    r=sub.add_parser('run');r.add_argument('--project',required=True);r.add_argument('--task',required=True);r.add_argument('--write',action='append',required=True);r.add_argument('--check',required=True);r.add_argument('--apply',action='store_true');r.add_argument('--stdio',action='store_true',help='Use framed SSH stdio relay; gateway key stays on the parent')
+    r=sub.add_parser('run');r.add_argument('--project',required=True);r.add_argument('--task',required=True);r.add_argument('--write',action='append',default=[]);r.add_argument('--create',action='append',default=[]);r.add_argument('--check',action='append',required=True);r.add_argument('--check-timeout',type=int,choices=range(1,121),default=120,metavar='1..120');r.add_argument('--apply',action='store_true');r.add_argument('--stdio',action='store_true',help='Use framed SSH stdio relay; gateway key stays on the parent')
     u=sub.add_parser('uninstall');u.add_argument('--yes',action='store_true');u.add_argument('--purge',action='store_true')
     a=p.parse_args()
     try:return {'setup':setup,'doctor':doctor,'run':run,'uninstall':uninstall}[a.command](a) or 0

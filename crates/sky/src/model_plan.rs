@@ -31,7 +31,7 @@ fn check_string_raw(s: &str, byte_min: usize, byte_max: usize) -> Result<(), &'s
 }
 
 fn admit_policy(policy: &Policy) -> Result<(), &'static str> {
-    if policy.read.len() > 256 || policy.write.len() > 256 || policy.checks.len() > 32 || policy.commands.len() > 32 {
+    if policy.read.len() > 2048 || policy.write.len() > 256 || policy.checks.len() > 32 || policy.commands.len() > 32 {
         return Err(INVALID_PLAN);
     }
 
@@ -196,7 +196,7 @@ pub fn validate(text: &str, policy: &Policy) -> Result<JsonValue, &'static str> 
 
         let d_inputs = find_field(draft_obj.as_slice(), "inputs")?;
         let inputs_arr = d_inputs.as_array().ok_or(INVALID_PLAN)?;
-        if inputs_arr.len() > 128 {
+        if inputs_arr.len() > 2048 {
             return Err(INVALID_PLAN);
         }
         for item in inputs_arr {

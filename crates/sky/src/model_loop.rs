@@ -272,6 +272,14 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
         system_instructions = translated;
         if selective_inputs { system_instructions.push_str(SELECTIVE_INPUT_GUIDANCE); }
     }
+    // Real repositories need not contain the research bank's TASK.md. Never
+    // instruct the worker to request a file outside its sealed readable inputs.
+    if !draft.inputs.iter().any(|path| path == "TASK.md") {
+        system_instructions = system_instructions.replace(
+            "Read TASK.md first, then choose",
+            "Use the supplied contract goal and requirements as the task specification; no TASK.md file is required. Choose",
+        );
+    }
     #[cfg(feature = "study-post-write-receipt")]
     {
         system_instructions = system_instructions.replace(
@@ -1421,6 +1429,25 @@ mod selective_translation_regression {
     #[test] fn selective_policy_survives_english_workflow() { check("en"); }
     #[test] fn selective_policy_survives_chinese_workflow() { check("zh"); }
     #[test] fn selective_policy_survives_russian_workflow() { check("ru"); }
+
+    #[test]
+    fn repository_without_task_file_uses_supplied_goal() {
+        let mut repository = draft();
+        repository.goal = "Fix the repository regression".into();
+        repository.inputs.retain(|path| path != "TASK.md");
+        let caller = json::parse(r#"[{"role":"user","content":"Fix the repository regression"}]"#).unwrap();
+        for language in ["en", "zh", "ru"] {
+            let selected = crate::model_economy::Policy::parse(&json::parse(&format!(
+                r#"{{"workflow_language":"{}","selective_inputs":true}}"#, language,
+            )).unwrap()).unwrap();
+            let result = compile_briefing_messages(&repository, &caller, false, &selected);
+            let system = result.as_array().unwrap()[0].get("content").and_then(J::as_str).unwrap();
+            assert!(!system.contains("Read TASK.md first"));
+            assert!(system.contains("no TASK.md file is required"));
+            assert!(system.contains("STALE_READ"));
+            assert!(system.contains("complete:true"));
+        }
+    }
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use std::fmt;
 
 pub const MAX_DEPTH: usize = 64;
 pub const MAX_JSON_BYTES: usize = 256_000;
+pub const MAX_CONTROL_JSON_BYTES: usize = 1_048_576;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsonValue {
@@ -188,10 +189,14 @@ pub struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     pub fn new(input: &'a str) -> Result<Self, String> {
-        if input.len() > MAX_JSON_BYTES {
+        Self::bounded(input, MAX_JSON_BYTES)
+    }
+
+    fn bounded(input: &'a str, limit: usize) -> Result<Self, String> {
+        if input.len() > limit {
             return Err(format!(
                 "JSON input exceeds maximum allowed size of {} bytes",
-                MAX_JSON_BYTES
+                limit
             ));
         }
         Ok(Parser {
@@ -563,9 +568,24 @@ pub fn parse(input: &str) -> Result<JsonValue, String> {
     Parser::new(input)?.parse()
 }
 
+/// Larger operator-authored contracts and sealed envelopes only. Model output
+/// and tool arguments must continue to use `parse` and its smaller limit.
+pub fn parse_control(input: &str) -> Result<JsonValue, String> {
+    Parser::bounded(input, MAX_CONTROL_JSON_BYTES)?.parse()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_capacity_does_not_expand_model_json_budget() {
+        let large = format!("\"{}\"", "a".repeat(MAX_JSON_BYTES));
+        assert!(parse(&large).is_err());
+        assert!(parse_control(&large).is_ok());
+        let oversized = format!("\"{}\"", "a".repeat(MAX_CONTROL_JSON_BYTES));
+        assert!(parse_control(&oversized).is_err());
+    }
 
     #[test]
     fn test_valid_json() {

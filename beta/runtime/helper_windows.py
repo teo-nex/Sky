@@ -17,6 +17,7 @@ try:
     from oci_environment import (CancellationRequested, OCIEnvironment, PROFILE,
                                  canonical_path, inventory, load_profile,
                                  marker_present, save, validate_cancel_path)
+    from check_output import present
 finally:
     if sys.path[0] == _trusted_sibling:
         del sys.path[0]
@@ -75,9 +76,9 @@ def run_request(request, profile=PROFILE, *, environment_factory=OCIEnvironment,
         if remaining <= 0:
             raise TimeoutError('Command setup exhausted timeout')
         result = env.execute_argv(request['argv'], timeout=remaining)
-        output = result['output']
+        output, limited = present(result['output'], result['extra']['output_limited'], root)
         receipt.update(exit_code=result['returncode'], timed_out=result['extra']['timed_out'],
-                       stdout=output[:12000], output_truncated=len(output) > 12000 or result['extra']['output_limited'])
+                       stdout=output, output_truncated=limited)
         if not env.scope_valid or inventory(project) != before:
             operational_failure = True
             receipt.update(exit_code=None, stderr='Readonly snapshot or host workspace changed')
@@ -143,7 +144,9 @@ def main():
         receipt = {'exit_code': None, 'timed_out': isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)),
                    'wall_seconds': 0.0, 'stdout': '',
                    'stderr': type(exc).__name__ + ': ' + str(exc)[:1500], 'output_truncated': False}
-    print(json.dumps(receipt, ensure_ascii=False), flush=True)
+    # The native caller reads UTF-8 bytes. ASCII JSON is valid UTF-8 under every
+    # Windows pipe code page, including CP1251; decoded log text is preserved.
+    print(json.dumps(receipt, ensure_ascii=True), flush=True)
     return helper_exit_status(receipt)
 
 

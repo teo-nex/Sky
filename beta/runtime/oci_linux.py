@@ -5,6 +5,7 @@ This is a new amd64 Docker execution profile, not the historical arm64 profile.
 """
 from __future__ import annotations
 
+from image_profile import validate_profile, matches_image
 import base64
 import hashlib
 import json
@@ -24,11 +25,11 @@ DAEMON = 'unix:///var/run/docker.sock'
 FILES = frozenset(('TASK.md', 'solution.py', 'acceptance.py'))
 OWNER = 'sky-closed-beta'
 MIB = 1024 ** 2
-TMPFS = {'/tmp': 'rw,nosuid,nodev,size=16777216,mode=1777',
-         '/scratch': 'rw,nosuid,nodev,size=268435456,mode=1777',
-         '/work': 'rw,nosuid,nodev,size=67108864,mode=1777'}
-CONTAINER_ENV = {'HOME': '/scratch/home', 'PATH': '/usr/local/bin:/usr/bin:/bin',
-                 'TMPDIR': '/tmp', 'LANG': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1'}
+TMPFS = {'/tmp': 'rw,nosuid,nodev,size=67108864,mode=1777',
+         '/scratch': 'rw,exec,nosuid,nodev,size=1073741824,mode=1777',
+         '/work': 'rw,nosuid,nodev,size=268435456,mode=1777'}
+CONTAINER_ENV = {'HOME': '/scratch/home', 'PATH': '/usr/local/go/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin',
+                 'TMPDIR': '/tmp', 'LANG': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1', 'RUSTUP_HOME': '/usr/local/rustup', 'CARGO_HOME': '/scratch/cargo', 'GOCACHE': '/scratch/go-cache', 'GOMODCACHE': '/opt/sky/go-mod', 'GOPROXY': 'off', 'GOTOOLCHAIN': 'local', 'GOMAXPROCS': '2', 'GOFLAGS': '-p=2', 'CARGO_BUILD_JOBS': '2', 'CARGO_NET_OFFLINE': 'true', 'npm_config_cache': '/scratch/npm', 'npm_config_offline': 'true'}
 
 
 def digest(data):
@@ -63,22 +64,7 @@ def load_profile(profile=PROFILE):
                 or mode.st_uid not in (0, os.geteuid()) or mode.st_mode & 0o022):
             raise ValueError('Profile must be a trusted, non-writable regular file')
         value = json.loads(path.read_text())
-    fields = {'schema', 'experiment', 'image', 'image_id', 'architecture', 'os',
-              'image_env', 'uid', 'gid', 'allowed_workspace_root'}
-    if set(value) != fields or value['schema'] != 1 or value['experiment'] != OWNER:
-        raise ValueError('Exact v351 profile schema required')
-    if (not isinstance(value['image'], str)
-            or not re.fullmatch(r'(?:[a-z0-9.-]+(?::[0-9]+)?/)?[a-z0-9._/-]+@sha256:[0-9a-f]{64}', value['image'])
-            or not re.fullmatch(r'sha256:[0-9a-f]{64}', value['image_id'])):
-        raise ValueError('Exact registry manifest digest and local image ID required; no tag/floating image')
-    if value['architecture'] != 'amd64' or value['os'] != 'linux':
-        raise ValueError('A separately inspected linux/amd64 image is required')
-    if any(type(value[k]) is not int or not 1 <= value[k] <= 2 ** 31 - 1 for k in ('uid', 'gid')):
-        raise ValueError('Explicit nonroot container UID/GID required')
-    env = value['image_env']
-    if (not isinstance(env, list) or not all(isinstance(e, str) and '=' in e and '\0' not in e for e in env)
-            or len({e.split('=', 1)[0] for e in env}) != len(env)):
-        raise ValueError('Exact inspected image Config.Env list required')
+    validate_profile(value)
     canonical_path(value['allowed_workspace_root'])
     return value
 
@@ -91,8 +77,8 @@ def resource_spec(profile=PROFILE, *, readonly=False):
     return {'experiment': OWNER, 'runtime': 'Docker Linux', 'platform': 'linux/amd64',
             'image': p['image'], 'image_id': p['image_id'], 'user': f"{p['uid']}:{p['gid']}",
             'network': 'none', 'read_only_rootfs': True, 'cap_drop': ['ALL'],
-            'no_new_privileges': True, 'pids_limit': 128, 'memory': 512 * MIB,
-            'memory_swap': 512 * MIB, 'cpu_period': 100000, 'cpu_quota': 100000,
+            'no_new_privileges': True, 'pids_limit': 128, 'memory': 2048 * MIB,
+            'memory_swap': 2048 * MIB, 'cpu_period': 100000, 'cpu_quota': 200000,
             'tmpfs': TMPFS, 'user_bind_mounts': [], 'image_volumes': 'forbidden',
             'docker_engine_generated_files': 'Docker-owned hostname/hosts/resolv files; no public/project/oracle bind',
             'host_credentials_in_container': False, 'image_environment': 'exact separately pinned Config.Env',
@@ -131,8 +117,8 @@ try:
         for key,_ in selector.select(min(.1,max(.001,deadline-time.monotonic()))):
             chunk=os.read(key.fileobj.fileno(),65536)
             if not chunk:selector.unregister(key.fileobj);continue
-            room=16777216-size;chunks.append(chunk[:max(0,room)]);size+=len(chunk)
-            if size>16777216:limited=True;break
+            room=1048576-size;chunks.append(chunk[:max(0,room)]);size+=len(chunk)
+            if size>1048576:limited=True;break
         if limited:break
 finally:
     selector.close()
@@ -146,7 +132,7 @@ for f in sorted(work.rglob('*')):
     if f.is_dir():directories.append(name);continue
     if not f.is_file():invalid.append(name);continue
     m=f.stat();total+=m.st_size
-    if m.st_nlink!=1 or len(files)>=128 or m.st_size>2097152 or total>4194304:invalid.append(name);continue
+    if m.st_nlink!=1 or len(files)>=2048 or m.st_size>4194304 or total>33554432:invalid.append(name);continue
     data=f.read_bytes();files[name]={'body':base64.b64encode(data).decode(),
         'mode':m.st_mode&0o777,'sha256':hashlib.sha256(data).hexdigest()}
 reason='Command timed out' if timed else ('Command output limit exceeded' if limited else '')
@@ -234,12 +220,8 @@ class OCIEnvironment:
         if info.get('OSType') != 'linux' or info.get('Architecture') not in ('x86_64', 'amd64'):
             raise RuntimeError('Docker daemon is not linux/amd64')
         image = json.loads(self._require(['image', 'inspect', self.profile['image']], 15).stdout)[0]
-        if (image.get('Architecture') != 'amd64' or image.get('Os') != 'linux'
-                or image.get('Id') != self.profile['image_id']
-                or self.profile['image'] not in image.get('RepoDigests', [])
-                or image.get('Config', {}).get('Env') != self.profile['image_env']
-                or image.get('Config', {}).get('Volumes')):
-            raise RuntimeError('Pinned amd64 image/config absent or mismatched; pulling is forbidden')
+        if not matches_image(self.profile, image):
+            raise RuntimeError('Pinned image/config/rootfs absent or mismatched; pulling is forbidden')
         self._save('IMAGE.json', image)
         self._save('PREFLIGHT.json', {k: info.get(k) for k in ('OSType', 'Architecture', 'ServerVersion', 'SecurityOptions')} |
                    {'image_id': image['Id'], 'platform': 'linux/amd64', 'pull_performed': False,
@@ -251,8 +233,8 @@ class OCIEnvironment:
                  '--cap-drop=ALL', '--security-opt=no-new-privileges',
                  '--user=' + str(self.profile['uid']) + ':' + str(self.profile['gid']),
                  '--ipc=private', '--cgroupns=private', '--pids-limit=128',
-                 '--memory=536870912', '--memory-swap=536870912',
-                 '--cpu-period=100000', '--cpu-quota=100000', '--restart=no', '--log-driver=none',
+                 '--memory=2147483648', '--memory-swap=2147483648',
+                 '--cpu-period=100000', '--cpu-quota=200000', '--restart=no', '--log-driver=none',
                  '--no-healthcheck', '--workdir=/work']
         flags += ['--tmpfs=' + path + ':' + options for path, options in TMPFS.items()]
         flags += ['--env=' + key + '=' + value for key, value in CONTAINER_ENV.items()]
@@ -287,8 +269,8 @@ class OCIEnvironment:
                                   and host.get('UTSMode', '') == '' and host.get('CgroupnsMode') == 'private',
             'no_user_namespace_override': host.get('UsernsMode', '') == '',
             'pids_limit': host.get('PidsLimit') == 128,
-            'memory_limit': host.get('Memory') == 512 * MIB and host.get('MemorySwap') == 512 * MIB,
-            'cpu_limit': host.get('CpuPeriod') == 100000 and host.get('CpuQuota') == 100000
+            'memory_limit': host.get('Memory') == 2048 * MIB and host.get('MemorySwap') == 2048 * MIB,
+            'cpu_limit': host.get('CpuPeriod') == 100000 and host.get('CpuQuota') == 200000
                          and not host.get('NanoCpus'),
             'no_extra_devices': not host.get('Devices') and not host.get('DeviceRequests') and not host.get('DeviceCgroupRules'),
             'no_extra_network_or_groups': not host.get('GroupAdd') and not host.get('ExtraHosts')
@@ -317,7 +299,7 @@ class OCIEnvironment:
         argv = ['exec', '--interactive', '--user=' + ('0:0' if root else f"{self.profile['uid']}:{self.profile['gid']}"),
                 self.name, '/usr/local/bin/python3', '-I', '-B', '-c', BOOTSTRAP]
         result = self._require(argv, timeout, json.dumps(request).encode())
-        if len(result.stdout) > 24 * MIB:
+        if len(result.stdout) > 64 * MIB:
             raise RuntimeError('Bootstrap JSON output budget exceeded')
         return json.loads(result.stdout)
 

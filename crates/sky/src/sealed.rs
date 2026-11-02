@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::contract::{validate_filesystem, validate_path_syntax, Contract};
-use crate::json::{parse, JsonValue};
+use crate::json::{parse_control as parse, JsonValue};
 
 pub const MAX_ID_LEN: usize = 48;
 pub const MAX_GOAL_CHARS: usize = 4000;
@@ -366,8 +366,8 @@ pub fn parse_draft(json_str: &str) -> Result<Draft, String> {
     let inputs_arr = inputs_val
         .as_array()
         .ok_or_else(|| "'inputs' must be an array".to_string())?;
-    if inputs_arr.len() > 128 {
-        return Err("'inputs' exceeds maximum count of 128".to_string());
+    if inputs_arr.len() > 2048 {
+        return Err("'inputs' exceeds maximum count of 2048".to_string());
     }
     let mut inputs = Vec::new();
     let mut seen_inputs = HashSet::new();
@@ -728,8 +728,8 @@ pub fn parse_policy(json_str: &str) -> Result<Policy, String> {
     let read_arr = read_val
         .as_array()
         .ok_or_else(|| "'read' in policy must be an array".to_string())?;
-    if read_arr.len() > 256 {
-        return Err("'read' in policy exceeds maximum count of 256".to_string());
+    if read_arr.len() > 2048 {
+        return Err("'read' in policy exceeds maximum count of 2048".to_string());
     }
     let mut read = Vec::new();
     let mut seen_read = HashSet::new();

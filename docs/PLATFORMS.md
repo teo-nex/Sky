@@ -8,7 +8,7 @@ Status is evidence-bounded: a native executable, a successful test, an end-to-en
 | Linux | Native ELF agent, Python runtime, Linux OCI executor | Native boundary tests, actual SSH/OCI synthetic qualification and separately registered live paired work | Dedicated operator-configured environment; no broad distribution claim |
 | Windows | Native PE agent and Python 3.13 runtime | Native file/contract tests, actual OCI tests and separately registered paired work | Linux OCI through existing Docker Desktop; not native Windows isolation |
 
-Exact source snapshots are recorded in [native build provenance](RESEARCH-NATIVE-v351.ru.md) and its JSON companion. Historical Linux and Windows branches preserve different source adaptations. The 0.1.0-beta.1 source combines them in the default branch; see [the beta guide](../beta/README.en.md) and [current acceptance](CLOSED-BETA.md).
+Exact source snapshots are recorded in [native build provenance](RESEARCH-NATIVE-v351.ru.md) and its JSON companion. Historical Linux and Windows branches preserve different source adaptations. The closed beta source combines them in the default branch; see [the beta guide](../beta/README.en.md) and [current acceptance](CLOSED-BETA.md).
 
 New stability fixes are qualified outside frozen study runtimes. A historical failed outcome remains a failed or unobserved outcome, even when later diagnostics pass. Container cleanup is checked against actual resource state rather than relying only on a helper success flag.
 

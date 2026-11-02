@@ -277,6 +277,7 @@ fn appcontainer_child() {
 }
 
 #[test]
+#[ignore = "Experimental native AppContainer backend; not used by Docker-based beta; requires separate host qualification"]
 fn ephemeral_appcontainer_has_real_filesystem_and_job_isolation() {
     let base = PathBuf::from(
         std::env::var_os("SKY_WINDOWS_NATIVE_TEST_ROOT").expect("owned fixture root required"),

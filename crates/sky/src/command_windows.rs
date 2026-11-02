@@ -17,35 +17,6 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-const STUDY_ROOT: &str = r"C:\Users\tim11\source\repos\Sky-Windows-v351-native";
-const PYTHON: &str = r"C:\Users\tim11\AppData\Local\Programs\Python\Python313\python.exe";
-const HELPER: &str =
-    r"C:\Users\tim11\source\repos\Sky-Windows-v351-native\research\sky-diverse-v359\runtime\sky_oci_command.py";
-// These pins are updated only with the separate operator-reviewed Windows runtime.
-const RUNTIME_PINS: &[(&str, &str)] = &[
-    (
-        "sky_oci_command.py",
-        "93b0897a30e2519e57009d7fc6f3e1d6d3236f8ce6a5f641563c78e993b73da8",
-    ),
-    (
-        "oci_environment.py",
-        "e43b9efc1e7d17e01eed59869b60bf3c2e992fb25b68d01d6517286938eb29a0",
-    ),
-    (
-        "profile.json",
-        "1629aca83438b8ce3547e06c9c2a656e2ab32b65769a6b67742553581093679d",
-    ),
-];
-fn verify_runtime(root: &Root) -> Result<(), String> {
-    root.verify_private_acl()?;
-    for &(name, digest) in RUNTIME_PINS {
-        let value = root.read(name, 4_194_304)?.ok_or_else(failed)?;
-        if value.sha256 != digest {
-            return Err("WINDOWS_OCI_RUNTIME_PIN_MISMATCH".into());
-        }
-    }
-    Ok(())
-}
 const CLEANUP: Duration = Duration::from_secs(20);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -139,9 +110,10 @@ pub fn execute_until(
     {
         return Err(crate::command_spec::INVALID_COMMAND.into());
     }
-    let anchor = std::path::Path::new(STUDY_ROOT);
+    let deployment = crate::beta_runtime::Runtime::open()?;
+    let anchor = deployment.base.join("runs");
     for path in [&paths.workspace, &paths.scratch] {
-        if !path.starts_with(anchor) {
+        if !path.starts_with(&anchor) {
             return Err(crate::command_spec::INVALID_PATH.into());
         }
     }
@@ -153,11 +125,11 @@ pub fn execute_until(
     {
         return Err(crate::command_spec::INVALID_PATH.into());
     }
-    let runtime = Root::open(std::path::Path::new(r"C:\Users\tim11\source\repos\Sky-Windows-v351-native\research\sky-diverse-v359\runtime"))?;
+
     let workspace = Root::open(&paths.workspace)?;
     let scratch = Root::open(&paths.scratch)?;
     let verify = || {
-        verify_runtime(&runtime)?;
+        deployment.verify()?;
         workspace
             .verify_private_acl()
             .and_then(|()| scratch.verify_private_acl())
@@ -222,9 +194,9 @@ pub fn execute_until(
     {
         return Err(failed());
     }
-    let mut command = Command::new(PYTHON);
+    let mut command = Command::new(&deployment.python);
     command
-        .args(["-I", "-B", HELPER])
+        .arg("-I").arg("-B").arg(&deployment.helper)
         .env_clear()
         .env("SystemRoot", r"C:\Windows")
         .env("WINDIR", r"C:\Windows")

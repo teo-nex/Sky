@@ -4,7 +4,10 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-The repository contains **operator-configured research snapshots**, rather than a general-purpose production release. Platform branches have separate runtime dependencies and acceptance records. No universal token saving or quality guarantee is claimed.
+**Closed beta: 0.1.0-beta.1** — unified Windows/Linux source and native packages.
+[Download the private prerelease](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.1) · [Install / first task](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
+
+The beta supports small Python projects with explicit existing writable files, Python 3.11+, Docker and a local OpenAI-compatible gateway. It is an operator-assisted beta; no universal token saving or quality guarantee is claimed. Windows checks run in Linux OCI through Docker Desktop.
 
 ## How it works
 
@@ -22,9 +25,9 @@ In the current Sky/mini-SWE-agent comparison, the parent is deterministic and us
 | Linux | Native ELF, project-capable v359 | Linux OCI | [`research/sky-linux-project-v359`](https://github.com/teo-nex/Sky/tree/research/sky-linux-project-v359) |
 | Windows | Native PE and Python 3.13, project-capable v359 | Linux OCI through Docker Desktop | [`research/sky-windows-project-v359`](https://github.com/teo-nex/Sky/tree/research/sky-windows-project-v359) |
 
-These are separate snapshots. The Windows agent runs natively; its research executor is **Linux OCI**, not native Windows isolation. The platform branches are not presented as a unified, portable release. See [platform details](docs/PLATFORMS.md).
+These historical snapshots remain unchanged. The current beta combines their platform implementations in `crates/sky` with a relocatable runtime in `beta/`. The Windows agent runs natively; its executor is **Linux OCI**, not native Windows isolation. See [platform details](docs/PLATFORMS.md).
 
-The default branch retains the original v177 source snapshot. Current platform builds live on the named research branches. The separately qualified [Windows cleanup update](docs/WINDOWS-CLEANUP-v355.md) is published on [`research/sky-windows-cleanup-v355`](https://github.com/teo-nex/Sky/tree/research/sky-windows-cleanup-v355), with exact source and runtime helper hashes. Historical branches remain unchanged.
+The default branch now contains the unified beta source. Historical source and outcomes remain on their named research branches. The separately qualified [Windows cleanup update](docs/WINDOWS-CLEANUP-v355.md) is published on [`research/sky-windows-cleanup-v355`](https://github.com/teo-nex/Sky/tree/research/sky-windows-cleanup-v355), with exact source and runtime helper hashes. Historical branches remain unchanged.
 
 ## Research edition — English + Русский
 
@@ -47,12 +50,12 @@ Task-cluster bootstrap: 20,000 samples, seed 359332; four strata analysed separa
 
 The report also includes the earlier 2,113-pair native-worker study, separate MBPP function cohorts, negative results and preserved unknown usage. These belong to different versions and are not pooled. Five external repository evaluators have been qualified; **external model results: zero**.
 
-Exact project-capable sources: [Linux v359](https://github.com/teo-nex/Sky/tree/research/sky-linux-project-v359) (`23da18a`) and [Windows v359](https://github.com/teo-nex/Sky/tree/research/sky-windows-project-v359) (`21557e5`). The default branch retains the v177 source tree; these remain separate research snapshots.
+Exact project-capable sources: [Linux v359](https://github.com/teo-nex/Sky/tree/research/sky-linux-project-v359) (`23da18a`) and [Windows v359](https://github.com/teo-nex/Sky/tree/research/sky-windows-project-v359) (`21557e5`). These research measurements remain tied to those historical snapshots; they are not measurements of the unified beta.
 
 Raw model traces, credentials, private graders, complete task banks and reference patches are excluded from this edition. Aggregate publication does not imply a fully independently reproducible benchmark release. [Methods and release boundaries](docs/RESEARCH.md).
 
 ## Development and presentation
 
-Start with the [development notes](docs/DEVELOPMENT.ru.md), [native build provenance](docs/RESEARCH-NATIVE-v351.ru.md) and [original snapshot notes](docs/RESEARCH-BUILD-v348.ru.md). Build instructions apply to the named snapshot and its operator-configured environment; clone-and-run portability is not yet claimed.
+Start with the [development notes](docs/DEVELOPMENT.ru.md), [native build provenance](docs/RESEARCH-NATIVE-v351.ru.md) and [original snapshot notes](docs/RESEARCH-BUILD-v348.ru.md). For the current beta, follow the [installation guide](beta/README.en.md) and [beta acceptance record](docs/CLOSED-BETA.md). Historical instructions still apply only to their named snapshots.
 
 The [static website](site/) follows the supplied space/gold design direction and uses original SVG art. It contains no tracking, fabricated benchmark numbers or fake signup flow. Preview from the repository root with `python3 -m http.server 8080 --bind 127.0.0.1`, then open `/site/`. [Design tokens and assets](docs/DESIGN.md).

@@ -9,3 +9,5 @@ archives/
 auth.json
 credentials*
 .DS_Store
+__pycache__/
+*.py[cod]

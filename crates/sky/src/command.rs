@@ -343,7 +343,7 @@ mod study_impl {
         #[cfg(target_os = "linux")]
         const PYTHON: &str = "/usr/bin/python3";
         #[cfg(target_os = "linux")]
-        const HELPER: &str = "/home/teosss/sky-cross-platform-v351/linux-native/sky_oci_command.py";
+        const HELPER: &str = "/home/teosss/sky-cross-platform-v351/linux-native/research/sky-diverse-v359/runtime/sky_oci_command.py";
         const CLEANUP: Duration = Duration::from_secs(20);
         const PROTOCOL_LIMIT: usize = 256_000;
         check_execution(cancel, deadline)?;

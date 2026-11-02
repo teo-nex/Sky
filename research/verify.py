@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Offline release checks for aggregate arithmetic, bilingual completeness and local links."""
+import csv,hashlib,json,pathlib,re,sys,urllib.parse
+from html.parser import HTMLParser
+from build import ROOT,DATA,CHAPTERS,LANGS
+class Page(HTMLParser):
+ def __init__(self,text):
+  super().__init__();self.links=[];self.ids=set();self.lang=None;self.feed(text)
+ def handle_starttag(self,tag,attrs):
+  a=dict(attrs)
+  if tag=='html':self.lang=a.get('lang')
+  if a.get('id'):self.ids.add(a['id'])
+  for k in ['href','src']:
+   if a.get(k):self.links.append(a[k])
+def check():
+ errors=[];links=0;pages={p:Page(p.read_text()) for p in (ROOT/'site').rglob('*.html')}
+ for path,page in pages.items():
+  for url in page.links:
+   u=urllib.parse.urlsplit(url)
+   if u.scheme or u.netloc:continue
+   target=(path.parent/urllib.parse.unquote(u.path)).resolve() if u.path else path
+   if target.is_dir():target=target/'index.html'
+   links+=1
+   if not target.exists():errors.append(f'{path.relative_to(ROOT)} missing {url}')
+   elif u.fragment and target.suffix=='.html':
+    dest=pages.get(target) or Page(target.read_text())
+    if urllib.parse.unquote(u.fragment) not in dest.ids:errors.append(f'{path.relative_to(ROOT)} missing fragment {url}')
+ for lang in LANGS:
+  folder=ROOT/'site/research'/lang
+  expected={'index.html','report.html'}|{c['slug']+'.html' for c in CHAPTERS}
+  if {p.name for p in folder.glob('*.html')}!=expected:errors.append('chapter coverage '+lang)
+  for p in folder.glob('*.html'):
+   if pages[p].lang!=lang:errors.append('wrong language '+str(p))
+  for c in CHAPTERS:
+   if not c['title'].get(lang) or not c['deck'].get(lang):errors.append('missing translation')
+   for b in c['blocks']:
+    if b['kind'] in ['p','h2','note'] and not b.get(lang):errors.append('missing paragraph translation')
+ s=DATA['summary'];arms=[s['arms'][a] for s in DATA['strata'] for a in ['sky','mini']]
+ assert sum(x['logical'] for x in arms)==s['logical']==4710218
+ assert sum(x['requests'] for x in arms)==s['requests']==1036
+ assert sum(x['functional_passes'] for x in arms)==192
+ assert sum(x['strict_quality_passes'] for x in arms)==187
+ assert len(DATA['tasks'])==24 and len({x['family'] for x in DATA['tasks']})==6
+ assert sum(x['edit_stratum']=='multi_edit' for x in DATA['tasks'])==12
+ assert all(x['public_test_methods']>0 and x['private_test_methods']>0 for x in DATA['tasks'])
+ for x in DATA['strata']:
+  a=x['arms'];assert x['logical_ratio']==a['sky']['logical']/a['mini']['logical']
+  assert all(a[k]['unknown_usage_attempts']==0 for k in ['sky','mini'])
+ for r in DATA['mechanism']:
+  for a in r['arms'].values():assert a['known_first_input']+a['known_later_input']+a['known_output']==a['logical']
+ assert (ROOT/'site/research/downloads/evidence.json').read_bytes()==(ROOT/'research/evidence.json').read_bytes()
+ rows=list(csv.DictReader((ROOT/'site/research/downloads/results.csv').open()));assert len(rows)==4
+ for row,s in zip(rows,DATA['strata']):assert int(row['sky_logical'])==s['arms']['sky']['logical'] and float(row['ratio'])==s['logical_ratio']
+ sensitive=re.compile(r'/Volumes/|/Users/|100\.126\.|BEGIN (?:OPENSSH|RSA) PRIVATE KEY|sk-(?:proj-)?[A-Za-z0-9]{20}')
+ for p in [ROOT/'README.md',*list((ROOT/'site/research').rglob('*.html')),*list((ROOT/'docs/research').glob('*.md')),ROOT/'research/evidence.json']:
+  if sensitive.search(p.read_text()):errors.append('operator-specific or secret-shaped content '+str(p))
+ result={'passed':not errors,'html_pages':len(pages),'research_pages':32,'local_links_checked':links,'chapters_per_language':len(CHAPTERS),'languages':list(LANGS),'main_aggregate_checks':True,'errors':errors}
+ print(json.dumps(result,ensure_ascii=False,indent=2))
+ if errors:sys.exit(1)
+if __name__=='__main__':check()

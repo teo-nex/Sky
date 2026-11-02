@@ -1,10 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
-  <title id="title">Sky</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="sky-icon-title">
+  <title id="sky-icon-title">Sky</title>
   <rect width="64" height="64" rx="13" fill="#06070a"/>
   <g fill="none" stroke="#e4b879" stroke-width="3.3" stroke-linecap="square" stroke-linejoin="round">
     <path d="M21 25H13C7 25 7 36 13 36H16C22 36 22 47 16 47H8"/>
-    <path d="M27 25V47M37 25L27 36L38 47"/>
-    <path d="M42 25L48 36V47M48 36L54 25"/>
+    <path d="M27 25V47"/>
+    <path d="M36 27L27 41M31 35L38 47" stroke-linecap="butt"/>
   </g>
-  <path d="M55 14L57 18.2L61.5 18.7L58.1 21.8L59 26.3L55 24L51 26.3L51.9 21.8L48.5 18.7L53 18.2Z" fill="#f9dca9"/>
+  <g transform="matrix(.1785714286 0 0 .1785714286 -1.0714285714 21)">
+    <path d="M230 25C255 30 276 45 286 72C296 45 317 30 342 25C316 42 301 59 296 78C291 98 288 115 286 140C284 115 281 98 276 78C271 59 256 42 230 25Z" fill="#e4b879"/>
+    <path d="M286 -62C287.2 13 289 25 301 27C313 29 331 25 349 22C327 28 307 31 298 36C290 40 288 48 286 59C284 48 282 40 274 36C265 31 245 28 223 22C241 25 259 29 271 27C283 25 284.8 13 286 -62Z" fill="#f9dca9"/>
+  </g>
 </svg>

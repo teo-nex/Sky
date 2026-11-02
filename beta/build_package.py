@@ -4,7 +4,8 @@ import argparse,gzip,hashlib,io,json,os,shutil,tarfile,tomllib,zipfile
 from pathlib import Path
 FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery'
 ROOT=Path(__file__).resolve().parent.parent
-VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
+NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
+VERSION=NATIVE_VERSION+'-agent.1'
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def build(binary,platform,out):
     out.mkdir(exist_ok=False,parents=False)
@@ -12,13 +13,13 @@ def build(binary,platform,out):
     data=binary.read_bytes()
     if platform.startswith('windows') and data[:2]!=b'MZ':raise ValueError('Expected native PE executable')
     if platform.startswith('linux') and data[:4]!=b'\x7fELF':raise ValueError('Expected native ELF executable')
-    for n in ['sky.py','install.py','prepare_image.py','README.en.md','README.ru.md']:shutil.copyfile(ROOT/'beta'/n,p/n)
+    for n in ['sky.py','agent.py','install.py','prepare_image.py','README.en.md','README.ru.md','AGENT-FIRST.en.md','AGENT-FIRST.ru.md']:shutil.copyfile(ROOT/'beta'/n,p/n)
     for n in ['runtime','example','images']:shutil.copytree(ROOT/'beta'/n,p/n,ignore=shutil.ignore_patterns('__pycache__'))
     shutil.copyfile(ROOT/'LICENSE',p/'LICENSE')
     core=p/'bin'/('sky-core.exe' if platform.startswith('windows') else 'sky-core');core.write_bytes(data);core.chmod(0o755)
     source={f.relative_to(ROOT).as_posix():sha(f) for f in sorted((ROOT/'crates/sky/src').glob('*.rs'))}
     source.update({n:sha(ROOT/n) for n in ['crates/sky/Cargo.toml','crates/sky/Cargo.lock']})
-    (p/'SOURCE.json').write_text(json.dumps({'repository':'https://github.com/teo-nex/Sky','tag':'v'+VERSION,'features':FEATURES,'native_sources':source},indent=2)+'\n')
+    (p/'SOURCE.json').write_text(json.dumps({'repository':'https://github.com/teo-nex/Sky','tag':'v'+NATIVE_VERSION,'adapter_version':VERSION,'features':FEATURES,'native_sources':source},indent=2)+'\n')
     files={f.relative_to(p).as_posix():sha(f) for f in sorted(p.rglob('*')) if f.is_file()}
     (p/'MANIFEST.json').write_text(json.dumps({'version':VERSION,'platform':platform,'files':files},indent=2)+'\n')
     if platform.startswith('windows'):

@@ -113,3 +113,7 @@ only the owned installation is removed, not your project or Docker images.
 See [the acceptance record](https://github.com/teo-nex/Sky/blob/v0.1.0-beta.2/docs/CLOSED-BETA.md) for exact versions, real upstream
 repositories and failures. This operator-assisted, unsigned closed beta is not a
 universal repository certification, fresh-OS install test or token-saving benchmark.
+
+## Agent First / headless MCP integration
+
+[Agent First / headless MCP integration](AGENT-FIRST.en.md)

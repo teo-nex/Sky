@@ -1,0 +1,81 @@
+"""No-inference integration safeguards; real child processes, no provider credentials."""
+import argparse,hashlib,importlib.util,json,os,sys,tempfile,time,unittest
+from pathlib import Path
+from unittest.mock import patch
+HERE=Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE));sys.path.insert(0,str(HERE/'runtime'))
+import agent,sky
+class Tests(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name).resolve();self.base=self.root/'install';self.base.mkdir();(self.base/'runtime').mkdir();(self.base/'runs').mkdir()
+  for n,v in [('MANIFEST.json',{}),('config.json',{'api_key_env':'SKY_FIXTURE_KEY'}),('runtime/profile.json',{})]:(self.base/n).write_text(json.dumps(v))
+  (self.base/'sky.py').write_text("import json,time,sys\nfrom pathlib import Path\nc=Path(sys.argv[sys.argv.index('--cancel-file')+1])\nif 'wait' in sys.argv:\n while not c.exists():time.sleep(.02)\n print(json.dumps({'ok':False,'error':'CANCELLED'}));sys.exit(1)\nprint(json.dumps({'ok':True,'applied':False}))\n")
+  self.project=self.root/'project';self.project.mkdir();(self.project/'code.py').write_text('print(1)\n')
+  self.stub=argparse.Namespace(BASE=self.base,VERSION='fixture',verify=lambda:None,selected=sky.selected,read=sky.read)
+  self.args=argparse.Namespace(project=str(self.project),write=['code.py'],create=[],check=['python3 code.py'],check_timeout=10,max_jobs=2,max_parallel=1,codex=True)
+  self.manager=None
+ def tearDown(self):
+  if self.manager:self.manager.close()
+  self.tmp.cleanup()
+ def install(self):
+  r=agent.init(self.stub,self.args);self.policy=self.project/'.sky-agent/policy.json';return r
+ def manager_open(self):
+  self.manager=agent.Manager(self.stub,self.policy,agent.sha(self.policy));return self.manager
+ def test_roundtrip_exact_existing_files(self):
+  (self.project/'AGENTS.md').write_bytes(b'Original\r\n');(self.project/'.codex').mkdir();(self.project/'.codex/config.toml').write_bytes(b'model = "example"\n')
+  self.install();agent.doctor(self.stub,self.args);agent.remove(self.stub,self.args)
+  self.assertEqual((self.project/'AGENTS.md').read_bytes(),b'Original\r\n');self.assertEqual((self.project/'.codex/config.toml').read_bytes(),b'model = "example"\n')
+ def test_new_files_removed(self):
+  self.install();agent.remove(self.stub,self.args);self.assertFalse((self.project/'AGENTS.md').exists());self.assertFalse((self.project/'.codex').exists())
+ def test_existing_agent_settings_unchanged(self):
+  (self.project/'.codex').mkdir();p=self.project/'.codex/config.toml';p.write_text('[agents]\nenabled=true\n');b=p.read_bytes()
+  with self.assertRaises(ValueError):self.install()
+  self.assertEqual(p.read_bytes(),b);self.assertFalse((self.project/'.sky-agent').exists())
+ def test_existing_feature_settings_unchanged(self):
+  (self.project/'.codex').mkdir();p=self.project/'.codex/config.toml';p.write_text('[features]\nmulti_agent_v2=true\n');b=p.read_bytes()
+  with self.assertRaises(ValueError):self.install()
+  self.assertEqual(p.read_bytes(),b);self.assertFalse((self.project/'.sky-agent').exists())
+ def test_both_native_backends_explicitly_disabled(self):
+  self.install();config=agent.tomllib.loads((self.project/'.codex/config.toml').read_text())
+  self.assertEqual(config['features'],{'multi_agent':False,'multi_agent_v2':False});self.assertFalse(config['agents']['enabled'])
+ def test_policy_drift_refuses_submit(self):
+  self.install();m=self.manager_open();self.policy.write_text('{}')
+  with self.assertRaises(ValueError):m.submit({'request_id':'a','task':'task'})
+ def test_backup_drift_refuses_restore(self):
+  (self.project/'AGENTS.md').write_text('original');self.install();(self.project/'.sky-agent/AGENTS.original').write_text('tampered')
+  with self.assertRaises(ValueError):agent.remove(self.stub,self.args)
+  self.assertIn(agent.MARKER,(self.project/'AGENTS.md').read_text())
+ def test_unknown_integration_file_preserved(self):
+  self.install();(self.project/'.sky-agent/user.txt').write_text('keep')
+  with self.assertRaises(ValueError):agent.remove(self.stub,self.args)
+ def test_no_worker_policy_edits(self):
+  self.args.write=['AGENTS.md'];(self.project/'AGENTS.md').write_text('x')
+  with self.assertRaises(ValueError):self.install()
+ def test_duplicate_is_idempotent_and_terminal(self):
+  self.install();m=self.manager_open();a={'request_id':'a','task':'task'};m.submit(a)
+  for t in m.threads:t.join(10)
+  self.assertEqual(m.submit(a)['state'],'SUCCEEDED');self.assertEqual(len(list(m.root.glob('job-*'))),1)
+  with self.assertRaises(ValueError):m.submit(a|{'task':'different'})
+ def test_scope_override_rejected(self):
+  self.install();m=self.manager_open()
+  for k in ['write','apply','model','max_jobs','checks']:
+   with self.assertRaises(ValueError):m.submit({'request_id':'a','task':'task',k:True})
+  self.assertEqual(len(m.jobs),0)
+ def test_parallel_limit_and_real_cancel(self):
+  self.install();m=self.manager_open();m.submit({'request_id':'a','task':'wait'})
+  with self.assertRaises(ValueError):m.submit({'request_id':'b','task':'task'})
+  m.cancel({'request_id':'a'});m.threads[0].join(10);self.assertEqual(m.status({'request_id':'a'})['state'],'CANCELLED')
+ def test_close_drains_real_child(self):
+  self.install();m=self.manager_open();m.submit({'request_id':'a','task':'wait'});m.close();self.assertEqual(m.status({'request_id':'a'})['state'],'CANCELLED');self.assertTrue(all(not t.is_alive() for t in m.threads))
+ def test_lifetime_budget_survives_restart(self):
+  self.args.max_jobs=1;self.install();m=self.manager_open();m.submit({'request_id':'a','task':'task'});m.threads[0].join(10);m.close();m=self.manager_open()
+  with self.assertRaises(ValueError):m.submit({'request_id':'b','task':'task'})
+ def test_no_second_server_or_unfinished_replay(self):
+  self.install();m=self.manager_open()
+  with self.assertRaises(FileExistsError):agent.Manager(self.stub,self.policy,agent.sha(self.policy))
+  m.close();f=m.root/'job-unfinished';f.mkdir();(f/'REQUEST.json').write_text('{"request_id":"x","task":"x"}')
+  with self.assertRaises(ValueError):agent.Manager(self.stub,self.policy,agent.sha(self.policy))
+ def test_tools_expose_no_authority_overrides(self):
+  tools=agent.tools();self.assertEqual(len(tools),5)
+  submit=next(x for x in tools if x['name']=='sky_submit');self.assertEqual(set(submit['inputSchema']['properties']),{'request_id','task'});self.assertFalse(submit['inputSchema']['additionalProperties'])
+if __name__=='__main__':unittest.main()

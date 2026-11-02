@@ -2,7 +2,7 @@
 """Offline release checks for aggregate arithmetic, bilingual completeness and local links."""
 import csv,hashlib,json,pathlib,re,sys,urllib.parse
 from html.parser import HTMLParser
-from build import ROOT,DATA,CHAPTERS,LANGS
+from build import ROOT,DATA,RECOVERED,CHAPTERS,LANGS
 class Page(HTMLParser):
  def __init__(self,text):
   super().__init__();self.links=[];self.ids=set();self.lang=None;self.feed(text)
@@ -51,8 +51,18 @@ def check():
  assert (ROOT/'site/research/downloads/evidence.json').read_bytes()==(ROOT/'research/evidence.json').read_bytes()
  rows=list(csv.DictReader((ROOT/'site/research/downloads/results.csv').open()));assert len(rows)==4
  for row,s in zip(rows,DATA['strata']):assert int(row['sky_logical'])==s['arms']['sky']['logical'] and float(row['ratio'])==s['logical_ratio']
+ assert len(RECOVERED['studies'])==6 and RECOVERED['selected_primary_hash_checks']==118
+ assert RECOVERED['full_raw_reaudit'] is False and RECOVERED['current_beta_measurement'] is False
+ assert RECOVERED['first_ever_Sky_version_recovered'] is False
+ assert all(r['fresh_full_raw_audit'] is False and r['current_beta_measurement'] is False for r in RECOVERED['studies'])
+ archive_rows=list(csv.DictReader((ROOT/'site/research/downloads/historical-index.csv').open()))
+ assert [r['study'] for r in archive_rows]==[r['study'] for r in RECOVERED['studies']]
+ assert (ROOT/'site/research/downloads/historical-index.json').read_bytes()==(ROOT/'research/historical-index.json').read_bytes()
+ for lang in LANGS:
+  assert '0.690×' in (ROOT/f'site/research/{lang}/index.html').read_text()
+  assert 'research-v3-20261008' in (ROOT/f'site/research/{lang}/lineage.html').read_text()
  sensitive=re.compile(r'/Volumes/|/Users/|100\.126\.|BEGIN (?:OPENSSH|RSA) PRIVATE KEY|sk-(?:proj-)?[A-Za-z0-9]{20}')
- for p in [ROOT/'README.md',*list((ROOT/'site/research').rglob('*.html')),*list((ROOT/'docs/research').glob('*.md')),ROOT/'research/evidence.json']:
+ for p in [ROOT/'README.md',*list((ROOT/'site/research').rglob('*.html')),*list((ROOT/'docs/research').glob('*.md')),ROOT/'research/evidence.json',ROOT/'research/historical-index.json']:
   if sensitive.search(p.read_text()):errors.append('operator-specific or secret-shaped content '+str(p))
  result={'passed':not errors,'html_pages':len(pages),'research_pages':32,'local_links_checked':links,'chapters_per_language':len(CHAPTERS),'languages':list(LANGS),'main_aggregate_checks':True,'errors':errors}
  print(json.dumps(result,ensure_ascii=False,indent=2))

@@ -1,6 +1,6 @@
 # Context. Execution. Evidence.
 An experimental report on Sky and coding-agent efficiency.
-RESEARCH EDITION / 02 NOVEMBER 2026
+RESEARCH EDITION / 03 NOVEMBER 2026
 The controlled engineering cohort used fewer logical tokens with Sky in four host/model strata. Both systems passed every functional check. The study also documents mixed earlier results, incomplete accounting and the limits of what this comparison can establish.
 
 ## 01. What the evidence says
@@ -14,10 +14,10 @@ The v359 main cohort contains 24 authored Python engineering tasks, executed by 
 
 | Host / model | Sky tokens | mini tokens | Ratio [95% CI] | Reduction | Strict Sky · mini |
 | --- | --- | --- | --- | --- | --- |
-| PC1 · Windows / Luna | 309 713 | 449 152 | 0.690 [0.539–0.856] | 31.0% | 24/24 · 24/24 |
-| PC1 · Windows / DeepSeek | 483 398 | 1 352 492 | 0.357 [0.246–0.514] | 64.3% | 24/24 · 22/24 |
-| PC2 · Linux / Luna | 227 103 | 434 387 | 0.523 [0.456–0.606] | 47.7% | 24/24 · 23/24 |
-| PC2 · Linux / DeepSeek | 395 883 | 1 058 090 | 0.374 [0.314–0.448] | 62.6% | 24/24 · 22/24 |
+| PC1 · Windows / Luna | 309 713 | 449 152 | 0.690× [0.539–0.856] | 31.0% | 24/24 · 24/24 |
+| PC1 · Windows / DeepSeek | 483 398 | 1 352 492 | 0.357× [0.246–0.514] | 64.3% | 24/24 · 22/24 |
+| PC2 · Linux / Luna | 227 103 | 434 387 | 0.523× [0.456–0.606] | 47.7% | 24/24 · 23/24 |
+| PC2 · Linux / DeepSeek | 395 883 | 1 058 090 | 0.374× [0.314–0.448] | 62.6% | 24/24 · 22/24 |
 
 Within these four host/model strata, Sky used 31.0–64.3% fewer logical tokens. All four pointwise task-cluster bootstrap intervals are below a ratio of 1. These are results for this authored bank and these configurations. They do not establish a universal saving, financial price reduction, equal population quality or repository-scale effectiveness.
 
@@ -50,6 +50,29 @@ The experiment does not test a learned planner deciding how to decompose unfamil
 Thousands of comparisons exist, but they answer different questions.
 
 The programme did not begin with mini-SWE-agent. It includes parent batching, configured native workers, changes to specifications and skills, feedback after invalid edits and later matched-file agent comparisons. Pooling their token percentages would mix different interventions and baselines. Reusing an old candidate for an offline audit creates a new analysis, not a new model result.
+
+### Three different kinds of number
+
+v359 names an experiment/source snapshot; 0.1.0-beta.2 names the later unified release; 0.690× is a token ratio. They are not one version sequence. The prominent four-row table is one matched comparison split by host and model. The earlier studies below answer other questions and cannot become extra replications of that table.
+
+### Recovered campaigns, 8–16 October 2026
+
+A read-only inventory of recovered storage found earlier original tasks, responses, grades, freeze files and source archives. The first campaigns catalogued here date to 8 October, well before the later v2xx study IDs. The previous report began with the accepted comparisons already mapped to their sources; it was not a claim that research started at v250.
+
+| Archived campaign | Result / grade files | Status |
+| --- | --- | --- |
+| research-v3-20261008 | 1 437 / 1 151 | Model/reasoning and orchestration experiments. Archived partial summary predates many result files; no final success rate inferred. |
+| research-v3.1-20261009 | 1 184 / 1 184 | Reasoning-only variant. Archived progress is an early snapshot, not a running job or final analysis. |
+| research-gemini-v1-20261009 | 251 / 251 | Partial Gemini campaign; incomplete accounting. Distinct model and protocol. |
+| research-unlimited-v1-20261010 | 2 207 / 1 532 | Budget/orchestration campaign; grades and usage are incomplete. Historical replay records are not new independent tasks. |
+| research-gemini-return-v2-20261012 | 445 / 444 | Stopped with error; incomplete grades and usage. No outcome replay or final-rate claim. |
+| sky-multimodel-20261016-v1 | Nested runs; see status | Nested run layout: root cell counts are inapplicable. Earlier audit: 921/1,500 terminal, 3 issues; a later snapshot reports more progress. Overlap/exact-once mapping unresolved. |
+
+These are counts of original result and grade files, not successful solutions or independent comparisons. Selected preservation checks verified 118 primary files and the two source archives against original recovery manifests. A fresh full raw-stream/usage audit and cross-campaign deduplication have not been completed. Early model/reasoning/orchestration studies are not measurements of the current Sky beta. Stale partial summaries must not be substituted for later final totals.
+
+The source archives contain copies labelled source62–119 and rejected copies source121–122, including intentionally altered negative fixtures. Their presence does not identify a canonical first release, prove continuous source history from v1, or justify executing archived runners. The sanitized archive inventory is downloadable separately from the performance results.
+
+### Previously accepted comparison lineage
 
 | Series | Intervention | Scale | Result / limit |
 | --- | --- | --- | --- |
@@ -376,12 +399,14 @@ Four separate estimates from a complete 192-execution cohort.
 
 The primary token statistic is the ratio of aggregate Sky logical tokens to aggregate mini logical tokens in a host/model stratum. A ratio below 1 favors Sky on this workload measure. Confidence intervals resample task clusters, retaining the paired arms, with 20,000 bootstrap samples and seed 359332. The four strata remain separate.
 
+Read 0.690× as 309,713 ÷ 449,152: Sky used about 69% of mini’s logical tokens, or 31% fewer. 0.357× means about 64.3% fewer. These are ratios, not release versions or money. The same task identities were repeated on two different host/platform configurations with stochastic model trajectories. This was not a randomized, otherwise-identical Windows-versus-Linux trial. Different host ratios therefore do not establish an operating-system advantage or invalidate the paired agent comparison.
+
 | Host / model | Sky tokens | mini tokens | Ratio [95% CI] | Reduction | Strict Sky · mini |
 | --- | --- | --- | --- | --- | --- |
-| PC1 · Windows / Luna | 309 713 | 449 152 | 0.690 [0.539–0.856] | 31.0% | 24/24 · 24/24 |
-| PC1 · Windows / DeepSeek | 483 398 | 1 352 492 | 0.357 [0.246–0.514] | 64.3% | 24/24 · 22/24 |
-| PC2 · Linux / Luna | 227 103 | 434 387 | 0.523 [0.456–0.606] | 47.7% | 24/24 · 23/24 |
-| PC2 · Linux / DeepSeek | 395 883 | 1 058 090 | 0.374 [0.314–0.448] | 62.6% | 24/24 · 22/24 |
+| PC1 · Windows / Luna | 309 713 | 449 152 | 0.690× [0.539–0.856] | 31.0% | 24/24 · 24/24 |
+| PC1 · Windows / DeepSeek | 483 398 | 1 352 492 | 0.357× [0.246–0.514] | 64.3% | 24/24 · 22/24 |
+| PC2 · Linux / Luna | 227 103 | 434 387 | 0.523× [0.456–0.606] | 47.7% | 24/24 · 23/24 |
+| PC2 · Linux / DeepSeek | 395 883 | 1 058 090 | 0.374× [0.314–0.448] | 62.6% | 24/24 · 22/24 |
 
 ### Request, time and cache detail
 
@@ -492,7 +517,7 @@ More repeats on the same easy tasks estimate run variability; they do not create
 
 A deterministic six-issue evaluator sample was selected from official SWE-bench Multilingual: two Axios, two jq and two Ruff issues. Five passed the local starter/gold qualification. Axios issue 4738 produced passing gold TAP output but reached the official timeout and remains unqualified. No agent model series has been registered or run on these external issues.
 
-The accepted evaluator cases are axios__axios-4731, jqlang__jq-2235, jqlang__jq-2598, astral-sh__ruff-15309 and astral-sh__ruff-15330. Evaluation ran without network, with dropped capabilities, no-new-privileges, read-only root filesystem and bounded resources. The full repository workspace and patch-delivery adapter still need implementation and qualification. Gold patches and hidden test lists must stay outside model input.
+The accepted evaluator cases are axios__axios-4731, jqlang__jq-2235, jqlang__jq-2598, astral-sh__ruff-15309 and astral-sh__ruff-15330. Evaluation ran without network, with dropped capabilities, no-new-privileges, read-only root filesystem and bounded resources. At this historical checkpoint, the full-workspace/patch adapter was not qualified for these five official issues. Later beta.2 integration tasks on Go chi, JavaScript d3-array and Rust semver exercised real repositories on both PCs; they are separate acceptance checks, not paired research or solutions to those five issues. Gold patches and hidden test lists must stay outside model input.
 
 ### A proposed control matrix
 
@@ -509,7 +534,7 @@ This matrix is a proposal, not evidence that these experiments have happened. An
 ## 14. Source, provenance and references
 A reader should be able to tell exactly which claim belongs to which build.
 
-The current project-capable source is preserved on separate Linux and Windows research branches. The default branch keeps the original v177 source tree alongside this presentation. These are research snapshots, not a unified portable release. Source publication was verified against the qualified remote source and common runtime helpers.
+The v359 measurements belong to the separate Linux and Windows project-capable research snapshots named below. They remain unchanged. The default branch now contains unified 0.1.0-beta.2 source and native packages, with a separate Go/JavaScript/Rust repository-integration acceptance record. The Agent First adapter is a later packaging/integration change over that beta core. Neither later build inherits the historical token estimates without a new matched study.
 
 #### Linux
 

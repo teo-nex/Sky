@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Sky</title>
+  <rect width="64" height="64" rx="13" fill="#06070a"/>
+  <g fill="none" stroke="#e4b879" stroke-width="3.3" stroke-linecap="square" stroke-linejoin="round">
+    <path d="M21 25H13C7 25 7 36 13 36H16C22 36 22 47 16 47H8"/>
+    <path d="M27 25V47M37 25L27 36L38 47"/>
+    <path d="M42 25L48 36V47M48 36L54 25"/>
+  </g>
+  <path d="M55 14L57 18.2L61.5 18.7L58.1 21.8L59 26.3L55 24L51 26.3L51.9 21.8L48.5 18.7L53 18.2Z" fill="#f9dca9"/>
+</svg>

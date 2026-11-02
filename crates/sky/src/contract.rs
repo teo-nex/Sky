@@ -31,6 +31,14 @@ pub struct OperatorCaps {
 }
 
 pub fn read_control_file(path: &Path) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let parent=path.parent().ok_or("control file has no parent")?;
+        let leaf=path.file_name().and_then(|s|s.to_str()).ok_or("control file has no Unicode leaf")?;
+        let root=crate::native_fs::Root::open(parent)?;
+        let snapshot=root.read(leaf, MAX_CONTROL_FILE_BYTES as usize)?.ok_or("control file absent")?;
+        return String::from_utf8(snapshot.bytes).map_err(|_|"control file must be UTF-8".into());
+    }
     #[cfg(target_os = "macos")]
     {
         const O_NOFOLLOW_ANY: i32 = 0x2000_0000;
@@ -130,7 +138,7 @@ pub fn read_control_file(path: &Path) -> Result<String, String> {
 
         String::from_utf8(buf).map_err(|e| format!("control file '{}' is not valid UTF-8: {e}", path.display()))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = path;
         Err("secure control file read is only supported on macOS".to_string())
@@ -441,6 +449,19 @@ pub fn validate_operator_caps(contract: &Contract, operator: &OperatorCaps) -> R
 }
 
 pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let root=crate::native_fs::Root::open(project_dir)?;
+        for input in &contract.inputs {
+            if root.read(input,4_194_304)?.is_none(){return Err(format!("input '{input}' absent"));}
+        }
+        for write in &contract.write_scope {
+            if root.read(write,4_194_304)?.is_some() && !contract.inputs.contains(write){
+                return Err(format!("existing writable file '{write}' must also be input"));
+            }
+        }
+        return root.verify_visible_root();
+    }
     let root_meta = fs::symlink_metadata(project_dir)
         .map_err(|e| format!("project directory '{}' does not exist or inaccessible: {e}", project_dir.display()))?;
 

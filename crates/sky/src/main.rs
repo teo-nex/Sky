@@ -242,6 +242,19 @@ fn parse_subcommand_args(args: &[String]) -> (Option<PathBuf>, Option<PathBuf>, 
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.len() == 1 && args[0] == "capabilities" {
+        #[cfg(target_os = "windows")]
+        println!("{{\"os\":\"windows\",\"arch\":\"{}\",\"native_agent_process\":true,\"native_agent_execution\":false,\"execution_backend\":\"linux-oci-via-fixed-helper\",\"untrusted_host_execution\":false,\"native_rooted_files\":true,\"native_contract_seal\":true,\"workspace_mutation\":\"exclusive-in-place\",\"crash_atomic_replace\":false,\"source_apply\":false,\"platform_build\":\"v351-research\"}}", std::env::consts::ARCH);
+        #[cfg(not(target_os = "windows"))]
+        println!("{{\"os\":\"{}\",\"arch\":\"{}\",\"native_agent_execution\":{},\"platform_build\":\"v351-research\"}}", std::env::consts::OS, std::env::consts::ARCH, cfg!(target_os = "macos"));
+        return;
+    }
+    #[cfg(not(target_os = "macos"))]
+    if matches!(args.first().map(String::as_str), Some("plan" | "runtime" | "computer-host")) ||
+        (!cfg!(target_os = "windows") && matches!(args.first().map(String::as_str),Some("contract"|"model"|"tools"))) {
+        println!("{{\"ok\":false,\"code\":\"UNSUPPORTED_PLATFORM\",\"execution_authority\":false}}");
+        exit(2);
+    }
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
         println!("{}", VERSION_LINE);
         println!();
@@ -250,6 +263,9 @@ fn main() {
         println!("Usage:");
         println!("  sky --help");
         println!("  sky --version");
+        println!("  sky capabilities");
+        #[cfg(not(target_os = "macos"))]
+        println!("Use sky capabilities for platform and protected execution backend limits.");
         println!("  sky contract <seal|draft-validate|validate> --contract PATH --project PATH --operator PATH");
         println!("  sky model --contract PATH --project PATH --operator PATH --state PATH --config PATH --request PATH [--native-profile PATH --deliver-native]");
         println!("  sky tools --contract PATH --project PATH --operator PATH --state PATH");
@@ -552,6 +568,23 @@ fn model_cli_input_paths<'a>(
 ) -> Result<(&'a std::path::Path, &'a str, &'a str), &'static str> {
     const INVALID_INPUT: &str = "INVALID_INPUT";
 
+    #[cfg(target_os="windows")]
+    {
+        let cp=std::path::Path::new(config);
+        let rp=std::path::Path::new(request);
+        for raw in [config,request] {
+            if raw.is_empty() || raw.len()>4096 || raw.chars().any(char::is_control) { return Err(INVALID_INPUT); }
+            sky::private_state::validate_lexical_path(std::path::Path::new(raw)).map_err(|_|INVALID_INPUT)?;
+        }
+        let c_parent=cp.parent().ok_or(INVALID_INPUT)?;
+        let r_parent=rp.parent().ok_or(INVALID_INPUT)?;
+        let c_leaf=cp.file_name().and_then(|v|v.to_str()).ok_or(INVALID_INPUT)?;
+        let r_leaf=rp.file_name().and_then(|v|v.to_str()).ok_or(INVALID_INPUT)?;
+        if c_parent!=r_parent || c_leaf.eq_ignore_ascii_case(r_leaf) { return Err(INVALID_INPUT); }
+        // Root applies the strict local-drive/no-reparse native admission.
+        sky::native_fs::Root::open(c_parent).map_err(|_|INVALID_INPUT)?;
+        return Ok((c_parent,c_leaf,r_leaf));
+    }
     if config.is_empty() || config.len() > 4096 || request.is_empty() || request.len() > 4096 {
         return Err(INVALID_INPUT);
     }

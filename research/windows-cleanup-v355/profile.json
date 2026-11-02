@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "experiment": "sky-cross-platform-v351",
+  "image": "docker.io/library/python@sha256:47f36929d95852c8aa959380eeeea761ba7411ebe793d090da4cd518ac3af237",
+  "image_id": "sha256:47f36929d95852c8aa959380eeeea761ba7411ebe793d090da4cd518ac3af237",
+  "architecture": "amd64",
+  "os": "linux",
+  "image_env": [
+    "PATH=/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "PYTHON_VERSION=3.14.6",
+    "PYTHON_SHA256=143b1dddefaec3bd2e21e3b839b34a2b7fb9842272883c576420d605e9f30c63"
+  ],
+  "uid": 1000,
+  "gid": 1000,
+  "allowed_workspace_root": "C:\\Users\\tim11\\source\\repos\\Sky-Windows-v351-native"
+}

@@ -6,3 +6,5 @@
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{animation:none!important;transition:none!important}}
 
 .wordmark-star svg{display:block;width:.83em;height:1.12em;overflow:visible}.wordmark-star{vertical-align:middle}
+
+.research-actions{justify-content:flex-start;margin-top:36px}.research-section .method-line strong{font-size:14px}

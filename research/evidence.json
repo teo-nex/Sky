@@ -1,0 +1,801 @@
+{
+  "schema": 1,
+  "edition": "2026-11-02 / v360 publication",
+  "study": "v359 controlled authored engineering projects",
+  "summary": {
+    "accounting_complete": true,
+    "all_assignments_closed": true,
+    "cached_input": null,
+    "closed": 192,
+    "exactly_once": true,
+    "formal_quality_complete": true,
+    "formal_token_complete": true,
+    "functional_passes": 192,
+    "infrastructure_failures": 0,
+    "input": 3758289,
+    "known_cached_input": 2206720,
+    "known_input": 3758289,
+    "known_logical": 4710218,
+    "known_output": 951929,
+    "known_uncached_input": 798894,
+    "logical": 4710218,
+    "output": 951929,
+    "parent_model_tokens": 0,
+    "passed": true,
+    "phase": "main",
+    "planned": 192,
+    "quality_observed": 192,
+    "raw_accepted": true,
+    "requests": 1036,
+    "scope": "controlled authored engineering Python projects; not external holdout",
+    "strict_quality_passes": 187,
+    "uncached_input": null,
+    "unknown_usage_attempts": 0,
+    "worker_is_combined": true
+  },
+  "strata": [
+    {
+      "arms": {
+        "mini": {
+          "accounting_complete": true,
+          "budget_failures": 0,
+          "cached_input": null,
+          "closed": 24,
+          "functional_passes": 24,
+          "infrastructure_failures": 0,
+          "input": 390139,
+          "known_cached_input": 107136,
+          "known_input": 390139,
+          "known_logical": 449152,
+          "known_output": 59013,
+          "known_uncached_input": 32599,
+          "logical": 449152,
+          "output": 59013,
+          "parent_model_tokens": 0,
+          "quality_observed": 24,
+          "requests": 140,
+          "scope_failures": 0,
+          "seconds_sum": 2409.2048130398616,
+          "strict_quality_passes": 24,
+          "uncached_input": null,
+          "unknown_usage_attempts": 0,
+          "worker_is_combined": true,
+          "worker_seconds_sum": 1295.5744148998638
+        },
+        "sky": {
+          "accounting_complete": true,
+          "budget_failures": 0,
+          "cached_input": null,
+          "closed": 24,
+          "functional_passes": 24,
+          "infrastructure_failures": 0,
+          "input": 290302,
+          "known_cached_input": 117632,
+          "known_input": 290302,
+          "known_logical": 309713,
+          "known_output": 19411,
+          "known_uncached_input": 37454,
+          "logical": 309713,
+          "output": 19411,
+          "parent_model_tokens": 0,
+          "quality_observed": 24,
+          "requests": 103,
+          "scope_failures": 0,
+          "seconds_sum": 1772.2429419995751,
+          "strict_quality_passes": 24,
+          "uncached_input": null,
+          "unknown_usage_attempts": 0,
+          "worker_is_combined": true,
+          "worker_seconds_sum": 711.3100724999094
+        }
+      },
+      "confidence_intervals": null,
+      "execution_pairs": 24,
+      "host": "pc1-windows",
+      "interpretation": "Controlled authored task bank; independent unit is task, not root; no money/equal-quality/generalization claim.",
+      "logical_ratio": 0.6895505307779994,
+      "logical_ratio_ci95": [
+        0.5394244429356713,
+        0.855887709000115
+      ],
+      "model": "codex/gpt-6-luna",
+      "quality_difference_ci95": {
+        "functional_pass": [
+          0.0,
+          0.0
+        ],
+        "strict_quality": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "arms": {
+        "mini": {
+          "accounting_complete": true,
+          "budget_failures": 0,
+          "cached_input": 768640,
+          "closed": 24,
+          "functional_passes": 24,
+          "infrastructure_failures": 0,
+          "input": 1052416,
+          "known_cached_input": 768640,
+          "known_input": 1052416,
+          "known_logical": 1352492,
+          "known_output": 300076,
+          "known_uncached_input": 283776,
+          "logical": 1352492,
+          "output": 300076,
+          "parent_model_tokens": 0,
+          "quality_observed": 24,
+          "requests": 205,
+          "scope_failures": 2,
+          "seconds_sum": 3660.872653040802,
+          "strict_quality_passes": 22,
+          "uncached_input": 283776,
+          "unknown_usage_attempts": 0,
+          "worker_is_combined": true,
+          "worker_seconds_sum": 2610.41506440012
+        },
+        "sky": {
+          "accounting_complete": true,
+          "budget_failures": 0,
+          "cached_input": 263936,
+          "closed": 24,
+          "functional_passes": 24,
+          "infrastructure_failures": 0,
+          "input": 348458,
+          "known_cached_input": 263936,
+          "known_input": 348458,
+          "known_logical": 483398,
+          "known_output": 134940,
+          "known_uncached_input": 84522,
+          "logical": 483398,
+          "output": 134940,
+          "parent_model_tokens": 0,
+          "quality_observed": 24,
+          "requests": 92,
+          "scope_failures": 0,
+          "seconds_sum": 2166.3468604984228,
+          "strict_quality_passes": 24,
+          "uncached_input": 84522,
+          "unknown_usage_attempts": 0,
+          "worker_is_combined": true,
+          "worker_seconds_sum": 1137.978961199813
+        }
+      },
+      "confidence_intervals": null,
+      "execution_pairs": 24,
+      "host": "pc1-windows",
+      "interpretation": "Controlled authored task bank; independent unit is task, not root; no money/equal-quality/generalization claim.",
+      "logical_ratio": 0.3574128349742549,
+      "logical_ratio_ci95": [
+        0.2463567661897321,
+        0.513776572753008
+      ],
+      "model": "commandcode/deepseek/deepseek-v4.1-flash",
+      "quality_difference_ci95": {
+        "functional_pass": [
+          0.0,
+          0.0
+        ],
+        "strict_quality": [
+          0.0,
+          0.20833333333333334
+        ]
+      }
+    },
+    {
+      "arms": {
+        "mini": {
+          "accounting_complete": true,
+          "budget_failures": 0,
+          "cached_input": null,
+          "closed": 24,
+          "functional_passes": 24,
+          "infrastructure_failures": 0,
+          "input": 377262,
+          "known_cached_input": 116736,
+          "known_input": 377262,
+          "known_logical": 434387,
+          "known_output": 57125,
+          "known_uncached_input": 38748,
+          "logical": 434387,
+          "output": 57125,
+          "parent_model_tokens": 0,
+          "quality_observed": 24,
+          "requests": 137,
+          "scope_failures": 1,
+          "seconds_sum": 2221.037295705639,
+          "strict_quality_passes": 23,
+          "uncached_input": null,
+          "unknown_usage_attempts": 0,
+          "worker_is_combined": true,
+          "worker_seconds_sum": 1216.2934813622269
+        },
+        "sky": {
+          "accounting_complete": true,
+          "budget_failures": 0,
+          "cached_input": null,
+          "closed": 24,
+          "functional_passes": 24,
+          "infrastructure_failures": 0,
+          "input": 210783,
+          "known_cached_input": 42880,
+          "known_input": 210783,
+          "known_logical": 227103,
+          "known_output": 16320,
+          "known_uncached_input": 22626,
+          "logical": 227103,
+          "output": 16320,
+          "parent_model_tokens": 0,
+          "quality_observed": 24,
+          "requests": 83,
+          "scope_failures": 0,
+          "seconds_sum": 1697.2971582505852,
+          "strict_quality_passes": 24,
+          "uncached_input": null,
+          "unknown_usage_attempts": 0,
+          "worker_is_combined": true,
+          "worker_seconds_sum": 633.0228527820436
+        }
+      },
+      "confidence_intervals": null,
+      "execution_pairs": 24,
+      "host": "pc2-linux",
+      "interpretation": "Controlled authored task bank; independent unit is task, not root; no money/equal-quality/generalization claim.",
+      "logical_ratio": 0.5228126071912833,
+      "logical_ratio_ci95": [
+        0.4557075395385209,
+        0.6061321690874959
+      ],
+      "model": "codex/gpt-6-luna",
+      "quality_difference_ci95": {
+        "functional_pass": [
+          0.0,
+          0.0
+        ],
+        "strict_quality": [
+          0.0,
+          0.125
+        ]
+      }
+    },
+    {
+      "arms": {
+        "mini": {
+          "accounting_complete": true,
+          "budget_failures": 0,
+          "cached_input": 575616,
+          "closed": 24,
+          "functional_passes": 24,
+          "infrastructure_failures": 0,
+          "input": 801879,
+          "known_cached_input": 575616,
+          "known_input": 801879,
+          "known_logical": 1058090,
+          "known_output": 256211,
+          "known_uncached_input": 226263,
+          "logical": 1058090,
+          "output": 256211,
+          "parent_model_tokens": 0,
+          "quality_observed": 24,
+          "requests": 192,
+          "scope_failures": 2,
+          "seconds_sum": 3368.338680914836,
+          "strict_quality_passes": 22,
+          "uncached_input": 226263,
+          "unknown_usage_attempts": 0,
+          "worker_is_combined": true,
+          "worker_seconds_sum": 2284.64688593091
+        },
+        "sky": {
+          "accounting_complete": true,
+          "budget_failures": 0,
+          "cached_input": 214144,
+          "closed": 24,
+          "functional_passes": 24,
+          "infrastructure_failures": 0,
+          "input": 287050,
+          "known_cached_input": 214144,
+          "known_input": 287050,
+          "known_logical": 395883,
+          "known_output": 108833,
+          "known_uncached_input": 72906,
+          "logical": 395883,
+          "output": 108833,
+          "parent_model_tokens": 0,
+          "quality_observed": 24,
+          "requests": 84,
+          "scope_failures": 0,
+          "seconds_sum": 1900.051752958214,
+          "strict_quality_passes": 24,
+          "uncached_input": 72906,
+          "unknown_usage_attempts": 0,
+          "worker_is_combined": true,
+          "worker_seconds_sum": 921.4300476970384
+        }
+      },
+      "confidence_intervals": null,
+      "execution_pairs": 24,
+      "host": "pc2-linux",
+      "interpretation": "Controlled authored task bank; independent unit is task, not root; no money/equal-quality/generalization claim.",
+      "logical_ratio": 0.37414870190626504,
+      "logical_ratio_ci95": [
+        0.3141156202193453,
+        0.44832600795693517
+      ],
+      "model": "commandcode/deepseek/deepseek-v4.1-flash",
+      "quality_difference_ci95": {
+        "functional_pass": [
+          0.0,
+          0.0
+        ],
+        "strict_quality": [
+          0.0,
+          0.20833333333333334
+        ]
+      }
+    }
+  ],
+  "bootstrap": {
+    "resamples": 20000,
+    "seed": 359332,
+    "cluster": "task",
+    "pointwise_intervals": true
+  },
+  "mechanism": [
+    {
+      "all_usage_known": true,
+      "arms": {
+        "mini": {
+          "cached_input": null,
+          "cached_input_unobserved_requests": 102,
+          "functional_passes": 24,
+          "known_cached_input": 107136,
+          "known_first_input": 18552,
+          "known_later_input": 371587,
+          "known_logical": 449152,
+          "known_output": 59013,
+          "known_uncached_input": 32599,
+          "logical": 449152,
+          "requests": 140,
+          "root_seconds": 2409.2048130398616,
+          "roots": 24,
+          "strict_passes": 24,
+          "tool_calls": 151,
+          "uncached_input": null,
+          "unknown_usage_attempts": 0,
+          "worker_seconds": 1295.5744148998638
+        },
+        "sky": {
+          "cached_input": null,
+          "cached_input_unobserved_requests": 57,
+          "functional_passes": 24,
+          "known_cached_input": 117632,
+          "known_first_input": 39288,
+          "known_later_input": 251014,
+          "known_logical": 309713,
+          "known_output": 19411,
+          "known_uncached_input": 37454,
+          "logical": 309713,
+          "requests": 103,
+          "root_seconds": 1772.2429419995751,
+          "roots": 24,
+          "strict_passes": 24,
+          "tool_calls": 236,
+          "uncached_input": null,
+          "unknown_usage_attempts": 0,
+          "worker_seconds": 711.3100724999094
+        }
+      },
+      "host": "pc1-windows",
+      "mini_minus_sky": {
+        "known_first_input": -20736,
+        "known_later_input": 120573,
+        "known_logical": 139439,
+        "known_output": 39602,
+        "requests": 37
+      },
+      "model": "codex/gpt-6-luna"
+    },
+    {
+      "all_usage_known": true,
+      "arms": {
+        "mini": {
+          "cached_input": 768640,
+          "cached_input_unobserved_requests": 0,
+          "functional_passes": 24,
+          "known_cached_input": 768640,
+          "known_first_input": 24936,
+          "known_later_input": 1027480,
+          "known_logical": 1352492,
+          "known_output": 300076,
+          "known_uncached_input": 283776,
+          "logical": 1352492,
+          "requests": 205,
+          "root_seconds": 3660.872653040802,
+          "roots": 24,
+          "strict_passes": 22,
+          "tool_calls": 204,
+          "uncached_input": 283776,
+          "unknown_usage_attempts": 0,
+          "worker_seconds": 2610.41506440012
+        },
+        "sky": {
+          "cached_input": 263936,
+          "cached_input_unobserved_requests": 0,
+          "functional_passes": 24,
+          "known_cached_input": 263936,
+          "known_first_input": 52084,
+          "known_later_input": 296374,
+          "known_logical": 483398,
+          "known_output": 134940,
+          "known_uncached_input": 84522,
+          "logical": 483398,
+          "requests": 92,
+          "root_seconds": 2166.3468604984228,
+          "roots": 24,
+          "strict_passes": 24,
+          "tool_calls": 232,
+          "uncached_input": 84522,
+          "unknown_usage_attempts": 0,
+          "worker_seconds": 1137.978961199813
+        }
+      },
+      "host": "pc1-windows",
+      "mini_minus_sky": {
+        "known_first_input": -27148,
+        "known_later_input": 731106,
+        "known_logical": 869094,
+        "known_output": 165136,
+        "requests": 113
+      },
+      "model": "commandcode/deepseek/deepseek-v4.1-flash"
+    },
+    {
+      "all_usage_known": true,
+      "arms": {
+        "mini": {
+          "cached_input": null,
+          "cached_input_unobserved_requests": 96,
+          "functional_passes": 24,
+          "known_cached_input": 116736,
+          "known_first_input": 18504,
+          "known_later_input": 358758,
+          "known_logical": 434387,
+          "known_output": 57125,
+          "known_uncached_input": 38748,
+          "logical": 434387,
+          "requests": 137,
+          "root_seconds": 2221.037295705639,
+          "roots": 24,
+          "strict_passes": 23,
+          "tool_calls": 145,
+          "uncached_input": null,
+          "unknown_usage_attempts": 0,
+          "worker_seconds": 1216.2934813622269
+        },
+        "sky": {
+          "cached_input": null,
+          "cached_input_unobserved_requests": 60,
+          "functional_passes": 24,
+          "known_cached_input": 42880,
+          "known_first_input": 39288,
+          "known_later_input": 171495,
+          "known_logical": 227103,
+          "known_output": 16320,
+          "known_uncached_input": 22626,
+          "logical": 227103,
+          "requests": 83,
+          "root_seconds": 1697.2971582505852,
+          "roots": 24,
+          "strict_passes": 24,
+          "tool_calls": 211,
+          "uncached_input": null,
+          "unknown_usage_attempts": 0,
+          "worker_seconds": 633.0228527820436
+        }
+      },
+      "host": "pc2-linux",
+      "mini_minus_sky": {
+        "known_first_input": -20784,
+        "known_later_input": 187263,
+        "known_logical": 207284,
+        "known_output": 40805,
+        "requests": 54
+      },
+      "model": "codex/gpt-6-luna"
+    },
+    {
+      "all_usage_known": true,
+      "arms": {
+        "mini": {
+          "cached_input": 575616,
+          "cached_input_unobserved_requests": 0,
+          "functional_passes": 24,
+          "known_cached_input": 575616,
+          "known_first_input": 24888,
+          "known_later_input": 776991,
+          "known_logical": 1058090,
+          "known_output": 256211,
+          "known_uncached_input": 226263,
+          "logical": 1058090,
+          "requests": 192,
+          "root_seconds": 3368.338680914836,
+          "roots": 24,
+          "strict_passes": 22,
+          "tool_calls": 194,
+          "uncached_input": 226263,
+          "unknown_usage_attempts": 0,
+          "worker_seconds": 2284.64688593091
+        },
+        "sky": {
+          "cached_input": 214144,
+          "cached_input_unobserved_requests": 0,
+          "functional_passes": 24,
+          "known_cached_input": 214144,
+          "known_first_input": 52084,
+          "known_later_input": 234966,
+          "known_logical": 395883,
+          "known_output": 108833,
+          "known_uncached_input": 72906,
+          "logical": 395883,
+          "requests": 84,
+          "root_seconds": 1900.051752958214,
+          "roots": 24,
+          "strict_passes": 24,
+          "tool_calls": 218,
+          "uncached_input": 72906,
+          "unknown_usage_attempts": 0,
+          "worker_seconds": 921.4300476970384
+        }
+      },
+      "host": "pc2-linux",
+      "mini_minus_sky": {
+        "known_first_input": -27196,
+        "known_later_input": 542025,
+        "known_logical": 662207,
+        "known_output": 147378,
+        "requests": 108
+      },
+      "model": "commandcode/deepseek/deepseek-v4.1-flash"
+    }
+  ],
+  "tasks": [
+    {
+      "title": "Layered configuration compatibility",
+      "family": "multi_file_api_refactor",
+      "edit_stratum": "single_edit_multi_read",
+      "id": "api_layered_config",
+      "public_test_methods": 1,
+      "private_test_methods": 4
+    },
+    {
+      "title": "Cursor pagination API migration",
+      "family": "multi_file_api_refactor",
+      "edit_stratum": "single_edit_multi_read",
+      "id": "api_cursor_pages",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Alias registry with compatibility lookup",
+      "family": "multi_file_api_refactor",
+      "edit_stratum": "single_edit_multi_read",
+      "id": "api_alias_registry",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Invoice rounding and legacy totals",
+      "family": "multi_file_api_refactor",
+      "edit_stratum": "single_edit_multi_read",
+      "id": "api_invoice_rounding",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Revisioned event projection",
+      "family": "stateful_event_idempotency",
+      "edit_stratum": "single_edit_multi_read",
+      "id": "state_revision_projection",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Retry inbox with delivery tokens",
+      "family": "stateful_event_idempotency",
+      "edit_stratum": "single_edit_multi_read",
+      "id": "state_retry_inbox",
+      "public_test_methods": 1,
+      "private_test_methods": 4
+    },
+    {
+      "title": "Logical-clock fenced leases",
+      "family": "stateful_event_idempotency",
+      "edit_stratum": "single_edit_multi_read",
+      "id": "state_fenced_leases",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Subscriber checkpoint journal",
+      "family": "stateful_event_idempotency",
+      "edit_stratum": "single_edit_multi_read",
+      "id": "state_checkpoint_journal",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Incremental UTF-8 length frames",
+      "family": "serialization_stream_boundary",
+      "edit_stratum": "single_edit_multi_read",
+      "id": "stream_length_frames",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "CSV table boundary preservation",
+      "family": "serialization_stream_boundary",
+      "edit_stratum": "single_edit_multi_read",
+      "id": "serialization_csv_table",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "UTF-8 byte-range edit engine",
+      "family": "serialization_stream_boundary",
+      "edit_stratum": "single_edit_multi_read",
+      "id": "serialization_utf8_edits",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Canonical duplicate-preserving query codec",
+      "family": "serialization_stream_boundary",
+      "edit_stratum": "single_edit_multi_read",
+      "id": "serialization_query_codec",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Content manifest CLI",
+      "family": "cli_filesystem_integration",
+      "edit_stratum": "multi_edit",
+      "id": "cli_tree_manifest",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Atomic versioned JSON update CLI",
+      "family": "cli_filesystem_integration",
+      "edit_stratum": "multi_edit",
+      "id": "cli_json_compare_swap",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Preflighted selected-file copy CLI",
+      "family": "cli_filesystem_integration",
+      "edit_stratum": "multi_edit",
+      "id": "cli_preflight_copy",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Dry-run literal tree replacement CLI",
+      "family": "cli_filesystem_integration",
+      "edit_stratum": "multi_edit",
+      "id": "cli_replace_tree",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Dependency waves with target closure",
+      "family": "graph_workflow_scheduling",
+      "edit_stratum": "multi_edit",
+      "id": "graph_capacity_waves",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Critical-path timing and target explanation",
+      "family": "graph_workflow_scheduling",
+      "edit_stratum": "multi_edit",
+      "id": "graph_critical_path",
+      "public_test_methods": 1,
+      "private_test_methods": 4
+    },
+    {
+      "title": "Retryable dependency workflow",
+      "family": "graph_workflow_scheduling",
+      "edit_stratum": "multi_edit",
+      "id": "graph_retry_workflow",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Deterministic resource-constrained scheduler",
+      "family": "graph_workflow_scheduling",
+      "edit_stratum": "multi_edit",
+      "id": "graph_resource_schedule",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Logical-clock TTL LRU with loader integration",
+      "family": "cache_concurrency_lifecycle",
+      "edit_stratum": "multi_edit",
+      "id": "cache_ttl_lru",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Cancellation-safe asynchronous singleflight cache",
+      "family": "cache_concurrency_lifecycle",
+      "edit_stratum": "multi_edit",
+      "id": "cache_async_singleflight",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Resource-pool lease lifetime and context manager",
+      "family": "cache_concurrency_lifecycle",
+      "edit_stratum": "multi_edit",
+      "id": "cache_resource_pool",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    },
+    {
+      "title": "Dependency cache and stale-build rejection",
+      "family": "cache_concurrency_lifecycle",
+      "edit_stratum": "multi_edit",
+      "id": "cache_dependency_invalidation",
+      "public_test_methods": 1,
+      "private_test_methods": 3
+    }
+  ],
+  "source_branches": [
+    {
+      "platform": "linux",
+      "branch": "research/sky-linux-project-v359",
+      "commit": "23da18aef0b19d7c444bbf147b4e982979832e54",
+      "final_research_binary_sha256": "f1b53b2e8ce86018228a6ad3a83e37b41fe245c63fdc50f853cba70ef57259d5",
+      "source_manifest_digest": "185bf74cfc490796403b9888bf94d88cdd0c11ba30579619249f1f7727459776",
+      "helper_manifest_digest": "9476df0c19b69fd4e1dd114abb04cbc8c2e7017a1c81123acb17d0f2cc280e48",
+      "source_files_verified": 124,
+      "helper_files_verified": 6
+    },
+    {
+      "platform": "windows",
+      "branch": "research/sky-windows-project-v359",
+      "commit": "21557e58f9f58cee3f14259c5be3a1c636eb292e",
+      "final_research_binary_sha256": "abb7ab8d0ce8cf1da0a4a725b66bc25cd5622e58f629d647e2e1f65329e746e8",
+      "source_manifest_digest": "6d2659db796dce46ca8dd5ee8aadee56b0b3ae5634c4470d8c5b526b6005dea6",
+      "helper_manifest_digest": "9cfe096b9215cdddd931266dc1ccf310882d03d33f2fda181ac4f64476840b55",
+      "source_files_verified": 142,
+      "helper_files_verified": 6
+    }
+  ],
+  "mini_commit": "04d809ceab9df28f9adaed044884180159172930",
+  "evidence_sha256": {
+    "main-final-audit/SUMMARY.json": "e06a6ec4325f1b23dc6da3ad3a8ddafb2f1783f2e75416a4ac391804ce355a39",
+    "main-final-audit/ANALYSIS.json": "fb4a1240bb7102e395fd1e1364afab981f840476df642a355c62162a471b822d",
+    "main-mechanism-exploratory/COMPONENTS.json": "e4a1a051582d72e522c18522f5e55bd50ddbb682043cf903c37440edbbab1dcb",
+    "publication/SOURCE-PUSH-VERIFIED.json": "c1009f4fb74983f19c3d487ed5cba3579ef5b729e54664523cfa70bdd90bb25f",
+    "HISTORICAL-RESEARCH.ru.md": "284c43002cce837de1938006478a035c2eff5af4102d70af722bcae32a2d6089",
+    "SCIENTIFIC-LIMITS.json": "ecf6da8b19b63831796b5d53f8332af02e3ba6ac1be96a3148e03506d872d6b0",
+    "external-repos/RESULTS.ru.md": "4b43a5d8d7b287d8d41874429fd2b23b74226a452331898f33d79de9a5661bd6",
+    "bank/QUALIFICATION.json": "e5fc2885675e8f36c7e7ecc36a28e1432f1f20d0806b1dab9a26657a6282d240"
+  },
+  "raw_traces_published": false,
+  "scope": "Accepted aggregate results and authored task descriptions; no private tests, gold patches, task payloads or credentials.",
+  "audit_operation": {
+    "new_model_calls": 0,
+    "new_grader_calls": 0,
+    "note": "The offline audit made no new calls. The underlying main experiment contains 1,036 actual upstream requests."
+  },
+  "task_test_count_unit": "unittest test methods; a method may contain multiple assertions. Counts are not coverage estimates."
+}

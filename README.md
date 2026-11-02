@@ -20,18 +20,37 @@ In the current Sky/mini-SWE-agent comparison, the parent is deterministic and us
 | Platform | Agent | Research executor | Source branch |
 | --- | --- | --- | --- |
 | macOS | Original research runtime | Dedicated OCI research environment | [`research/sky-mini-oci-fullfeatures-v349`](https://github.com/teo-nex/Sky/tree/research/sky-mini-oci-fullfeatures-v349) |
-| Linux | Native ELF | Linux OCI | [`research/sky-linux-native-v351`](https://github.com/teo-nex/Sky/tree/research/sky-linux-native-v351) |
-| Windows | Native PE and Python 3.13 | Linux OCI through Docker Desktop | [`research/sky-windows-native-v351`](https://github.com/teo-nex/Sky/tree/research/sky-windows-native-v351) |
+| Linux | Native ELF, project-capable v359 | Linux OCI | [`research/sky-linux-project-v359`](https://github.com/teo-nex/Sky/tree/research/sky-linux-project-v359) |
+| Windows | Native PE and Python 3.13, project-capable v359 | Linux OCI through Docker Desktop | [`research/sky-windows-project-v359`](https://github.com/teo-nex/Sky/tree/research/sky-windows-project-v359) |
 
 These are separate snapshots. The Windows agent runs natively; its research executor is **Linux OCI**, not native Windows isolation. The platform branches are not presented as a unified, portable release. See [platform details](docs/PLATFORMS.md).
 
 The default branch retains the original v177 source snapshot. Current platform builds live on the named research branches. The separately qualified [Windows cleanup update](docs/WINDOWS-CLEANUP-v355.md) is published on [`research/sky-windows-cleanup-v355`](https://github.com/teo-nex/Sky/tree/research/sky-windows-cleanup-v355), with exact source and runtime helper hashes. Historical branches remain unchanged.
 
-## Research
+## Research edition — English + Русский
 
-The active comparison uses MBPP Python functions, matched models and budgets, preserved failures, authoritative request usage, and separate functional/strict quality measures. These tasks do not establish repository-scale effectiveness. Unknown usage and unavailable cache data are retained as unknown. Read [methods and claim boundaries](docs/RESEARCH.md).
+**[Read the full report](docs/research/REPORT.en.md)** · **[Полная русская версия](docs/research/REPORT.ru.md)**
 
-Raw model requests, credentials, private graders, task banks, machine-specific state and unreleased results are excluded from Git. Historical experiments keep their original pinned runtime and outcomes.
+[Research website source](site/research/en/index.html) · [Сайт на русском](site/research/ru/index.html) · [English PDF](site/research/downloads/sky-research.en.pdf) · [PDF на русском](site/research/downloads/sky-research.ru.pdf)
+
+Fourteen chapters cover tasks, matched conditions, accounting, quality, token mechanisms, historical experiments, platform failures and validity limits. Both languages use the same [accepted aggregate dataset](research/evidence.json).
+
+The current **v359** controlled engineering cohort has **24 authored Python tasks**, 192 executions and 96 pairs, comparing Sky with mini-SWE-agent using Luna and DeepSeek on Windows and Linux hosts. Both agents receive identical public files and read them independently, without source preload.
+
+| Host / model | Sky logical tokens | mini logical tokens | Sky / mini ratio [pointwise 95% CI] | Functional Sky / mini | Strict Sky / mini |
+| --- | ---: | ---: | --- | --- | --- |
+| Windows / Luna | 309,713 | 449,152 | 0.690 [0.539–0.856] | 24/24 · 24/24 | 24/24 · 24/24 |
+| Windows / DeepSeek | 483,398 | 1,352,492 | 0.357 [0.246–0.514] | 24/24 · 24/24 | 24/24 · 22/24 |
+| Linux / Luna | 227,103 | 434,387 | 0.523 [0.456–0.606] | 24/24 · 24/24 | 24/24 · 23/24 |
+| Linux / DeepSeek | 395,883 | 1,058,090 | 0.374 [0.314–0.448] | 24/24 · 24/24 | 24/24 · 22/24 |
+
+Task-cluster bootstrap: 20,000 samples, seed 359332; four strata analysed separately. The five strict failures were mini bytecode writes outside the permitted scope, **not functional failures**. All functional checks passed, creating a ceiling: equal population quality is not established. Logical tokens are not financial cost. The authored bank is not a clean external holdout or a real-repository benchmark.
+
+The report also includes the earlier 2,113-pair native-worker study, separate MBPP function cohorts, negative results and preserved unknown usage. These belong to different versions and are not pooled. Five external repository evaluators have been qualified; **external model results: zero**.
+
+Exact project-capable sources: [Linux v359](https://github.com/teo-nex/Sky/tree/research/sky-linux-project-v359) (`23da18a`) and [Windows v359](https://github.com/teo-nex/Sky/tree/research/sky-windows-project-v359) (`21557e5`). The default branch retains the v177 source tree; these remain separate research snapshots.
+
+Raw model traces, credentials, private graders, complete task banks and reference patches are excluded from this edition. Aggregate publication does not imply a fully independently reproducible benchmark release. [Methods and release boundaries](docs/RESEARCH.md).
 
 ## Development and presentation
 

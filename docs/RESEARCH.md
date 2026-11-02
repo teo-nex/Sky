@@ -1,23 +1,22 @@
-# Research methods and claim boundaries
+# Sky research edition
 
-The current comparison asks what Sky contributes beyond reducing the initial context. Sky and mini-SWE-agent receive the same task, starter solution and public check files, and read those files themselves. Neither receives a preloaded source solution. Private tests are not supplied to either model.
+The complete report is available in **[English](research/REPORT.en.md)** and **[Russian](research/REPORT.ru.md)**. The static research website starts at [English](../site/research/en/index.html) or [Русский](../site/research/ru/index.html).
 
-The scope is MBPP Python functions. Models are evaluated separately: `codex/gpt-6-luna` and `commandcode/deepseek/deepseek-v4.1-flash`. Fixed per-root budgets cover model requests, tool calls, elapsed time, context bytes and output. Arms run serially within a pair. Newly authorized repetitions have new registrations and identities; they do not replace historical outcomes.
+This edition presents accepted aggregate results and methods. It does not publish raw traces, private graders, full task payloads, reference repairs or credentials. The repository stays private; no public hosting deployment is implied.
 
-## Accounting
+## Cohorts stay separate
 
-- Deterministic parent orchestration uses zero model tokens in this comparison; worker usage is combined model usage.
-- Original upstream requests, dispatch records, response streams and receipts are the accounting evidence. RPC diagnostics are not added a second time.
-- Logical usage, cached/uncached input, output and time are different measures. Missing usage and missing cache fields are not zero.
-- All assigned outcomes are retained, including scope, budget, quality and infrastructure failures. Quality failures are not retried for a better score.
-- Functional success and strict delivery success are reported separately. Infrastructure-unobserved quality is not replaced by later diagnostic grading.
+- v359: 24 authored engineering tasks, 192 main executions, 96 pairs; fully audited logical accounting, zero unknown usage; all functional checks pass, strict Sky 96/96 and mini 91/96. Not a clean external holdout.
+- Linux function 400: complete accounting and quality; Luna token reduction unconfirmed by its interval; DeepSeek has lower tokens with a quality tradeoff.
+- Windows function 400: complete accounting, two original unobserved quality outcomes; later diagnostic grades do not replace them.
+- Additional function repeats: 800 per host, all quality outcomes observed; one unknown-usage attempt per host, all-attempt totals null.
+- Native worker v332–v345: 2,113 closed pairs out of 2,400 planned, 200 task identities, operational unknown 13; historical partial study, not the v359 runtime.
+- External repositories: five qualified evaluators, zero agent model results. Workspace/patch adapter is not yet qualified.
 
-## Interpretation
+## Rebuild the presentation
 
-Analysis is model- and host-specific. Repeated trials of one task are clustered by task rather than treated as independent tasks. Statistical estimates require complete raw and mapping acceptance; a stopped or partially audited run is not a final statistical result.
+Run `python3 research/build.py` from the repository root. It uses only the standard library and builds both languages from shared aggregates and authored bilingual text. To rebuild PDF editions, use `python3 research/render_pdf.py` in an environment with ReportLab. The HTML/CSS site needs no JavaScript or build service.
 
-A lower token count alone does not establish equivalent quality, monetary savings, repository-scale generalization or superiority over other agents. No percentages from the visual design reference are benchmark claims. Current detailed results remain local pending acceptance.
+The analysis and raw audit were performed before this presentation build. Regenerating pages does not rerun agents or graders. Aggregate data: [evidence.json](../research/evidence.json); result table: [CSV](../site/research/downloads/results.csv).
 
-## Provenance
-
-Platform snapshots and build manifests are documented separately. Historical runs retain their original code, configuration and outcomes. Raw traces, task banks, private graders and credentials are not part of this repository.
+The main source tree is unchanged by the presentation. Current platform snapshots are named explicitly in the report; no unified portable release or universal savings claim is made.

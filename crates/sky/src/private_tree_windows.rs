@@ -6,7 +6,7 @@ pub(crate) fn verify(
     files: &BTreeSet<String>,
     dirs: &BTreeSet<String>,
 ) -> Result<(), String> {
-    if files.len().saturating_add(dirs.len()) > 1024 {
+    if files.len().saturating_add(dirs.len()) > 8192 {
         return Err("private tree limit".into());
     }
     for path in files.iter().chain(dirs) {
@@ -29,7 +29,7 @@ pub(crate) fn verify(
         let dir = pinned.as_ref().unwrap_or(root);
         for name in dir.directory_names()? {
             walked += 1;
-            if walked > 1024 {
+            if walked > 8192 {
                 return Err("private tree walked limit".into());
             }
             let entry = if relative.is_empty() {

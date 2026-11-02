@@ -12,8 +12,8 @@ def build(binary,platform,out):
     data=binary.read_bytes()
     if platform.startswith('windows') and data[:2]!=b'MZ':raise ValueError('Expected native PE executable')
     if platform.startswith('linux') and data[:4]!=b'\x7fELF':raise ValueError('Expected native ELF executable')
-    for n in ['sky.py','install.py','README.en.md','README.ru.md']:shutil.copyfile(ROOT/'beta'/n,p/n)
-    for n in ['runtime','example']:shutil.copytree(ROOT/'beta'/n,p/n,ignore=shutil.ignore_patterns('__pycache__'))
+    for n in ['sky.py','install.py','prepare_image.py','README.en.md','README.ru.md']:shutil.copyfile(ROOT/'beta'/n,p/n)
+    for n in ['runtime','example','images']:shutil.copytree(ROOT/'beta'/n,p/n,ignore=shutil.ignore_patterns('__pycache__'))
     shutil.copyfile(ROOT/'LICENSE',p/'LICENSE')
     core=p/'bin'/('sky-core.exe' if platform.startswith('windows') else 'sky-core');core.write_bytes(data);core.chmod(0o755)
     source={f.relative_to(ROOT).as_posix():sha(f) for f in sorted((ROOT/'crates/sky/src').glob('*.rs'))}

@@ -4,10 +4,10 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Closed beta: 0.1.0-beta.1** — unified Windows/Linux source and native packages.
-[Download the private prerelease](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.1) · [Install / first task](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
+**Closed beta: 0.1.0-beta.2** — unified Windows/Linux source and native packages.
+[Download the private prerelease](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2) · [Install / first task](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
 
-The beta supports small Python projects with explicit existing writable files, Python 3.11+, Docker and a local OpenAI-compatible gateway. It is an operator-assisted beta; no universal token saving or quality guarantee is claimed. Windows checks run in Linux OCI through Docker Desktop.
+The beta supports bounded repositories with explicit writable paths and operator-defined checks, including Go, Rust and Node/JavaScript toolchains as well as Python. Checks build in a disposable copy, using an explicitly pinned image with dependencies prepared before execution. It requires Python 3.11+ on the host, Docker and a compatible local gateway. Windows checks run in Linux OCI through Docker Desktop. See the [acceptance record and limits](docs/CLOSED-BETA.md); integration tasks do not establish token savings or universal repository compatibility.
 
 ## How it works
 
@@ -48,7 +48,7 @@ The current **v359** controlled engineering cohort has **24 authored Python task
 
 Task-cluster bootstrap: 20,000 samples, seed 359332; four strata analysed separately. The five strict failures were mini bytecode writes outside the permitted scope, **not functional failures**. All functional checks passed, creating a ceiling: equal population quality is not established. Logical tokens are not financial cost. The authored bank is not a clean external holdout or a real-repository benchmark.
 
-The report also includes the earlier 2,113-pair native-worker study, separate MBPP function cohorts, negative results and preserved unknown usage. These belong to different versions and are not pooled. Five external repository evaluators have been qualified; **external model results: zero**.
+The report also includes the earlier 2,113-pair native-worker study, separate MBPP function cohorts, negative results and preserved unknown usage. These belong to different versions and are not pooled. For that historical research cohort, five external repository evaluators were qualified and **external model results were zero**. The current beta has a separate [multilingual repository integration record](docs/CLOSED-BETA.md); it is not pooled into those research measurements.
 
 Exact project-capable sources: [Linux v359](https://github.com/teo-nex/Sky/tree/research/sky-linux-project-v359) (`23da18a`) and [Windows v359](https://github.com/teo-nex/Sky/tree/research/sky-windows-project-v359) (`21557e5`). These research measurements remain tied to those historical snapshots; they are not measurements of the unified beta.
 

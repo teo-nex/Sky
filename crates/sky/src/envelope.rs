@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use crate::json::{parse, stringify, JsonValue, MAX_JSON_BYTES};
+use crate::json::{parse_control as parse, stringify, JsonValue, MAX_CONTROL_JSON_BYTES as MAX_JSON_BYTES};
 use crate::revision::{snapshot, Snapshot};
 use crate::sealed::{parse_draft, parse_policy, validate_draft_authority, Draft, Policy};
 use crate::sha256::hex;

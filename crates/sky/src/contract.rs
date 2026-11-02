@@ -10,9 +10,9 @@ use std::path::Path;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-use crate::json::parse;
+use crate::json::parse_control as parse;
 
-pub const MAX_CONTROL_FILE_BYTES: u64 = 256_000;
+pub const MAX_CONTROL_FILE_BYTES: u64 = 1_048_576;
 pub const MAX_PATH_LEN: usize = 240;
 
 #[derive(Debug, Clone)]
@@ -208,7 +208,7 @@ pub fn validate_path_syntax(p: &str, is_write: bool) -> Result<(), String> {
         if seg == "." || seg == ".." {
             return Err(format!("path '{}' contains dot/traversal component", p));
         }
-        if seg.starts_with('.') {
+        if seg.starts_with('.') && !matches!(seg, ".github" | ".cargo" | ".gitignore" | ".gitattributes" | ".editorconfig" | ".clippy.toml" | ".eslintrc.json" | ".eslintrc" | ".prettierrc" | ".prettierrc.json" | ".npmignore") {
             return Err(format!("path '{}' contains hidden component '{}'", p, seg));
         }
 
@@ -238,11 +238,11 @@ pub fn validate_path_syntax(p: &str, is_write: bool) -> Result<(), String> {
         let has_config = seg_lower.contains("config");
         let is_allowed_config = if has_config && is_terminal && seg.is_ascii() {
             seg.rsplit('.').next().map_or(false, |ext| {
-                SOURCE_EXTS.iter().any(|&e| ext.eq_ignore_ascii_case(e))
+                SOURCE_EXTS.iter().any(|&e| ext.eq_ignore_ascii_case(e)) || matches!(seg, "tsconfig.json" | "jsconfig.json")
                     // Read-only specifications follow the existing JSON input
                     // exception. This does not admit credential keywords,
                     // hidden components, config directories or document writes.
-                    || (!is_write && ["json", "md", "rst"].iter().any(|doc| ext.eq_ignore_ascii_case(doc)))
+                    || (!is_write && ["json", "md", "rst", "toml", "yaml", "yml", "xml", "cfg", "ini"].iter().any(|doc| ext.eq_ignore_ascii_case(doc)))
             })
         } else {
             false
@@ -310,8 +310,8 @@ pub fn parse_contract(json_str: &str) -> Result<Contract, String> {
 
     let inputs_val = val.get("inputs").ok_or_else(|| "missing 'inputs' in contract".to_string())?;
     let inputs_arr = inputs_val.as_array().ok_or_else(|| "'inputs' must be an array".to_string())?;
-    if inputs_arr.len() > 128 {
-        return Err("'inputs' exceeds maximum count of 128".to_string());
+    if inputs_arr.len() > 2048 {
+        return Err("'inputs' exceeds maximum count of 2048".to_string());
     }
     let mut inputs = Vec::new();
     let mut seen_inputs = HashSet::new();
@@ -792,4 +792,21 @@ mod tests {
 fn secure_open(path: &Path, flags: i32) -> std::io::Result<std::fs::File> {
     #[cfg(target_os = "linux")] { crate::linux_posix::open_nofollow(path, flags) }
     #[cfg(target_os = "macos")] { OpenOptions::new().read(true).custom_flags(0x2000_0000 | flags).open(path) }
+}
+
+#[cfg(test)]
+mod repository_boundary_tests {
+    use super::*;
+    #[test] fn public_repository_configs_keep_credential_denials() {
+        for p in [".gitignore", ".cargo/config.toml", ".github/workflows/ci.yml", ".clippy.toml", "src/main.ts"] { assert!(validate_path_syntax(p,false).is_ok(), "{p}"); }
+        assert!(validate_path_syntax("tsconfig.json",true).is_ok());
+        for p in [".env", ".ssh/id_ed25519", ".aws/credentials", ".git/config", "secret.json", "auth.json", "src/../x.rs"] { assert!(validate_path_syntax(p,false).is_err(), "{p}"); }
+    }
+    #[test] fn repository_input_count_is_bounded() {
+        let inputs=(0..2048).map(|i|format!("\"src/f{i}.rs\"")).collect::<Vec<_>>().join(",");
+        let text=format!(r#"{{"schema_version":1,"task_id":"repo","goal":"test","inputs":[{}],"scope":{{"write":["src/f0.rs"]}}}}"#,inputs);
+        assert!(parse_contract(&text).is_ok());
+        let too_many=text.replace("src/f2047.rs\"", "src/f2047.rs\",\"src/f2048.rs\"");
+        assert!(parse_contract(&too_many).is_err());
+    }
 }

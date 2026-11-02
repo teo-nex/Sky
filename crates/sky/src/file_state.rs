@@ -14,7 +14,7 @@ use crate::sealed::Policy;
 use crate::sha256;
 
 pub const MAX_CAPTURE_PER_FILE: usize = 4_194_304; // 4 MiB
-pub const MAX_CAPTURE_TOTAL: usize = 16_777_216;   // 16 MiB
+pub const MAX_CAPTURE_TOTAL: usize = 33_554_432;   // 32 MiB
 
 #[derive(Debug)]
 pub struct State {
@@ -53,7 +53,7 @@ impl State {
         let selected_paths: Vec<String> = selected_set.into_iter().collect();
 
         // Root.read(path, 4194304): each present raw snapshot must exactly match sealed baseline SHA,
-        // absent outputs remain None; total original bytes <= 16777216.
+        // absent outputs remain None; total original bytes <= 33554432.
         let mut originals = BTreeMap::new();
         let mut hashes = BTreeMap::new();
         let mut total_bytes: usize = 0;

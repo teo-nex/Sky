@@ -18,9 +18,9 @@ pub(crate) fn verify(
 
     // Expected sets must contain strictly validated relative paths using validate_path_syntax(path, false);
     // dirs excludes root and equals precisely necessary parent dirs.
-    // Reject files+dirs > 1024
-    if files.len().saturating_add(dirs.len()) > 1024 {
-        return Err("expected tree entries exceed limit of 1024".to_string());
+    // Reject files+dirs > 8192
+    if files.len().saturating_add(dirs.len()) > 8192 {
+        return Err("expected tree entries exceed limit of 8192".to_string());
     }
 
     for path in files {
@@ -107,8 +107,8 @@ pub(crate) fn verify(
             total_walked_entries = total_walked_entries
                 .checked_add(1)
                 .ok_or_else(|| "walked entries overflow".to_string())?;
-            if total_walked_entries > 1024 {
-                return Err("walked entries exceed limit of 1024".to_string());
+            if total_walked_entries > 8192 {
+                return Err("walked entries exceed limit of 8192".to_string());
             }
 
             let file_name = entry.file_name();

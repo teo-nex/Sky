@@ -27,12 +27,15 @@ impl Runtime {
     }
 }
 const PINS:&[(&str,&str)]=&[
-    ("general_project.py","8c836d4548a7fefd6961a9864e2338072e1f5b274873e46cbb8b6abf5d9a4dbe"),
-    ("helper_linux.py","6c49da46bacbb0c716bf69fb63806351dca552443b4d51be5cca871722e02adb"),
-    ("helper_windows.py","27c73d4fe187a85a786b81e417d036ecbe187987067670d3830734f0a6f37908"),
+    ("check_output.py","66a202dccac3777cc2216f94ef0b416af18b649492b1f378fcab474fec2274df"),
+    ("check_runner.py","d4125a43062d9be1555445f2f8347be4b50083dbcf9872b1bb2099110d9dfba2"),
+    ("general_project.py","40d523a8b5344afcc9b587bd42fe6da11b8e1429752b817a3a4c8260d6cc7276"),
+    ("helper_linux.py","0a16304c2f09d00bb3909a97df838459a15d41115208a70fbcda631b951ebb1e"),
+    ("helper_windows.py","a20d60edb4abff0d5dc1beedacd3b91e27ca68729ab15c7a1df77eeb00f52195"),
+    ("image_profile.py","3316c668aa69ac5b0111bcd2be83b44312adf6d57df566c7e513682c913eacbd"),
     ("oci_environment.py","87ceb4f0322b45730951e493dcbf9402c3c66a0e9530fd23c527560cd9f281fa"),
-    ("oci_linux.py","a0865ccce7929dfc3730af9c0e4a557f537b5e8115874d9acf0efe9270c0fccf"),
-    ("oci_windows.py","4c734113484d3fde87f043df311423952783f916b2e988c8da3c8cd064ade197"),
+    ("oci_linux.py","1e783006cb25717f66158b79d9d1cb840b2ee573cbf9072cf9296c97fea3b52b"),
+    ("oci_windows.py","319344a9d282c596bb2bd4fbae79e9e687996777e24b9c344104ad6686b3401d"),
     ("sky_oci_command.py","7e6ab2f6595c4577a49f1f27e4e16288f54ccb77fb9a53c06888e5aaa0fcf0cf"),
     ("stdio_bridge.py","1cccfad625a713bd6c060b0eadb1f224917fff9433851caa5af72e1d934f7465"),
 ];

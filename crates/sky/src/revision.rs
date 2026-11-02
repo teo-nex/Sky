@@ -15,7 +15,7 @@ use crate::sealed::{validate_draft_filesystem, Draft};
 use crate::sha256;
 
 pub const MAX_SNAPSHOT_FILE_BYTES: u64 = 4_194_304; // 4 MiB
-pub const MAX_SNAPSHOT_TOTAL_BYTES: u64 = 16_777_216; // 16 MiB
+pub const MAX_SNAPSHOT_TOTAL_BYTES: u64 = 33_554_432; // 32 MiB
 pub const MAX_RULE_FILE_BYTES: u64 = 22_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

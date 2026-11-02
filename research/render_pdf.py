@@ -37,11 +37,11 @@ def markup(text):
 def frame(c,doc):
  c.saveState();w,h=doc.pagesize
  c.setStrokeColor(colors.HexColor('#d6cbbb'));c.setLineWidth(.4);c.line(54,40,w-54,40)
- c.setFillColor(MUTED);c.setFont('SkyMono',7);c.drawString(54,27,'SKY / RESEARCH / 2026-11-02');c.drawRightString(w-54,27,str(doc.page));c.restoreState()
+ c.setFillColor(MUTED);c.setFont('SkyMono',7);c.drawString(54,27,'SKY / RESEARCH / 2026-11-03');c.drawRightString(w-54,27,str(doc.page));c.restoreState()
 def cover(c,doc,lang):
  c.saveState();w,h=doc.pagesize;c.setFillColor(colors.HexColor('#06070a'));c.rect(0,0,w,h,fill=1,stroke=0)
  c.setStrokeColor(colors.HexColor('#59442c'));c.line(54,h-110,w-54,h-110)
- c.setFillColor(colors.HexColor('#d4a76b'));c.setFont('SkyMono',9);c.drawString(54,h-75,'SKY / RESEARCH EDITION / 2026-11-02')
+ c.setFillColor(colors.HexColor('#d4a76b'));c.setFont('SkyMono',9);c.drawString(54,h-75,'SKY / RESEARCH EDITION / 2026-11-03')
  title=['Context.','Execution.','Evidence.'] if lang=='en' else ['Контекст.','Исполнение.','Данные.']
  c.setFillColor(colors.HexColor('#eae3d6'));c.setFont('SkyInter',43)
  for i,line in enumerate(title):c.drawString(52,h-196-i*55,line)
@@ -58,7 +58,7 @@ def chart(lang):
  d=Drawing(WIDTH,195);x=lambda v:142+v*260
  for v in [0,.25,.5,.75,1]:d.add(Line(x(v),30,x(v),180,strokeColor=colors.HexColor('#d3d6dc'),strokeWidth=.5));d.add(String(x(v),15,f'{v:g}',fontName='SkyInter',fontSize=8,textAnchor='middle',fillColor=MUTED))
  for i,s in enumerate(DATA['strata']):
-  y=160-i*36;lo,hi=s['logical_ratio_ci95'];d.add(String(0,y-3,host(s['host'])+' / '+model(s['model']),fontName='SkyInter',fontSize=8));d.add(Line(x(lo),y,x(hi),y,strokeColor=GOLD,strokeWidth=2));d.add(Circle(x(s['logical_ratio']),y,3,fillColor=GOLD,strokeColor=GOLD));d.add(String(425,y-3,f'{s["logical_ratio"]:.3f}',fontName='SkyMono',fontSize=8))
+  y=160-i*36;lo,hi=s['logical_ratio_ci95'];d.add(String(0,y-3,host(s['host'])+' / '+model(s['model']),fontName='SkyInter',fontSize=8));d.add(Line(x(lo),y,x(hi),y,strokeColor=GOLD,strokeWidth=2));d.add(Circle(x(s['logical_ratio']),y,3,fillColor=GOLD,strokeColor=GOLD));d.add(String(425,y-3,f'{s["logical_ratio"]:.3f}×',fontName='SkyMono',fontSize=8))
  return d
 def make_table(b):
  cols=len(b['head']);widths=[WIDTH/cols]*cols

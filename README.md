@@ -9,6 +9,10 @@ Sky is an experimental execution layer for AI coding agents. A parent delegates 
 
 The beta supports bounded repositories with explicit writable paths and operator-defined checks, including Go, Rust and Node/JavaScript toolchains as well as Python. Checks build in a disposable copy, using an explicitly pinned image with dependencies prepared before execution. It requires Python 3.11+ on the host, Docker and a compatible local gateway. Windows checks run in Linux OCI through Docker Desktop. See the [acceptance record and limits](docs/CLOSED-BETA.md); integration tasks do not establish token savings or universal repository compatibility.
 
+## Agent First · headless
+
+The [Agent First add-on](beta/AGENT-FIRST.en.md) ([Русский](beta/AGENT-FIRST.ru.md)) provides project-local MCP onboarding over the same beta.2 native core. The operator fixes writable files, checks and budgets; the parent receives five Sky tools for submission, status, cancellation and candidate review. No extra desktop window, nested worker, automatic retry or auto-apply is needed. Instructions require delegation through Sky; project-local client settings disable native subagents where supported. They do not sandbox the parent or prevent bypass through unrestricted shell/network tools. [Windows/Linux packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2-agent.1) · [Tested behavior and client-loading limits](docs/AGENT-FIRST-ACCEPTANCE.md).
+
 ## How it works
 
 1. **Contract** — define the task, inputs, allowed changes and checks.
@@ -41,12 +45,16 @@ The current **v359** controlled engineering cohort has **24 authored Python task
 
 | Host / model | Sky logical tokens | mini logical tokens | Sky / mini ratio [pointwise 95% CI] | Functional Sky / mini | Strict Sky / mini |
 | --- | ---: | ---: | --- | --- | --- |
-| Windows / Luna | 309,713 | 449,152 | 0.690 [0.539–0.856] | 24/24 · 24/24 | 24/24 · 24/24 |
-| Windows / DeepSeek | 483,398 | 1,352,492 | 0.357 [0.246–0.514] | 24/24 · 24/24 | 24/24 · 22/24 |
-| Linux / Luna | 227,103 | 434,387 | 0.523 [0.456–0.606] | 24/24 · 24/24 | 24/24 · 23/24 |
-| Linux / DeepSeek | 395,883 | 1,058,090 | 0.374 [0.314–0.448] | 24/24 · 24/24 | 24/24 · 22/24 |
+| Windows / Luna | 309,713 | 449,152 | 0.690× [0.539–0.856] | 24/24 · 24/24 | 24/24 · 24/24 |
+| Windows / DeepSeek | 483,398 | 1,352,492 | 0.357× [0.246–0.514] | 24/24 · 24/24 | 24/24 · 22/24 |
+| Linux / Luna | 227,103 | 434,387 | 0.523× [0.456–0.606] | 24/24 · 24/24 | 24/24 · 23/24 |
+| Linux / DeepSeek | 395,883 | 1,058,090 | 0.374× [0.314–0.448] | 24/24 · 24/24 | 24/24 · 22/24 |
+
+**Read the ratio:** `Sky tokens ÷ mini tokens`. `0.690×` means 69% of mini’s total, or 31% fewer logical tokens. It is not a version number. The four rows repeat the same task identities on distinct host/platform configurations; they do not measure a causal Windows-versus-Linux effect.
 
 Task-cluster bootstrap: 20,000 samples, seed 359332; four strata analysed separately. The five strict failures were mini bytecode writes outside the permitted scope, **not functional failures**. All functional checks passed, creating a ceiling: equal population quality is not established. Logical tokens are not financial cost. The authored bank is not a clean external holdout or a real-repository benchmark.
+
+The [historical chapter](site/research/en/lineage.html) also inventories recovered campaigns from **8–16 October 2026**, including original result/grade artifacts and older source copies. [Archive inventory](research/historical-index.json) · [CSV](site/research/downloads/historical-index.csv). These counts are preservation evidence, not newly audited performance results or measurements of the current beta. The first-ever canonical Sky source has not been established.
 
 The report also includes the earlier 2,113-pair native-worker study, separate MBPP function cohorts, negative results and preserved unknown usage. These belong to different versions and are not pooled. For that historical research cohort, five external repository evaluators were qualified and **external model results were zero**. The current beta has a separate [multilingual repository integration record](docs/CLOSED-BETA.md); it is not pooled into those research measurements.
 

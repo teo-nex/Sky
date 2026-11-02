@@ -11,7 +11,8 @@ This edition presents accepted aggregate results and methods. It does not publis
 - Windows function 400: complete accounting, two original unobserved quality outcomes; later diagnostic grades do not replace them.
 - Additional function repeats: 800 per host, all quality outcomes observed; one unknown-usage attempt per host, all-attempt totals null.
 - Native worker v332–v345: 2,113 closed pairs out of 2,400 planned, 200 task identities, operational unknown 13; historical partial study, not the v359 runtime.
-- External repositories: five qualified evaluators, zero agent model results. Workspace/patch adapter is not yet qualified.
+- Historical official SWE-bench Multilingual evaluator sample: five qualified cases, zero agent model results on those issues. Later beta.2 Go/JavaScript/Rust real-repository integration is a separate acceptance record, not paired research or a SWE-bench score.
+- Recovered archives: six campaigns dated 8–16 October 2026; original file counts and selected preservation hashes, no fresh full raw/usage re-audit or current-beta performance claim. [Inventory](../research/historical-index.json).
 
 ## Rebuild the presentation
 
@@ -19,4 +20,8 @@ Run `python3 research/build.py` from the repository root. It uses only the stand
 
 The analysis and raw audit were performed before this presentation build. Regenerating pages does not rerun agents or graders. Aggregate data: [evidence.json](../research/evidence.json); result table: [CSV](../site/research/downloads/results.csv).
 
-The main source tree is unchanged by the presentation. Current platform snapshots are named explicitly in the report; no unified portable release or universal savings claim is made.
+The v359 measurements stay tied to their historical platform snapshots. The default branch now contains unified beta.2 source and native Windows/Linux packages with a separate repository-integration acceptance record. The later Agent First adapter does not inherit v359 performance estimates. No universal savings claim is made.
+
+Ratios are `Sky logical tokens / mini logical tokens`: 0.690× means approximately 31% fewer tokens, not a release version. Host-specific estimates do not establish an operating-system effect. Experiment IDs, source snapshot IDs and semantic release tags are distinct.
+
+The archive inventory is available as [JSON](../research/historical-index.json) and [CSV](../site/research/downloads/historical-index.csv); its counts must not be summed into the matched experiment.

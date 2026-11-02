@@ -20,20 +20,20 @@ use std::time::{Duration, Instant};
 const STUDY_ROOT: &str = r"C:\Users\tim11\source\repos\Sky-Windows-v351-native";
 const PYTHON: &str = r"C:\Users\tim11\AppData\Local\Programs\Python\Python313\python.exe";
 const HELPER: &str =
-    r"C:\Users\tim11\source\repos\Sky-Windows-v351-native\research\candidate-cleanup-v354-r1\sky_oci_command.py";
+    r"C:\Users\tim11\source\repos\Sky-Windows-v351-native\research\sky-diverse-v359\runtime\sky_oci_command.py";
 // These pins are updated only with the separate operator-reviewed Windows runtime.
 const RUNTIME_PINS: &[(&str, &str)] = &[
     (
         "sky_oci_command.py",
-        "35be1f3eed8919c9e40b80015d9044fc9e505e7c19d66405cdff6b708506cbaf",
+        "93b0897a30e2519e57009d7fc6f3e1d6d3236f8ce6a5f641563c78e993b73da8",
     ),
     (
         "oci_environment.py",
-        "ce4440316b0dcab0980c193661be0644a166673747fde754282b0036ad577652",
+        "e43b9efc1e7d17e01eed59869b60bf3c2e992fb25b68d01d6517286938eb29a0",
     ),
     (
         "profile.json",
-        "4c6455418795dc0560bfd8f20120b80478c6e807ba8e3cab812ac9d661608ab8",
+        "1629aca83438b8ce3547e06c9c2a656e2ab32b65769a6b67742553581093679d",
     ),
 ];
 fn verify_runtime(root: &Root) -> Result<(), String> {
@@ -153,7 +153,7 @@ pub fn execute_until(
     {
         return Err(crate::command_spec::INVALID_PATH.into());
     }
-    let runtime = Root::open(std::path::Path::new(r"C:\Users\tim11\source\repos\Sky-Windows-v351-native\research\candidate-cleanup-v354-r1"))?;
+    let runtime = Root::open(std::path::Path::new(r"C:\Users\tim11\source\repos\Sky-Windows-v351-native\research\sky-diverse-v359\runtime"))?;
     let workspace = Root::open(&paths.workspace)?;
     let scratch = Root::open(&paths.scratch)?;
     let verify = || {

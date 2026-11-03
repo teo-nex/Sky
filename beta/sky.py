@@ -11,7 +11,8 @@ sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/'runtime'))
 sys.path.insert(0,str(BASE))
-IMAGE='python@sha256:47f36929d95852c8aa959380eeeea761ba7411ebe793d090da4cd518ac3af237'
+IMAGE=('python@sha256:281d39ff02e3b389401586134ff9e6572954687822a58055ec07a60ded4e0b7f' if sys.platform=='darwin' else
+       'python@sha256:47f36929d95852c8aa959380eeeea761ba7411ebe793d090da4cd518ac3af237')
 def save(path,value):
     path=Path(path)
     with path.open('x',encoding='utf-8') as f:json.dump(value,f,ensure_ascii=False,indent=2);f.write('\n')

@@ -43,6 +43,18 @@ Fourteen chapters cover tasks, matched conditions, accounting, quality, token me
 
 The current **v359** controlled engineering cohort has **24 authored Python tasks**, 192 executions and 96 pairs, comparing Sky with mini-SWE-agent using Luna and DeepSeek on Windows and Linux hosts. Both agents receive identical public files and read them independently, without source preload.
 
+| Model | Fewer logical tokens with Sky vs mini |
+| --- | ---: |
+| Luna | **31.0–47.7%** |
+| DeepSeek | **62.6–64.3%** |
+
+Observed min–max reductions across the two tested configurations per model. These are not confidence intervals, a pooled estimate or a guaranteed saving.
+
+**Both Codex baselines are included in the comparison design:** clean native CLI and a frozen daily profile with MCP servers, skills and instructions. Neither has a matched result on these tasks yet. [Protocol and qualification gates](docs/research/CODEX-COMPARISON.md) · [Coverage data](research/comparators.json). The older configured native-worker results are separate evidence, not a substitute for either baseline.
+
+<details>
+<summary>Configuration-level results and confidence intervals</summary>
+
 | Host / model | Sky logical tokens | mini logical tokens | Sky / mini ratio [pointwise 95% CI] | Functional Sky / mini | Strict Sky / mini |
 | --- | ---: | ---: | --- | --- | --- |
 | Windows / Luna | 309,713 | 449,152 | 0.690× [0.539–0.856] | 24/24 · 24/24 | 24/24 · 24/24 |
@@ -51,6 +63,8 @@ The current **v359** controlled engineering cohort has **24 authored Python task
 | Linux / DeepSeek | 395,883 | 1,058,090 | 0.374× [0.314–0.448] | 24/24 · 24/24 | 24/24 · 22/24 |
 
 **Read the ratio:** `Sky tokens ÷ mini tokens`. `0.690×` means 69% of mini’s total, or 31% fewer logical tokens. It is not a version number. The four rows repeat the same task identities on distinct host/platform configurations; they do not measure a causal Windows-versus-Linux effect.
+
+</details>
 
 Task-cluster bootstrap: 20,000 samples, seed 359332; four strata analysed separately. The five strict failures were mini bytecode writes outside the permitted scope, **not functional failures**. All functional checks passed, creating a ceiling: equal population quality is not established. Logical tokens are not financial cost. The authored bank is not a clean external holdout or a real-repository benchmark.
 

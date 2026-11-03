@@ -60,4 +60,20 @@ class MacAttestationTests(unittest.TestCase):
     bad=copy.deepcopy(data);bad['status'][field]=value
     with patch.object(self.e,'_require',return_value=type('R',(),{'stdout':json.dumps(bad).encode()})()),self.assertRaises(RuntimeError):self.e._runtime_attest()
 
+ def test_private_candidate_readonly_projection_remains_strict(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   project=Path(tmp);(project/'new.py').write_text('value=1\n');(project/'new.py').chmod(0o600)
+   e=self.e;e.project=project;e.before=oci.snapshot(project);e.readonly=True;e.scope_valid=True
+   good={'files':copy.deepcopy(e.before),'directories':[],'invalid_paths':[]};good['files']['new.py']['mode']=0o444
+   e._deliver(good);self.assertTrue(e.scope_valid);self.assertEqual((project/'new.py').stat().st_mode&0o777,0o600)
+   for kind in ['writable','changed','extra','directory','invalid']:
+    with self.subTest(kind=kind):
+     bad=copy.deepcopy(good);e.scope_valid=True
+     if kind=='writable':bad['files']['new.py']['mode']=0o644
+     elif kind=='changed':bad['files']['new.py']['sha256']='0'*64
+     elif kind=='extra':bad['files']['extra.py']=copy.deepcopy(bad['files']['new.py'])
+     elif kind=='directory':bad['directories']=['extra']
+     else:bad['invalid_paths']=['new.py']
+     e._deliver(bad);self.assertFalse(e.scope_valid)
+
 if __name__=='__main__':unittest.main()

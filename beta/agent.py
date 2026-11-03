@@ -400,6 +400,10 @@ def serve(sky, args):
             print(json.dumps(response, ensure_ascii=True), flush=True)
             if len(line) > MAX_MESSAGE:
                 break
+    except KeyboardInterrupt:
+        # SIGTERM/SIGINT are cooperative server shutdown, not a failed RPC.
+        # The same drain below must finish before returning to the client.
+        pass
     finally:
         manager.close()
         signal.signal(signal.SIGTERM, previous)

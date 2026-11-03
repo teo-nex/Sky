@@ -9,7 +9,7 @@
   "macos_engine.py": "7e87f400c8b1bfbb52531d3104162d99e2b2271f38c70a9f07c6caaafd35e7e0",
   "oci_environment.py": "e3920acb1237bc7812a795ce479f7289147e1b21daf27898aaa398f52b0e8a13",
   "oci_linux.py": "1e783006cb25717f66158b79d9d1cb840b2ee573cbf9072cf9296c97fea3b52b",
-  "oci_macos.py": "e035f89c4d9035f3511e4304eddd9ff19641ae8308e9fb1495a4650747a63b52",
+  "oci_macos.py": "2afb4155c4fb8c2c9dbbd8dda6c147f07408937fc03e26799e60931e500e4947",
   "oci_windows.py": "319344a9d282c596bb2bd4fbae79e9e687996777e24b9c344104ad6686b3401d",
   "sky_oci_command.py": "7e6ab2f6595c4577a49f1f27e4e16288f54ccb77fb9a53c06888e5aaa0fcf0cf",
   "stdio_bridge.py": "1cccfad625a713bd6c060b0eadb1f224917fff9433851caa5af72e1d934f7465"

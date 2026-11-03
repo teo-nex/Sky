@@ -82,7 +82,7 @@ def resource_spec(profile=PROFILE, *, readonly=False):
             'tmpfs': TMPFS, 'user_bind_mounts': [], 'image_volumes': 'forbidden',
             'docker_engine_generated_files': 'Docker-owned hostname/hosts/resolv files; no public/project/oracle bind',
             'host_credentials_in_container': False, 'image_environment': 'exact separately pinned Config.Env',
-            'workspace_mode': 'root-owned snapshot with write bits stripped, directory0555; nonroot check process'
+            'workspace_mode': 'root-owned readable snapshot, write bits stripped, directory0555; nonroot check process'
                               if readonly else 'private writable tmpfs, deliver only explicit registered writable files',
             'historical_arm64_equivalence': False, 'live_acceptance': False}
 
@@ -99,7 +99,11 @@ if p['op']=='hydrate':
         if not isinstance(name,str) or not name or pathlib.PurePosixPath(name).is_absolute() or pathlib.PurePosixPath(name).as_posix()!=name or any(x in ('..','.') for x in pathlib.PurePosixPath(name).parts) or chr(92) in name or ':' in name:raise RuntimeError('Unsafe input')
         data=base64.b64decode(row['body'],validate=True)
         if hashlib.sha256(data).hexdigest()!=row['sha256']:raise RuntimeError('Hydration digest mismatch')
-        f=work/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(data);f.chmod(row['mode']&~0o222 if p['readonly'] else row['mode'])
+        f=work/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(data)
+        # Readonly snapshots are root-owned. A newly delivered host file may be
+        # 0600, so stripping write bits alone would deny the UID 1000 checker.
+        # Keep every snapshot readable without granting write/ownership rights.
+        f.chmod((row['mode']&~0o222)|0o444 if p['readonly'] else row['mode'])
     if p['readonly']:
         for d in sorted(work.rglob('*'),reverse=True):
             if d.is_dir():d.chmod(0o555)
@@ -367,7 +371,21 @@ print(json.dumps({'uid':os.getuid(),'gid':os.getgid(),'groups':os.getgroups(),'s
         return json.loads(result.stdout)
 
     def _deliver(self, result):
-        deliver(self, result)
+        if not self.readonly:
+            deliver(self, result)
+            return
+        # The root-owned check snapshot deliberately normalizes read bits for
+        # private/new 0600 files. Verify that exact projection, not a looser
+        # content-only comparison, and independently retain the host modes.
+        files = result['files']
+        self.invalid_paths = result['invalid_paths']
+        expected_dirs = {p.as_posix() for n in self.before for p in Path(n).parents if p.as_posix() != '.'}
+        self.scope_valid = bool(self.scope_valid and not self.invalid_paths
+            and set(result['directories']) == expected_dirs
+            and set(files) == set(self.before)
+            and all(files[n]['mode'] == ((row['mode'] & ~0o222) | 0o444)
+                    and files[n]['sha256'] == row['sha256'] for n, row in self.before.items())
+            and snapshot(self.project) == self.before)
 
     def execute(self, action, cwd='', *, timeout=None):
         if self.closed or cwd not in ('', '.', '/work'):

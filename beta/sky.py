@@ -26,6 +26,9 @@ def verify():
         if Path(name).is_absolute() or '..' in Path(name).parts or not p.resolve().is_relative_to(BASE) or p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1 or digest(p)!=sha:raise ValueError('Package integrity failed: '+name)
     return manifest
 def docker(*args):
+    if sys.platform=='darwin':
+        from macos_engine import invoke
+        return invoke(args)
     executable=shutil.which('docker')
     if not executable and os.name=='nt':executable=r'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
     if not executable or not Path(executable).is_file():raise ValueError('Docker is required. Install/start Docker separately, then run setup again.')
@@ -38,14 +41,23 @@ def setup(a):
     if not re.fullmatch(r'(?:sha256:[0-9a-f]{64}|[a-z0-9./:_-]+@sha256:[0-9a-f]{64})',a.image):raise ValueError('--image requires an exact image digest; mutable tags are forbidden')
     r=docker('image','inspect',a.image)
     if r.returncode and a.pull_image:
-        r=docker('pull','--platform','linux/amd64',a.image)
+        from platform import machine
+        target='linux/arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'linux/amd64'
+        r=docker('pull','--platform',target,a.image)
         if r.returncode:raise ValueError('Pinned image pull failed; check Docker/registry access.')
         r=docker('image','inspect',a.image)
     if r.returncode:raise ValueError('Pinned toolchain image is missing. Re-run setup with --pull-image to download it.')
     image=json.loads(r.stdout)[0]
-    if image['Architecture']!='amd64' or image['Os']!='linux' or image['Config'].get('Volumes'):raise ValueError('Expected volume-free linux/amd64 toolchain image')
+    from platform import machine
+    architecture='arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'amd64'
+    if image['Architecture']!=architecture or image['Os']!='linux' or image['Config'].get('Volumes'):raise ValueError('Expected volume-free linux/'+architecture+' toolchain image')
     (BASE/'runs').mkdir(mode=0o700)
-    from image_profile import make_profile
+    if sys.platform=='darwin':
+        from image_profile_macos import make_profile
+        from macos_engine import discover
+        save(BASE/'runtime/engine.json',discover())
+    else:
+        from image_profile import make_profile
     profile=make_profile(image,BASE/'runs')
     save(BASE/'runtime/profile.json',profile)
     (BASE/'runtime/python.path').write_text(str(Path(sys.executable).resolve())+'\n',encoding='utf-8')
@@ -196,14 +208,14 @@ def uninstall(a):
     if not a.yes:raise ValueError('Use uninstall --yes [--purge] after saving any run artifacts')
     manifest=verify();install=read(BASE/'INSTALL.json')
     if install['prefix']!=str(BASE) or BASE==Path.home() or len(BASE.parts)<3:raise ValueError('Invalid installation ownership marker')
-    allowed=set(manifest['files'])|{'MANIFEST.json','INSTALL.json','config.json','runtime/profile.json','runtime/python.path'}
+    allowed=set(manifest['files'])|{'MANIFEST.json','INSTALL.json','config.json','runtime/profile.json','runtime/python.path','runtime/engine.json'}
     unexpected=[p.relative_to(BASE).as_posix() for p in BASE.rglob('*') if p.is_file() and p.relative_to(BASE).as_posix() not in allowed and 'runs' not in p.relative_to(BASE).parts]
     if unexpected:raise ValueError('Unrecognized files prevent uninstall: '+repr(unexpected[:5]))
     runs=BASE/'runs'
     if runs.exists() and any(runs.iterdir()) and not a.purge:raise ValueError('Run artifacts exist. Archive them, then use uninstall --yes --purge.')
     shutil.rmtree(BASE);print(json.dumps({'ok':True,'removed':str(BASE),'global_settings_changed':False}))
 def main():
-    p=argparse.ArgumentParser(description='Sky closed beta — bounded repository work. Docker + Python 3.11+ required.');p.add_argument('--version',action='version',version=VERSION)
+    p=argparse.ArgumentParser(description='Sky closed beta — bounded repository work. Existing Linux OCI engine + Python 3.11+ required.');p.add_argument('--version',action='version',version=VERSION)
     sub=p.add_subparsers(dest='command',required=True)
     s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model',required=True);s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
     sub.add_parser('doctor')

@@ -30,3 +30,6 @@ token-saving claim. Private raw evidence and task banks do not belong in this re
 The executable is ad-hoc signed. No Developer ID signing or Apple notarization is
 claimed. Installation is into a new operator-owned directory, with Python 3.11+
 and an existing running engine, without elevation or global configuration edits.
+
+The [Mac acceptance record](MACOS-BETA-ACCEPTANCE.md) identifies the final archive,
+actual checks, corrected defects, failed legacy fixtures and qualification limits.

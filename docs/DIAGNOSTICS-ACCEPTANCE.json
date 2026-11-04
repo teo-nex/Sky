@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "exporter_version": "1.0.0",
+  "accepted_at": "2026-11-04T22:33:26.871832+00:00",
+  "scope": "Standalone offline result exporter; not a Sky benchmark or model request",
+  "native_checks": [
+    {
+      "os": "macOS",
+      "python": "3.14.6",
+      "discovered": 27,
+      "passed": 26,
+      "skipped_platform_specific": 1,
+      "failed": 0,
+      "source_sha256": {
+        "test_diagnostics.py": "63b5c481367e8f3132f7027532e796f186df5ab4b37e3a18fe5faa38a31005bb",
+        "sky-diagnostics.py": "513156b7e97f3a3284cc3da4cb7ea281b2dcf43f53ee102bf74a32db23bebc50"
+      }
+    },
+    {
+      "os": "Linux",
+      "python": "3.12.3",
+      "discovered": 27,
+      "passed": 26,
+      "skipped_platform_specific": 1,
+      "failed": 0,
+      "source_sha256": {
+        "test_diagnostics.py": "63b5c481367e8f3132f7027532e796f186df5ab4b37e3a18fe5faa38a31005bb",
+        "sky-diagnostics.py": "513156b7e97f3a3284cc3da4cb7ea281b2dcf43f53ee102bf74a32db23bebc50"
+      }
+    },
+    {
+      "os": "Windows",
+      "python": "3.13.7",
+      "discovered": 27,
+      "passed": 25,
+      "skipped_platform_specific": 2,
+      "failed": 0,
+      "source_sha256": {
+        "test_diagnostics.py": "63b5c481367e8f3132f7027532e796f186df5ab4b37e3a18fe5faa38a31005bb",
+        "sky-diagnostics.py": "513156b7e97f3a3284cc3da4cb7ea281b2dcf43f53ee102bf74a32db23bebc50"
+      }
+    }
+  ],
+  "python_3_11": "syntax_checked_only",
+  "fixtures": "synthetic_only",
+  "provider_requests": 0,
+  "release_archives_rebuilt": false,
+  "sky_runtime_modified": false,
+  "protected_cases": [
+    "secret_canary_exclusion",
+    "raw_files_not_opened",
+    "input_bytes_preserved",
+    "unicode_and_spaced_paths",
+    "malformed_duplicate_oversized_JSON",
+    "changing_result_rejected",
+    "different_Windows_ctime_API_semantics",
+    "symlink_hardlink_FIFO_junction_rejection",
+    "output_exclusive_and_outside_installation",
+    "preview_without_writes"
+  ]
+}

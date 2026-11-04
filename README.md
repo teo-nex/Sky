@@ -7,6 +7,8 @@ Sky is an experimental execution layer for AI coding agents. A parent delegates 
 **Closed beta: 0.1.0-beta.2-agent.1** — Agent First packages for macOS ARM64, Windows x86-64 and Linux x86-64.
 [Download the measured prerelease](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2-agent.1) · [macOS ARM64 guide](https://github.com/teo-nex/Sky/blob/bb807ad6b1ff1f3bcdf04f32df07d5a6bf203988/docs/MACOS-BETA.md) · [Install / first task](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
 
+**Optional local diagnostics:** [English](docs/DIAGNOSTICS.en.md) · [Русский](docs/DIAGNOSTICS.ru.md) · [Standalone exporter](beta/sky-diagnostics.py). One Python file for macOS, Linux and Windows; manual ZIP export, no upload. The measured release archives remain unchanged.
+
 The beta supports bounded repositories with explicit writable paths and operator-defined checks, including Go, Rust and Node/JavaScript toolchains as well as Python. Checks build in a disposable copy, using an explicitly pinned image with dependencies prepared before execution. It requires Python 3.11+ on the host, a compatible local gateway, and Docker on Windows/Linux or the separately qualified Podman setup on macOS ARM64. Windows checks run in Linux OCI through Docker Desktop. See the [acceptance record and limits](docs/CLOSED-BETA.md); integration tasks do not establish token savings or universal repository compatibility.
 
 ## Agent First · headless
@@ -101,3 +103,4 @@ Raw model traces, credentials, private graders, complete task banks and referenc
 Start with the [development notes](docs/DEVELOPMENT.ru.md), [native build provenance](docs/RESEARCH-NATIVE-v351.ru.md) and [original snapshot notes](docs/RESEARCH-BUILD-v348.ru.md). For the current beta, follow the [installation guide](beta/README.en.md) and [beta acceptance record](docs/CLOSED-BETA.md). Historical instructions still apply only to their named snapshots.
 
 The [static website](site/) follows the supplied space/gold design direction and uses original SVG art. It contains no tracking, fabricated benchmark numbers or fake signup flow. Preview from the repository root with `python3 -m http.server 8080 --bind 127.0.0.1`, then open `/site/`. [Design tokens and assets](docs/DESIGN.md).
+

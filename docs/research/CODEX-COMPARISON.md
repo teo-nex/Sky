@@ -1,5 +1,9 @@
 # Codex comparison: two distinct baselines
 
+**Historical protocol record (v359).** A later, separately registered [published-release study](BETA2-MIRRORED.en.md) is now complete: it measures clean official Codex CLI 0.166.0 in common Linux OCI, rather than native CLI on each OS. It does not measure the frozen daily profile. The draft status and zero-result statements below refer only to this historical protocol.
+
+**Исторический протокол v359.** Новое [исследование опубликованной сборки](BETA2-MIRRORED.ru.md) завершено отдельно: чистый официальный Codex CLI 0.166.0 работает в Linux OCI на всех хостах. Повседневный профиль не измерен. Указания ниже об отсутствии результатов относятся к прежнему протоколу.
+
 Status: **protocol draft; not registered, qualified or launched. No new model results.**
 
 The requested comparison includes both a clean native Codex CLI and a frozen copy of the operator's daily configuration. Neither currently has a matched result on the v359 engineering tasks. The historical configured native-worker study is separate. [Machine-readable coverage](../../research/comparators.json).

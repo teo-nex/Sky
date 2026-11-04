@@ -1,0 +1,218 @@
+[
+  {
+    "id": "api_alias_registry",
+    "title_en": "Alias registry with compatibility lookup",
+    "title_ru": "Реестр псевдонимов с совместимым поиском",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "api_cursor_pages",
+    "title_en": "Cursor pagination API migration",
+    "title_ru": "Миграция API на курсорную пагинацию",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "api_invoice_rounding",
+    "title_en": "Invoice rounding and legacy totals",
+    "title_ru": "Округление счетов и прежние итоги",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "api_layered_config",
+    "title_en": "Layered configuration compatibility",
+    "title_ru": "Совместимость многослойной конфигурации",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "cache_async_singleflight",
+    "title_en": "Cancellation-safe asynchronous singleflight cache",
+    "title_ru": "Асинхронный singleflight-кэш с отменой",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "cache_dependency_invalidation",
+    "title_en": "Dependency cache and stale-build rejection",
+    "title_ru": "Кэш зависимостей и отклонение устаревшей сборки",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "cache_resource_pool",
+    "title_en": "Resource-pool lease lifetime",
+    "title_ru": "Время жизни аренды ресурса из пула",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "cache_ttl_lru",
+    "title_en": "Logical-clock TTL LRU cache",
+    "title_ru": "TTL LRU-кэш с логическими часами",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "cli_json_compare_swap",
+    "title_en": "Atomic versioned JSON update CLI",
+    "title_ru": "Атомарное обновление версионного JSON",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "cli_preflight_copy",
+    "title_en": "Preflighted selected-file copy CLI",
+    "title_ru": "Копирование выбранных файлов после проверки",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "cli_replace_tree",
+    "title_en": "Dry-run literal tree replacement CLI",
+    "title_ru": "Пробная и фактическая замена текста в дереве",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "cli_tree_manifest",
+    "title_en": "Content manifest CLI",
+    "title_ru": "Манифест содержимого файлов",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "graph_capacity_waves",
+    "title_en": "Dependency waves with target closure",
+    "title_ru": "Волны зависимостей для выбранных целей",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "graph_critical_path",
+    "title_en": "Critical-path timing and target explanation",
+    "title_ru": "Критический путь и объяснение цели",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "graph_resource_schedule",
+    "title_en": "Deterministic resource-constrained scheduler",
+    "title_ru": "Детерминированное расписание с ограничением ресурсов",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "graph_retry_workflow",
+    "title_en": "Retryable dependency workflow",
+    "title_ru": "Повторяемый процесс с зависимостями",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "serialization_csv_table",
+    "title_en": "CSV table boundary preservation",
+    "title_ru": "Сохранение границ CSV-таблицы",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "serialization_query_codec",
+    "title_en": "Canonical duplicate-preserving query codec",
+    "title_ru": "Каноническое кодирование query с дубликатами",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "serialization_utf8_edits",
+    "title_en": "UTF-8 byte-range edit engine",
+    "title_ru": "Правки по байтовым диапазонам UTF-8",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "state_checkpoint_journal",
+    "title_en": "Subscriber checkpoint journal",
+    "title_ru": "Журнал контрольных точек подписчика",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "state_fenced_leases",
+    "title_en": "Logical-clock fenced leases",
+    "title_ru": "Аренда с fencing-токенами и логическими часами",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "state_retry_inbox",
+    "title_en": "Retry inbox with delivery tokens",
+    "title_ru": "Очередь повторов с токенами доставки",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "state_revision_projection",
+    "title_en": "Revisioned event projection",
+    "title_ru": "Проекция событий с ревизиями",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "stream_length_frames",
+    "title_en": "Incremental UTF-8 length frames",
+    "title_ru": "Поток кадров длины UTF-8",
+    "cohort": "authored-replication",
+    "language": "Python",
+    "assignments": 36
+  },
+  {
+    "id": "upstream-chi",
+    "title_en": "Go chi: route context preservation",
+    "title_ru": "Go chi: сохранение контекста маршрута",
+    "cohort": "upstream-regression",
+    "language": "Go",
+    "assignments": 36
+  },
+  {
+    "id": "upstream-d3-array",
+    "title_en": "JavaScript d3-array: original quantile indices",
+    "title_ru": "JavaScript d3-array: исходные индексы квантилей",
+    "cohort": "upstream-regression",
+    "language": "JavaScript",
+    "assignments": 36
+  },
+  {
+    "id": "upstream-semver",
+    "title_en": "Rust semver: partial comparator semantics",
+    "title_ru": "Rust semver: неполные компараторы",
+    "cohort": "upstream-regression",
+    "language": "Rust",
+    "assignments": 36
+  }
+]

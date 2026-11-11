@@ -1240,6 +1240,7 @@ const RV_F_READ: &[&str] = &[
     "truncated",
     "revision",
 ];
+const RV_F_READ_PAGE: &[&str] = &["id", "ok", "path", "sha256", "text", "truncated", "revision", "next"];
 const RV_F_SEARCH: &[&str] = &["id", "ok", "text", "truncated", "revision"];
 const RV_F_CHANGE: &[&str] = &[
     "id",
@@ -1297,7 +1298,7 @@ pub fn validate(
     let root_kvs = match result {
         RVJ::Object(entries) => {
             let len = entries.len();
-            if !(4..=7).contains(&len) {
+            if !(4..=7).contains(&len) && !(call.name == "code_read" && len == 8) {
                 return Err(PROTOCOL_ERROR);
             }
             for (k, v) in entries.iter() {
@@ -1327,7 +1328,8 @@ pub fn validate(
     if is_ok {
         match tool {
             RvTool::CodeRead => {
-                let kvs = pr_object(result, RV_F_READ, max_bytes)?;
+                let fields = if result.get("next").is_some() { RV_F_READ_PAGE } else { RV_F_READ };
+                let kvs = pr_object(result, fields, max_bytes)?;
                 let id_len = rv_str_len(pr_field(kvs, "id")?)?;
                 admit_raw_len(id_len, max_bytes)?;
                 if id_len > 256 {
@@ -1567,6 +1569,29 @@ pub fn validate(
                     return Err(PROTOCOL_ERROR);
                 }
                 let _ = pr_hex(pr_field(root_kvs, "revision")?, max_bytes)?;
+                if let Some(next) = result.get("next") {
+                    let raw = pr_string(next, 127, max_bytes)?;
+                    let next = crate::tool_text::ReadCursor::parse(raw).map_err(|_| PROTOCOL_ERROR)?;
+                    if result.get("truncated") != Some(&RVJ::Bool(true)) || txt.is_empty()
+                        || Some(next.sha256.as_str()) != result.get("sha256").and_then(RVJ::as_str) {
+                        return Err(PROTOCOL_ERROR);
+                    }
+                    let (line, column, end) = if let Some(raw) = call.arguments.get("cursor") {
+                        let old = crate::tool_text::ReadCursor::parse(raw.as_str().ok_or(PROTOCOL_ERROR)?)
+                            .map_err(|_| PROTOCOL_ERROR)?;
+                        if old.sha256 != next.sha256 || old.end != next.end { return Err(PROTOCOL_ERROR); }
+                        (old.line, old.column, Some(old.end))
+                    } else {
+                        let number = |key: &str| -> Result<Option<u64>, &'static str> {
+                            call.arguments.get(key).map(|v| v.as_integer_lexeme().and_then(|n| n.parse().ok())
+                                .ok_or(PROTOCOL_ERROR)).transpose()
+                        };
+                        (number("start")?.unwrap_or(1), 1, number("end")?)
+                    };
+                    if (next.line, next.column) <= (line, column) || end.is_some_and(|e| next.end > e) {
+                        return Err(PROTOCOL_ERROR);
+                    }
+                }
             }
             RvTool::CodeSearch => {
                 let txt = pr_string(pr_field(root_kvs, "text")?, 48000, max_bytes)?;
@@ -1613,7 +1638,8 @@ pub fn validate(
                 }
                 let sha_val = pr_field(root_kvs, "sha256")?;
                 match act {
-                    "create" | "replace" | "write" => {
+                    action if matches!(action, "create" | "replace" | "write")
+                        || (cfg!(feature = "study-atomic-edits") && action == "batch_replace") => {
                         let digest = pr_hex(sha_val, max_bytes)?;
                         if tool == RvTool::CodeWrite {
                             let content = call.arguments.get("content")
@@ -1767,16 +1793,29 @@ fn pp_obj_fields(v: &PPJ) -> Result<&[(String, PPJ)], &'static str> {
     }
 }
 
-fn trusted_error_hint(tool: &str, code: &str, message: Option<&str>) -> Option<&'static str> {
-    match (tool, code) {
+fn trusted_error_hint(call: &crate::stream_turn::ToolCall, code: &str, message: Option<&str>) -> Option<String> {
+    #[cfg(feature = "study-atomic-edits")]
+    if call.name == "code_change" && code == "PATCH_NOT_UNIQUE" {
+        if let Some(hint) = crate::atomic_edits::trusted_failure_message(&call.arguments, message) {
+            return Some(hint);
+        }
+    }
+    match (call.name.as_str(), code) {
+        ("code_read", "STALE_READ") => Some(crate::tool_text::STALE_CURSOR_MESSAGE),
+        ("code_write", "INVALID_ARGUMENTS")
+            if call.arguments.get("content").and_then(PPJ::as_str) == Some("")
+                && message == Some(crate::session_change::EMPTY_WRITE_MESSAGE) =>
+            Some(crate::session_change::EMPTY_WRITE_MESSAGE),
         ("code_write", "INVALID_ARGUMENTS") => Some(crate::session_change::WRITE_ARGUMENTS_MESSAGE),
+        #[cfg(feature = "study-atomic-edits")]
+        ("code_change", "INVALID_ARGUMENTS") => Some(crate::session_change::EDIT_ARGUMENTS_MESSAGE),
         ("code_change", "PATCH_NOT_UNIQUE") => [
             crate::patch_text::REPLACE_EMPTY,
             crate::patch_text::REPLACE_NOT_FOUND,
             crate::patch_text::REPLACE_AMBIGUOUS,
         ].into_iter().find(|hint| Some(*hint) == message),
         _ => None,
-    }
+    }.map(str::to_string)
 }
 
 pub fn project(
@@ -1814,7 +1853,7 @@ pub fn project(
             out.push(("capability".to_string(), capability_val));
             return Ok(PPJ::Object(out));
         }
-        let hint = trusted_error_hint(&call.name, code_val.as_str().ok_or(PROTOCOL_ERROR)?,
+        let hint = trusted_error_hint(call, code_val.as_str().ok_or(PROTOCOL_ERROR)?,
             result.get("message").and_then(PPJ::as_str));
         let mut out = Vec::with_capacity(if hint.is_some() { 4 } else { 3 });
         out.push(("id".to_string(), id_val));
@@ -2017,7 +2056,7 @@ pub fn ph_public_result(
     pr_public_checks(public_checks, max)?;
     let root_obj = result.as_object().ok_or(PROTOCOL_ERROR)?;
     let r_len = root_obj.len();
-    if !(3..=7).contains(&r_len) {
+    if !(3..=7).contains(&r_len) && !(call.name == "code_read" && r_len == 8) {
         return Err(PROTOCOL_ERROR);
     }
     for (k, v) in root_obj {
@@ -2047,7 +2086,7 @@ pub fn ph_public_result(
         if r_len == 4 {
             let code = result.get("code").and_then(PPJ::as_str).ok_or(PROTOCOL_ERROR)?;
             let message = result.get("message").and_then(PPJ::as_str).ok_or(PROTOCOL_ERROR)?;
-            if trusted_error_hint(&call.name, code, Some(message)) != Some(message) {
+            if trusted_error_hint(call, code, Some(message)).as_deref() != Some(message) {
                 return Err(PROTOCOL_ERROR);
             }
             return validate(call, result, public_checks, max);
@@ -2274,6 +2313,93 @@ mod recovery_hint_tests {
         let wire = crate::model_wire::render(&messages);
         let content = wire.as_array().unwrap().last().unwrap().get("content").unwrap().as_str().unwrap();
         assert_eq!(json::parse(content).unwrap().get("message"), projected.get("message"));
+    }
+
+    #[test]
+    fn stale_read_hint_survives_projection_history_and_outbound_render() {
+        let mut call = call("code_read");
+        call.arguments = json::parse(&format!(r#"{{"path":"x.py","cursor":"{}:2:1:3"}}"#, "a".repeat(64))).unwrap();
+        let raw = failure("STALE_READ", "UNTRUSTED_PRIVATE_CONTENT");
+        let projected = project(&call, &raw, &["qa".into()], 128000).unwrap();
+        assert_eq!(projected.get("message").and_then(J::as_str), Some(crate::tool_text::STALE_CURSOR_MESSAGE));
+        assert!(!json::stringify(&projected).contains("UNTRUSTED_PRIVATE_CONTENT"));
+        validate_public_history(&history(&call, &projected), &["qa".into()], 128000).unwrap();
+        let wire = crate::model_wire::render(&history(&call, &projected));
+        let content = wire.as_array().unwrap().last().unwrap().get("content").unwrap().as_str().unwrap();
+        // The wire renderer canonicalizes object order; compare every field
+        // and the exact key count rather than the parser's ordered Vec.
+        let decoded = json::parse(content).unwrap();
+        assert_eq!(decoded.as_object().unwrap().len(), 4);
+        assert_eq!(projected.as_object().unwrap().len(), 4);
+        for key in ["id", "ok", "code", "message"] {
+            assert_eq!(decoded.get(key), projected.get(key), "{key}");
+        }
+        let legacy = json::parse(r#"{"code":"STALE_READ","id":"recovery-1","ok":false}"#).unwrap();
+        validate_public_history(&history(&call, &legacy), &["qa".into()], 128000).unwrap();
+    }
+
+    #[test]
+    fn stale_read_hint_rejects_foreign_tool_code_id_and_oversized_feedback() {
+        let hint = crate::tool_text::STALE_CURSOR_MESSAGE;
+        for (name, code, message) in [
+            ("code_write", "STALE_READ", hint),
+            ("code_read", "DENIED", hint),
+            ("code_read", "STALE_READ", "untrusted correction"),
+        ] {
+            assert!(ph_public_result(&call(name), &failure(code, message), &["qa".into()], 128000).is_err());
+        }
+        let call = call("code_read");
+        let projected = project(&call, &failure("STALE_READ", "ignored"), &["qa".into()], 128000).unwrap();
+        assert!(ph_public_result(&call, &projected, &["qa".into()], json::stringify(&projected).len()-1).is_err());
+        let mut foreign = projected;
+        if let J::Object(fields) = &mut foreign {
+            fields.iter_mut().find(|(key,_)| key=="id").unwrap().1=J::String("foreign".into());
+        }
+        assert!(ph_public_result(&call, &foreign, &["qa".into()], 128000).is_err());
+    }
+
+    #[cfg(feature = "study-atomic-edits")]
+    #[test]
+    fn rejected_edit_has_trusted_schema_hint_without_copying_untrusted_data() {
+        for arguments in [r#"{"path":"x.py","old":"a","new":"b"}"#,
+                          r#"{"action":"replace","old":"a","new":"b"}"#,
+                          r#"{"path":"x.py","start":1,"end":2}"#,
+                          r#"{"action":"batch_replace","path":"x.py","edits":[]}"#] {
+            let mut call = call("code_change");
+            call.arguments = json::parse(arguments).unwrap();
+            let raw = failure("INVALID_ARGUMENTS", "UNTRUSTED_PRIVATE_CONTENT");
+            let projected = project(&call, &raw, &["qa".into()], 128000).unwrap();
+            assert_eq!(projected.get("message").and_then(J::as_str), Some(crate::session_change::EDIT_ARGUMENTS_MESSAGE));
+            assert!(!json::stringify(&projected).contains("UNTRUSTED_PRIVATE_CONTENT"));
+            validate_public_history(&history(&call, &projected), &["qa".into()], 128000).unwrap();
+            let wire = crate::model_wire::render(&history(&call, &projected));
+            let content = wire.as_array().unwrap().last().unwrap().get("content").unwrap().as_str().unwrap();
+            assert_eq!(json::parse(content).unwrap().get("message"), projected.get("message"));
+        }
+    }
+
+    #[cfg(feature = "study-atomic-edits")]
+    #[test]
+    fn edit_hint_keeps_legacy_errors_and_rejects_forged_bindings() {
+        let call = call("code_change");
+        let old = json::parse(r#"{"code":"INVALID_ARGUMENTS","id":"recovery-1","ok":false}"#).unwrap();
+        validate_public_history(&history(&call, &old), &["qa".into()], 128000).unwrap();
+        let hint = crate::session_change::EDIT_ARGUMENTS_MESSAGE;
+        for (name,code,message) in [("code_read","INVALID_ARGUMENTS",hint),
+                                  ("code_write","INVALID_ARGUMENTS",hint),
+                                  ("code_change","DENIED",hint),
+                                  ("code_change","INVALID_ARGUMENTS","UNTRUSTED_PRIVATE_CONTENT")] {
+            let wrong = self::call(name);
+            assert!(ph_public_result(&wrong, &failure(code,message), &["qa".into()], 128000).is_err());
+        }
+        let projected = project(&call, &failure("INVALID_ARGUMENTS", "ignored"), &["qa".into()], 128000).unwrap();
+        let max = json::stringify(&projected).len()-1;
+        assert!(ph_public_result(&call, &projected, &["qa".into()], max).is_err());
+        let mut foreign = projected.clone();
+        if let J::Object(fields) = &mut foreign {
+            fields.iter_mut().find(|(key,_)| key=="id").unwrap().1=J::String("foreign".into());
+        }
+        assert!(validate_public_history(&history(&call,&foreign), &["qa".into()], 128000).is_err());
     }
 
     #[test]

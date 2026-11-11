@@ -244,9 +244,9 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.len() == 1 && args[0] == "capabilities" {
         #[cfg(target_os = "windows")]
-        println!("{{\"os\":\"windows\",\"arch\":\"{}\",\"native_agent_process\":true,\"native_agent_execution\":false,\"execution_backend\":\"linux-oci-via-installed-helper\",\"untrusted_host_execution\":false,\"native_rooted_files\":true,\"native_contract_seal\":true,\"workspace_mutation\":\"exclusive-in-place\",\"crash_atomic_replace\":false,\"source_apply\":false,\"platform_build\":\"0.1.0-beta.2\"}}", std::env::consts::ARCH);
+        println!("{{\"os\":\"windows\",\"arch\":\"{}\",\"native_agent_process\":true,\"native_agent_execution\":false,\"execution_backend\":\"linux-oci-via-installed-helper\",\"untrusted_host_execution\":false,\"native_rooted_files\":true,\"native_contract_seal\":true,\"workspace_mutation\":\"exclusive-in-place\",\"crash_atomic_replace\":false,\"source_apply\":false,\"platform_build\":\"0.1.0-beta.2-workerfix.1\"}}", std::env::consts::ARCH);
         #[cfg(not(target_os = "windows"))]
-        println!("{{\"os\":\"{}\",\"arch\":\"{}\",\"native_agent_execution\":{},\"platform_build\":\"0.1.0-beta.2\"}}", std::env::consts::OS, std::env::consts::ARCH, cfg!(target_os = "macos"));
+        println!("{{\"os\":\"{}\",\"arch\":\"{}\",\"native_agent_execution\":{},\"platform_build\":\"0.1.0-beta.2-workerfix.1\"}}", std::env::consts::OS, std::env::consts::ARCH, cfg!(target_os = "macos"));
         return;
     }
     #[cfg(not(target_os = "macos"))]
@@ -1240,8 +1240,14 @@ fn prescan_outcome(
             }
         };
         total = total.checked_add(ulen).ok_or(OUTPUT_LIMIT)?;
-        if total > max_bytes {
-            return Err(OUTPUT_LIMIT);
+        if total > max_bytes { return Err(OUTPUT_LIMIT); }
+        if let Some(record) = &turn.rejected_tool_turn {
+            total = total.checked_add(1).ok_or(OUTPUT_LIMIT)?;
+            let rem = max_bytes.checked_sub(total).ok_or(OUTPUT_LIMIT)?;
+            total = total.checked_add(output_escaped_str_len("rejected_tool_turn", rem)? + 1).ok_or(OUTPUT_LIMIT)?;
+            let rem = max_bytes.checked_sub(total).ok_or(OUTPUT_LIMIT)?;
+            total = total.checked_add(output_canonical_json_len(record.raw_assistant(), 4, rem)?).ok_or(OUTPUT_LIMIT)?;
+            if total > max_bytes { return Err(OUTPUT_LIMIT); }
         }
     }
 
@@ -1287,14 +1293,18 @@ pub fn model_cli_encode(
             let tool_results_val = JsonValue::Array(turn.tool_results);
             let err_val = turn.error.map(JsonValue::String).unwrap_or(JsonValue::Null);
 
-            JsonValue::Object(vec![
+            let mut fields = vec![
                 ("content".to_string(), content_val),
                 ("finish_reason".to_string(), finish_reason_val),
                 ("usage".to_string(), usage_val),
                 ("tool_calls".to_string(), tool_calls_val),
                 ("tool_results".to_string(), tool_results_val),
                 ("error".to_string(), err_val),
-            ])
+            ];
+            if let Some(record) = turn.rejected_tool_turn {
+                fields.push(("rejected_tool_turn".into(), record.raw_assistant().clone()));
+            }
+            JsonValue::Object(fields)
         })
         .collect();
 

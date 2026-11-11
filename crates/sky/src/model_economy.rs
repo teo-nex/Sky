@@ -182,6 +182,18 @@ impl Policy {
             ),
             _ => return None,
         }.to_string();
+        #[cfg(feature = "study-post-write-receipt")]
+        {
+            text = text.replace("Read before replace or delete.", "Read before first modifying an existing file; your own current write_verified receipt covers subsequent modifications.")
+                .replace("Перед заменой или удалением прочитай файл.", "Перед первым изменением существующего файла прочитай его; последующие изменения допускают собственную актуальную квитанцию write_verified.")
+                .replace("替换或删除前必须读取。", "首次修改现有文件前须读取；后续修改可复用自己的当前 write_verified 回执。")
+                .replace("A mutation invalidates the file read; reread after STALE_READ.",
+                "Your own write_verified receipt preserves freshness; external changes invalidate it. Reread after STALE_READ.")
+                .replace("修改会使该文件的读取失效；STALE_READ 后须重新读取。",
+                    "自己的 write_verified 回执保持新版本有效；外部修改会使它失效。STALE_READ 后须重新读取。")
+                .replace("Изменение делает чтение этого файла устаревшим; после STALE_READ перечитай его.",
+                    "Собственная квитанция write_verified сохраняет свежесть новой версии; внешние изменения делают её устаревшей. После STALE_READ перечитай файл.");
+        }
         if duplicate_run {
             text.push_str("\nThe build command is exactly a selected check: use code_verify, not a duplicate command execution.");
         }
@@ -264,6 +276,7 @@ impl Policy {
                 if *reads == 1
                     && args.get("start").is_none()
                     && args.get("end").is_none()
+                    && args.get("cursor").is_none()
                     && !protected_documents.iter().any(|p| p == path)
                     && result.get("truncated") == Some(&J::Bool(false))
                 {

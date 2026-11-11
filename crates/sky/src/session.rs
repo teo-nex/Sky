@@ -9,7 +9,7 @@ use crate::file_state::State;
 use crate::json::JsonValue;
 use crate::sealed::Policy;
 use crate::tool_protocol::{error_response, ok_response, Gate};
-use crate::tool_text::{read_view, SearchBuilder};
+use crate::tool_text::{read_page, ReadCursor, ReadView, SearchBuilder};
 
 pub const INTEGRITY_ERROR: &str = "INTEGRITY_ERROR";
 pub const TOOL_UNAVAILABLE: &str = "TOOL_UNAVAILABLE";
@@ -200,7 +200,7 @@ impl Session {
     }
 
     fn dispatch_code_read(&mut self, id: &str, args: &JsonValue) -> JsonValue {
-        let (path_str, start_opt, end_opt) = match self.parse_read_args(args) {
+        let (path_str, start_opt, end_opt, cursor) = match self.parse_read_args(args) {
             Ok(parsed) => parsed,
             Err((opt_p, err_code)) => {
                 if let Some(p) = opt_p {
@@ -210,17 +210,18 @@ impl Session {
             }
         };
 
-        let result = self.execute_code_read(&path_str, start_opt, end_opt);
+        let result = self.execute_code_read(&path_str, start_opt, end_opt, cursor.as_deref());
         match result {
-            Ok((text, truncated, full_sha, rev)) => {
+            Ok((view, full_sha, rev)) => {
                 self.fresh_reads.insert(path_str.clone(), full_sha.clone());
-                let fields = vec![
+                let mut fields = vec![
                     ("path".to_string(), JsonValue::String(path_str)),
                     ("sha256".to_string(), JsonValue::String(full_sha)),
-                    ("text".to_string(), JsonValue::String(text)),
-                    ("truncated".to_string(), JsonValue::Bool(truncated)),
+                    ("text".to_string(), JsonValue::String(view.text)),
+                    ("truncated".to_string(), JsonValue::Bool(view.truncated)),
                     ("revision".to_string(), JsonValue::String(rev)),
                 ];
+                if let Some(next) = view.next { fields.push(("next".into(), JsonValue::String(next))); }
                 ok_response(id, fields)
             }
             Err(ReadFailure::UserError(err_code)) => {
@@ -235,7 +236,7 @@ impl Session {
         }
     }
 
-    fn parse_read_args(&self, args: &JsonValue) -> Result<(String, Option<u64>, Option<u64>), (Option<String>, &'static str)> {
+    fn parse_read_args(&self, args: &JsonValue) -> Result<(String, Option<u64>, Option<u64>, Option<String>), (Option<String>, &'static str)> {
         let map = match args.as_object() {
             Some(m) => m,
             None => return Err((None, INVALID_ARGUMENTS)),
@@ -244,6 +245,7 @@ impl Session {
         let mut path_str: Option<String> = None;
         let mut start_val: Option<u64> = None;
         let mut end_val: Option<u64> = None;
+        let mut cursor = None;
         let mut has_start = false;
         let mut has_end = false;
 
@@ -287,9 +289,16 @@ impl Session {
                         _ => return Err((path_str, INVALID_ARGUMENTS)),
                     }
                 }
+                "cursor" => {
+                    match v.as_str() {
+                        Some(raw) if ReadCursor::parse(raw).is_ok() => cursor = Some(raw.to_string()),
+                        _ => return Err((path_str, INVALID_ARGUMENTS)),
+                    }
+                }
                 _ => return Err((path_str, INVALID_ARGUMENTS)),
             }
         }
+        if cursor.is_some() && (has_start || has_end) { return Err((path_str, INVALID_ARGUMENTS)); }
 
         let p = match path_str {
             Some(p) => p,
@@ -297,7 +306,7 @@ impl Session {
         };
 
         let _ = (has_start, has_end);
-        Ok((p, start_val, end_val))
+        Ok((p, start_val, end_val, cursor))
     }
 
     fn execute_code_read(
@@ -305,7 +314,8 @@ impl Session {
         path: &str,
         start: Option<u64>,
         end: Option<u64>,
-    ) -> Result<(String, bool, String, String), ReadFailure> {
+        cursor: Option<&str>,
+    ) -> Result<(ReadView, String, String), ReadFailure> {
         if !self.state.selected().iter().any(|p| p == path) {
             return Err(ReadFailure::UserError(DENIED));
         }
@@ -322,15 +332,16 @@ impl Session {
             None => return Err(ReadFailure::UserError(FILE_NOT_FOUND)),
         };
 
-        let view = match read_view(&snap.bytes, start, end) {
+        let view = match read_page(&snap.bytes, start, end, cursor) {
             Ok(v) => v,
+            Err(e) if e == "STALE_READ" => return Err(ReadFailure::UserError("STALE_READ")),
             Err(_) => return Err(ReadFailure::UserError(INVALID_ARGUMENTS)),
         };
 
         let full_sha = snap.sha256;
         let rev = self.state.revision().to_string();
 
-        Ok((view.text, view.truncated, full_sha, rev))
+        Ok((view, full_sha, rev))
     }
 
     fn dispatch_code_search(&mut self, id: &str, args: &JsonValue) -> JsonValue {

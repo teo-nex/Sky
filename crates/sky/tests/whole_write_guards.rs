@@ -166,8 +166,63 @@ fn missing_write_creates_exact_bytes_then_requires_a_read() {
     if cfg!(feature = "study-post-write-receipt") { assert!(ok(&next)); }
     else { assert_eq!(code(&next), Some("STALE_READ")); }
     assert!(ok(&f.read("new.txt")));
-    assert!(ok(&f.write("new.txt", "")));
+    let retained = fs::read_to_string(f.source.join("new.txt")).unwrap();
+    let cleared = f.write("new.txt", "");
+    assert_eq!(code(&cleared), Some("INVALID_ARGUMENTS"));
+    assert_eq!(fs::read(f.source.join("new.txt")).unwrap(), retained.as_bytes());
+    assert!(ok(&f.call("code_change", args(&[("path", "new.txt"), ("action", "replace"), ("old", &retained), ("new", "")]))));
     assert_eq!(fs::read(f.source.join("new.txt")).unwrap(), b"");
+}
+
+#[test]
+fn accidental_empty_write_preserves_bytes_revision_freshness_and_same_session_recovery() {
+    let mut f = Fixture::new();
+    let before = f.read("a.txt");
+    assert!(ok(&before));
+    let result = f.write("a.txt", "");
+    assert_eq!(code(&result), Some("INVALID_ARGUMENTS"));
+    assert!(!f.session.is_terminal());
+    assert_eq!(fs::read(f.source.join("a.txt")).unwrap(), b"OLD\n");
+    let call = sky::stream_turn::ToolCall { index: 0,
+        id: format!("test-{}", f.next), name: "code_write".into(),
+        arguments: args(&[("path", "a.txt"), ("content", "")]) };
+    let projected = sky::model_tool_result::project(&call, &result, &["qa".into()], 128000).unwrap();
+    let message = projected.get("message").and_then(J::as_str).unwrap();
+    assert!(message.contains("Nothing changed"));
+    assert!(message.contains("complete replacement content"));
+    let status = f.call("code_task", args(&[("action", "status")]));
+    assert_eq!(status.get("revision"), before.get("revision"));
+    assert!(ok(&f.write("a.txt", "RECOVERED\n")));
+    assert_eq!(fs::read(f.source.join("a.txt")).unwrap(), b"RECOVERED\n");
+}
+
+#[test]
+fn empty_new_and_empty_existing_files_remain_supported_and_scope_checks_precede_guard() {
+    let mut f = Fixture::new();
+    assert!(ok(&f.write("new.txt", "")));
+    assert!(ok(&f.read("empty.txt")));
+    assert!(ok(&f.write("empty.txt", "")));
+    assert_eq!(code(&f.write("protected.txt", "")), Some("DENIED"));
+    assert_eq!(code(&f.write("a.txt", "")), Some("STALE_READ"));
+    assert_eq!(fs::read(f.source.join("a.txt")).unwrap(), b"OLD\n");
+    assert_eq!(fs::read(f.source.join("protected.txt")).unwrap(), b"KEEP\n");
+}
+
+#[test]
+#[cfg(feature = "study-atomic-edits")]
+fn explicit_empty_batch_replacement_remains_supported() {
+    let mut f = Fixture::new();
+    let read = f.read("a.txt");
+    let hash = read.get("sha256").unwrap().as_str().unwrap();
+    let arguments = object(vec![
+        ("action", J::String("batch_replace".into())),
+        ("path", J::String("a.txt".into())),
+        ("sha256", J::String(hash.into())),
+        ("edits", J::Array(vec![args(&[("old", "OLD\n"), ("new", "")])])),
+    ]);
+    let result = f.call("code_change", arguments);
+    assert!(ok(&result), "{}", json::stringify(&result));
+    assert_eq!(fs::read(f.source.join("a.txt")).unwrap(), b"");
 }
 
 #[test]

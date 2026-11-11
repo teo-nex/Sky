@@ -91,7 +91,8 @@ def init(sky, args):
               'check_timeout': args.check_timeout, 'max_jobs': args.max_jobs,
               'max_parallel': args.max_parallel, 'allow_apply': False,
               'native_subagents_disabled_in_project_config': bool(args.codex),
-              'parent_bypass_prevention': False, 'nested_workers': False}
+              'parent_bypass_prevention': False, 'nested_workers': False,
+              'parent_feedback': bool(getattr(args,'parent_feedback',False))}
     policy_data = json_bytes(policy)
     policy_sha = hashlib.sha256(policy_data).hexdigest()
     text = ('\n\n' + MARKER + '\n## Sky delegation\n'
@@ -274,6 +275,8 @@ class Manager:
                 command.extend(['--' + key, name])
         for check in p['checks']:
             command.extend(['--check', check])
+        if p.get('parent_feedback'):
+            command.extend(['--parent-feedback-control', str(folder)])
         try:
             with (folder / 'stdout.json').open('xb') as out, (folder / 'stderr.log').open('xb') as err:
                 proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=err, shell=False)
@@ -297,9 +300,66 @@ class Manager:
             raise ValueError('Unknown request identity')
         return self.jobs[args['request_id']]
 
+    def pending(self, j):
+        if not self.policy.get('parent_feedback') or 'final' in j:
+            return None
+        pointer = j['folder'] / 'PARENT-CHANNEL.json'
+        if not pointer.exists():
+            return None
+        channel = self.sky.read(ordinary(pointer))
+        state = Path(channel['state'])
+        run = Path(channel['run'])
+        if state != run / 'state' or run.parent != self.sky.BASE / 'runs' or not run.name.startswith('run-'):
+            raise ValueError('Invalid bound parent channel')
+        if not state.exists():
+            return None
+        if state.is_symlink() or run.is_symlink():
+            raise ValueError('Parent channel changed')
+        for path in sorted(state.glob('parent-review-*.request.json')):
+            reply = path.with_name(path.name.replace('.request.json','.reply.json'))
+            if reply.exists():
+                continue
+            data = ordinary(path).read_bytes()
+            request = json.loads(data)
+            if request.get('candidate') != str(state / 'prepared' / 'workspace'):
+                raise ValueError('Candidate is outside the bound worker state')
+            return dict(request, request_sha256=hashlib.sha256(data).hexdigest(), channel_file=str(path))
+        return None
+
+    def review(self, args):
+        j = self.job(args)
+        pending = self.pending(j)
+        if pending is None:
+            raise ValueError('Worker has no pending parent review')
+        return {k:v for k,v in pending.items() if k != 'channel_file'}
+
+    def feedback(self, args):
+        if set(args) != {'request_id','round','request_sha256','decision','feedback'}:
+            raise ValueError('Expected request identity, round, digest, decision and feedback')
+        with self.mutex:
+            j = self.job({'request_id':args['request_id']})
+            pending = self.pending(j)
+            if pending is None or type(args['round']) is not int or args['round'] != pending['round'] or args['request_sha256'] != pending['request_sha256']:
+                raise ValueError('Stale or replayed parent feedback')
+            decision, text = args['decision'], args['feedback']
+            if decision not in {'accept','revise','reject'} or not isinstance(text,str) or len(text.encode()) > 16000 or '\x00' in text:
+                raise ValueError('Invalid parent feedback')
+            if (decision == 'revise' and not text.strip()) or (decision == 'accept' and text):
+                raise ValueError('Revision needs comments; accept needs empty feedback')
+            path = Path(pending['channel_file'])
+            target = path.with_name(path.name.replace('.request.json','.reply.json'))
+            stage = path.with_name('.feedback-' + uuid.uuid4().hex)
+            value = {k:args[k] for k in ('round','request_sha256','decision','feedback')}
+            write(stage,json_bytes(value))
+            if target.exists():
+                raise ValueError('Feedback already published')
+            os.rename(stage,target)  # Complete JSON becomes visible in one operation.
+            write(j['folder'] / ('PARENT-FEEDBACK-%04d.json' % args['round']),json_bytes(value))
+        return self.status({'request_id':args['request_id']})
+
     def status(self, args):
         j = self.job(args)
-        return {'request_id': args['request_id'], 'state': j.get('final', {}).get('state', 'RUNNING'),
+        return {'request_id': args['request_id'], 'state': j.get('final', {}).get('state', 'AWAITING_REVIEW' if self.pending(j) is not None else 'RUNNING'),
                 'cancel_requested': (j['folder'] / 'CANCEL').exists(), 'retries': 0}
 
     def result(self, args):
@@ -322,18 +382,26 @@ class Manager:
             self.lock_path.unlink()
 
 
-def tools():
+def tools(parent_feedback=False):
     ident = {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{1,64}$'}
     def tool(name, description, properties, required):
         return {'name': name, 'description': description, 'inputSchema': {
             'type': 'object', 'properties': properties, 'required': required, 'additionalProperties': False}}
-    return [tool('sky_policy', 'Read operator scope, limits and enforcement limitations. No inference.', {}, []),
+    result = [tool('sky_policy', 'Read operator scope, limits and enforcement limitations. No inference.', {}, []),
             tool('sky_submit', 'Submit one coding worker through Sky; fixed operator scope/model/checks. Idempotent request_id; no retries or auto-apply.',
                  {'request_id': ident, 'task': {'type': 'string', 'minLength': 1, 'maxLength': 16000}}, ['request_id', 'task']),
             *[tool('sky_' + name, description, {'request_id': ident}, ['request_id']) for name, description in [
                 ('status', 'Read job lifecycle state; RUNNING is not a successful solution.'),
                 ('cancel', 'Request cooperative cancellation; poll until terminal, retain all evidence.'),
                 ('result', 'Read terminal result and evidence/candidate paths. Does not apply changes or hide failures.')]]]
+    if parent_feedback:
+        result.extend([
+            tool('sky_review','Read verified candidate and current review identity. No inference.',{'request_id':ident},['request_id']),
+            tool('sky_feedback','Accept, reject, or send concrete comments to the SAME worker. No reset of history, time or counters.',
+                 {'request_id':ident,'round':{'type':'integer','minimum':1},'request_sha256':{'type':'string'},
+                  'decision':{'type':'string','enum':['accept','revise','reject']},'feedback':{'type':'string','maxLength':16000}},
+                 ['request_id','round','request_sha256','decision','feedback'])])
+    return result
 
 
 def serve(sky, args):
@@ -372,7 +440,7 @@ def serve(sky, args):
                 elif method == 'ping':
                     value = {}
                 elif method == 'tools/list':
-                    value = {'tools': tools()}
+                    value = {'tools': tools(bool(manager.policy.get('parent_feedback')))}
                 elif method == 'tools/call':
                     try:
                         manager.check_policy(sky, manager.path, manager.expected)
@@ -384,6 +452,8 @@ def serve(sky, args):
                         else:
                             handlers = {'sky_submit': manager.submit, 'sky_status': manager.status,
                                         'sky_cancel': manager.cancel, 'sky_result': manager.result}
+                            if manager.policy.get('parent_feedback'):
+                                handlers.update(sky_review=manager.review,sky_feedback=manager.feedback)
                             if name not in handlers:
                                 raise ValueError('Unknown tool or invalid arguments')
                             result = handlers[name](arguments)
@@ -400,6 +470,10 @@ def serve(sky, args):
             print(json.dumps(response, ensure_ascii=True), flush=True)
             if len(line) > MAX_MESSAGE:
                 break
+    except KeyboardInterrupt:
+        # SIGTERM/SIGINT are cooperative server shutdown, not a failed RPC.
+        # The same drain below must finish before returning to the client.
+        pass
     finally:
         manager.close()
         signal.signal(signal.SIGTERM, previous)
@@ -414,6 +488,7 @@ def parsers(sub):
     init_parser.add_argument('--check-timeout', type=int, choices=range(1, 121), default=120)
     init_parser.add_argument('--max-jobs', type=int, choices=range(1, 65), default=8)
     init_parser.add_argument('--max-parallel', type=int, choices=range(1, 9), default=2)
+    init_parser.add_argument('--parent-feedback',action='store_true',help='Wait for parent review before accepting each verified candidate; continue the same worker for comments')
     init_parser.add_argument('--codex', action='store_true', help='Add project config; disables native subagent tools, not parent shell/network')
     for name in ('agent-doctor', 'agent-remove'):
         parser = sub.add_parser(name)

@@ -1,5 +1,7 @@
 # Sky Agent First — headless integration
 
+macOS arm64 uses a native Mach-O core and an existing local Linux arm64 OCI VM. All five MCP tools, sealed worker checks, cancellation and cleanup remain part of this platform package. Its runtime pins are rebuilt and recorded separately; no old release archive is replaced.
+
 The `0.1.0-beta.2-agent.1` package adds a project-local MCP adapter to the accepted beta.2 native core. It does not change the native core or retroactively extend any research result. Python 3.11+, an existing Docker installation and an operator-pinned toolchain image remain required. Windows workers execute checks in Linux OCI through Docker Desktop.
 
 Install into a **new** directory using `install.py`, then run `sky.py setup` as described in README.en.md. Provide a local OpenAI-compatible gateway and its key through the environment. The gateway must be available on the same machine as this MCP server. A remote gateway bridge for MCP is not included; the separate `run --stdio` operator transport remains available. Never put keys in project configuration or prompts.

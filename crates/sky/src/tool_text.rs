@@ -13,11 +13,13 @@ pub const INPUT_TOO_LARGE: &str = "INPUT_TOO_LARGE";
 pub const INVALID_RANGE: &str = "INVALID_RANGE";
 pub const INVALID_QUERY: &str = "INVALID_QUERY";
 pub const INVALID_PATH: &str = "INVALID_PATH";
+pub(crate) const STALE_CURSOR_MESSAGE: &str = "Read cursor does not match the current file. Copy path and cursor exactly from the prior read and its next value; if the file changed, read again without cursor. No file content was returned.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadView {
     pub text: String,
     pub truncated: bool,
+    pub next: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,107 +45,92 @@ fn split_lines(s: &str) -> Vec<&str> {
     lines
 }
 
-pub fn read_view(
-    bytes: &[u8],
-    start: Option<u64>,
-    end: Option<u64>,
-) -> Result<ReadView, String> {
-    if bytes.len() > MAX_INPUT_BYTES {
-        return Err(INPUT_TOO_LARGE.to_string());
+/// A continuation is scoped to the full file SHA, selected end line, and a
+/// one-based Unicode scalar column. It carries no path or read authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadCursor {
+    pub sha256: String,
+    pub line: u64,
+    pub column: u64,
+    pub end: u64,
+}
+impl ReadCursor {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let parts: Vec<_> = raw.split(':').collect();
+        if parts.len() != 4 || parts[0].len() != 64
+            || !parts[0].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err(INVALID_RANGE.into());
+        }
+        let number = |s: &str| -> Result<u64, String> {
+            let n = s.parse::<u64>().map_err(|_| INVALID_RANGE.to_string())?;
+            if n == 0 || n.to_string() != s { return Err(INVALID_RANGE.into()); }
+            Ok(n)
+        };
+        let cursor = Self { sha256: parts[0].into(), line: number(parts[1])?,
+            column: number(parts[2])?, end: number(parts[3])? };
+        if cursor.line > cursor.end { return Err(INVALID_RANGE.into()); }
+        Ok(cursor)
     }
+    fn encode(&self) -> String {
+        format!("{}:{}:{}:{}", self.sha256, self.line, self.column, self.end)
+    }
+}
 
+pub fn read_view(bytes: &[u8], start: Option<u64>, end: Option<u64>) -> Result<ReadView, String> {
+    read_page(bytes, start, end, None)
+}
+
+pub fn read_page(bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Option<&str>) -> Result<ReadView, String> {
+    if bytes.len() > MAX_INPUT_BYTES { return Err(INPUT_TOO_LARGE.into()); }
     let s = std::str::from_utf8(bytes).map_err(|_| ENCODING_ERROR.to_string())?;
-
-    if let Some(st) = start {
-        if st < 1 {
-            return Err(INVALID_RANGE.to_string());
-        }
-    }
-    if let Some(en) = end {
-        if en < 1 {
-            return Err(INVALID_RANGE.to_string());
-        }
-    }
-    if let (Some(st), Some(en)) = (start, end) {
-        if st > en {
-            return Err(INVALID_RANGE.to_string());
-        }
-    }
-
     let lines = split_lines(s);
-    let total_lines = lines.len() as u64;
-
-    if total_lines == 0 {
-        let st = start.unwrap_or(1);
-        if st != 1 {
-            return Err(INVALID_RANGE.to_string());
+    let total = lines.len() as u64;
+    let (st, column, en) = if let Some(raw) = cursor {
+        if start.is_some() || end.is_some() { return Err(INVALID_RANGE.into()); }
+        let c = ReadCursor::parse(raw)?;
+        if c.sha256 != crate::sha256::hex(bytes) { return Err("STALE_READ".into()); }
+        if c.end > total { return Err(INVALID_RANGE.into()); }
+        (c.line, c.column, c.end)
+    } else {
+        if start == Some(0) || end == Some(0) || start.zip(end).is_some_and(|(s,e)| s>e) {
+            return Err(INVALID_RANGE.into());
         }
-        return Ok(ReadView {
-            text: String::new(),
-            truncated: false,
-        });
-    }
-
-    let st = start.unwrap_or(1);
-    if st > total_lines {
-        return Err(INVALID_RANGE.to_string());
-    }
-
-    let en = match end {
-        Some(e) => e.min(total_lines),
-        None => total_lines,
+        (start.unwrap_or(1), 1, end.unwrap_or(total).min(total))
     };
-
-    let mut out = String::new();
-    let mut current_chars = 0;
-    let mut truncated = false;
-
-    let start_idx = (st - 1) as usize;
-    let end_idx = en as usize;
-
-    for (i, line) in lines[start_idx..end_idx].iter().enumerate() {
-        let line_num = st + (i as u64);
-        let prefix = format!("{}: ", line_num);
-        let prefix_chars = prefix.chars().count();
-
-        if current_chars + prefix_chars > MAX_CHAR_CAP {
-            let remain = MAX_CHAR_CAP.saturating_sub(current_chars);
-            if remain > 0 {
-                let clipped: String = prefix.chars().take(remain).collect();
-                out.push_str(&clipped);
-            }
-            truncated = true;
-            break;
-        }
-
-        out.push_str(&prefix);
-        current_chars += prefix_chars;
-
-        let line_chars = line.chars().count();
-        if current_chars + line_chars > MAX_CHAR_CAP {
-            let remain = MAX_CHAR_CAP.saturating_sub(current_chars);
-            let clipped: String = line.chars().take(remain).collect();
-            out.push_str(&clipped);
-            truncated = true;
-            break;
-        }
-
-        out.push_str(line);
-        current_chars += line_chars;
-
-        if current_chars + 1 > MAX_CHAR_CAP {
-            truncated = true;
-            break;
-        }
-
-        out.push('\n');
-        current_chars += 1;
+    if total == 0 && st == 1 && cursor.is_none() {
+        return Ok(ReadView { text: String::new(), truncated: false, next: None });
     }
-
-    Ok(ReadView {
-        text: out,
-        truncated,
-    })
+    if st > total || en < st { return Err(INVALID_RANGE.into()); }
+    let mut out = String::new();
+    let mut used = 0;
+    for line_num in st..=en {
+        let line = lines[(line_num-1) as usize];
+        let skip = if line_num == st { column-1 } else { 0 };
+        let count = line.chars().count() as u64;
+        if skip > count { return Err(INVALID_RANGE.into()); }
+        let prefix = format!("{}: ", line_num);
+        let prefix_len = prefix.chars().count();
+        // Never clip a display prefix or emit a prefix without making progress.
+        if MAX_CHAR_CAP-used <= prefix_len {
+            let next = ReadCursor { sha256: crate::sha256::hex(bytes), line: line_num,
+                column: skip+1, end: en }.encode();
+            return Ok(ReadView { text: out, truncated: true, next: Some(next) });
+        }
+        out.push_str(&prefix);
+        used += prefix_len;
+        let remaining = (count-skip) as usize;
+        let take = remaining.min(MAX_CHAR_CAP-used);
+        out.extend(line.chars().skip(skip as usize).take(take));
+        used += take;
+        if take < remaining || used == MAX_CHAR_CAP {
+            let next = ReadCursor { sha256: crate::sha256::hex(bytes), line: line_num,
+                column: skip+take as u64+1, end: en }.encode();
+            return Ok(ReadView { text: out, truncated: true, next: Some(next) });
+        }
+        out.push('\n');
+        used += 1;
+    }
+    Ok(ReadView { text: out, truncated: false, next: None })
 }
 
 pub struct SearchBuilder {

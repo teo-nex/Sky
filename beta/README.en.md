@@ -1,14 +1,36 @@
 # Sky 0.1.0-beta.2 — repository beta
 
-A native Windows/Linux Rust agent with a standard-library Python launcher.
+A native Windows/Linux/macOS Rust agent with a standard-library Python launcher.
 Repository checks can use Go, Rust/Cargo, JavaScript/Node/npm, TypeScript or Python
 when their toolchains and dependencies are in the selected Linux OCI image.
 On Windows the agent is native PE; checks use Linux containers through Docker
 Desktop. This is not native Windows process isolation.
 
+
+## macOS Apple Silicon
+
+Use the `macos-arm64` archive. The Rust core runs natively on macOS; checks run
+inside an existing Linux arm64 Podman machine. Start your existing machine before
+`setup`; Sky does not create, resize, start or reconfigure VMs. The Unix socket is
+recorded in the private installation. No SSH keys or registry credentials are
+forwarded to workers. If Podman is installed, exactly one machine must be running.
+The Docker Desktop transport is implemented but has not been accepted on this Mac.
+Intel Mac is not tested and no Intel asset is offered. The executable is ad-hoc
+signed, not Developer ID signed or notarized.
+
+The dependency-free example uses the pinned default Python image. For other
+languages select an existing arm64 toolchain image or build
+`images/Dockerfile.polyglot.macos` with Podman. Allow adequate **VM disk space** for
+source images and temporary build layers; host SSD space alone is insufficient.
+`prepare_image.py` uses the same selected local engine. Toolchain/dependency
+preparation is separate from networkless execution. The macOS platform addition
+has its own source commit and runtime hash table in `SOURCE.json`; the original
+Windows/Linux release archives and tag are unchanged.
+
 ## Install
 
-Requirements: x86_64, Python 3.11+, working Docker Linux containers, 5 GiB free,
+Requirements: Windows/Linux x86_64 or macOS Apple Silicon arm64, Python 3.11+,
+a working existing Linux OCI engine, 5 GiB free,
 and a local OpenAI-compatible streaming gateway. Binary installation needs no Rust.
 Verify the platform archive against the private release's SHA256SUMS, extract it:
 

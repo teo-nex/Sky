@@ -156,13 +156,14 @@ pub fn run(
         ui_runtime_install_adapters(&mut tools, ui_adapters)?;
 
 
-    let outcome = model_loop::run(
+    let outcome = model_loop::run_with_feedback(
         &client,
         request.messages,
         &mut tools,
         request.limits,
         deadline,
         &cancelled_flag,
+                request.parent_feedback.then_some(state),
     );
 
     let tools_used = tools.used();
@@ -945,13 +946,14 @@ fn run_native_inner(
         ui_runtime_install_adapters(&mut tools, ui_adapters)?;
 
 
-            let outcome = model_loop::run(
+            let outcome = model_loop::run_with_feedback(
                 &client,
                 request.messages,
                 &mut tools,
                 request.limits,
                 deadline,
                 &cancelled_flag,
+                request.parent_feedback.then_some(state),
             );
 
             let tools_used = tools.used();
@@ -1304,13 +1306,14 @@ pub(crate) fn run_native_prepared(
         ui_runtime_install_adapters(&mut tools, ui_adapters)?;
 
 
-            let outcome = model_loop::run(
+            let outcome = model_loop::run_with_feedback(
                 &client,
                 request.messages,
                 &mut tools,
                 request.limits,
                 deadline,
                 &cancelled_flag,
+                request.parent_feedback.then_some(state),
             );
 
             let tools_used = tools.used();
@@ -1630,13 +1633,14 @@ fn run_native_delivery_inner(
         ui_runtime_install_adapters(&mut tools, ui_adapters)?;
 
 
-            let outcome = model_loop::run(
+            let outcome = model_loop::run_with_feedback(
                 &client,
                 request.messages,
                 &mut tools,
                 request.limits,
                 deadline,
                 &cancelled_flag,
+                request.parent_feedback.then_some(state),
             );
 
             let tools_used = tools.used();

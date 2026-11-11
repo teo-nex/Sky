@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Package an already built native binary. Never downloads dependencies or keys."""
-import argparse,gzip,hashlib,io,json,os,shutil,tarfile,tomllib,zipfile
+import argparse,gzip,hashlib,io,json,os,shutil,struct,subprocess,tarfile,tomllib,zipfile
 from pathlib import Path
-FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery'
+FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery,study-json-recovery'
 ROOT=Path(__file__).resolve().parent.parent
 NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
 VERSION=NATIVE_VERSION+'-agent.1'
@@ -13,13 +13,34 @@ def build(binary,platform,out):
     data=binary.read_bytes()
     if platform.startswith('windows') and data[:2]!=b'MZ':raise ValueError('Expected native PE executable')
     if platform.startswith('linux') and data[:4]!=b'\x7fELF':raise ValueError('Expected native ELF executable')
+    if platform.startswith('macos'):
+        expected=0x0100000c if platform=='macos-arm64' else 0x01000007
+        if len(data)<32 or data[:4]!=b'\xcf\xfa\xed\xfe' or struct.unpack_from('<I',data,4)[0]!=expected:
+            raise ValueError('Expected native Mach-O executable for '+platform)
     for n in ['sky.py','agent.py','install.py','prepare_image.py','README.en.md','README.ru.md','AGENT-FIRST.en.md','AGENT-FIRST.ru.md']:shutil.copyfile(ROOT/'beta'/n,p/n)
     for n in ['runtime','example','images']:shutil.copytree(ROOT/'beta'/n,p/n,ignore=shutil.ignore_patterns('__pycache__'))
     shutil.copyfile(ROOT/'LICENSE',p/'LICENSE')
     core=p/'bin'/('sky-core.exe' if platform.startswith('windows') else 'sky-core');core.write_bytes(data);core.chmod(0o755)
     source={f.relative_to(ROOT).as_posix():sha(f) for f in sorted((ROOT/'crates/sky/src').glob('*.rs'))}
     source.update({n:sha(ROOT/n) for n in ['crates/sky/Cargo.toml','crates/sky/Cargo.lock']})
-    (p/'SOURCE.json').write_text(json.dumps({'repository':'https://github.com/teo-nex/Sky','tag':'v'+NATIVE_VERSION,'adapter_version':VERSION,'features':FEATURES,'native_sources':source},indent=2)+'\n')
+    exported=None
+    if (ROOT/'.git').exists():
+        revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+        dirty=bool(subprocess.check_output(['git','status','--porcelain','--untracked-files=all','--','beta','crates/sky'],cwd=ROOT,text=True).strip())
+    else:
+        # Owned remote builds consume a SHA-pinned git archive, not a mutable clone.
+        exported=json.loads((ROOT/'SOURCE-REVISION.json').read_text())
+        revision=exported['source_commit']
+        if len(revision)!=40 or any(c not in '0123456789abcdef' for c in revision):raise ValueError('Invalid exported commit')
+        required={p.relative_to(ROOT).as_posix() for p in (ROOT/'beta').rglob('*') if p.is_file()}
+        required.update(source)
+        required.add('LICENSE')
+        if not required.issubset(exported['files']):raise ValueError('Incomplete exported source pins')
+        for name,expected in exported['files'].items():
+            relative=Path(name)
+            if relative.is_absolute() or '..' in relative.parts or sha(ROOT/relative)!=expected:raise ValueError('Exported source changed')
+        dirty=None  # No Git index in an export; do not invent a clean Git result.
+    (p/'SOURCE.json').write_text(json.dumps({'repository':'https://github.com/teo-nex/Sky','base_release_tag':'v0.1.0-beta.2-agent.1','historical_source_commit':'1580be60fe531f78505fc2e1447b803be4fffb66','worker_fix_source_commit':'31b5fffa089996d6652b9885508d55f0b0fae2ea','build_profile':'whitepaper-worker-fixes-v822','package_version_tag':'v'+VERSION,'source_commit':revision,'source_dirty':dirty,'source_export_verified':exported is not None,'source_export_archive_sha256':None if exported is None else exported['archive_sha256'],'adapter_version':VERSION,'features':FEATURES,'native_sources':source,'runtime_pins':json.loads((ROOT/'beta/runtime/PINS.json').read_text())},indent=2)+'\n')
     files={f.relative_to(p).as_posix():sha(f) for f in sorted(p.rglob('*')) if f.is_file()}
     (p/'MANIFEST.json').write_text(json.dumps({'version':VERSION,'platform':platform,'files':files},indent=2)+'\n')
     if platform.startswith('windows'):
@@ -36,4 +57,4 @@ def build(binary,platform,out):
                     info=tarfile.TarInfo(p.name+'/'+f.relative_to(p).as_posix());b=f.read_bytes();info.size=len(b);info.mode=0o755 if f==core else 0o644;info.mtime=0;t.addfile(info,io.BytesIO(b))
     return {'archive':str(archive),'sha256':sha(archive),'files':len(files),'binary_sha256':sha(core)}
 if __name__=='__main__':
-    a=argparse.ArgumentParser();a.add_argument('--binary',type=Path,required=True);a.add_argument('--platform',choices=['windows-x86_64','linux-x86_64'],required=True);a.add_argument('--output',type=Path,required=True);v=a.parse_args();print(json.dumps(build(v.binary,v.platform,v.output)))
+    a=argparse.ArgumentParser();a.add_argument('--binary',type=Path,required=True);a.add_argument('--platform',choices=['windows-x86_64','linux-x86_64','macos-arm64','macos-x86_64'],required=True);a.add_argument('--output',type=Path,required=True);v=a.parse_args();print(json.dumps(build(v.binary,v.platform,v.output)))

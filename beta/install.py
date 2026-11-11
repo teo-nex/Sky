@@ -11,8 +11,14 @@ def install(source,prefix):
     for n,sha in manifest['files'].items():
         p=source/n
         if Path(n).is_absolute() or '..' in Path(n).parts or not p.resolve().is_relative_to(source) or p.is_symlink() or not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest()!=sha:raise ValueError('Package integrity failed: '+n)
-    if platform.machine().lower() not in {'amd64','x86_64'}:raise ValueError('This package requires x86_64')
-    if manifest['platform']!=('windows-x86_64' if os.name=='nt' else 'linux-x86_64'):raise ValueError('Wrong platform package')
+    machine=platform.machine().lower()
+    if sys.platform=='darwin':
+        expected={'arm64':'macos-arm64','aarch64':'macos-arm64','x86_64':'macos-x86_64'}.get(machine)
+        if expected is None:raise ValueError('Unsupported macOS architecture')
+    else:
+        if machine not in {'amd64','x86_64'}:raise ValueError('This package requires x86_64')
+        expected='windows-x86_64' if os.name=='nt' else 'linux-x86_64'
+    if manifest['platform']!=expected:raise ValueError('Wrong platform package')
     stage=prefix.with_name(prefix.name+'.install-'+uuid.uuid4().hex);stage.mkdir(mode=0o700,parents=False)
     try:
         if os.name=='nt':

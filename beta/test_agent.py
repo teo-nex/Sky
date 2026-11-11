@@ -75,6 +75,32 @@ class Tests(unittest.TestCase):
   with self.assertRaises(FileExistsError):agent.Manager(self.stub,self.policy,agent.sha(self.policy))
   m.close();f=m.root/'job-unfinished';f.mkdir();(f/'REQUEST.json').write_text('{"request_id":"x","task":"x"}')
   with self.assertRaises(ValueError):agent.Manager(self.stub,self.policy,agent.sha(self.policy))
+ def pending_fixture(self):
+  self.args.parent_feedback=True;self.install();m=self.manager_open()
+  folder=m.root/'job-fixture';folder.mkdir();run=self.base/'runs/run-fixture';state=run/'state';state.mkdir(parents=True)
+  (folder/'PARENT-CHANNEL.json').write_text(json.dumps({'run':str(run),'state':str(state),'schema':1}))
+  request={'round':1,'worker_pid':123,'state':'AWAITING_REVIEW','candidate':str(state/'prepared/workspace'),'files':{},'tool_results':[]}
+  path=state/'parent-review-0001.request.json';path.write_text(json.dumps(request))
+  m.jobs['x']={'folder':folder,'request':{'request_id':'x','task':'fixture'}}
+  return m,state
+ def test_feedback_binds_one_round_and_rejects_replay(self):
+  m,state=self.pending_fixture();r=m.review({'request_id':'x'})
+  self.assertEqual(m.status({'request_id':'x'})['state'],'AWAITING_REVIEW')
+  args={'request_id':'x','round':1,'request_sha256':r['request_sha256'],'decision':'revise','feedback':'Fix Unicode aggregation'}
+  with self.assertRaises(ValueError):m.feedback(args|{'request_sha256':'wrong'})
+  with self.assertRaises(ValueError):m.feedback(args|{'round':True})
+  self.assertFalse((state/'parent-review-0001.reply.json').exists())
+  self.assertEqual(m.feedback(args)['state'],'RUNNING')
+  self.assertEqual(json.loads((state/'parent-review-0001.reply.json').read_text())['feedback'],args['feedback'])
+  with self.assertRaises(ValueError):m.feedback(args)
+  self.assertEqual(len(m.jobs),1)
+  m.jobs['x']['final']={'state':'FAILED'}
+ def test_feedback_cannot_rebind_candidate(self):
+  m,state=self.pending_fixture();path=state/'parent-review-0001.request.json';v=json.loads(path.read_text());v['candidate']=str(self.project);path.write_text(json.dumps(v))
+  with self.assertRaises(ValueError):m.review({'request_id':'x'})
+  m.jobs['x']['final']={'state':'FAILED'}
+ def test_tools_feedback_is_explicit_opt_in(self):
+  self.assertEqual(len(agent.tools()),5);self.assertEqual(len(agent.tools(True)),7)
  def test_tools_expose_no_authority_overrides(self):
   tools=agent.tools();self.assertEqual(len(tools),5)
   submit=next(x for x in tools if x['name']=='sky_submit');self.assertEqual(set(submit['inputSchema']['properties']),{'request_id','task'});self.assertFalse(submit['inputSchema']['additionalProperties'])

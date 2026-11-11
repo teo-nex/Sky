@@ -129,7 +129,7 @@ mod tests {
     }
 
     fn turn(names: &[&str]) -> Turn {
-        Turn { content: String::new(), finish_reason: "tool_calls".into(), usage: None,
+        Turn { reasoning_content: None, content: String::new(), finish_reason: "tool_calls".into(), usage: None,
             tool_calls: names.iter().enumerate().map(|(index,name)| ToolCall {
                 index:index as u64,id:format!("call-{index}"),name:name.to_string(),
                 arguments:json::parse(r#"{"path":"a","new":"literal\\n"}"#).unwrap(),
@@ -153,6 +153,49 @@ mod tests {
             let before = actual.clone();
             assert_eq!(restore(&mut actual,&schema), Err("INVALID_TURN"));
             assert_eq!(actual,before);
+        }
+    }
+
+    #[cfg(all(feature = "study-atomic-edits", feature = "study-post-write-receipt"))]
+    #[test]
+    fn actual_wire_edit_schema_preserves_receipts_and_expands_atomic_completion() {
+        let schema = tools(&crate::one_turn::tool_schema());
+        let edit = schema.as_array().unwrap().iter().filter_map(|t| t.get("function"))
+            .find(|f| f.get("name").and_then(J::as_str) == Some("edit")).unwrap();
+        let description = edit.get("description").and_then(J::as_str).unwrap();
+        assert!(description.contains("current write_verified receipt"));
+        assert!(description.contains("batch_replace"));
+        let properties = edit.get("parameters").unwrap().get("properties").unwrap();
+        assert!(properties.get("edits").is_some());
+        assert!(properties.get("complete").is_some());
+        let write = schema.as_array().unwrap().iter().filter_map(|t| t.get("function"))
+            .find(|f| f.get("name").and_then(J::as_str) == Some("write")).unwrap();
+        assert!(!write.get("description").unwrap().as_str().unwrap().contains("consume the read freshness"));
+        assert!(write.get("description").unwrap().as_str().unwrap().contains("Empty content cannot erase an existing nonempty file"));
+        let mut actual = turn(&["edit"]);
+        actual.tool_calls[0].arguments = json::parse(&format!(
+            r#"{{"action":"batch_replace","path":"a","sha256":"{}","edits":[{{"old":"A","new":"B"}}],"complete":true}}"#, "a".repeat(64))).unwrap();
+        restore(&mut actual, &schema).unwrap();
+        assert_eq!(actual.tool_calls.len(), 2);
+        assert_eq!(actual.tool_calls[0].name, "code_change");
+        assert!(actual.tool_calls[0].arguments.get("complete").is_none());
+        crate::atomic_edits::parse(&actual.tool_calls[0].arguments).unwrap();
+        assert_eq!(actual.tool_calls[1].name, "code_verify");
+        assert_eq!(actual.tool_calls[1].arguments.get("complete"), Some(&J::Bool(true)));
+        // The expanded mutation is not itself a successful completion. The
+        // unchanged completion gate must still receive every selected receipt.
+        let mut outcome = crate::one_turn::Outcome {
+            rejected_tool_turn: None,
+            reasoning_content: None, content: None, finish_reason: Some("tool_calls".into()),
+            usage: None, error: None, tool_calls: actual.tool_calls.clone(),
+            tool_results: vec![json::parse(r#"{"ok":true}"#).unwrap(), J::Null],
+        };
+        let id = &actual.tool_calls[1].id;
+        for passed in [false, true] {
+            outcome.tool_results[1] = json::parse(&format!(
+                r#"{{"id":"{}","ok":true,"checks":[{{"id":"qa","passed":{}}}]}}"#, id, passed)).unwrap();
+            assert_eq!(crate::model_completion::verified(&outcome, &["qa".into()]), passed);
+            assert!(!crate::model_completion::verified(&outcome, &["other".into()]));
         }
     }
 }

@@ -9,6 +9,7 @@ pub struct Request<'a> {
     pub limits: crate::model_loop::Limits,
     pub timeout_ms: u64,
     pub cancelled: bool,
+    pub parent_feedback: bool,
 }
 
 fn parse_canonical_u64(val: &crate::json::JsonValue, min: u64, max: u64) -> Result<u64, &'static str> {
@@ -46,13 +47,14 @@ pub fn validate<'a>(
         _ => return Err(INVALID_ARGUMENT),
     };
 
-    if root_obj.len() < 3 || root_obj.len() > 4 {
+    if root_obj.len() < 3 || root_obj.len() > if cfg!(feature = "study-parent-feedback") { 5 } else { 4 } {
         return Err(INVALID_ARGUMENT);
     }
 
     let mut messages_val: Option<&'a crate::json::JsonValue> = None;
     let mut limits_val: Option<&'a crate::json::JsonValue> = None;
     let mut timeout_ms_val: Option<&'a crate::json::JsonValue> = None;
+    let mut parent_feedback_val = None;
     let mut cancelled_val: Option<&'a crate::json::JsonValue> = None;
 
     for (k, v) in root_obj {
@@ -81,9 +83,17 @@ pub fn validate<'a>(
                 }
                 cancelled_val = Some(v);
             }
+            "parent_feedback" if cfg!(feature = "study-parent-feedback") => {
+                if parent_feedback_val.is_some() { return Err(INVALID_ARGUMENT); }
+                parent_feedback_val = Some(v);
+            }
             _ => return Err(INVALID_ARGUMENT),
         }
     }
+    let parent_feedback = match parent_feedback_val {
+        None => false, Some(crate::json::JsonValue::Bool(b)) => *b,
+        _ => return Err(INVALID_ARGUMENT),
+    };
 
     let messages = match messages_val {
         Some(m) => m,
@@ -234,5 +244,6 @@ pub fn validate<'a>(
         },
         timeout_ms,
         cancelled,
+        parent_feedback,
     })
 }

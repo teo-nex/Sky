@@ -60,7 +60,7 @@ mod tests {
     }
 
     fn fixture() -> Outcome {
-        Outcome {content: None, finish_reason: Some("tool_calls".into()), usage: None, error: None,
+        Outcome {rejected_tool_turn: None, reasoning_content: None, content: None, finish_reason: Some("tool_calls".into()), usage: None, error: None,
             tool_calls: vec![ToolCall {index:0,id:"v".into(),name:"code_verify".into(),arguments:json::parse(r#"{"complete":true}"#).unwrap()}],
             tool_results:vec![json::parse(r#"{"id":"v","ok":true,"checks":[{"id":"test","passed":true}]}"#).unwrap()]}
     }

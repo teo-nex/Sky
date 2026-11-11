@@ -74,11 +74,19 @@ fn cursor_rejects_stale_file_bad_ranges_and_invalid_encodings() {
 struct Fixture { root: PathBuf, session: Tools<'static, 'static> }
 impl Fixture {
     fn new() -> Self {
-        let base = std::env::temp_dir();
-        // Windows canonicalize emits a verbatim \\?\ path, which the native
-        // custody boundary deliberately rejects. TEMP is an owned local path.
         #[cfg(not(windows))]
-        let base = base.canonicalize().unwrap();
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        // Match the Windows workspace authority used by the installed CLI.
+        // Arbitrary TEMP workspaces are deliberately denied mutation.
+        #[cfg(windows)]
+        let base = {
+            let exe = std::env::current_exe().unwrap();
+            let install = exe.parent().unwrap().parent().unwrap().to_str().unwrap();
+            let install = PathBuf::from(install.strip_prefix(r"\\?\").unwrap_or(install));
+            let runs = install.join("runs");
+            fs::create_dir_all(&runs).unwrap();
+            runs
+        };
         let root = base.join(format!("sky-read-page-{}-{}",
             std::process::id(), NEXT.fetch_add(1,Ordering::Relaxed)));
         fs::create_dir(&root).unwrap();

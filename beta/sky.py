@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, time, uuid
 from pathlib import Path
 
-VERSION='0.1.0-beta.2-workerfix.1-agent.1'
+VERSION='0.1.0-beta.3-rc.1'
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent
@@ -120,6 +120,25 @@ def verified(response,check_ids=None):
             and {r.get('id') for r in results[-1].get('checks',[])}==check_ids
             and all(r.get('passed') is True for r in results[-1]['checks']))
 
+def task_file_goal(name, project, baseline, writable):
+    from general_project import canonical, relative
+    name = relative(name)
+    if name not in baseline or name in writable:
+        raise ValueError('--task-file must name a selected read-only project file')
+    path = canonical(project / name)
+    with path.open('rb') as file:
+        data = file.read(16001)
+    if not 1 <= len(data) <= 16000 or b'\x00' in data or not data.decode('utf-8').strip():
+        raise ValueError('--task-file must contain 1–16000 bytes of UTF-8 task text')
+    if hashlib.sha256(data).hexdigest() != baseline[name]:
+        raise ValueError('Task file changed during snapshot')
+    return (
+        f'Read {json.dumps(name, ensure_ascii=False)} for the full task specification before editing. '
+        'Implement all requirements within the sealed writable scope. Review the implementation, '
+        'repair defects and run the declared checks. Finish with code_verify complete=true '
+        'only when the complete task is implemented.'
+    )
+
 def run(a):
     verify();config=read(BASE/'config.json');project=Path(a.project).resolve(strict=True)
     if project==BASE or project.is_relative_to(BASE) or BASE.is_relative_to(project):raise ValueError('Project and installation must be disjoint')
@@ -129,20 +148,30 @@ def run(a):
     if not writable or len(writable)>256 or any(relative(n) not in files for n in a.write):raise ValueError('--write must name existing selected files (maximum 256 writable paths)')
     if any(relative(n) in files or (project/n).exists() or not (project/n).parent.is_dir() for n in creates):raise ValueError('--create must name absent files under existing project directories')
     if len(files)+len(creates)>2048:raise ValueError('New files exceed the repository file limit')
+    task_file=getattr(a,'task_file',None)
+    baseline={n:digest(p) for n,p in files.items()}
+    if task_file is not None:
+        goal=task_file_goal(task_file,project,baseline,writable)
+        requirement=goal
+    else:
+        requirement=a.task
+        goal=a.task+'\nRead selected files yourself. Only change: '+', '.join(writable)+'. Run the acceptance check and finish with code_verify complete=true.'
     from check_runner import parse_command,wrapper
     commands=[parse_command(text) for text in a.check]
     checks=[{'id':'acceptance' if len(commands)==1 else 'check'+str(i+1),'argv':wrapper(command),'cwd':'.','timeout':a.check_timeout} for i,command in enumerate(commands)]
     check_ids=[c['id'] for c in checks]
     run=BASE/'runs'/('run-'+uuid.uuid4().hex);run.mkdir(mode=0o700);public=run/'project';public.mkdir()
-    baseline={n:digest(p) for n,p in files.items()}
     for n,p in files.items():
         d=public/n;d.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,d)
         if os.name!='nt':d.chmod(0o644)
     budget={'model_calls':32,'tool_calls':96,'seconds':600,'context_chars':192000}
-    goal=a.task+'\nRead selected files yourself. Only change: '+', '.join(writable)+'. Run the acceptance check and finish with code_verify complete=true.'
+    if task_file is not None:
+        if digest(public/task_file)!=baseline[task_file]:
+            raise ValueError('Task file changed during snapshot')
+        save(run/'TASK-INPUT.json',{'path':task_file,'sha256':baseline[task_file]})
     draft={'schema_version':2,'task_id':'beta-project','goal':goal,'inputs':sorted(files),'scope':{'write':writable},'commands':['run_'+c for c in check_ids],
            'checks':check_ids,'context':{'summary':'Read selected project files; do not preload source.'},'budgets':budget,
-           'requirements':[{'text':a.task,'source':'user','checks':check_ids}]}
+           'requirements':[{'text':requirement,'source':'user','checks':check_ids}]}
     operator={'read':sorted(files),'write':writable,'checks':checks,'commands':[c|{'id':'run_'+c['id']} for c in checks],'budgets':budget}
     save(run/'SELECTION.json',{'source':str(project),'selected_files':baseline,'checks':commands,'dependency_source':'operator-pinned image; offline at runtime','build_workspace':'disposable /scratch/check-project','preload_sources':False})
     save(run/'draft.json',draft);save(run/'operator.json',operator)
@@ -211,6 +240,8 @@ def run(a):
             applied=True
         result={'ok':ok,'version':VERSION,'submitted':ok,'applied':applied,'candidate':str(candidate),'artifacts':str(run),'seconds':time.monotonic()-started,
                 'error':response.get('error'),'model':config['model'],'source_changed_without_apply':False}
+        if task_file is not None:
+            result.update(status='DONE' if ok else 'FAILED', task_input_sha256=baseline[task_file])
         save(run/'RESULT.json',result)
         if bridge:bridge.emit({'type':'result','result':result})
         else:print(json.dumps(result))
@@ -233,7 +264,10 @@ def main():
     s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model',required=True);s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
     s.add_argument('--reasoning-effort',choices=REASONING_EFFORTS,default='high',help='Fixed model reasoning effort for this fresh installation; default: high. Must be supported by the selected provider/model.')
     sub.add_parser('doctor')
-    r=sub.add_parser('run');r.add_argument('--project',required=True);r.add_argument('--task',required=True);r.add_argument('--write',action='append',default=[]);r.add_argument('--create',action='append',default=[]);r.add_argument('--check',action='append',required=True);r.add_argument('--check-timeout',type=int,choices=range(1,121),default=120,metavar='1..120');r.add_argument('--apply',action='store_true');r.add_argument('--stdio',action='store_true',help='Use framed SSH stdio relay; gateway key stays on the parent')
+    r=sub.add_parser('run');r.add_argument('--project',required=True);r.add_argument('--write',action='append',default=[]);r.add_argument('--create',action='append',default=[]);r.add_argument('--check',action='append',required=True);r.add_argument('--check-timeout',type=int,choices=range(1,121),default=120,metavar='1..120');r.add_argument('--apply',action='store_true');r.add_argument('--stdio',action='store_true',help='Use framed SSH stdio relay; gateway key stays on the parent')
+    task=r.add_mutually_exclusive_group(required=True)
+    task.add_argument('--task',help='Short inline task')
+    task.add_argument('--task-file',help='Selected read-only UTF-8 task file relative to --project (up to 16000 bytes)')
     r.add_argument('--cancel-file',help=argparse.SUPPRESS)
     r.add_argument('--parent-feedback-control',help=argparse.SUPPRESS)
     u=sub.add_parser('uninstall');u.add_argument('--yes',action='store_true');u.add_argument('--purge',action='store_true')

@@ -1,4 +1,19 @@
-# Sky 0.1.0-beta.2 — repository beta
+# Sky 0.1.0-beta.3-rc.1 — repository beta candidate
+
+Configure a new installation for `codex/gpt-6.1-terra` and put the full
+specification in a read-only project file such as `TASK.md` (up to 16,000
+UTF-8 bytes).
+
+```sh
+python3 -I -B /path/to/sky.py run --project /path/to/repo \
+  --task-file TASK.md --write src/module.py --check "python3 -B tests.py"
+```
+
+The worker reads the task, edits the declared files and runs the sealed checks.
+`RESULT.json` records the status, candidate location and task SHA-256. `DONE`
+requires successful checks and a candidate within the declared file scope.
+Review the candidate before applying it. This candidate targets Linux and
+Windows. The Apple Silicon instructions below describe the earlier beta.
 
 A native Windows/Linux/macOS Rust agent with a standard-library Python launcher.
 Repository checks can use Go, Rust/Cargo, JavaScript/Node/npm, TypeScript or Python

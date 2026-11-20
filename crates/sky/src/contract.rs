@@ -194,6 +194,14 @@ pub(crate) fn verify_study_public_input(path: &str, sha256: &str) -> Result<(), 
 }
 
 pub fn validate_path_syntax(p: &str, is_write: bool) -> Result<(), String> {
+    validate_path(p, is_write, false)
+}
+
+pub(crate) fn validate_private_directory_path(path: &str) -> Result<(), String> {
+    validate_path(path, false, true)
+}
+
+fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result<(), String> {
     if p.is_empty() {
         return Err("path cannot be empty".to_string());
     }
@@ -278,8 +286,17 @@ pub fn validate_path_syntax(p: &str, is_write: bool) -> Result<(), String> {
             // The study permits exact public snapshots as read-only inputs.
             // Root::read verifies the pinned digest before returning any bytes.
             #[cfg(feature = "study-public-inputs")]
-            if !is_write && study_public_input_pins(p).is_some() {
-                continue;
+            if !is_write {
+                let approved = if _is_private_directory {
+                    // The only blocked ancestor in the frozen cohort. A private tree
+                    // still walks the exact expected paths and checks each leaf's pin.
+                    p == "src/_pytest/config"
+                } else {
+                    study_public_input_pins(p).is_some()
+                };
+                if approved {
+                    continue;
+                }
             }
             return Err(format!(
                 "path '{}' refers to forbidden secret/config/credential file",

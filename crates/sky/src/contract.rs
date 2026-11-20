@@ -167,6 +167,32 @@ pub fn security_name_fold(name: &str) -> String {
     folded
 }
 
+#[cfg(feature = "study-public-inputs")]
+fn study_public_input_pins(path: &str) -> Option<&'static Vec<&'static str>> {
+    use std::{collections::HashMap, sync::OnceLock};
+
+    static PINS: OnceLock<HashMap<&'static str, Vec<&'static str>>> = OnceLock::new();
+    PINS.get_or_init(|| {
+        let mut pins: HashMap<_, Vec<_>> = HashMap::new();
+        for line in include_str!("study_public_inputs.tsv").lines() {
+            let (name, hash) = line.split_once('\t').expect("invalid public input pin");
+            pins.entry(name).or_default().push(hash);
+        }
+        pins
+    })
+    .get(path)
+}
+
+#[cfg(feature = "study-public-inputs")]
+pub(crate) fn verify_study_public_input(path: &str, sha256: &str) -> Result<(), String> {
+    if let Some(hashes) = study_public_input_pins(path) {
+        if !hashes.contains(&sha256) {
+            return Err(format!("study public input '{path}' differs from pinned bytes"));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_path_syntax(p: &str, is_write: bool) -> Result<(), String> {
     if p.is_empty() {
         return Err("path cannot be empty".to_string());
@@ -249,6 +275,12 @@ pub fn validate_path_syntax(p: &str, is_write: bool) -> Result<(), String> {
         };
 
         if is_forbidden_keyword || (has_config && !is_allowed_config) {
+            // The study permits exact public snapshots as read-only inputs.
+            // Root::read verifies the pinned digest before returning any bytes.
+            #[cfg(feature = "study-public-inputs")]
+            if !is_write && study_public_input_pins(p).is_some() {
+                continue;
+            }
             return Err(format!(
                 "path '{}' refers to forbidden secret/config/credential file",
                 p
@@ -509,6 +541,20 @@ pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<()
                 Err(_) => {
                     // Component does not exist; stop checking further components for this path
                     break;
+                }
+            }
+        }
+    }
+
+    // Validate public snapshots on Unix during sealing as well as at read time.
+    #[cfg(all(feature = "study-public-inputs", unix))]
+    {
+        let mut pinned = contract.inputs.iter().filter(|p| study_public_input_pins(p).is_some());
+        if let Some(first) = pinned.next() {
+            let root = crate::native_fs::Root::open(project_dir)?;
+            for input in std::iter::once(first).chain(pinned) {
+                if root.read(input, 4_194_304)?.is_none() {
+                    return Err(format!("input '{input}' absent"));
                 }
             }
         }

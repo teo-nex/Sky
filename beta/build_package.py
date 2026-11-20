@@ -2,10 +2,10 @@
 """Package an already built native binary. Never downloads dependencies or keys."""
 import argparse,gzip,hashlib,io,json,os,shutil,struct,subprocess,tarfile,tomllib,zipfile
 from pathlib import Path
-FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery,study-json-recovery'
+FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery,study-json-recovery,study-public-inputs'
 ROOT=Path(__file__).resolve().parent.parent
 NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
-VERSION='0.1.0-beta.3-rc.1'
+VERSION='0.1.0-beta.3-rc.2+study.1'
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def build(binary,platform,out):
     out.mkdir(exist_ok=False,parents=False)
@@ -22,7 +22,7 @@ def build(binary,platform,out):
     shutil.copyfile(ROOT/'LICENSE',p/'LICENSE')
     core=p/'bin'/('sky-core.exe' if platform.startswith('windows') else 'sky-core');core.write_bytes(data);core.chmod(0o755)
     source={f.relative_to(ROOT).as_posix():sha(f) for f in sorted((ROOT/'crates/sky/src').glob('*.rs'))}
-    source.update({n:sha(ROOT/n) for n in ['crates/sky/Cargo.toml','crates/sky/Cargo.lock']})
+    source.update({n:sha(ROOT/n) for n in ['crates/sky/Cargo.toml','crates/sky/Cargo.lock','crates/sky/src/study_public_inputs.tsv']})
     exported=None
     if (ROOT/'.git').exists():
         revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()

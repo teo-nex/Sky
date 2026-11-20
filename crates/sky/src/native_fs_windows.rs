@@ -635,6 +635,8 @@ impl Root {
         self.verify_visible_root()?;
         let (dev, inode) = identity(&after);
         let sha256 = crate::sha256::hex(&bytes);
+        #[cfg(feature = "study-public-inputs")]
+        crate::contract::verify_study_public_input(path, &sha256)?;
         Ok(Some(FileSnapshot {
             bytes,
             sha256,

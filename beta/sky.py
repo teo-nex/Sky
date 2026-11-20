@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, time, uuid
 from pathlib import Path
 
-VERSION='0.1.0-beta.3-rc.1'
+VERSION='0.1.0-beta.3-rc.2+study.1'
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent

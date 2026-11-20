@@ -7,6 +7,7 @@ license = "MPL-2.0"
 [dependencies]
 
 [features]
+study-public-inputs = []
 study-source-prefill-core = []
 study-input-prefill = ["study-source-prefill-core"]
 study-input-prefill-wide = ["study-input-prefill"]

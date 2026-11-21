@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, time, uuid
 from pathlib import Path
 
-VERSION='0.1.0-beta.3-rc.2+study.1'
+VERSION='0.1.0-beta.3-rc.2+study.2'
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent
@@ -134,10 +134,14 @@ def task_file_goal(name, project, baseline, writable):
         raise ValueError('Task file changed during snapshot')
     return (
         f'Read {json.dumps(name, ensure_ascii=False)} for the full task specification before editing. '
-        'Implement all requirements within the sealed writable scope. Review the implementation, '
-        'repair defects and run the declared checks. Finish with code_verify complete=true '
-        'only when the complete task is implemented.'
+        'Implement all requirements within the sealed writable scope. ' + VERIFY_CANDIDATE
     )
+
+VERIFY_CANDIDATE = (
+    'When the full candidate is ready, call code_verify with complete=true. '
+    'It runs all declared checks. If a check fails, use its diagnostic to repair '
+    'the candidate in this session and verify again.'
+)
 
 def run(a):
     verify();config=read(BASE/'config.json');project=Path(a.project).resolve(strict=True)
@@ -155,7 +159,7 @@ def run(a):
         requirement=goal
     else:
         requirement=a.task
-        goal=a.task+'\nRead selected files yourself. Only change: '+', '.join(writable)+'. Run the acceptance check and finish with code_verify complete=true.'
+        goal = a.task + '\nRead selected files yourself. Only change: ' + ', '.join(writable) + '. ' + VERIFY_CANDIDATE
     from check_runner import parse_command,wrapper
     commands=[parse_command(text) for text in a.check]
     checks=[{'id':'acceptance' if len(commands)==1 else 'check'+str(i+1),'argv':wrapper(command),'cwd':'.','timeout':a.check_timeout} for i,command in enumerate(commands)]

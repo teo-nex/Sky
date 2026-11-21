@@ -95,9 +95,16 @@ def init(sky, args):
               'parent_feedback': bool(getattr(args,'parent_feedback',False))}
     policy_data = json_bytes(policy)
     policy_sha = hashlib.sha256(policy_data).hexdigest()
+    workflow = (
+        'Use sky_submit, sky_status, sky_review, sky_feedback and sky_result. '
+        if policy['parent_feedback'] else
+        'Use sky_run to submit once and receive the terminal result in one call. '
+        'Use sky_policy if you need to inspect the configured scope. '
+        'The asynchronous tools remain available for explicit lifecycle control. '
+    )
     text = ('\n\n' + MARKER + '\n## Sky delegation\n'
             'These instructions govern the parent agent. Delegate additional coding agents only through the Sky MCP tools.\n'
-            'Use sky_submit, sky_status, sky_cancel and sky_result. Never launch native subagents, nested agent CLIs,\n'
+            + workflow + 'Never launch native subagents, nested agent CLIs,\n'
             'direct model APIs or alternative worker services as a fallback. If Sky fails or the task is outside\n'
             'its declared scope, report the limitation. Do not silently retry a failed task.\n'
             'The operator fixes writable files, acceptance commands, model and limits. Do not edit .sky-agent,\n'
@@ -117,7 +124,8 @@ def init(sky, args):
         block += 'command = ' + json.dumps(command['command']) + '\n'
         block += 'args = ' + json.dumps(command['args']) + '\n'
         block += 'env_vars = ' + json.dumps([key_env]) + '\n'
-        block += 'startup_timeout_sec = 20\ntool_timeout_sec = 60\n'
+        tool_timeout = 60 if policy['parent_feedback'] else 720
+        block += f'startup_timeout_sec = 20\ntool_timeout_sec = {tool_timeout}\n'
         new_config = (original_config or b'') + block.encode()
         tomllib.loads(new_config.decode())
     # All conflict and scope checks precede project writes. Save exact originals.
@@ -264,6 +272,28 @@ class Manager:
             thread.start()
             return self.status({'request_id': ident})
 
+    def submit_and_notify(self, args, notify):
+        if self.policy.get('parent_feedback'):
+            raise ValueError('Use asynchronous tools when parent feedback is enabled')
+        self.submit(args)
+        with self.mutex:
+            job = self.jobs[args['request_id']]
+            final = job.get('final')
+            if final is None:
+                if 'notify' in job:
+                    raise ValueError('A caller already awaits this job; use sky_status or sky_result')
+                job['notify'] = notify
+                return
+        notify(self.terminal_result(job, final))
+
+    @staticmethod
+    def terminal_result(job, final):
+        result = {'request_id': job['request']['request_id'], 'state': final['state'],
+                  'evidence_directory': str(job['folder'])}
+        if final['state'] == 'SUCCEEDED':
+            result['candidate'] = final['result'].get('candidate')
+        return result
+
     def execute(self, ident):
         j = self.jobs[ident]
         p, folder = self.policy, j['folder']
@@ -291,9 +321,16 @@ class Manager:
                      'exit_code': rc, 'result': result, 'finished_at': time.time(), 'retries': 0}
         except Exception as e:
             final = {'state': 'FAILED', 'error': type(e).__name__, 'finished_at': time.time(), 'retries': 0}
-        write(folder / 'FINAL.json', json_bytes(final))
+        try:
+            write(folder / 'FINAL.json', json_bytes(final))
+        except OSError:
+            final = {'state': 'FAILED', 'error': 'Could not persist final receipt',
+                     'finished_at': time.time(), 'retries': 0}
         with self.mutex:
             j['final'] = final
+            notify = j.pop('notify', None)
+        if notify is not None:
+            notify(self.terminal_result(j, final))
 
     def job(self, args):
         if set(args) != {'request_id'} or not isinstance(args['request_id'], str) or args['request_id'] not in self.jobs:
@@ -384,12 +421,13 @@ class Manager:
 
 def tools(parent_feedback=False):
     ident = {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{1,64}$'}
+    submission = {'request_id': ident, 'task': {'type': 'string', 'minLength': 1, 'maxLength': 16000}}
     def tool(name, description, properties, required):
         return {'name': name, 'description': description, 'inputSchema': {
             'type': 'object', 'properties': properties, 'required': required, 'additionalProperties': False}}
     result = [tool('sky_policy', 'Read operator scope, limits and enforcement limitations. No inference.', {}, []),
             tool('sky_submit', 'Submit one coding worker through Sky; fixed operator scope/model/checks. Idempotent request_id; no retries or auto-apply.',
-                 {'request_id': ident, 'task': {'type': 'string', 'minLength': 1, 'maxLength': 16000}}, ['request_id', 'task']),
+                 submission, ['request_id', 'task']),
             *[tool('sky_' + name, description, {'request_id': ident}, ['request_id']) for name, description in [
                 ('status', 'Read job lifecycle state; RUNNING is not a successful solution.'),
                 ('cancel', 'Request cooperative cancellation; poll until terminal, retain all evidence.'),
@@ -401,12 +439,32 @@ def tools(parent_feedback=False):
                  {'request_id':ident,'round':{'type':'integer','minimum':1},'request_sha256':{'type':'string'},
                   'decision':{'type':'string','enum':['accept','revise','reject']},'feedback':{'type':'string','maxLength':16000}},
                  ['request_id','round','request_sha256','decision','feedback'])])
+    else:
+        result.append(tool('sky_run', 'Submit one coding worker and wait for its terminal status and candidate. '
+                           'Use this single call for routine delegation; request_id is idempotent. '
+                           'The candidate is never applied automatically.',
+                           submission, ['request_id', 'task']))
     return result
 
 
 def serve(sky, args):
     manager = Manager(sky, args.policy, args.policy_sha256)
     initialized = False
+    stdout_mutex = threading.Lock()
+
+    def reply(response):
+        with stdout_mutex:
+            print(json.dumps(response, ensure_ascii=True), flush=True)
+
+    def tool_value(result):
+        return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=True)}], 'isError': False}
+
+    def complete(ident, result):
+        try:
+            reply({'jsonrpc': '2.0', 'id': ident, 'result': tool_value(result)})
+        except BrokenPipeError:
+            pass  # The client disconnected. The final receipt is already on disk.
+
     def stop(signum, frame):
         raise KeyboardInterrupt
     previous = signal.signal(signal.SIGTERM, stop)
@@ -431,9 +489,12 @@ def serve(sky, args):
                 if method == 'initialize':
                     requested = params.get('protocolVersion')
                     protocol = requested if requested in PROTOCOLS else PROTOCOLS[0]
+                    workflow = ('Read sky_policy.' if manager.policy.get('parent_feedback') else
+                                'Use sky_run to receive the terminal result in one call.')
                     value = {'protocolVersion': protocol, 'capabilities': {'tools': {'listChanged': False}},
                              'serverInfo': {'name': 'sky', 'version': sky.VERSION},
-                             'instructions': 'Delegate only through Sky. Read sky_policy; no hidden retries. Parent bypass prevention is not established.'}
+                             'instructions': 'Delegate only through Sky. ' + workflow + ' No hidden retries. '
+                                             'Parent bypass prevention is not established.'}
                     initialized = True
                 elif not initialized:
                     raise ValueError('Initialize before using tools')
@@ -447,6 +508,9 @@ def serve(sky, args):
                         name, arguments = params.get('name'), params.get('arguments', {})
                         if not isinstance(arguments, dict):
                             raise ValueError('Expected object tool arguments')
+                        if name == 'sky_run':
+                            manager.submit_and_notify(arguments, lambda result, ident=ident: complete(ident, result))
+                            continue
                         if name == 'sky_policy' and not arguments:
                             result = manager.policy
                         else:
@@ -457,17 +521,17 @@ def serve(sky, args):
                             if name not in handlers:
                                 raise ValueError('Unknown tool or invalid arguments')
                             result = handlers[name](arguments)
-                        value = {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=True)}], 'isError': False}
+                        value = tool_value(result)
                     except (ValueError, OSError, RuntimeError) as e:
                         value = {'content': [{'type': 'text', 'text': str(e)}], 'isError': True}
                 else:
                     response = {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32601, 'message': 'Method not found'}}
-                    print(json.dumps(response, ensure_ascii=True), flush=True)
+                    reply(response)
                     continue
                 response = {'jsonrpc': '2.0', 'id': ident, 'result': value}
             except (ValueError, TypeError, KeyError) as e:
                 response = {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32600, 'message': str(e)}}
-            print(json.dumps(response, ensure_ascii=True), flush=True)
+            reply(response)
             if len(line) > MAX_MESSAGE:
                 break
     except KeyboardInterrupt:

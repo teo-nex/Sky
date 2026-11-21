@@ -38,6 +38,7 @@ class Tests(unittest.TestCase):
  def test_both_native_backends_explicitly_disabled(self):
   self.install();config=agent.tomllib.loads((self.project/'.codex/config.toml').read_text())
   self.assertEqual(config['features'],{'multi_agent':False,'multi_agent_v2':False});self.assertFalse(config['agents']['enabled'])
+  self.assertEqual(config['mcp_servers']['sky']['tool_timeout_sec'],720)
  def test_policy_drift_refuses_submit(self):
   self.install();m=self.manager_open();self.policy.write_text('{}')
   with self.assertRaises(ValueError):m.submit({'request_id':'a','task':'task'})
@@ -65,6 +66,25 @@ class Tests(unittest.TestCase):
   self.install();m=self.manager_open();m.submit({'request_id':'a','task':'wait'})
   with self.assertRaises(ValueError):m.submit({'request_id':'b','task':'task'})
   m.cancel({'request_id':'a'});m.threads[0].join(10);self.assertEqual(m.status({'request_id':'a'})['state'],'CANCELLED')
+ def test_run_defers_result_and_allows_cancellation(self):
+  self.install();m=self.manager_open();results=[]
+  args={'request_id':'a','task':'wait'}
+  m.submit_and_notify(args,results.append)
+  self.assertEqual(results,[])
+  with self.assertRaisesRegex(ValueError,'already awaits'):
+   m.submit_and_notify(args,results.append)
+  m.cancel({'request_id':'a'})
+  m.threads[0].join(10)
+  self.assertEqual([r['state'] for r in results],['CANCELLED'])
+  self.assertTrue((Path(results[0]['evidence_directory'])/'FINAL.json').is_file())
+  m.submit_and_notify(args,results.append)
+  self.assertEqual(results[0],results[1])
+  self.assertEqual(len(m.jobs),1)
+ def test_run_requires_no_parent_feedback(self):
+  self.args.parent_feedback=True;self.install();m=self.manager_open()
+  with self.assertRaisesRegex(ValueError,'asynchronous'):
+   m.submit_and_notify({'request_id':'a','task':'task'},lambda result:None)
+  self.assertEqual(m.jobs,{})
  def test_close_drains_real_child(self):
   self.install();m=self.manager_open();m.submit({'request_id':'a','task':'wait'});m.close();self.assertEqual(m.status({'request_id':'a'})['state'],'CANCELLED');self.assertTrue(all(not t.is_alive() for t in m.threads))
  def test_lifetime_budget_survives_restart(self):
@@ -100,8 +120,11 @@ class Tests(unittest.TestCase):
   with self.assertRaises(ValueError):m.review({'request_id':'x'})
   m.jobs['x']['final']={'state':'FAILED'}
  def test_tools_feedback_is_explicit_opt_in(self):
-  self.assertEqual(len(agent.tools()),5);self.assertEqual(len(agent.tools(True)),7)
+  self.assertIn('sky_run',{t['name'] for t in agent.tools()})
+  self.assertNotIn('sky_run',{t['name'] for t in agent.tools(True)})
+  self.assertEqual(len(agent.tools(True)),7)
  def test_tools_expose_no_authority_overrides(self):
-  tools=agent.tools();self.assertEqual(len(tools),5)
-  submit=next(x for x in tools if x['name']=='sky_submit');self.assertEqual(set(submit['inputSchema']['properties']),{'request_id','task'});self.assertFalse(submit['inputSchema']['additionalProperties'])
+  tools={t['name']:t['inputSchema'] for t in agent.tools()};self.assertEqual(len(tools),6)
+  for name in ('sky_submit','sky_run'):
+   self.assertEqual(set(tools[name]['properties']),{'request_id','task'});self.assertFalse(tools[name]['additionalProperties'])
 if __name__=='__main__':unittest.main()

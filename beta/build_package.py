@@ -5,12 +5,17 @@ from pathlib import Path
 FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery,study-json-recovery,study-public-inputs'
 ROOT=Path(__file__).resolve().parent.parent
 NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
-VERSION='0.1.0-beta.3-rc.2+study.1'
+VERSION='0.1.0-beta.3-rc.2+study.2'
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def build(binary,platform,out):
+    data = binary.read_bytes()
+    runtime = ROOT / 'beta/runtime'
+    runtime_pins = json.loads((runtime / 'PINS.json').read_text())
+    for name, expected in runtime_pins.items():
+        if sha(runtime / name) != expected or expected.encode('ascii') not in data:
+            raise ValueError(f'Runtime pin mismatch for {name}. Build the native binary from this source tree.')
     out.mkdir(exist_ok=False,parents=False)
     p=out/('sky-'+VERSION+'-'+platform);p.mkdir();(p/'bin').mkdir()
-    data=binary.read_bytes()
     if platform.startswith('windows') and data[:2]!=b'MZ':raise ValueError('Expected native PE executable')
     if platform.startswith('linux') and data[:4]!=b'\x7fELF':raise ValueError('Expected native ELF executable')
     if platform.startswith('macos'):
@@ -40,7 +45,7 @@ def build(binary,platform,out):
             relative=Path(name)
             if relative.is_absolute() or '..' in relative.parts or sha(ROOT/relative)!=expected:raise ValueError('Exported source changed')
         dirty=None  # No Git index in an export; do not invent a clean Git result.
-    (p/'SOURCE.json').write_text(json.dumps({'repository':'https://github.com/teo-nex/Sky','base_release_tag':'v0.1.0-beta.2-agent.1','historical_source_commit':'1580be60fe531f78505fc2e1447b803be4fffb66','worker_fix_source_commit':'31b5fffa089996d6652b9885508d55f0b0fae2ea','build_profile':'whitepaper-worker-fixes-v822','package_version_tag':'v'+VERSION,'source_commit':revision,'source_dirty':dirty,'source_export_verified':exported is not None,'source_export_archive_sha256':None if exported is None else exported['archive_sha256'],'adapter_version':VERSION,'features':FEATURES,'native_version':NATIVE_VERSION,'native_binary_sha256':sha(core),'native_sources':source,'runtime_pins':json.loads((ROOT/'beta/runtime/PINS.json').read_text())},indent=2)+'\n')
+    (p/'SOURCE.json').write_text(json.dumps({'repository':'https://github.com/teo-nex/Sky','base_release_tag':'v0.1.0-beta.2-agent.1','historical_source_commit':'1580be60fe531f78505fc2e1447b803be4fffb66','worker_fix_source_commit':'31b5fffa089996d6652b9885508d55f0b0fae2ea','build_profile':'whitepaper-worker-fixes-v822','package_version_tag':'v'+VERSION,'source_commit':revision,'source_dirty':dirty,'source_export_verified':exported is not None,'source_export_archive_sha256':None if exported is None else exported['archive_sha256'],'adapter_version':VERSION,'features':FEATURES,'native_version':NATIVE_VERSION,'native_binary_sha256':sha(core),'native_sources':source,'runtime_pins':runtime_pins},indent=2)+'\n')
     files={f.relative_to(p).as_posix():sha(f) for f in sorted(p.rglob('*')) if f.is_file()}
     (p/'MANIFEST.json').write_text(json.dumps({'version':VERSION,'platform':platform,'files':files},indent=2)+'\n')
     if platform.startswith('windows'):

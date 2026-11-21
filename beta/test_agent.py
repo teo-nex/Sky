@@ -39,6 +39,8 @@ class Tests(unittest.TestCase):
   self.install();config=agent.tomllib.loads((self.project/'.codex/config.toml').read_text())
   self.assertEqual(config['features'],{'multi_agent':False,'multi_agent_v2':False});self.assertFalse(config['agents']['enabled'])
   self.assertEqual(config['mcp_servers']['sky']['tool_timeout_sec'],720)
+  instruction=(self.project/'AGENTS.md').read_text()
+  self.assertIn('// @exec: {"yield_time_ms": 720000}',instruction)
  def test_policy_drift_refuses_submit(self):
   self.install();m=self.manager_open();self.policy.write_text('{}')
   with self.assertRaises(ValueError):m.submit({'request_id':'a','task':'task'})

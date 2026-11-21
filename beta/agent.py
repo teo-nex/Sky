@@ -21,6 +21,12 @@ from pathlib import Path
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 MARKER = '<!-- SKY AGENT POLICY v1 -->'
 MAX_MESSAGE = 131072
+SKY_RUN_TIMEOUT_SECONDS = 720
+SKY_RUN_INSTRUCTION = (
+    'Call sky_run once and await its terminal result. '
+    f'In Codex Code Mode start the call with // @exec: {{"yield_time_ms": {SKY_RUN_TIMEOUT_SECONDS * 1000}}} '
+    'on its own first line. Keep the await in that call.'
+)
 
 
 def sha(path):
@@ -98,7 +104,7 @@ def init(sky, args):
     workflow = (
         'Use sky_submit, sky_status, sky_review, sky_feedback and sky_result. '
         if policy['parent_feedback'] else
-        'Use sky_run to submit once and receive the terminal result in one call. '
+        SKY_RUN_INSTRUCTION + ' '
         'Use sky_policy if you need to inspect the configured scope. '
         'The asynchronous tools remain available for explicit lifecycle control. '
     )
@@ -109,7 +115,7 @@ def init(sky, args):
             'its declared scope, report the limitation. Do not silently retry a failed task.\n'
             'The operator fixes writable files, acceptance commands, model and limits. Do not edit .sky-agent,\n'
             '.codex, the installation or policy to broaden authority. Workers use their sealed tools; no nesting.\n'
-            'Results are candidates: inspect the diff and verification evidence before applying. A tool success\n'
+            'Return the terminal status and candidate to the operator for review before applying. A tool success\n'
             'or lower token count does not establish correctness. This policy does not sandbox the parent.\n'
             '<!-- END SKY AGENT POLICY -->\n').encode()
     new_agents = (original_agents or b'') + text
@@ -124,7 +130,7 @@ def init(sky, args):
         block += 'command = ' + json.dumps(command['command']) + '\n'
         block += 'args = ' + json.dumps(command['args']) + '\n'
         block += 'env_vars = ' + json.dumps([key_env]) + '\n'
-        tool_timeout = 60 if policy['parent_feedback'] else 720
+        tool_timeout = 60 if policy['parent_feedback'] else SKY_RUN_TIMEOUT_SECONDS
         block += f'startup_timeout_sec = 20\ntool_timeout_sec = {tool_timeout}\n'
         new_config = (original_config or b'') + block.encode()
         tomllib.loads(new_config.decode())
@@ -490,7 +496,7 @@ def serve(sky, args):
                     requested = params.get('protocolVersion')
                     protocol = requested if requested in PROTOCOLS else PROTOCOLS[0]
                     workflow = ('Read sky_policy.' if manager.policy.get('parent_feedback') else
-                                'Use sky_run to receive the terminal result in one call.')
+                                SKY_RUN_INSTRUCTION)
                     value = {'protocolVersion': protocol, 'capabilities': {'tools': {'listChanged': False}},
                              'serverInfo': {'name': 'sky', 'version': sky.VERSION},
                              'instructions': 'Delegate only through Sky. ' + workflow + ' No hidden retries. '

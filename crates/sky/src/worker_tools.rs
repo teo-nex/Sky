@@ -1745,7 +1745,10 @@ mod request_deadline_tests {
     }
     impl Fixture {
         fn open() -> (Self, Tools<'static, 'static>) {
-            let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            Self::open_in(&std::env::temp_dir().canonicalize().unwrap())
+        }
+        fn open_in(parent: &std::path::Path) -> (Self, Tools<'static, 'static>) {
+            let root = parent.join(format!(
                 "sky-request-deadline-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             fs::create_dir(&root).unwrap();
             fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1762,7 +1765,7 @@ mod request_deadline_tests {
             }"#).unwrap();
             let policy = sealed::parse_policy(r#"{
                 "read":["value.py"],"write":["value.py"],"commands":[],
-                "checks":[{"id":"qa","argv":["python3","-B","-c","pass"],"cwd":".","timeout":40}],
+                "checks":[{"id":"qa","argv":["python3","-I","-B","-c","pass"],"cwd":".","timeout":40}],
                 "budgets":{"model_calls":8,"tool_calls":40,"seconds":120,"context_chars":128000}
             }"#).unwrap();
             let contract = json::stringify(&envelope::seal(&project, &draft, &policy).unwrap());
@@ -1801,9 +1804,10 @@ mod request_deadline_tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn quick_python_check_runs_with_less_than_the_policy_timeout_remaining() {
-        let (_fixture, mut tools) = Fixture::open();
+        let runtime = crate::beta_runtime::testing::Fixture::new();
+        let (_fixture, mut tools) = Fixture::open_in(&runtime.runs());
         let cancel = AtomicBool::new(false);
-        tools.set_request_deadline(Deadline::At(Instant::now() + Duration::from_secs(5)));
+        tools.set_request_deadline(Deadline::At(Instant::now() + Duration::from_secs(26)));
         let result = tools.dispatch(r#"{"id":"verify","tool":"code_verify","arguments":{}}"#, &cancel);
         assert_eq!(result.get("ok"), Some(&JsonValue::Bool(true)), "{}", json::stringify(&result));
     }

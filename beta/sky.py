@@ -184,12 +184,6 @@ def snapshot_file(source, target):
 
 def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates):
     from general_project import canonical
-    current=selected(project)
-    if set(current)!=baseline.keys() or any(
-        digest(p)!=baseline[n] or stat.S_IMODE(p.stat().st_mode)!=modes[n]
-        for n,p in current.items()
-    ):
-        raise ValueError('Source project changed during run; refusing apply')
     originals=run_dir/'originals'
     originals.mkdir()
     entries=[]
@@ -221,6 +215,12 @@ def apply_candidate(project, candidate, run_dir, baseline, modes, writable, crea
         save(run_dir/'APPLY-PLAN.json',{'source':str(project),'created':sorted(creates),'paths':{
             name:{'before_sha256':baseline.get(name),'before_mode':modes.get(name),
                   'candidate_sha256':sha} for name,_,_,_,sha in entries}})
+        current=selected(project)
+        if set(current)!=baseline.keys() or any(
+            digest(p)!=baseline[n] or stat.S_IMODE(p.stat().st_mode)!=modes[n]
+            for n,p in current.items()
+        ):
+            raise ValueError('Source project changed during run; refusing apply')
         for entry in entries:
             name,target,before,after,sha=entry
             canonical(target,existing=before is not None)

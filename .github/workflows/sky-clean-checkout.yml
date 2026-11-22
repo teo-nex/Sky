@@ -62,6 +62,13 @@ jobs:
           "$RUNNER_TEMP/sky-beta-installed/bin/$core" --version
           test "$("$RUNNER_TEMP/sky-beta-installed/bin/$core" --build-profile)" = sky::public-input-profile::beta::v1
           python -I -B "$RUNNER_TEMP/sky-beta-installed/sky.py" --help
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sky-rc3-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/sky-beta-output/*.zip
+            ${{ runner.temp }}/sky-beta-output/*.tar.gz
+          if-no-files-found: error
       - name: Verify the research profile on Linux
         if: runner.os == 'Linux'
         shell: bash

@@ -10,25 +10,25 @@ class BetaTests(unittest.TestCase):
     def test_error_cannot_be_success(self):self.assertFalse(sky.verified({'error':'x','turns':[{'tool_calls':[{'name':'code_verify','arguments':{'complete':True}}],'tool_results':[{'ok':True,'checks':[{'passed':True}]}]}]}))
     def test_scope_hides_credentials(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d);(p/'a.py').write_text('x=1');(p/'.env').write_text('SECRET');self.assertEqual(set(sky.selected(p)),{'a.py'})
+            p=Path(d).resolve();(p/'a.py').write_text('x=1');(p/'.env').write_text('SECRET');self.assertEqual(set(sky.selected(p)),{'a.py'})
     def test_hardlink_rejected(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d);(p/'a.py').write_text('x=1');os.link(p/'a.py',p/'b.py')
+            p=Path(d).resolve();(p/'a.py').write_text('x=1');os.link(p/'a.py',p/'b.py')
             with self.assertRaises(ValueError):sky.selected(p)
     @unittest.skipIf(os.name=='nt','Unprivileged Windows symlink creation depends on host policy')
     def test_symlink_rejected(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d);(p/'a.py').write_text('x=1');(p/'b.py').symlink_to(p/'a.py')
+            p=Path(d).resolve();(p/'a.py').write_text('x=1');(p/'b.py').symlink_to(p/'a.py')
             with self.assertRaises(ValueError):sky.selected(p)
     def test_no_empty_project(self):
         with tempfile.TemporaryDirectory() as d:
-            with self.assertRaises(ValueError):sky.selected(Path(d))
+            with self.assertRaises(ValueError):sky.selected(Path(d).resolve())
     def test_install_refuses_existing(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(ValueError):installer.install(HERE,Path(d))
     def test_traversal_manifest_rejected(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d);(p/'outside').write_text('x');s=p/'src';s.mkdir();(s/'MANIFEST.json').write_text(json.dumps({'files':{'../outside':'abc'},'platform':'linux-x86_64'}))
+            p=Path(d).resolve();(p/'outside').write_text('x');s=p/'src';s.mkdir();(s/'MANIFEST.json').write_text(json.dumps({'files':{'../outside':'abc'},'platform':'linux-x86_64'}))
             with self.assertRaises(ValueError):installer.install(s,p/'new')
 
 class RepositoryTests(unittest.TestCase):
@@ -66,20 +66,20 @@ class RepositoryTests(unittest.TestCase):
             self.assertFalse(json.loads((Path(d)/'CHECK-OUTPUT.json').read_text())['complete_capture'])
     def test_configs_selected_but_secrets_pruned(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d)
+            p=Path(d).resolve()
             for n in ['Cargo.toml','.cargo/config.toml','.gitignore','.github/workflows/ci.yml','src/main.rs','.env.production','.ssh/id_ed25519','node_modules/large.js','target/build.bin']:
                 f=p/n;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('public' if 'env' not in n else 'SECRET')
             self.assertEqual(set(sky.selected(p)),{'Cargo.toml','.cargo/config.toml','.gitignore','.github/workflows/ci.yml','src/main.rs'})
     def test_repository_file_count_boundary(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d)
+            p=Path(d).resolve()
             for i in range(2048):(p/('f'+str(i)+'.rs')).write_text('')
             self.assertEqual(len(sky.selected(p)),2048)
             (p/'overflow.rs').write_text('')
             with self.assertRaises(ValueError):sky.selected(p)
     def test_case_collision_rejected(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d);(p/'A.rs').write_text('');(p/'a.rs').write_text('')
+            p=Path(d).resolve();(p/'A.rs').write_text('');(p/'a.rs').write_text('')
             if len(list(p.iterdir()))==2:
                 with self.assertRaises(ValueError):sky.selected(p)
     def test_multiple_checks_cannot_be_silently_omitted(self):

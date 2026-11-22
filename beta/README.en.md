@@ -1,4 +1,4 @@
-# Sky 0.1.0-beta.3-rc.3 — repository beta candidate
+# Sky 0.1.0-beta.3-rc.3+audit.1 — repository beta candidate
 
 Configure a new installation for `codex/gpt-6.1-terra` and put the full
 specification in a read-only project file such as `TASK.md` (up to 16,000

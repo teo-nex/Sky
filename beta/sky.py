@@ -6,14 +6,14 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, time, uuid
 from pathlib import Path
 
-VERSION='0.1.0-beta.3-rc.3'
+VERSION='0.1.0-beta.3-rc.3+audit.1'
 MIN_RUN_DISK_BYTES=5*1024**3
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/'runtime'))
 sys.path.insert(0,str(BASE))
-from file_updates import mkdir_private, publish_new, stage, write_new
+from file_updates import exclusive_lock, mkdir_private, publish_new, stage, write_new
 IMAGE=('python@sha256:281d39ff02e3b389401586134ff9e6572954687822a58055ec07a60ded4e0b7f' if sys.platform=='darwin' else
        'python@sha256:47f36929d95852c8aa959380eeeea761ba7411ebe793d090da4cd518ac3af237')
 def save(path,value):
@@ -25,6 +25,10 @@ def require_run_space(prefix):
     if free<MIN_RUN_DISK_BYTES:
         raise ValueError(f'Sky needs at least 5 GiB free on its installation volume ({free/1024**3:.2f} GiB available at {prefix})')
 def core():return BASE/'bin'/('sky-core.exe' if os.name=='nt' else 'sky-core')
+def require_parent_feedback():
+    result = subprocess.run([str(core()), '--supports-parent-feedback'], capture_output=True, text=True, timeout=10)
+    if result.returncode or result.stdout.strip() != 'sky::parent-feedback::v1':
+        raise ValueError('This Sky native package does not support parent feedback')
 def verify():
     manifest=read(BASE/'MANIFEST.json')
     for name,sha in manifest['files'].items():
@@ -66,8 +70,7 @@ def setup(a):
     from platform import machine
     architecture='arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'amd64'
     if image['Architecture']!=architecture or image['Os']!='linux' or image['Config'].get('Volumes'):raise ValueError('Expected volume-free linux/'+architecture+' toolchain image')
-    lock=BASE/'.setup-lock'
-    lock.mkdir(mode=0o700)
+    lock=exclusive_lock(BASE/'.setup-guard')
     runs=BASE/'runs'
     created_runs=False
     written=[]
@@ -111,7 +114,7 @@ def setup(a):
             runs.rmdir()
         raise
     finally:
-        lock.rmdir()
+        lock.close()
     print(json.dumps({'ok':True,'version':VERSION,'configured':True,'image':profile['image_id'],'credentials_saved':False}))
 def doctor(a):
     verify();config=read(BASE/'config.json')
@@ -192,7 +195,88 @@ def snapshot_file(source, target):
         target.chmod(0o644 | (source.stat().st_mode & 0o111))
 
 
-def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates):
+
+def candidate_receipt(run_dir, expected_sha=None):
+    from general_project import MAX_FILE, MAX_TOTAL, canonical
+
+    receipt_path = canonical(run_dir / 'state/VERIFIED-CANDIDATE.json')
+    if not receipt_path.is_file() or receipt_path.stat().st_nlink != 1 or receipt_path.stat().st_size > 1024**2:
+        raise ValueError('Invalid candidate receipt')
+    data = receipt_path.read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    if expected_sha is not None and sha != expected_sha:
+        raise ValueError('Candidate receipt changed')
+    receipt = json.loads(data)
+    files = dict(receipt['files'])
+    directories = set(receipt['directories'])
+    workspace = canonical(run_dir / 'state/prepared/workspace')
+    if not workspace.is_dir():
+        raise ValueError('Candidate workspace missing')
+    total = 0
+    todo = [workspace]
+    while todo:
+        for item in todo.pop().iterdir():
+            name = item.relative_to(workspace).as_posix()
+            canonical(item)
+            info = item.lstat()
+            if stat.S_ISDIR(info.st_mode) and name in directories:
+                directories.remove(name)
+                todo.append(item)
+                continue
+            total += info.st_size
+            if (name not in files or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_size > MAX_FILE or total > MAX_TOTAL or digest(item) != files.pop(name)):
+                raise ValueError('Candidate differs from verified revision: ' + name)
+    if files or directories:
+        raise ValueError('Candidate files or directories are missing')
+    return sha, receipt
+
+
+def worker_environment(key_env, research=False):
+    platform_vars = {'PATH', 'HOME', 'USER', 'LOGNAME', 'USERPROFILE', 'USERNAME', 'SYSTEMROOT',
+                     'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR',
+                     'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'XDG_RUNTIME_DIR',
+                     'LANG', 'LC_ALL', 'TZ'}
+    return {key: value for key, value in os.environ.items()
+            if key == key_env or key.upper() in platform_vars or (research and key.startswith('SKY_STUDY_'))}
+
+
+def worker_usage(response, stderr):
+    attempts = 0
+    with stderr.open('rb') as stream:
+        for line in stream:
+            if b'"reasoning_route"' in line:
+                try:
+                    attempts += json.loads(line).get('event') == 'reasoning_route'
+                except (ValueError, AttributeError):
+                    pass
+    wanted = ('input_tokens', 'output_tokens', 'cached_input_tokens')
+    known = {name: 0 for name in wanted}
+    counts = {name: 0 for name in wanted}
+    turns = response.get('turns') or []
+    for turn in turns:
+        usage = turn.get('usage')
+        if not isinstance(usage, dict):
+            continue
+        details = usage.get('prompt_tokens_details') or usage.get('input_tokens_details')
+        cached = details.get('cached_tokens') if isinstance(details, dict) else None
+        values = (usage.get('prompt_tokens', usage.get('input_tokens')),
+                  usage.get('completion_tokens', usage.get('output_tokens')), cached)
+        for name, value in zip(wanted, values):
+            if type(value) is int and value >= 0:
+                known[name] += value
+                counts[name] += 1
+    attempts = max(attempts, len(turns))
+    complete = bool(attempts) and all(counts[name] == attempts for name in wanted[:2])
+    return {'state': 'complete' if complete else 'partial' if any(counts.values()) else 'unknown',
+            'observed_attempts': attempts, 'input_tokens': known['input_tokens'] if complete else None,
+            'output_tokens': known['output_tokens'] if complete else None,
+            'cached_input_tokens': known['cached_input_tokens']
+            if attempts and counts['cached_input_tokens'] == attempts else None,
+            'known_tokens': {name: known[name] for name in wanted if counts[name]},
+            'usage_counts': counts}
+
+def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates, verified_files):
     from general_project import canonical
     originals=run_dir/'originals'
     originals.mkdir()
@@ -204,6 +288,8 @@ def apply_candidate(project, candidate, run_dir, baseline, modes, writable, crea
         for name in writable:
             target=canonical(project/name, existing=name not in creates)
             candidate_bytes=(candidate/name).read_bytes()
+            if hashlib.sha256(candidate_bytes).hexdigest() != verified_files.get(name):
+                raise ValueError('Candidate changed before application: ' + name)
             before=None
             mode=modes.get(name,0o644)
             if mode & 0o7000:
@@ -268,7 +354,7 @@ def apply_candidate(project, candidate, run_dir, baseline, modes, writable, crea
             temporary.unlink(missing_ok=True)
 
 def run(a):
-    verify();config=read(BASE/'config.json');project=Path(a.project).resolve(strict=True)
+    manifest=verify();config=read(BASE/'config.json');project=Path(a.project).resolve(strict=True)
     if project==BASE or project.is_relative_to(BASE) or BASE.is_relative_to(project):raise ValueError('Project and installation must be disjoint')
     require_run_space(BASE)
     from agent import validate_scope, validate_task
@@ -278,6 +364,10 @@ def run(a):
     creates=set(create_paths)
     task_file=getattr(a,'task_file',None)
     baseline={n:digest(p) for n,p in files.items()}
+    pinned=json.loads(getattr(a, 'pinned_check_inputs', '{}'))
+    if not isinstance(pinned,dict) or any(name in writable or baseline.get(name)!=expected
+                                          for name,expected in pinned.items()):
+        raise ValueError('Pinned acceptance inputs changed before snapshot')
     modes={n:stat.S_IMODE(p.stat().st_mode) for n,p in files.items()} if a.apply else {}
     if task_file is not None:
         goal=task_file_goal(task_file,project,baseline,writable)
@@ -311,12 +401,13 @@ def run(a):
     except ValueError:
         value={}
     if seal.returncode or not value.get('ok'):
-        reason=value.get('error')
+        reason=value.get('message') or value.get('error') or value.get('code')
         detail=': '+reason if isinstance(reason,str) else ''
         raise ValueError('Contract seal failed'+detail+'; see '+str(run/'seal.stdout'))
     save(run/'task.contract',value['contract'])
     request={'messages':[{'role':'user','content':goal}],'limits':{'max_turns':32,'max_tool_calls':96,'max_context_bytes':192000},'timeout_ms':600000,'cancelled':False}
     if getattr(a,'parent_feedback_control',None):
+        require_parent_feedback()
         control=Path(a.parent_feedback_control).resolve(strict=True)
         if not control.is_relative_to(BASE/'runs') or control.is_symlink() or not control.is_dir():raise ValueError('Invalid parent feedback control directory')
         request['parent_feedback']=True
@@ -333,7 +424,10 @@ def run(a):
     started=time.monotonic();proc=None
     try:
         with (run/'stdout.json').open('xb') as out,(run/'stderr.log').open('xb') as err:
-            proc=subprocess.Popen(cmd,stdout=out,stderr=err)
+            if getattr(a, 'cancel_file', None) and Path(a.cancel_file).exists():
+                raise ValueError('Run cancelled before launching the provider')
+            proc=subprocess.Popen(cmd,stdout=out,stderr=err,env=worker_environment(
+                config['api_key_env'], manifest.get('profile') == 'research'))
             try:
                 while proc.poll() is None:
                     if getattr(a,'cancel_file',None) and Path(a.cancel_file).exists():
@@ -349,20 +443,48 @@ def run(a):
                     time.sleep(0.05)
                 if proc.poll() is None:proc.terminate();proc.wait(timeout=20)
                 raise ValueError('Run cancelled/timed out; partial artifacts retained at '+str(run))
-        response=read(run/'stdout.json');candidate=run/'state/prepared/workspace';ok=rc==0 and verified(response,check_ids)
+        try:
+            response=read(run/'stdout.json')
+        except (ValueError, OSError):
+            response={'error': 'NATIVE_OUTPUT_UNAVAILABLE'}
+        candidate=run/'state/prepared/workspace'
+        ok=rc==0 and verified(response,check_ids)
+        error=response.get('error')
+        receipt_sha=None
+        receipt=None
         if ok:
-            if set(selected(candidate))!=set(files)|creates:raise ValueError('Candidate file set changed')
-            if any(digest(candidate/n)!=sha for n,sha in baseline.items() if n not in writable):raise ValueError('Candidate changed read-only inputs')
+            try:
+                receipt_sha, receipt = candidate_receipt(run)
+                verification = response['turns'][-1]['tool_results'][-1]
+                if receipt['revision'] != verification['revision'] or any(
+                    check.get('revision') != receipt['revision'] for check in verification['checks']
+                ):
+                    raise ValueError('Candidate receipt does not match the acceptance revision')
+                if set(selected(candidate))!=set(files)|creates:
+                    raise ValueError('Candidate file set changed')
+                if any(receipt['files'].get(n)!=sha for n,sha in baseline.items() if n not in writable):
+                    raise ValueError('Candidate changed read-only inputs')
+            except (ValueError,OSError,KeyError,TypeError) as failure:
+                ok=False
+                error='CANDIDATE_INVALIDATED: '+str(failure)
+        elif error is None:
+            error='INCOMPLETE_SUBMISSION: worker did not complete all acceptance checks'
         applied=False
         apply_error=None
         if ok and a.apply:
             try:
-                apply_candidate(project,candidate,run,baseline,modes,writable,creates)
+                apply_candidate(project,candidate,run,baseline,modes,writable,creates,receipt['files'])
                 applied=True
-            except (ValueError,OSError,KeyboardInterrupt) as error:
-                apply_error=str(error)
-        result={'ok':ok and apply_error is None,'version':VERSION,'submitted':ok,'applied':applied,'candidate':str(candidate),'artifacts':str(run),'seconds':time.monotonic()-started,
-                'error':apply_error or response.get('error'),'model':config['model'],'source_changed_without_apply':False}
+            except (ValueError,OSError,KeyboardInterrupt) as failure:
+                apply_error=str(failure)
+        result={'ok':ok and apply_error is None,'version':VERSION,'submitted':ok,'applied':applied,
+                'candidate':str(candidate) if ok else None,'artifacts':str(run),
+                'seconds':time.monotonic()-started,'error':apply_error or error,'model':config['model'],
+                'source_changed_without_apply':False,'usage':worker_usage(response,run/'stderr.log')}
+        if ok:
+            changed=sum(receipt['files'].get(name)!=baseline.get(name) for name in writable)
+            result.update(candidate_revision=receipt['revision'], candidate_receipt_sha256=receipt_sha,
+                          changed_file_count=changed)
         if task_file is not None:
             result.update(status='DONE' if result['ok'] else 'FAILED', task_input_sha256=baseline[task_file])
         save(run/'RESULT.json',result)
@@ -375,7 +497,7 @@ def uninstall(a):
     if not a.yes:raise ValueError('Use uninstall --yes [--purge] after saving any run artifacts')
     manifest=verify();install=read(BASE/'INSTALL.json')
     if install['prefix']!=str(BASE) or BASE==Path.home() or len(BASE.parts)<3:raise ValueError('Invalid installation ownership marker')
-    allowed=set(manifest['files'])|{'MANIFEST.json','INSTALL.json','config.json','runtime/profile.json','runtime/python.path','runtime/engine.json'}
+    allowed=set(manifest['files'])|{'MANIFEST.json','INSTALL.json','config.json','runtime/profile.json','runtime/python.path','runtime/engine.json','.setup-guard'}
     unexpected=[p.relative_to(BASE).as_posix() for p in BASE.rglob('*') if p.is_file() and p.relative_to(BASE).as_posix() not in allowed and 'runs' not in p.relative_to(BASE).parts]
     if unexpected:raise ValueError('Unrecognized files prevent uninstall: '+repr(unexpected[:5]))
     runs=BASE/'runs'
@@ -392,6 +514,7 @@ def main():
     task.add_argument('--task',help='Short inline task')
     task.add_argument('--task-file',help='Selected read-only UTF-8 task file relative to --project (up to 16000 bytes)')
     r.add_argument('--cancel-file',help=argparse.SUPPRESS)
+    r.add_argument('--pinned-check-inputs',default='{}',help=argparse.SUPPRESS)
     r.add_argument('--parent-feedback-control',help=argparse.SUPPRESS)
     u=sub.add_parser('uninstall');u.add_argument('--yes',action='store_true');u.add_argument('--purge',action='store_true')
     import agent

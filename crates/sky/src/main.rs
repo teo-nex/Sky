@@ -242,6 +242,13 @@ fn parse_subcommand_args(args: &[String]) -> (Option<PathBuf>, Option<PathBuf>, 
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.len() == 1 && args[0] == "--supports-parent-feedback" {
+        #[cfg(feature = "study-parent-feedback")]
+        println!("sky::parent-feedback::v1");
+        #[cfg(not(feature = "study-parent-feedback"))]
+        println!("unsupported");
+        return;
+    }
     if args.len() == 1 && args[0] == "--build-profile" {
         #[cfg(feature = "study-public-inputs")]
         println!("sky::public-input-profile::research::v1");

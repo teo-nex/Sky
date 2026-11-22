@@ -53,3 +53,25 @@ def write_new(target, data, mode=0o600):
         publish_new(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def exclusive_lock(path):
+    """One owner per stable path, with release on process exit."""
+    from general_project import canonical
+
+    canonical(path, existing=False)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        if os.name == 'nt':
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return os.fdopen(fd, 'r+b')
+    except BaseException:
+        os.close(fd)
+        raise

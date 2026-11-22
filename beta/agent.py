@@ -146,13 +146,17 @@ def init(sky, args):
     config = tomllib.loads((original_config or b'').decode())
     if args.codex and ('agents' in config or 'features' in config or 'sky' in config.get('mcp_servers', {})):
         raise ValueError('Existing [agents], [features] or Sky MCP settings require an explicit manual merge; unchanged')
+    allow_apply = bool(getattr(args, 'apply', False))
+    parallel = args.max_parallel if args.max_parallel is not None else (1 if allow_apply else 2)
+    if allow_apply and parallel != 1:
+        raise ValueError('Project writes require --max-parallel 1')
     policy = {'schema': 1, 'project': str(project), 'installation': str(sky.BASE),
               'manifest_sha256': sha(sky.BASE / 'MANIFEST.json'),
               'config_sha256': sha(sky.BASE / 'config.json'),
               'profile_sha256': sha(sky.BASE / 'runtime/profile.json'),
               'write': writes, 'create': creates, 'checks': args.check,
               'check_timeout': args.check_timeout, 'max_jobs': args.max_jobs,
-              'max_parallel': args.max_parallel, 'allow_apply': False,
+              'max_parallel': parallel, 'allow_apply': allow_apply,
               'native_subagents_disabled_in_project_config': bool(args.codex),
               'parent_bypass_prevention': False, 'nested_workers': False,
               'parent_feedback': bool(getattr(args,'parent_feedback',False))}
@@ -165,6 +169,12 @@ def init(sky, args):
         'Use sky_policy if you need to inspect the configured scope. '
         'The asynchronous tools remain available for explicit lifecycle control. '
     )
+    delivery = (
+        'Sky applies the verified changes to this checkout. Review the returned diff and check results. '
+        'If they cover the requested work, report the result to the user. '
+        if allow_apply else
+        'Return the terminal status and candidate to the operator for review before applying. '
+    )
     text = ('\n\n' + MARKER + '\n## Sky delegation\n'
             'These instructions govern the parent agent. Delegate additional coding agents only through the Sky MCP tools.\n'
             + workflow + 'Never launch native subagents, nested agent CLIs,\n'
@@ -172,8 +182,7 @@ def init(sky, args):
             'its declared scope, report the limitation. Do not silently retry a failed task.\n'
             'The operator fixes writable files, acceptance commands, model and limits. Do not edit .sky-agent,\n'
             '.codex, the installation or policy to broaden authority. Workers use their sealed tools; no nesting.\n'
-            'Return the terminal status and candidate to the operator for review before applying. A tool success\n'
-            'or lower token count does not establish correctness. This policy does not sandbox the parent.\n'
+            + delivery + 'This policy does not sandbox the parent.\n'
             '<!-- END SKY AGENT POLICY -->\n').encode()
     new_agents = (original_agents or b'') + text
     new_config = None
@@ -319,8 +328,10 @@ class Manager:
         for field, name in [('manifest_sha256', 'MANIFEST.json'), ('config_sha256', 'config.json'), ('profile_sha256', 'runtime/profile.json')]:
             if p.get(field) != sha(ordinary(sky.BASE / name)):
                 raise ValueError('Pinned installation configuration changed')
-        if not 1 <= p['max_jobs'] <= 64 or not 1 <= p['max_parallel'] <= 8 or p.get('allow_apply') is not False or p.get('nested_workers') is not False:
+        if not 1 <= p['max_jobs'] <= 64 or not 1 <= p['max_parallel'] <= 8 or type(p.get('allow_apply')) is not bool or p.get('nested_workers') is not False:
             raise ValueError('Invalid delegation limits')
+        if p['allow_apply'] and p['max_parallel'] != 1:
+            raise ValueError('Project writes require a single concurrent worker')
         if not 1 <= len(p['write']) + len(p['create']) <= MAX_WRITABLE_PATHS:
             raise ValueError(f'Policy must declare 1–{MAX_WRITABLE_PATHS} writable paths')
         if not 1 <= len(p['checks']) <= MAX_CHECKS or not 1 <= p['check_timeout'] <= 120:
@@ -406,6 +417,9 @@ class Manager:
                   'evidence_directory': str(job['folder'])}
         if final['state'] == 'SUCCEEDED':
             result['candidate'] = final['result'].get('candidate')
+            for key in ('applied', 'delivery'):
+                if key in final['result']:
+                    result[key] = final['result'][key]
         else:
             details = final.get('result', final)
             for field in ('error', 'next_step'):
@@ -424,6 +438,8 @@ class Manager:
                 command.append('--' + key + '=' + name)
         for check in p['checks']:
             command.append('--check=' + check)
+        if p['allow_apply']:
+            command.append('--apply')
         if p.get('parent_feedback'):
             command.extend(['--parent-feedback-control', str(folder)])
         try:
@@ -432,6 +448,9 @@ class Manager:
                 j['process'] = proc
                 rc = proc.wait()  # sky.run owns deadline, cooperative cancellation and cleanup.
             result = child_result(folder, rc, self.sky.read(self.sky.BASE / 'config.json')['api_key_env'])
+            if p['allow_apply'] and result.get('ok') and (
+                    result.get('applied') is not True or not isinstance(result.get('delivery'), dict)):
+                result = {'ok': False, 'error': 'Verified application receipt is missing; inspect job evidence'}
             cancelled = (folder / 'CANCEL').exists()
             final = {'state': 'SUCCEEDED' if rc == 0 and result.get('ok') is True else 'CANCELLED' if cancelled else 'FAILED',
                      'exit_code': rc, 'result': result, 'finished_at': time.time(), 'retries': 0}
@@ -535,14 +554,16 @@ class Manager:
             self.lock_path.unlink()
 
 
-def tools(parent_feedback=False):
+def tools(parent_feedback=False, allow_apply=False):
+    delivery = ('Verified changes are applied to the project. The receipt includes the diff and check results.'
+                if allow_apply else 'The candidate is returned for review without applying it.')
     ident = {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{1,64}$'}
     submission = {'request_id': ident, 'task': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TASK_CHARS}}
     def tool(name, description, properties, required):
         return {'name': name, 'description': description, 'inputSchema': {
             'type': 'object', 'properties': properties, 'required': required, 'additionalProperties': False}}
     result = [tool('sky_policy', 'Read operator scope, limits and enforcement limitations. No inference.', {}, []),
-            tool('sky_submit', 'Submit one coding worker through Sky; fixed operator scope/model/checks. Idempotent request_id; no retries or auto-apply.',
+            tool('sky_submit', 'Submit one coding worker through Sky; fixed operator scope/model/checks. Idempotent request_id. ' + delivery,
                  submission, ['request_id', 'task']),
             *[tool('sky_' + name, description, {'request_id': ident}, ['request_id']) for name, description in [
                 ('status', 'Read job lifecycle state; RUNNING is not a successful solution.'),
@@ -559,7 +580,7 @@ def tools(parent_feedback=False):
         result.append(tool('sky_run', 'Submit one coding worker and wait for its terminal status and candidate. '
                            'For routine delegation supply the task. Identical task text reuses its receipt '
                            'unless a different request_id is supplied. '
-                           'The candidate is never applied automatically.',
+                           + delivery,
                            submission, ['task']))
     return result
 
@@ -618,7 +639,7 @@ def serve(sky, args):
                 elif method == 'ping':
                     value = {}
                 elif method == 'tools/list':
-                    value = {'tools': tools(bool(manager.policy.get('parent_feedback')))}
+                    value = {'tools': tools(bool(manager.policy.get('parent_feedback')), manager.policy['allow_apply'])}
                 elif method == 'tools/call':
                     try:
                         manager.check_policy(sky, manager.path, manager.expected)
@@ -668,7 +689,8 @@ def parsers(sub):
     init_parser.add_argument('--check', action='append', required=True)
     init_parser.add_argument('--check-timeout', type=int, choices=range(1, 121), default=120)
     init_parser.add_argument('--max-jobs', type=int, choices=range(1, 65), default=8)
-    init_parser.add_argument('--max-parallel', type=int, choices=range(1, 9), default=2)
+    init_parser.add_argument('--max-parallel', type=int, choices=range(1, 9))
+    init_parser.add_argument('--apply', action='store_true', help='Apply verified changes in the declared scope to this checkout and return a delivery receipt')
     init_parser.add_argument('--parent-feedback',action='store_true',help='Wait for parent review before accepting each verified candidate; continue the same worker for comments')
     init_parser.add_argument('--codex', action='store_true', help='Add project config; disables native subagent tools, not parent shell/network')
     for name in ('agent-doctor', 'agent-remove'):

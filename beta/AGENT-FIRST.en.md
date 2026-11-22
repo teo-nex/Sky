@@ -1,4 +1,4 @@
-# Sky Agent First 0.1.0-beta.3-rc.4 — headless integration
+# Sky Agent First 0.1.0-beta.3-rc.5 — headless integration
 
 On macOS Apple Silicon the native core uses an existing local Linux arm64 OCI VM. On Windows x86-64, checks run through Docker Desktop. On Linux x86-64, they use Docker.
 
@@ -11,9 +11,11 @@ Install into a **new** directory using `install.py`, then run `sky.py setup` as 
 Replace absolute paths and choose acceptance commands and writable paths for your repository:
 
 ```sh
-python -I -B /absolute/sky/sky.py agent-init --project /absolute/project --write src/example.py --check 'python3 -I -B tests.py' --max-jobs 8 --max-parallel 2 --codex
+python -I -B /absolute/sky/sky.py agent-init --project /absolute/project --write src/example.py --check 'python3 -I -B tests.py' --max-jobs 8 --codex --apply
 python -I -B /absolute/sky/sky.py agent-doctor --project /absolute/project
 ```
+
+With `--apply`, one worker at a time applies verified source changes and returns the changed files, a bounded diff and the acceptance results. Omit `--apply` for candidate-only review. To update an existing project integration, run the old installation’s `agent-remove`, then initialize the new one.
 
 On Windows use `python -I -B C:\path\sky\sky.py` and Windows absolute paths; acceptance commands still name tools in the pinned Linux image. The commands are parsed into argv, without a shell. Add repeated `--write`, `--create` and `--check` options as needed. `--create` accepts only absent files beneath existing directories.
 
@@ -24,15 +26,15 @@ On Windows use `python -I -B C:\path\sky\sky.py` and Windows absolute paths; acc
 | Tool | Operation |
 | --- | --- |
 | `sky_policy` | Inspect the operator-fixed model/configuration hashes, writable scope, checks and limits. |
-| `sky_run` | Only the `task` argument is required. Submit once and receive the terminal state, candidate and evidence location when the worker finishes. The candidate is never applied automatically. Available unless parent feedback is enabled. |
+| `sky_run` | Only the `task` argument is required. Submit once and receive the terminal state, candidate and evidence location when the worker finishes. Application follows the operator’s pinned policy. Available unless parent feedback is enabled. |
 | `sky_submit` | Submit `{request_id, task}`; no authority overrides. |
 | `sky_status` | Poll RUNNING, SUCCEEDED, FAILED or CANCELLED. |
 | `sky_cancel` | Request cooperative cancellation; poll to a terminal receipt. |
-| `sky_result` | Retrieve the candidate and evidence paths; inspect before applying. |
+| `sky_result` | Retrieve the terminal receipt and the retained evidence. |
 
 The policy can declare up to 64 writable paths and 16 checks. A task may contain up to 1,000 Unicode characters. Validation failures are returned before a job is registered. Terminal failures include an actionable diagnostic when Sky emits one.
 
-Submission IDs are idempotent for the same task, persist across normal server restarts and reject reuse for a different task. The lifetime job budget is not reset by restarting. Concurrency is bounded; full admission fails instead of hiding a queue. No automatic retry, fallback, nested worker or auto-apply is offered. EOF/SIGTERM requests cooperative cancellation and drains owned workers. Abandoned locks or jobs without final receipts require inspection; they are not silently retried. Evidence remains under the installation's `runs` directory.
+Submission IDs are idempotent for the same task, persist across normal server restarts and reject reuse for a different task. The lifetime job budget is not reset by restarting. Concurrency is bounded; full admission fails instead of hiding a queue. No automatic retry, fallback, or nested worker is offered. EOF/SIGTERM requests cooperative cancellation and drains owned workers. Abandoned locks or jobs without final receipts require inspection; they are not silently retried. Evidence remains under the installation's `runs` directory.
 
 The operator fixes files, checks and model before delegation. Per worker: 32 requests, 96 tool calls, 600 seconds, 192,000 context characters and 12,000 output tokens per request. This is an upper bound, not a reservation or financial price. Use `sky_result` to distinguish verified delivery from a failed/cancelled attempt.
 

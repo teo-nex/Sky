@@ -34,6 +34,28 @@ class BetaTests(unittest.TestCase):
             with self.assertRaises(ValueError):installer.install(s,p/'new')
 
 class RepositoryTests(unittest.TestCase):
+    def test_delivery_receipt_bound_preview_and_real_check_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            snapshot, candidate = (Path(temp) / n for n in ('before', 'after'))
+            snapshot.mkdir()
+            candidate.mkdir()
+            for path in (snapshot, candidate):
+                (path / 'same.py').write_bytes(b'pass')
+            (snapshot / 'fix.py').write_bytes(b'old')
+            (candidate / 'fix.py').write_bytes(b'new')
+            (candidate / 'new.txt').write_bytes(b'added\n')
+            (candidate / 'large.txt').write_bytes(b'x' * 6000)
+            checks = [{'id':'acceptance','passed':True,'command':{'stdout':'88 passed\n'}}]
+            receipt = sky.delivery_receipt(snapshot, candidate, ['fix.py','new.txt','large.txt','same.py'],
+                                           {p.name:sky.digest(p) for p in snapshot.iterdir()},
+                                           checks, {'acceptance':'python3 acceptance.py'})
+            self.assertEqual(receipt['changed_files'], ['fix.py','new.txt','large.txt'])
+            self.assertIn('--- /dev/null', receipt['diff'])
+            self.assertIn('+new', receipt['diff'])
+            self.assertTrue(receipt['diff_truncated'])
+            self.assertLessEqual(len(receipt['diff'].encode()),4096)
+            self.assertEqual(receipt['checks'][0]['stdout_tail'],'88 passed')
+
     def test_partial_create_scope_applies_only_delivered_files(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d).resolve()

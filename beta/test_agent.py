@@ -25,6 +25,39 @@ class Tests(unittest.TestCase):
   (self.project/'AGENTS.md').write_bytes(b'Original\r\n');(self.project/'.codex').mkdir();(self.project/'.codex/config.toml').write_bytes(b'model = "example"\n')
   self.install();agent.doctor(self.stub,self.args);agent.remove(self.stub,self.args)
   self.assertEqual((self.project/'AGENTS.md').read_bytes(),b'Original\r\n');self.assertEqual((self.project/'.codex/config.toml').read_bytes(),b'model = "example"\n')
+ def test_apply_policy_returns_receipt_and_replays_without_writing_again(self):
+  self.args.apply=True
+  self.args.max_parallel=None
+  self.install()
+  manager=self.manager_open()
+  self.assertTrue(manager.policy['allow_apply'])
+  self.assertEqual(manager.policy['max_parallel'],1)
+  child=self.base/'sky.py'
+  child.write_text("import json, sys\nassert '--apply' in sys.argv\nprint(json.dumps({'ok':True,'applied':True,'delivery':{'changed_files':['code.py']}}))")
+  results=[]
+  args={'task':'Change code'}
+  manager.submit_and_notify(args,results.append)
+  manager.threads[0].join(10)
+  manager.submit_and_notify(args,results.append)
+  self.assertEqual(len(manager.threads),1)
+  self.assertEqual(results[0],results[1])
+  self.assertTrue(results[0]['applied'])
+  self.assertEqual(results[0]['delivery']['changed_files'],['code.py'])
+ def test_write_policy_requires_application_receipt(self):
+  self.args.apply=True
+  self.install()
+  manager=self.manager_open()
+  results=[]
+  manager.submit_and_notify({'task':'Update code'},results.append)
+  manager.threads[0].join(10)
+  self.assertEqual(results[0]['state'],'FAILED')
+  self.assertIn('receipt',results[0]['error'])
+ def test_apply_rejects_parallel_project_writes_before_install(self):
+  self.args.apply=True
+  self.args.max_parallel=2
+  with self.assertRaisesRegex(ValueError,'max-parallel'):
+   self.install()
+  self.assertFalse((self.project/'.sky-agent').exists())
  def test_new_files_removed(self):
   self.install();agent.remove(self.stub,self.args);self.assertFalse((self.project/'AGENTS.md').exists());self.assertFalse((self.project/'.codex').exists())
  def test_init_rolls_back_after_receipt_failure_and_retries(self):

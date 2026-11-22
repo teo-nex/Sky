@@ -6,7 +6,7 @@ FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,
 PROFILES={'beta':FEATURES,'research':FEATURES+',study-public-inputs'}
 ROOT=Path(__file__).resolve().parent.parent
 NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
-VERSION='0.1.0-beta.3-rc.4'
+VERSION='0.1.0-beta.3-rc.5'
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def build(binary,platform,out,profile='beta'):
     data = binary.read_bytes()

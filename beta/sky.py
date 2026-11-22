@@ -3,10 +3,10 @@
 SPDX-License-Identifier: MPL-2.0
 """
 from __future__ import annotations
-import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, time, uuid
+import argparse, difflib, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, time, uuid
 from pathlib import Path
 
-VERSION='0.1.0-beta.3-rc.4'
+VERSION='0.1.0-beta.3-rc.5'
 MIN_RUN_DISK_BYTES=5*1024**3
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
@@ -200,6 +200,51 @@ def candidate_creations(candidate, baseline, allowed_creates):
     return created
 
 
+def delivery_receipt(snapshot, candidate, names, baseline, checks, commands):
+    changed = []
+    preview = bytearray()
+    truncated = False
+    for name in names:
+        target = candidate / name
+        if digest(target) == baseline.get(name):
+            continue
+        changed.append(name)
+        before = snapshot / name
+        remaining = 4096 - len(preview)
+        if remaining == 0 or target.stat().st_size > 128_000 or (before.exists() and before.stat().st_size > 128_000):
+            truncated = True
+            continue
+        old = before.read_bytes() if before.exists() else b''
+        new = target.read_bytes()
+        try:
+            if b'\0' in old or b'\0' in new:
+                raise ValueError('binary')
+            left, right = old.decode().splitlines(True), new.decode().splitlines(True)
+        except ValueError:
+            truncated = True
+            continue
+        if len(left) + len(right) > 4000:
+            truncated = True
+            continue
+        for line in difflib.unified_diff(left, right, 'a/' + name if before.exists() else '/dev/null', 'b/' + name):
+            data = line.encode()
+            if not data.endswith(b'\n'):
+                data += b'\n\\ No newline at end of file\n'
+            remaining = 4096 - len(preview)
+            preview.extend(data[:remaining])
+            if len(data) > remaining:
+                truncated = True
+                break
+    summaries = []
+    for check in checks:
+        output = check.get('command', {})
+        tail = (output.get('stdout') or '').strip()
+        summaries.append({'id': check['id'], 'command': commands[check['id']], 'passed': check['passed'],
+                          'stdout_tail': tail[-240:]})
+    return {'changed_files': changed, 'diff': preview.decode(errors='ignore'),
+            'diff_truncated': truncated, 'checks': summaries}
+
+
 def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates):
     from general_project import canonical
     originals=run_dir/'originals'
@@ -367,12 +412,17 @@ def run(a):
         apply_error=None
         if ok and a.apply:
             try:
-                apply_candidate(project,candidate,run,baseline,modes,sorted(set(writes) | delivered_creates),delivered_creates)
+                names = sorted(set(writes) | delivered_creates)
+                receipts = response['turns'][-1]['tool_results'][-1]['checks']
+                delivery = delivery_receipt(public, candidate, names, baseline, receipts, dict(zip(check_ids, a.check)))
+                apply_candidate(project,candidate,run,baseline,modes,names,delivered_creates)
                 applied=True
             except (ValueError,OSError,KeyboardInterrupt) as error:
                 apply_error=str(error)
         result={'ok':ok and apply_error is None,'version':VERSION,'submitted':ok,'applied':applied,'candidate':str(candidate),'artifacts':str(run),'seconds':time.monotonic()-started,
                 'error':apply_error or response.get('error'),'model':config['model'],'source_changed_without_apply':False}
+        if applied:
+            result['delivery'] = delivery
         if task_file is not None:
             result.update(status='DONE' if result['ok'] else 'FAILED', task_input_sha256=baseline[task_file])
         save(run/'RESULT.json',result)

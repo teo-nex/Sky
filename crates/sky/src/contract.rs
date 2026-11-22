@@ -264,20 +264,15 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
                 matches!(stem, "tokenize" | "tokenizer" | "tokenization")
                     && SOURCE_EXTS.contains(&ext)
             });
-        // An exact Python source name for validation logic is a read-only input.
-        // Arbitrary password-bearing paths and data remain forbidden.
-        let is_password_validation_source = !is_write && is_terminal
-            && seg.is_ascii() && seg.eq_ignore_ascii_case("password_validation.py");
         let is_forbidden_keyword = seg_lower.contains("secret")
             || seg_lower.contains("credential")
-            || (seg_lower.contains("password") && !is_password_validation_source)
+            || seg_lower.contains("password")
             || (seg_lower.contains("token") && !is_lexical_source);
 
         let has_config = seg_lower.contains("config");
         let is_allowed_config = if has_config && is_terminal && seg.is_ascii() {
             seg.rsplit('.').next().map_or(false, |ext| {
                 SOURCE_EXTS.iter().any(|&e| ext.eq_ignore_ascii_case(e)) || matches!(seg, "tsconfig.json" | "jsconfig.json")
-                    || (!is_write && !_is_private_directory && seg == ".editorconfig")
                     // Read-only specifications follow the existing JSON input
                     // exception. This does not admit credential keywords,
                     // hidden components, config directories or document writes.
@@ -682,33 +677,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(unix, target_os = "windows"))]
-    fn beta_accepts_other_password_validation_source_and_research_checks_the_pin() {
-        let path = "django/contrib/auth/password_validation.py";
-        assert!(validate_path_syntax(path, false).is_ok());
-        assert!(validate_path_syntax(path, true).is_err());
-        assert!(validate_path_syntax("password_validation.json", false).is_err());
-        let base = std::env::temp_dir().canonicalize().unwrap();
-        #[cfg(target_os = "windows")]
-        let base = std::path::PathBuf::from(base.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
-        let root = base.join(format!(
-            "sky-profile-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        let target = root.join(path);
-        fs::create_dir_all(target.parent().unwrap()).unwrap();
-        fs::write(&target, b"def validate(value): return len(value) > 23\n").unwrap();
-        let result = crate::native_fs::Root::open(&root).unwrap().read(path, 4096);
-        fs::remove_dir_all(root).unwrap();
-        #[cfg(not(feature = "study-public-inputs"))]
-        assert!(result.unwrap().is_some());
-        #[cfg(feature = "study-public-inputs")]
-        assert!(result.unwrap_err().contains("differs from pinned bytes"));
-    }
-
-    #[test]
     fn test_security_name_fold_and_unicode_mappings() {
         // Exact listed ASCII projections
         assert_eq!(security_name_fold("ß"), "ss");
@@ -896,18 +864,6 @@ mod repository_boundary_tests {
         for p in [".gitignore", ".cargo/config.toml", ".github/workflows/ci.yml", ".clippy.toml", "src/main.ts"] { assert!(validate_path_syntax(p,false).is_ok(), "{p}"); }
         assert!(validate_path_syntax("tsconfig.json",true).is_ok());
         for p in [".env", ".ssh/id_ed25519", ".aws/credentials", ".git/config", "secret.json", "auth.json", "src/../x.rs"] { assert!(validate_path_syntax(p,false).is_err(), "{p}"); }
-    }
-    #[test]
-    fn editorconfig_is_an_exact_read_only_repository_file() {
-        for path in [".editorconfig", "src/.editorconfig"] {
-            assert!(validate_path_syntax(path, false).is_ok(), "{path}");
-            assert!(validate_path_syntax(path, true).is_err(), "{path}");
-            assert!(validate_private_directory_path(path).is_err(), "{path}");
-        }
-        for path in [".editorconfig/config.json", ".editorconfig.local", ".EditorConfig",
-                     "credentials/.editorconfig", ".editorconfig.secret"] {
-            assert!(validate_path_syntax(path, false).is_err(), "{path}");
-        }
     }
     #[test] fn repository_input_count_is_bounded() {
         let inputs=(0..2048).map(|i|format!("\"src/f{i}.rs\"")).collect::<Vec<_>>().join(",");

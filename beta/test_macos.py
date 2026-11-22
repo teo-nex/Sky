@@ -2,8 +2,6 @@
 import copy,importlib.util,json,os,socket,struct,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
-if os.name == "nt":
- raise unittest.SkipTest("macOS engine tests require POSIX APIs")
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE/'runtime'))
 import macos_engine as engine
@@ -64,7 +62,7 @@ class MacAttestationTests(unittest.TestCase):
 
  def test_private_candidate_readonly_projection_remains_strict(self):
   with tempfile.TemporaryDirectory() as tmp:
-   project=Path(tmp).resolve();(project/'new.py').write_text('value=1\n');(project/'new.py').chmod(0o600)
+   project=Path(tmp);(project/'new.py').write_text('value=1\n');(project/'new.py').chmod(0o600)
    e=self.e;e.project=project;e.before=oci.snapshot(project);e.readonly=True;e.scope_valid=True
    good={'files':copy.deepcopy(e.before),'directories':[],'invalid_paths':[]};good['files']['new.py']['mode']=0o444
    e._deliver(good);self.assertTrue(e.scope_valid);self.assertEqual((project/'new.py').stat().st_mode&0o777,0o600)

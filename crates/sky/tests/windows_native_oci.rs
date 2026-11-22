@@ -14,9 +14,9 @@ use std::{
 };
 static NEXT: AtomicU64 = AtomicU64::new(1);
 fn fixture() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let install = exe.parent().unwrap().parent().unwrap().to_str().unwrap();
-    let base = PathBuf::from(install.strip_prefix(r"\\?\").unwrap_or(install)).join("runs");
+    let base = PathBuf::from(
+        std::env::var_os("SKY_WINDOWS_NATIVE_TEST_ROOT").expect("owned fixture root required"),
+    );
     let path = base.join(format!(
         "oci-{}-{}",
         std::process::id(),

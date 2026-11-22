@@ -127,6 +127,3 @@ mod linux_posix;
 pub(crate) mod beta_runtime;
 
 pub mod parent_feedback;
-
-#[cfg(all(test, target_os = "macos"))]
-mod oci_command_tests;

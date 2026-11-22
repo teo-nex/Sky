@@ -5,8 +5,6 @@ use crate::native_fs::Root;
 pub struct Runtime { pub base: PathBuf, pub python: PathBuf, pub helper: PathBuf }
 impl Runtime {
     pub fn open() -> Result<Self,String> {
-        #[cfg(all(test, target_os = "macos"))]
-        if let Some(runtime) = testing::active() { runtime.verify()?; return Ok(runtime); }
         let exe=std::env::current_exe().map_err(|_| "BETA_EXECUTABLE_PATH")?;
         let mut base=exe.parent().and_then(|p|p.parent()).ok_or("BETA_INSTALL_PATH")?.to_path_buf();
         #[cfg(target_os="windows")]
@@ -44,85 +42,3 @@ const PINS:&[(&str,&str)]=&[
     ("sky_oci_command.py","7e6ab2f6595c4577a49f1f27e4e16288f54ccb77fb9a53c06888e5aaa0fcf0cf"),
     ("stdio_bridge.py","1cccfad625a713bd6c060b0eadb1f224917fff9433851caa5af72e1d934f7465"),
 ];
-
-#[cfg(all(test, target_os = "macos"))]
-pub(crate) mod testing {
-    use super::{PINS, Runtime};
-    use std::cell::RefCell;
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    thread_local! {
-        static TEST_RUNTIME: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-    }
-
-    pub(super) fn active() -> Option<Runtime> {
-        TEST_RUNTIME.with(|path| {
-            path.borrow().as_ref().map(|base| Runtime {
-                base: base.clone(),
-                python: base.join("python"),
-                helper: base.join("fake_oci_helper.py"),
-            })
-        })
-    }
-
-    pub(crate) struct Fixture(PathBuf);
-
-    impl Fixture {
-        pub(crate) fn new() -> Self {
-            let base = std::env::temp_dir().canonicalize().unwrap().join(format!(
-                "sky-beta-runtime-{}-{}",
-                std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&base).unwrap();
-            let fixture = Self(base);
-            fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
-            let runtime = fixture.0.join("runtime");
-            fs::create_dir(&runtime).unwrap();
-            fs::create_dir(fixture.runs()).unwrap();
-            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../beta/runtime");
-            for (name, _) in PINS {
-                fs::copy(source.join(name), runtime.join(name)).unwrap();
-            }
-
-            // A deterministic stand-in for the OCI helper. No VM or real workload is started.
-            let real_python = Command::new("python3")
-                .args(["-I", "-c", "import os,sys; print(os.path.realpath(sys.executable))"])
-                .output().unwrap();
-            assert!(real_python.status.success());
-            let real_python = std::str::from_utf8(&real_python.stdout).unwrap().trim();
-            std::os::unix::fs::symlink(real_python, fixture.0.join("python")).unwrap();
-            fs::write(fixture.0.join("fake_oci_helper.py"), r#"
-import json, signal, sys, time
-request = json.load(sys.stdin)
-code = request["argv"][-1]
-if code == "fixture-wait":
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    time.sleep(30)
-exit_code = int(code == "fixture-fail")
-print(json.dumps(dict(exit_code=exit_code, timed_out=False, wall_seconds=0,
-                      stdout="ready" if not exit_code else "", stderr="",
-                      output_truncated=False)))
-"#).unwrap();
-            TEST_RUNTIME.with(|path| assert!(path.replace(Some(fixture.0.clone())).is_none()));
-            fixture
-        }
-
-        pub(crate) fn runs(&self) -> PathBuf { self.0.join("runs") }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            TEST_RUNTIME.with(|path| {
-                if path.borrow().as_ref() == Some(&self.0) {
-                    path.replace(None);
-                }
-            });
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-}

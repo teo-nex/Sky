@@ -38,7 +38,7 @@ class SetupReasoningTests(unittest.TestCase):
         profile={'image_id':'sha256:'+'a'*64}
         fake_profile=types.SimpleNamespace(make_profile=lambda image,root:profile)
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d).resolve();(root/'runtime').mkdir()
+            root=Path(d);(root/'runtime').mkdir()
             response=types.SimpleNamespace(returncode=0,stdout=json.dumps([image]))
             with patch.object(sky,'BASE',root),patch.object(sky,'verify'),patch.object(sky.sys,'platform','linux'),patch.object(sky,'docker',return_value=response),patch.dict(sys.modules,{'image_profile':fake_profile}),contextlib.redirect_stdout(io.StringIO()):
                 sky.setup(args(reasoning_effort='low'))
@@ -48,28 +48,6 @@ class SetupReasoningTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'Already configured'):
                     sky.setup(args(reasoning_effort='high'))
                 self.assertEqual((root/'config.json').read_bytes(),before)
-
-    def test_setup_retries_after_generated_profile_and_interpreter(self):
-        image={'Architecture':'amd64','Os':'linux','Config':{'Volumes':None}}
-        response=types.SimpleNamespace(returncode=0,stdout=json.dumps([image]))
-        fake_profile=types.SimpleNamespace(make_profile=lambda image,root:{'image_id':'sha256:'+'a'*64})
-        real_save=sky.save
-        with tempfile.TemporaryDirectory() as d:
-            root=Path(d).resolve()
-            (root/'runtime').mkdir()
-            (root/'runs').mkdir()
-            def fail_config(path,value):
-                if path.name=='config.json':
-                    raise OSError('injected configuration write failure')
-                real_save(path,value)
-            with patch.object(sky,'BASE',root),patch.object(sky,'verify'),patch.object(sky.sys,'platform','linux'),patch.object(sky,'docker',return_value=response),patch.dict(sys.modules,{'image_profile':fake_profile}),contextlib.redirect_stdout(io.StringIO()):
-                with patch.object(sky,'save',side_effect=fail_config), self.assertRaisesRegex(OSError,'injected'):
-                    sky.setup(args())
-                self.assertTrue((root/'runs').is_dir())
-                self.assertEqual(list((root/'runtime').iterdir()),[])
-                self.assertFalse((root/'config.json').exists())
-                sky.setup(args())
-                self.assertTrue((root/'config.json').is_file())
 
     def test_cli_default_explicit_and_invalid_selection(self):
         for arguments,expected in [([], 'high'),(['--reasoning-effort','low'],'low')]:

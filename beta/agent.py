@@ -17,7 +17,7 @@ import time
 import tomllib
 import uuid
 from pathlib import Path
-from file_updates import publish_new, stage, write_new
+from file_updates import mkdir_private, publish_new, stage, write_new
 
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 MARKER = '<!-- SKY AGENT POLICY v1 -->'
@@ -192,7 +192,7 @@ def init(sky, args):
         new_config = (original_config or b'') + block.encode()
         tomllib.loads(new_config.decode())
     # All conflict and scope checks precede project writes. Save exact originals.
-    owned.mkdir(mode=0o700)
+    mkdir_private(owned)
     written = []
     temporary_files = []
     created_codex = False
@@ -204,7 +204,7 @@ def init(sky, args):
             write(owned / 'config.original', original_config)
         if new_config is not None:
             try:
-                codex.mkdir(mode=0o700)
+                mkdir_private(codex)
                 created_codex = True
             except FileExistsError:
                 if codex.is_symlink() or not codex.is_dir():

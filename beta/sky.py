@@ -12,7 +12,7 @@ sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/'runtime'))
 sys.path.insert(0,str(BASE))
-from file_updates import publish_new, stage, write_new
+from file_updates import mkdir_private, publish_new, stage, write_new
 IMAGE=('python@sha256:281d39ff02e3b389401586134ff9e6572954687822a58055ec07a60ded4e0b7f' if sys.platform=='darwin' else
        'python@sha256:47f36929d95852c8aa959380eeeea761ba7411ebe793d090da4cd518ac3af237')
 def save(path,value):
@@ -71,7 +71,7 @@ def setup(a):
         from general_project import canonical
         canonical(runs, existing=False)
         try:
-            runs.mkdir(mode=0o700)
+            mkdir_private(runs)
             created_runs=True
         except FileExistsError:
             if not runs.is_dir() or any(runs.iterdir()):

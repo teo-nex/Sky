@@ -22,7 +22,7 @@ import time
 import uuid
 
 PROFILE = Path(__file__).with_name('profile.json')
-DOCKER = r'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
+DOCKER_PATH_FILE = 'docker.path'
 DAEMON = 'npipe:////./pipe/dockerDesktopLinuxEngine'
 SYSTEM_ROOT = r'C:\Windows'
 ALLOWED_WORKSPACE_ROOT = str(Path(__file__).resolve().parent.parent / 'runs')
@@ -81,6 +81,30 @@ def canonical_path(path, *, existing=True):
                 or getattr(component, 'is_junction', lambda: False)()):
             raise ValueError('Symlink/junction/reparse components are forbidden')
     return path
+
+
+def discover_docker():
+    """Resolve an operator's Docker CLI during setup, outside the runtime sandbox."""
+    default = Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'Docker/Docker/resources/bin'
+    for entry in [*os.get_exec_path(), str(default)]:
+        directory = Path(entry.strip('"'))
+        if directory.is_absolute():
+            executable = directory / 'docker.exe'
+            if executable.is_file():
+                return canonical_path(executable.resolve(strict=True))
+    raise ValueError('Docker Desktop CLI not found. Add its bin directory to PATH, then run setup again.')
+
+
+def configured_docker():
+    receipt = Path(__file__).with_name(DOCKER_PATH_FILE)
+    try:
+        raw = canonical_path(receipt).read_text(encoding='utf-8')
+        executable = canonical_path(raw.rstrip('\r\n'))
+        if executable.is_file():
+            return str(executable)
+    except (OSError, ValueError):
+        pass
+    raise ValueError('Configured Docker CLI is unavailable. Add the Docker Desktop bin directory to PATH and run setup in a fresh Sky installation.')
 
 
 def validate_cancel_path(path, scratch=None):
@@ -213,6 +237,7 @@ class OCIEnvironment:
         self.writable = [] if readonly else writable_paths(writable, self.before)
         self.readonly = bool(readonly)
         self.cancel_path = validate_cancel_path(cancel_path) if cancel_path is not None else None
+        self.docker_executable = configured_docker()
         self.cleaning = False
         self.cli_stop_failed = False
         self.submission_checker = submission_checker
@@ -234,7 +259,8 @@ class OCIEnvironment:
                         'TEMP': str(self.artifact_dir / 'tmp'), 'TMP': str(self.artifact_dir / 'tmp'),
                         'DOCKER_CONFIG': str(config), 'DOCKER_HOST': DAEMON}
         self._save('ENVIRONMENT.json', {'resource_spec': resource_spec(self.profile, readonly=self.readonly),
-                   'name': self.name, 'profile_sha256': digest(json.dumps(self.profile, sort_keys=True).encode()),
+                   'name': self.name, 'docker_executable': self.docker_executable,
+                   'profile_sha256': digest(json.dumps(self.profile, sort_keys=True).encode()),
                    'runtime_source_sha256': {p.name: digest(p.read_bytes()) for p in
                       (Path(__file__), Path(__file__).with_name('sky_oci_command.py')) if p.is_file()},
                    'model_calls': 0, 'service_mutated': False, 'project_host_mount': False,
@@ -271,7 +297,7 @@ class OCIEnvironment:
             raise RuntimeError('Native Windows is required; ordinary host execution is forbidden')
         if not self.cleaning and marker_present(self.cancel_path):
             raise CancellationRequested('Cancellation marker observed before Docker dispatch')
-        proc = subprocess.Popen([DOCKER, '--host=' + DAEMON, *argv], env=self.cli_env,
+        proc = subprocess.Popen([self.docker_executable, '--host=' + DAEMON, *argv], env=self.cli_env,
                                 stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 creationflags=CREATE_NO_WINDOW, close_fds=True)

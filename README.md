@@ -4,9 +4,9 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Current closed beta: Sky 0.1.0-beta.3-rc.3** for macOS arm64, Windows x86-64 and Linux x86-64.
+**Current closed beta: Sky 0.1.0-beta.3-rc.4** for macOS arm64, Windows x86-64 and Linux x86-64.
 
-[Download RC3](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3) · [Install and run a first task](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
+[Download RC4](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.4) · [Install and run a first task](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
 
 [Agent First](beta/AGENT-FIRST.en.md) ([Русский](beta/AGENT-FIRST.ru.md)) connects a parent agent to Sky through project-local MCP. The operator chooses writable files, checks and budgets. One `sky_run` call returns a candidate and its verification evidence for review before applying changes. The worker runs project checks in a pinned Linux OCI image.
 

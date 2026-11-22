@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, time, uuid
 from pathlib import Path
 
-VERSION='0.1.0-beta.3-rc.3'
+VERSION='0.1.0-beta.3-rc.4'
 MIN_RUN_DISK_BYTES=5*1024**3
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True

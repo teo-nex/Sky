@@ -141,6 +141,15 @@ class Tests(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'asynchronous'):
    m.submit_and_notify({'request_id':'a','task':'task'},lambda result:None)
   self.assertEqual(m.jobs,{})
+ def test_task_only_run_reuses_terminal_receipt_after_restart(self):
+  self.install();m=self.manager_open();results=[];args={'task':'Correct the ordinal suffix'}
+  m.submit_and_notify(args,results.append);m.threads[0].join(10)
+  self.assertEqual(results[0]['state'],'SUCCEEDED')
+  m.close();m=self.manager_open();m.submit_and_notify(args,results.append)
+  self.assertEqual(results[0],results[1]);self.assertEqual(len(m.jobs),1)
+  self.assertEqual(m.threads,[])
+  with self.assertRaises(ValueError):m.submit_and_notify({'task':' '},results.append)
+  with self.assertRaises(ValueError):m.submit_and_notify({**args,'model':'other'},results.append)
  def test_close_drains_real_child(self):
   self.install();m=self.manager_open();m.submit({'request_id':'a','task':'wait'});m.close();self.assertEqual(m.status({'request_id':'a'})['state'],'CANCELLED');self.assertTrue(all(not t.is_alive() for t in m.threads))
  def test_lifetime_budget_survives_restart(self):
@@ -181,6 +190,8 @@ class Tests(unittest.TestCase):
   self.assertEqual(len(agent.tools(True)),7)
  def test_tools_expose_no_authority_overrides(self):
   tools={t['name']:t['inputSchema'] for t in agent.tools()};self.assertEqual(len(tools),6)
+  self.assertEqual(tools['sky_run']['required'],['task'])
+  self.assertEqual(set(tools['sky_submit']['required']),{'request_id','task'})
   for name in ('sky_submit','sky_run'):
    self.assertEqual(set(tools[name]['properties']),{'request_id','task'});self.assertFalse(tools[name]['additionalProperties'])
    self.assertEqual(tools[name]['properties']['task']['maxLength'],1000)

@@ -1,4 +1,4 @@
-# Sky 0.1.0-beta.3-rc.3 — кандидат беты для репозиториев
+# Sky 0.1.0-beta.3-rc.4 — кандидат беты для репозиториев
 
 Настройте новую установку на `codex/gpt-6.1-terra`. Положите полное ТЗ в файл
 проекта, доступный воркеру только для чтения. `--task-file` принимает
@@ -8,6 +8,8 @@
 python3 -I -B /path/to/sky.py run --project /path/to/repo \
   --task-file TASK.md --write src/module.py --check "python3 -B tests.py"
 ```
+
+Чтобы записать исправление в проект за один запуск, добавьте `--apply` к этой же команде. Sky применит изменения после проверок.
 
 Воркер читает ТЗ, правит указанные файлы и запускает закреплённые проверки.
 В `RESULT.json` сохраняются статус, путь к кандидату и SHA-256 ТЗ. `DONE`
@@ -50,10 +52,10 @@ Rust для установки готового пакета не нужен. С
 приватного релиза, распакуйте:
 
 ```sh
-python3 -I -B install.py --prefix "$HOME/sky-beta-rc3"
+python3 -I -B install.py --prefix "$HOME/sky-beta-rc4"
 # Только для примера на Python без внешних зависимостей:
-python3 -I -B "$HOME/sky-beta-rc3/sky.py" setup --model codex/gpt-6-luna --pull-image
-python3 -I -B "$HOME/sky-beta-rc3/sky.py" doctor
+python3 -I -B "$HOME/sky-beta-rc4/sky.py" setup --model codex/gpt-6.1-terra --pull-image
+python3 -I -B "$HOME/sky-beta-rc4/sky.py" doctor
 ```
 
 На Windows используйте `python` и абсолютные Windows-пути. Создайте новую установку на локальном томе с поддержкой ACL, например NTFS.
@@ -77,7 +79,7 @@ docker image inspect sky-toolchains:beta2 --format '{{.Id}}'
 
 ```sh
 python3 -I -B prepare_image.py --project /absolute/repository --base sha256:BASE_ID --tag sky-project:beta2 --output /absolute/new-build-evidence
-python3 -I -B "$HOME/sky-beta-rc3/sky.py" setup --model codex/gpt-6-luna --image sha256:RESULT_ID
+python3 -I -B "$HOME/sky-beta-rc4/sky.py" setup --model codex/gpt-6.1-terra --image sha256:RESULT_ID
 ```
 
 Укажите ID готового образа, не изменяемый тег. Настройки установки неизменяемы: для другой модели/образа нужна НОВАЯ установка. Поддержаны корневые package-lock.json
@@ -95,7 +97,7 @@ lock нужен явный `--allow-unlocked`; сгенерированный lo
 ## Задача на репозитории
 
 ```sh
-python3 -I -B "$HOME/sky-beta-rc3/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..." --apply
+python3 -I -B "$HOME/sky-beta-rc4/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..." --apply
 # Другие проверки: cargo test --offline; npm test; node --test; tsc --noEmit;
 # python3 -B -m unittest discover -s tests -v
 ```

@@ -384,6 +384,11 @@ class Manager:
     def submit_and_notify(self, args, notify):
         if self.policy.get('parent_feedback'):
             raise ValueError('Use asynchronous tools when parent feedback is enabled')
+        if set(args) == {'task'}:
+            task = validate_task(args['task'])
+            # Within this policy an identical task reuses its receipt, including
+            # after a restart. An explicit request_id still denotes a separate run.
+            args = {'task': task, 'request_id': hashlib.sha256(task.encode('utf-8')).hexdigest()}
         self.submit(args)
         with self.mutex:
             job = self.jobs[args['request_id']]
@@ -552,9 +557,10 @@ def tools(parent_feedback=False):
                  ['request_id','round','request_sha256','decision','feedback'])])
     else:
         result.append(tool('sky_run', 'Submit one coding worker and wait for its terminal status and candidate. '
-                           'Use this single call for routine delegation; request_id is idempotent. '
+                           'For routine delegation supply the task. Identical task text reuses its receipt '
+                           'unless a different request_id is supplied. '
                            'The candidate is never applied automatically.',
-                           submission, ['request_id', 'task']))
+                           submission, ['task']))
     return result
 
 

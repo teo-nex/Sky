@@ -2,6 +2,8 @@
 import copy,importlib.util,json,os,socket,struct,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
+if os.name == "nt":
+ raise unittest.SkipTest("macOS engine tests require POSIX APIs")
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE/'runtime'))
 import macos_engine as engine

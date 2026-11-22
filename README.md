@@ -6,7 +6,7 @@ Sky is an experimental execution layer for AI coding agents. A parent delegates 
 
 ## Closed beta
 
-**Closed beta download — `0.1.0-beta.3-rc.3+audit.1`.** Choose your platform archive and verify it against `SHA256SUMS`. [Download the pilot build](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3%2Baudit.1) · [Installation (EN)](https://github.com/teo-nex/Sky/blob/d794f979ae5e595cb02882748363768320ef7b3d/beta/README.en.md) · [Установка (RU)](https://github.com/teo-nex/Sky/blob/d794f979ae5e595cb02882748363768320ef7b3d/beta/README.ru.md).
+**Closed beta download — `0.1.0-beta.3-rc.3+audit.2`.** Choose your platform archive and verify it against `SHA256SUMS`. [Download the pilot build](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3%2Baudit.2) · [Installation (EN)](https://github.com/teo-nex/Sky/blob/6e9ea8e5e807ed94a68ad505b2b0a7252535409b/beta/README.en.md) · [Установка (RU)](https://github.com/teo-nex/Sky/blob/6e9ea8e5e807ed94a68ad505b2b0a7252535409b/beta/README.ru.md).
 
 **Study 2 release — `0.1.0-beta.3-rc.2+study.2`.** This build pins selected research input files to their study hashes. [GitHub release and checksums](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) · [Installation guide](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
 
@@ -16,11 +16,11 @@ Sky is an experimental execution layer for AI coding agents. A parent delegates 
 | Windows x86-64 | `windows-x86_64.zip` | Docker Desktop in Linux containers mode |
 | Linux x86-64 | `linux-x86_64.tar.gz` | Docker |
 
-Install Python 3.11+ and have a local OpenAI-compatible gateway with streaming tool calls. Verify the archive against `SHA256SUMS`, extract it, and run `install.py --prefix` with a new directory. Use `sky.py setup` and `sky.py doctor` before connecting your first project.
+Install Python 3.11+ and have a local OpenAI-compatible gateway with streaming tool calls. Verify the archive against `SHA256SUMS`, extract it, and run `install.py --prefix` with a new directory. Use `sky.py setup` and `sky.py doctor` before connecting your first project. On Windows, add the directory containing `docker.exe` to PATH before setup if Docker Desktop is installed outside Program Files.
 
 ## Connect Codex
 
-Run `sky.py agent-init --codex` for a project with explicit writable files and a check, then run `agent-doctor`. Reload the trusted project in Codex and call `sky_policy` to confirm the MCP server loaded. For a first task, delegate a small change through `sky_run` and review the returned candidate and check results. [Connect Codex (EN)](https://github.com/teo-nex/Sky/blob/d794f979ae5e595cb02882748363768320ef7b3d/beta/AGENT-FIRST.en.md) · [Подключение Codex (RU)](https://github.com/teo-nex/Sky/blob/d794f979ae5e595cb02882748363768320ef7b3d/beta/AGENT-FIRST.ru.md).
+Run `sky.py agent-init --codex` for a project with explicit writable files and a check, then run `agent-doctor`. Reload the trusted project in Codex and call `sky_policy` to confirm the MCP server loaded. For a first task, delegate a small change through `sky_run` and review the returned candidate and check results. [Connect Codex (EN)](https://github.com/teo-nex/Sky/blob/6e9ea8e5e807ed94a68ad505b2b0a7252535409b/beta/AGENT-FIRST.en.md) · [Подключение Codex (RU)](https://github.com/teo-nex/Sky/blob/6e9ea8e5e807ed94a68ad505b2b0a7252535409b/beta/AGENT-FIRST.ru.md).
 
 ## How it works
 

@@ -1,0 +1,50 @@
+{
+  "macos": {
+    "rust_pass": 409,
+    "rust_failed": 0,
+    "rust_ignored": 6,
+    "python_pass": 61,
+    "python_skipped": 0,
+    "doctor": true,
+    "native_core": "Sky by NEXCORE · Created by Teo 0.1.0-beta.2-workerfix.1",
+    "apply": true,
+    "apply_provider": "synthetic",
+    "source_after": "VALUE = 7",
+    "sha_logs": {
+      "python": "667b6d234fe9cdf10f1745d8c06ab3428566d0b601901ebe9a46d173758698c3",
+      "rust": "dccb582318f8f9fbb1a78ff5697ec384f2bcfb5777dce758e2d7580a34eba44f"
+    }
+  },
+  "linux": {
+    "rust_pass": 363,
+    "rust_failed": 0,
+    "rust_ignored": 4,
+    "python_pass": 61,
+    "python_skipped": 0,
+    "doctor": true,
+    "native_core": "Sky by NEXCORE · Created by Teo 0.1.0-beta.2-workerfix.1",
+    "apply": true,
+    "apply_provider": "synthetic",
+    "source_after": "VALUE = 7",
+    "sha_logs": {
+      "python": "d78e0655067a2e800c9b51b4c62f6e8ca7303a827b2c21c6b0fbf60e981915ef",
+      "rust": "8d6fb66511d8e46e41959f68a4be626120e1be6406312766ab6137ae174df60a"
+    }
+  },
+  "windows": {
+    "rust_pass": 349,
+    "rust_failed": 0,
+    "rust_ignored": 1,
+    "python_pass": 49,
+    "python_skipped": 3,
+    "doctor": true,
+    "native_core": "Sky by NEXCORE · Created by Teo 0.1.0-beta.2-workerfix.1",
+    "apply": true,
+    "apply_provider": "synthetic",
+    "source_after": "VALUE = 7",
+    "sha_logs": {
+      "python": "ab978ca85c69ccda63f9ec0c5a11c44a59f3b5777df0470e0e420a7aa3d9dc41",
+      "rust": "96113d66c65c07f0a1cfdb768956b2e464bde01168580090cf392122f3a1e237"
+    }
+  }
+}

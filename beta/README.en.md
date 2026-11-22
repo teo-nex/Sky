@@ -2,8 +2,7 @@
 
 Choose the archive for macOS Apple Silicon, Windows x86-64, or Linux x86-64.
 Study 2 pins selected research input files to their exact study hashes. For
-the `0.1.0-beta.3-rc.3+audit.1` pilot, use the instructions bundled with the
-archive from the beta chat. [Study 2 archives and checksums](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2).
+the closed beta, see [RC3 + Audit 1 downloads and instructions](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3%2Baudit.1). [Study 2 archives and checksums](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2).
 
 Configure a new installation for `codex/gpt-6.1-terra` and put the full
 specification in a read-only project file such as `TASK.md` (up to 16,000

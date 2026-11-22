@@ -323,6 +323,9 @@ fn segment(s: &str) -> Result<(), String> {
 }
 fn relative(path: &str, mutation: bool) -> Result<Vec<&str>, String> {
     crate::contract::validate_path_syntax(path, mutation)?;
+    relative_segments(path)
+}
+fn relative_segments(path: &str) -> Result<Vec<&str>, String> {
     let parts: Vec<_> = path.split('/').collect();
     for p in &parts {
         segment(p)?;
@@ -635,6 +638,8 @@ impl Root {
         self.verify_visible_root()?;
         let (dev, inode) = identity(&after);
         let sha256 = crate::sha256::hex(&bytes);
+        #[cfg(feature = "study-public-inputs")]
+        crate::contract::verify_study_public_input(path, &sha256)?;
         Ok(Some(FileSnapshot {
             bytes,
             sha256,
@@ -644,7 +649,8 @@ impl Root {
         }))
     }
     pub(crate) fn ensure_private_directory(&self, path: &str) -> Result<(), String> {
-        let parts = relative(path, false)?;
+        crate::contract::validate_private_directory_path(path)?;
+        let parts = relative_segments(path)?;
         self.verify_visible_root()?;
         let (parent, _pins) = self
             .parent(&parts[..parts.len() - 1])?

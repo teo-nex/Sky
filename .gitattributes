@@ -1,1 +1,8 @@
 site/research/downloads/*.pdf binary
+
+# The native core validates the packaged runtime against byte-for-byte SHA-256 pins.
+/beta/runtime/*.py text eol=lf
+
+# Preserve the published study checksums on Windows checkouts.
+/research/blind-codex-30-20261122/** text=auto eol=lf
+/research/blind-codex-30-20261122/**/*.gz binary

@@ -1,0 +1,759 @@
+[
+  {
+    "case": "T31",
+    "arm": "codex",
+    "matches": true,
+    "checks": 88,
+    "total": 88
+  },
+  {
+    "case": "T31",
+    "arm": "range",
+    "matches": true,
+    "checks": 88,
+    "total": 88
+  },
+  {
+    "case": "T31",
+    "arm": "stock",
+    "matches": true,
+    "checks": 88,
+    "total": 88
+  },
+  {
+    "case": "T32",
+    "arm": "codex",
+    "matches": true,
+    "checks": 37,
+    "total": 37
+  },
+  {
+    "case": "T32",
+    "arm": "range",
+    "matches": true,
+    "checks": 37,
+    "total": 37
+  },
+  {
+    "case": "T32",
+    "arm": "stock",
+    "matches": true,
+    "checks": 37,
+    "total": 37
+  },
+  {
+    "case": "T33",
+    "arm": "codex",
+    "matches": true,
+    "checks": 71,
+    "total": 71
+  },
+  {
+    "case": "T33",
+    "arm": "range",
+    "matches": true,
+    "checks": 71,
+    "total": 71
+  },
+  {
+    "case": "T33",
+    "arm": "stock",
+    "matches": true,
+    "checks": 71,
+    "total": 71
+  },
+  {
+    "case": "T34",
+    "arm": "codex",
+    "matches": true,
+    "checks": 67,
+    "total": 72,
+    "functional_differences": [
+      {
+        "index": 1,
+        "expression": "stats([5,1,3,9])",
+        "expected": [
+          "return",
+          [
+            [
+              1,
+              5,
+              5,
+              5,
+              5.0
+            ],
+            [
+              2,
+              1,
+              3.0,
+              5,
+              3.0
+            ],
+            [
+              3,
+              1,
+              3,
+              5,
+              3.0
+            ],
+            [
+              4,
+              1,
+              4.0,
+              9,
+              4.5
+            ]
+          ]
+        ],
+        "observed": [
+          "raise",
+          "TypeError"
+        ]
+      },
+      {
+        "index": 2,
+        "expression": "stats([5,1,3,9],2)",
+        "expected": [
+          "return",
+          [
+            [
+              1,
+              5,
+              5,
+              5,
+              5.0
+            ],
+            [
+              2,
+              1,
+              3.0,
+              5,
+              3.0
+            ],
+            [
+              2,
+              1,
+              2.0,
+              3,
+              2.0
+            ],
+            [
+              2,
+              3,
+              6.0,
+              9,
+              6.0
+            ]
+          ]
+        ],
+        "observed": [
+          "raise",
+          "TypeError"
+        ]
+      },
+      {
+        "index": 3,
+        "expression": "stats([5,1,3,9],1)",
+        "expected": [
+          "return",
+          [
+            [
+              1,
+              5,
+              5,
+              5,
+              5.0
+            ],
+            [
+              1,
+              1,
+              1,
+              1,
+              1.0
+            ],
+            [
+              1,
+              3,
+              3,
+              3,
+              3.0
+            ],
+            [
+              1,
+              9,
+              9,
+              9,
+              9.0
+            ]
+          ]
+        ],
+        "observed": [
+          "raise",
+          "TypeError"
+        ]
+      },
+      {
+        "index": 5,
+        "expression": "part()",
+        "expected": [
+          "return",
+          [
+            [
+              1,
+              0,
+              0,
+              0,
+              0.0
+            ],
+            [
+              2,
+              0,
+              0.5,
+              1,
+              0.5
+            ],
+            [
+              3,
+              0,
+              1,
+              2,
+              1.0
+            ],
+            [
+              3,
+              1,
+              2,
+              3,
+              2.0
+            ],
+            [
+              3,
+              2,
+              3,
+              4,
+              3.0
+            ]
+          ]
+        ],
+        "observed": [
+          "raise",
+          "TypeError"
+        ]
+      },
+      {
+        "index": 6,
+        "expression": "frozen()",
+        "expected": [
+          "raise",
+          "FrozenInstanceError"
+        ],
+        "observed": [
+          "raise",
+          "AttributeError"
+        ]
+      }
+    ]
+  },
+  {
+    "case": "T34",
+    "arm": "range",
+    "matches": true,
+    "checks": 67,
+    "total": 72,
+    "functional_differences": [
+      {
+        "index": 1,
+        "expression": "stats([5,1,3,9])",
+        "expected": [
+          "return",
+          [
+            [
+              1,
+              5,
+              5,
+              5,
+              5.0
+            ],
+            [
+              2,
+              1,
+              3.0,
+              5,
+              3.0
+            ],
+            [
+              3,
+              1,
+              3,
+              5,
+              3.0
+            ],
+            [
+              4,
+              1,
+              4.0,
+              9,
+              4.5
+            ]
+          ]
+        ],
+        "observed": [
+          "raise",
+          "TypeError"
+        ]
+      },
+      {
+        "index": 2,
+        "expression": "stats([5,1,3,9],2)",
+        "expected": [
+          "return",
+          [
+            [
+              1,
+              5,
+              5,
+              5,
+              5.0
+            ],
+            [
+              2,
+              1,
+              3.0,
+              5,
+              3.0
+            ],
+            [
+              2,
+              1,
+              2.0,
+              3,
+              2.0
+            ],
+            [
+              2,
+              3,
+              6.0,
+              9,
+              6.0
+            ]
+          ]
+        ],
+        "observed": [
+          "raise",
+          "TypeError"
+        ]
+      },
+      {
+        "index": 3,
+        "expression": "stats([5,1,3,9],1)",
+        "expected": [
+          "return",
+          [
+            [
+              1,
+              5,
+              5,
+              5,
+              5.0
+            ],
+            [
+              1,
+              1,
+              1,
+              1,
+              1.0
+            ],
+            [
+              1,
+              3,
+              3,
+              3,
+              3.0
+            ],
+            [
+              1,
+              9,
+              9,
+              9,
+              9.0
+            ]
+          ]
+        ],
+        "observed": [
+          "raise",
+          "TypeError"
+        ]
+      },
+      {
+        "index": 5,
+        "expression": "part()",
+        "expected": [
+          "return",
+          [
+            [
+              1,
+              0,
+              0,
+              0,
+              0.0
+            ],
+            [
+              2,
+              0,
+              0.5,
+              1,
+              0.5
+            ],
+            [
+              3,
+              0,
+              1,
+              2,
+              1.0
+            ],
+            [
+              3,
+              1,
+              2,
+              3,
+              2.0
+            ],
+            [
+              3,
+              2,
+              3,
+              4,
+              3.0
+            ]
+          ]
+        ],
+        "observed": [
+          "raise",
+          "TypeError"
+        ]
+      },
+      {
+        "index": 6,
+        "expression": "frozen()",
+        "expected": [
+          "raise",
+          "FrozenInstanceError"
+        ],
+        "observed": [
+          "raise",
+          "AttributeError"
+        ]
+      }
+    ]
+  },
+  {
+    "case": "T34",
+    "arm": "stock",
+    "matches": true,
+    "checks": 67,
+    "total": 72,
+    "functional_differences": [
+      {
+        "index": 1,
+        "expression": "stats([5,1,3,9])",
+        "expected": [
+          "return",
+          [
+            [
+              1,
+              5,
+              5,
+              5,
+              5.0
+            ],
+            [
+              2,
+              1,
+              3.0,
+              5,
+              3.0
+            ],
+            [
+              3,
+              1,
+              3,
+              5,
+              3.0
+            ],
+            [
+              4,
+              1,
+              4.0,
+              9,
+              4.5
+            ]
+          ]
+        ],
+        "observed": [
+          "raise",
+          "TypeError"
+        ]
+      },
+      {
+        "index": 2,
+        "expression": "stats([5,1,3,9],2)",
+        "expected": [
+          "return",
+          [
+            [
+              1,
+              5,
+              5,
+              5,
+              5.0
+            ],
+            [
+              2,
+              1,
+              3.0,
+              5,
+              3.0
+            ],
+            [
+              2,
+              1,
+              2.0,
+              3,
+              2.0
+            ],
+            [
+              2,
+              3,
+              6.0,
+              9,
+              6.0
+            ]
+          ]
+        ],
+        "observed": [
+          "raise",
+          "TypeError"
+        ]
+      },
+      {
+        "index": 3,
+        "expression": "stats([5,1,3,9],1)",
+        "expected": [
+          "return",
+          [
+            [
+              1,
+              5,
+              5,
+              5,
+              5.0
+            ],
+            [
+              1,
+              1,
+              1,
+              1,
+              1.0
+            ],
+            [
+              1,
+              3,
+              3,
+              3,
+              3.0
+            ],
+            [
+              1,
+              9,
+              9,
+              9,
+              9.0
+            ]
+          ]
+        ],
+        "observed": [
+          "raise",
+          "TypeError"
+        ]
+      },
+      {
+        "index": 5,
+        "expression": "part()",
+        "expected": [
+          "return",
+          [
+            [
+              1,
+              0,
+              0,
+              0,
+              0.0
+            ],
+            [
+              2,
+              0,
+              0.5,
+              1,
+              0.5
+            ],
+            [
+              3,
+              0,
+              1,
+              2,
+              1.0
+            ],
+            [
+              3,
+              1,
+              2,
+              3,
+              2.0
+            ],
+            [
+              3,
+              2,
+              3,
+              4,
+              3.0
+            ]
+          ]
+        ],
+        "observed": [
+          "raise",
+          "TypeError"
+        ]
+      },
+      {
+        "index": 6,
+        "expression": "frozen()",
+        "expected": [
+          "raise",
+          "FrozenInstanceError"
+        ],
+        "observed": [
+          "raise",
+          "AttributeError"
+        ]
+      }
+    ]
+  },
+  {
+    "case": "T35",
+    "arm": "codex",
+    "matches": true,
+    "checks": 86,
+    "total": 86
+  },
+  {
+    "case": "T35",
+    "arm": "range",
+    "matches": true,
+    "checks": 86,
+    "total": 86
+  },
+  {
+    "case": "T35",
+    "arm": "stock",
+    "matches": true,
+    "checks": 86,
+    "total": 86
+  },
+  {
+    "case": "T36",
+    "arm": "codex",
+    "matches": true,
+    "checks": 30,
+    "total": 30
+  },
+  {
+    "case": "T36",
+    "arm": "range",
+    "matches": true,
+    "checks": 27,
+    "total": 30,
+    "functional_differences": [
+      {
+        "index": 1,
+        "expression": "dump(',', [1,2])",
+        "expected": [
+          "return",
+          "v = [ 1, 2,]\n"
+        ],
+        "observed": [
+          "return",
+          "v = [ 1,2,]\n"
+        ]
+      },
+      {
+        "index": 2,
+        "expression": "dump(', ', [1,2,3])",
+        "expected": [
+          "return",
+          "v = [ 1,  2,  3, ]\n"
+        ],
+        "observed": [
+          "return",
+          "v = [ 1, 2, 3,]\n"
+        ]
+      },
+      {
+        "index": 3,
+        "expression": "dump(' ',[0,9])",
+        "expected": [
+          "return",
+          "v = [ 0,  9, ]\n"
+        ],
+        "observed": [
+          "return",
+          "v = [ 0, 9,]\n"
+        ]
+      }
+    ]
+  },
+  {
+    "case": "T36",
+    "arm": "stock",
+    "matches": true,
+    "checks": 27,
+    "total": 30,
+    "functional_differences": [
+      {
+        "index": 1,
+        "expression": "dump(',', [1,2])",
+        "expected": [
+          "return",
+          "v = [ 1, 2,]\n"
+        ],
+        "observed": [
+          "return",
+          "v = [ 1,2,]\n"
+        ]
+      },
+      {
+        "index": 2,
+        "expression": "dump(', ', [1,2,3])",
+        "expected": [
+          "return",
+          "v = [ 1,  2,  3, ]\n"
+        ],
+        "observed": [
+          "return",
+          "v = [ 1, 2, 3,]\n"
+        ]
+      },
+      {
+        "index": 3,
+        "expression": "dump(' ',[0,9])",
+        "expected": [
+          "return",
+          "v = [ 0,  9, ]\n"
+        ],
+        "observed": [
+          "return",
+          "v = [ 0, 9,]\n"
+        ]
+      }
+    ]
+  }
+]

@@ -5,6 +5,152 @@ use crate::json::{self, JsonValue as J};
 
 const CONTRACT_COPY: &str = "[Content already present verbatim in contract requirements for this path.]";
 
+#[cfg(feature = "study-task-dedup")]
+const TASK_COPY: &str = "[Same task text as the contract goal above.]";
+
+// Canonical sealed messages remain complete. The experimental outbound view
+// keeps the literal goal and replaces its exact adjacent user-message copy.
+// Do not merge requirements, similar instructions, or later feedback.
+#[cfg(feature = "study-task-dedup")]
+fn deduplicate_task(view: &mut J) {
+    let Some(items) = view.as_array() else { return };
+    if items.first().and_then(|m| m.get("role")).and_then(J::as_str) != Some("system")
+        || items.get(1).and_then(|m| m.get("role")).and_then(J::as_str) != Some("user")
+        || items.get(2).and_then(|m| m.get("role")).and_then(J::as_str) != Some("user") {
+        return;
+    }
+    let Some(raw) = items[1].get("content").and_then(J::as_str)
+        .and_then(|text| text.strip_prefix("Task contract data:\n")) else { return };
+    let Ok(contract) = json::parse(raw) else { return };
+    let Some(goal) = contract.get("goal").and_then(J::as_str)
+        .filter(|s| s.len() > TASK_COPY.len()) else { return };
+    if items[2].get("content").and_then(J::as_str) != Some(goal) { return; }
+    if contract.get("requirements").and_then(J::as_array).is_none() { return; }
+    let J::Array(items) = view else { return };
+    if let J::Object(fields) = &mut items[2] {
+        if let Some((_, value)) = fields.iter_mut().find(|(name, _)| name == "content") {
+            *value = J::String(TASK_COPY.into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod task_copy_tests {
+    use super::*;
+
+    fn messages(goal: &str) -> J {
+        let contract = J::Object(vec![
+            ("goal".into(), J::String(goal.into())),
+            ("inputs".into(), J::Array(vec![J::String("TASK.md".into())])),
+            ("requirements".into(), J::Array(vec![
+                J::Object(vec![("source".into(), J::String("user".into())),
+                    ("text".into(), J::String(goal.into())),
+                    ("checks".into(), J::Array(vec![J::String("acceptance".into())]))]),
+                J::Object(vec![("source".into(), J::String("TASK.md".into())),
+                    ("text".into(), J::String(goal.into())),
+                    ("checks".into(), J::Array(vec![J::String("acceptance".into())]))]),
+            ])),
+        ]);
+        J::Array(vec![
+            message("system", "System authority is unchanged."),
+            message("user", &format!("Task contract data:\n{}", json::stringify(&contract))),
+            message("user", goal),
+            message("assistant", "A retained authentic response."),
+            message("user", goal),
+        ])
+    }
+
+    fn message(role: &str, content: &str) -> J {
+        J::Object(vec![("role".into(), J::String(role.into())),
+            ("content".into(), J::String(content.into()))])
+    }
+
+    #[cfg(feature = "study-task-dedup")]
+    #[test]
+    fn exact_task_copies_keep_goal_file_requirements_and_later_feedback() {
+        let goal = "Implement the required behavior, preserving interfaces.\nТочные пути и UTF-8.\n".repeat(8);
+        let original = messages(&goal);
+        let canonical_bytes = json::stringify(&original);
+        let rendered = render(&original);
+        assert_eq!(json::stringify(&original), canonical_bytes);
+        let old = original.as_array().unwrap();
+        let new = rendered.as_array().unwrap();
+        assert_eq!(old.len(), new.len());
+        for index in [0, 1, 3, 4] { assert_eq!(old[index], new[index]); }
+        assert_eq!(new[2].get("content").and_then(J::as_str), Some(TASK_COPY));
+        let contract = json::parse(new[1].get("content").unwrap().as_str().unwrap()
+            .strip_prefix("Task contract data:\n").unwrap()).unwrap();
+        assert_eq!(contract.get("goal").and_then(J::as_str), Some(goal.as_str()));
+        assert_eq!(contract.get("inputs"), json::parse(r#"["TASK.md"]"#).ok().as_ref());
+        let requirements = contract.get("requirements").unwrap().as_array().unwrap();
+        assert_eq!(requirements[0].get("text").and_then(J::as_str), Some(goal.as_str()));
+        assert_eq!(requirements[0].get("source").and_then(J::as_str), Some("user"));
+        assert_eq!(requirements[0].get("checks"), json::parse(r#"["acceptance"]"#).ok().as_ref());
+        assert_eq!(requirements[1].get("text").and_then(J::as_str), Some(goal.as_str()));
+        assert!(json::stringify(&rendered).len() + goal.len() / 2 < canonical_bytes.len());
+    }
+
+    #[cfg(feature = "study-task-dedup")]
+    #[test]
+    fn differing_task_whitespace_roles_and_invalid_contract_are_unchanged() {
+        let goal = "Implement the supplied task, preserving its interfaces and all declared requirements.";
+        for (index, value) in [
+            (0, message("user", "System authority is unchanged.")),
+            (1, message("assistant", "Task contract data:\n{}")),
+            (1, message("user", "Task contract data:\nnot JSON")),
+            (1, message("user", "Task contract data:\n{}")),
+            (1, message("user", &format!("Task contract data:\n{}", json::stringify(&J::Object(vec![
+                ("goal".into(), J::String(goal.into())), ("requirements".into(), J::Null),
+            ]))))),
+            (2, message("user", &format!("{goal} "))),
+            (2, message("user", &format!("{goal}\n"))),
+            (2, message("assistant", goal)),
+        ] {
+            let mut original = messages(goal);
+            if let J::Array(items) = &mut original { items[index] = value; }
+            assert_eq!(render(&original), original, "changed nonidentical case {index}");
+        }
+        for original in [J::Null, J::Array(vec![]), messages(""), messages("short task")] {
+            assert_eq!(render(&original), original);
+        }
+    }
+
+    #[cfg(feature = "study-task-dedup")]
+    #[test]
+    fn deduplication_is_idempotent() {
+        let once = render(&messages("Implement the supplied task, preserving its interfaces and all declared requirements."));
+        assert_eq!(once.as_array().unwrap()[2].get("content").and_then(J::as_str), Some(TASK_COPY));
+        assert_eq!(render(&once), once);
+    }
+
+    #[cfg(feature = "study-task-dedup")]
+    #[test]
+    fn partial_or_different_requirements_remain_literal() {
+        let goal = "Read the task specification. Implement the required behavior. Preserve all interfaces.";
+        let mut original = messages(goal);
+        if let J::Array(items) = &mut original {
+            let contract = J::Object(vec![
+                ("goal".into(), J::String(goal.into())),
+                ("requirements".into(), J::Array(vec![J::Object(vec![
+                    ("source".into(), J::String("user".into())),
+                    ("text".into(), J::String("Read the task specification.".into())),
+                ])])),
+            ]);
+            items[1] = message("user", &format!("Task contract data:\n{}", json::stringify(&contract)));
+        }
+        let rendered = render(&original);
+        assert_eq!(rendered.as_array().unwrap()[1], original.as_array().unwrap()[1]);
+        assert_eq!(rendered.as_array().unwrap()[2].get("content").and_then(J::as_str), Some(TASK_COPY));
+    }
+
+    #[cfg(not(feature = "study-task-dedup"))]
+    #[test]
+    fn default_build_keeps_the_original_task_framing() {
+        let original = messages("Implement the supplied task.");
+        assert_eq!(render(&original), original);
+    }
+}
+
 fn contract_copies(messages: &J) -> Vec<(String, String, String)> {
     let mut copies = Vec::new();
     let Some(message) = messages.as_array().and_then(|items| items.get(1)) else { return copies };
@@ -35,10 +181,14 @@ fn contract_copies(messages: &J) -> Vec<(String, String, String)> {
 
 // Keep canonical, validated JSON history for checkpoints and receipts. Only the
 // outbound model view omits internal receipt metadata and avoids nesting file
-// text in another JSON string. Runtime authority never comes from this view.
+// text in another JSON string. Atomic edits need the current file SHA from a
+// validated read/write receipt, so that is actionable data rather than noise.
+// Runtime authority and freshness checks never come from this view.
 pub(crate) fn render(messages: &J) -> J {
     let copies = contract_copies(messages);
     let mut view = messages.clone();
+    #[cfg(feature = "study-task-dedup")]
+    deduplicate_task(&mut view);
     let J::Array(items) = &mut view else {
         return view;
     };
@@ -67,8 +217,13 @@ pub(crate) fn render(messages: &J) -> J {
                     continue;
                 }
                 let Some(fields) = result.as_object() else { continue };
+                let needs_file_sha = cfg!(feature = "study-atomic-edits")
+                    && matches!(name.as_str(), "code_read" | "code_change" | "code_write")
+                    && result.get("sha256").and_then(J::as_str).is_some_and(|hash|
+                        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
                 let fields: Vec<_> = fields.iter()
-                    .filter(|(key, _)| !matches!(key.as_str(), "id" | "revision" | "sha256"))
+                    .filter(|(key, _)| !matches!(key.as_str(), "id" | "revision")
+                        && (key != "sha256" || needs_file_sha))
                     .cloned().collect();
                 let rendered = if name == "code_read" {
                     let Some(text) = result.get("text").and_then(J::as_str) else { continue };
@@ -121,6 +276,78 @@ mod tests {
                        ("text".into(), J::String(text.into()))])
     }
 
+    #[cfg(feature = "study-atomic-edits")]
+    #[test]
+    fn model_visible_current_receipt_hash_can_drive_atomic_edits() {
+        let initial = b"alpha = 1\nbeta = 2\n";
+        let initial_hash = crate::sha256::hex(initial);
+        for name in ["code_read", "code_write", "code_change"] {
+            let result = if name == "code_read" {
+                J::Object(vec![
+                    ("id".into(), J::String("read-1".into())),
+                    ("ok".into(), J::Bool(true)),
+                    ("path".into(), J::String("x.py".into())),
+                    ("sha256".into(), J::String(initial_hash.clone())),
+                    ("revision".into(), J::String("private-revision".into())),
+                    ("text".into(), J::String("1: alpha = 1\n2: beta = 2".into())),
+                    ("truncated".into(), J::Bool(false)),
+                ])
+            } else {
+                json::parse(&format!(r#"{{"id":"read-1","ok":true,"path":"x.py","action":"write","write_verified":true,"sha256":"{initial_hash}","revision":"private-revision"}}"#)).unwrap()
+            };
+            let original = messages(name, result);
+            let before = json::stringify(&original);
+            let rendered = render(&original);
+            let content = rendered.as_array().unwrap()[2].get("content").unwrap().as_str().unwrap();
+            let header = json::parse(content.split('\n').next().unwrap()).unwrap();
+            let hash = header.get("sha256").and_then(J::as_str).expect("batch_replace requires a model-visible current receipt SHA");
+            assert_eq!(hash, initial_hash);
+            assert!(header.get("id").is_none());
+            assert!(header.get("revision").is_none());
+            let args = json::parse(&format!(r#"{{"action":"batch_replace","path":"x.py","sha256":"{hash}","edits":[{{"old":"alpha = 1","new":"alpha = 3"}},{{"old":"beta = 2","new":"beta = 4"}}]}}"#)).unwrap();
+            let batch = crate::atomic_edits::parse(&args).unwrap();
+            assert_eq!(crate::atomic_edits::apply(initial, &batch).unwrap(), b"alpha = 3\nbeta = 4\n");
+            assert_eq!(json::stringify(&original), before);
+            assert!(json::stringify(&rendered).len() <= before.len());
+        }
+    }
+
+    #[cfg(feature = "study-atomic-edits")]
+    #[test]
+    fn atomic_failure_hint_survives_the_outbound_wire_without_source_text() {
+        let args = json::parse(&format!(r#"{{"action":"batch_replace","path":"x.py","sha256":"{}","edits":[{{"old":"alpha","new":"STAGED_PRIVATE"}},{{"old":"absent","new":"BROKEN_PRIVATE"}}]}}"#, "a".repeat(64))).unwrap();
+        let batch = crate::atomic_edits::parse(&args).unwrap();
+        let failure = crate::atomic_edits::apply_detailed(b"alpha\n", &batch).unwrap_err();
+        let hint = failure.message.unwrap();
+        let result = J::Object(vec![
+            ("id".into(), J::String("read-1".into())), ("ok".into(), J::Bool(false)),
+            ("code".into(), J::String(failure.code)), ("message".into(), J::String(hint.clone())),
+        ]);
+        let call = crate::stream_turn::ToolCall {index:0, id:"read-1".into(), name:"code_change".into(), arguments:args};
+        let projected = crate::model_tool_result::project(&call, &result, &[], 192000).unwrap();
+        let history = messages("code_change", projected);
+        assert_eq!(render(&history), history);
+        let content = render(&history).as_array().unwrap()[2].get("content").unwrap().as_str().unwrap().to_string();
+        assert_eq!(json::parse(&content).unwrap().get("message").and_then(J::as_str), Some(hint.as_str()));
+        assert!(!content.contains("STAGED_PRIVATE") && !content.contains("BROKEN_PRIVATE"));
+    }
+
+    #[test]
+    fn continuation_survives_literal_projection_without_changing_canonical_history() {
+        let next = format!("{}:3:11800:9", "a".repeat(64));
+        let mut result = receipt("3: literal \\n source");
+        let J::Object(fields) = &mut result else { unreachable!() };
+        fields.push(("truncated".into(), J::Bool(true)));
+        fields.push(("next".into(), J::String(next.clone())));
+        let history = messages("code_read", result);
+        let before = json::stringify(&history);
+        let view = render(&history);
+        let content = view.as_array().unwrap()[2].get("content").unwrap().as_str().unwrap();
+        let (header, _) = content.split_once('\n').unwrap();
+        assert_eq!(json::parse(header).unwrap().get("next").and_then(J::as_str), Some(next.as_str()));
+        assert_eq!(json::stringify(&history), before);
+    }
+
     #[test]
     fn literal_strings_newlines_and_unicode_are_not_unescaped_or_rewritten() {
         for text in ["1: write('line\\n');\n2: end", "1: write('line\\\\n');", "1: \"quoted\"\n2: \\u0041\n3: \u{03bb}"] {
@@ -131,8 +358,13 @@ mod tests {
             let (header, actual) = content.split_once('\n').unwrap();
             assert_eq!(actual, text);
             assert_eq!(json::parse(header).unwrap().get("ok"), Some(&J::Bool(true)));
-            assert!(json::parse(header).unwrap().get("sha256").is_none());
-            assert!(json::parse(header).unwrap().get("id").is_none());
+            let header = json::parse(header).unwrap();
+            if cfg!(feature = "study-atomic-edits") {
+                assert_eq!(header.get("sha256").and_then(J::as_str), Some("a".repeat(64).as_str()));
+            } else {
+                assert!(header.get("sha256").is_none());
+            }
+            assert!(header.get("id").is_none());
             assert_eq!(json::stringify(&original), before);
             assert!(json::stringify(&rendered).len() <= before.len());
         }

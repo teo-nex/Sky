@@ -167,7 +167,41 @@ pub fn security_name_fold(name: &str) -> String {
     folded
 }
 
+#[cfg(feature = "study-public-inputs")]
+fn study_public_input_pins(path: &str) -> Option<&'static Vec<&'static str>> {
+    use std::{collections::HashMap, sync::OnceLock};
+
+    static PINS: OnceLock<HashMap<&'static str, Vec<&'static str>>> = OnceLock::new();
+    PINS.get_or_init(|| {
+        let mut pins: HashMap<_, Vec<_>> = HashMap::new();
+        for line in include_str!("study_public_inputs.tsv").lines() {
+            let (name, hash) = line.split_once('\t').expect("invalid public input pin");
+            pins.entry(name).or_default().push(hash);
+        }
+        pins
+    })
+    .get(path)
+}
+
+#[cfg(feature = "study-public-inputs")]
+pub(crate) fn verify_study_public_input(path: &str, sha256: &str) -> Result<(), String> {
+    if let Some(hashes) = study_public_input_pins(path) {
+        if !hashes.contains(&sha256) {
+            return Err(format!("study public input '{path}' differs from pinned bytes"));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_path_syntax(p: &str, is_write: bool) -> Result<(), String> {
+    validate_path(p, is_write, false)
+}
+
+pub(crate) fn validate_private_directory_path(path: &str) -> Result<(), String> {
+    validate_path(path, false, true)
+}
+
+fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result<(), String> {
     if p.is_empty() {
         return Err("path cannot be empty".to_string());
     }
@@ -230,9 +264,13 @@ pub fn validate_path_syntax(p: &str, is_write: bool) -> Result<(), String> {
                 matches!(stem, "tokenize" | "tokenizer" | "tokenization")
                     && SOURCE_EXTS.contains(&ext)
             });
+        // An exact Python source name for validation logic is a read-only input.
+        // Arbitrary password-bearing paths and data remain forbidden.
+        let is_password_validation_source = !is_write && is_terminal
+            && seg.is_ascii() && seg.eq_ignore_ascii_case("password_validation.py");
         let is_forbidden_keyword = seg_lower.contains("secret")
             || seg_lower.contains("credential")
-            || seg_lower.contains("password")
+            || (seg_lower.contains("password") && !is_password_validation_source)
             || (seg_lower.contains("token") && !is_lexical_source);
 
         let has_config = seg_lower.contains("config");
@@ -249,6 +287,21 @@ pub fn validate_path_syntax(p: &str, is_write: bool) -> Result<(), String> {
         };
 
         if is_forbidden_keyword || (has_config && !is_allowed_config) {
+            // The study permits exact public snapshots as read-only inputs.
+            // Root::read verifies the pinned digest before returning any bytes.
+            #[cfg(feature = "study-public-inputs")]
+            if !is_write {
+                let approved = if _is_private_directory {
+                    // The only blocked ancestor in the frozen cohort. A private tree
+                    // still walks the exact expected paths and checks each leaf's pin.
+                    p == "src/_pytest/config"
+                } else {
+                    study_public_input_pins(p).is_some()
+                };
+                if approved {
+                    continue;
+                }
+            }
             return Err(format!(
                 "path '{}' refers to forbidden secret/config/credential file",
                 p
@@ -514,6 +567,20 @@ pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<()
         }
     }
 
+    // Validate public snapshots on Unix during sealing as well as at read time.
+    #[cfg(all(feature = "study-public-inputs", unix))]
+    {
+        let mut pinned = contract.inputs.iter().filter(|p| study_public_input_pins(p).is_some());
+        if let Some(first) = pinned.next() {
+            let root = crate::native_fs::Root::open(project_dir)?;
+            for input in std::iter::once(first).chain(pinned) {
+                if root.read(input, 4_194_304)?.is_none() {
+                    return Err(format!("input '{input}' absent"));
+                }
+            }
+        }
+    }
+
     // Inputs must exist and be regular files
     for inp in &contract.inputs {
         let full = project_dir.join(inp);
@@ -611,6 +678,33 @@ mod tests {
             assert!(validate_path_syntax(path, false).is_err(), "{path}");
             assert!(validate_path_syntax(path, true).is_err(), "{path}");
         }
+    }
+
+    #[test]
+    #[cfg(any(unix, target_os = "windows"))]
+    fn beta_accepts_other_password_validation_source_and_research_checks_the_pin() {
+        let path = "django/contrib/auth/password_validation.py";
+        assert!(validate_path_syntax(path, false).is_ok());
+        assert!(validate_path_syntax(path, true).is_err());
+        assert!(validate_path_syntax("password_validation.json", false).is_err());
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        #[cfg(target_os = "windows")]
+        let base = std::path::PathBuf::from(base.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
+        let root = base.join(format!(
+            "sky-profile-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let target = root.join(path);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"def validate(value): return len(value) > 23\n").unwrap();
+        let result = crate::native_fs::Root::open(&root).unwrap().read(path, 4096);
+        fs::remove_dir_all(root).unwrap();
+        #[cfg(not(feature = "study-public-inputs"))]
+        assert!(result.unwrap().is_some());
+        #[cfg(feature = "study-public-inputs")]
+        assert!(result.unwrap_err().contains("differs from pinned bytes"));
     }
 
     #[test]

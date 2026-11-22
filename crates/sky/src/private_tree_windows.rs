@@ -9,8 +9,11 @@ pub(crate) fn verify(
     if files.len().saturating_add(dirs.len()) > 8192 {
         return Err("private tree limit".into());
     }
-    for path in files.iter().chain(dirs) {
+    for path in files {
         crate::contract::validate_path_syntax(path, false)?;
+    }
+    for path in dirs {
+        crate::contract::validate_private_directory_path(path)?;
     }
     root.verify_private_acl()?;
     let mut seen_files = BTreeSet::new();

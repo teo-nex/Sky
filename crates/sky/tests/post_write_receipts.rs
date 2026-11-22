@@ -1,4 +1,6 @@
-#![cfg(feature = "study-post-write-receipt")]
+// This legacy session mutates source directly. Windows checks post-write tools
+// against an installed private workspace in windows_native_contract.rs.
+#![cfg(all(feature = "study-post-write-receipt", unix))]
 use sky::{envelope, json::{self, JsonValue as J}, sealed, session::Session};
 use std::{fs, path::PathBuf, sync::atomic::{AtomicU64, Ordering}};
 use std::os::unix::fs::PermissionsExt;

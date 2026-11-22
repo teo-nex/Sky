@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 pub mod apply_plan;
+#[cfg(feature = "study-atomic-edits")]
+pub mod atomic_edits;
 pub mod approval;
 pub mod approval_apply;
 pub mod artifact_capture;
@@ -18,6 +20,7 @@ pub mod http_body;
 pub mod independent_review;
 pub mod json;
 pub mod model_client;
+pub mod tool_json_recovery;
 pub mod reasoning_routing;
 pub mod model_economy;
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux", target_os = "windows")), path = "native_create_unsupported.rs")]
@@ -122,3 +125,8 @@ mod search_read;
 #[cfg(target_os = "linux")]
 mod linux_posix;
 pub(crate) mod beta_runtime;
+
+pub mod parent_feedback;
+
+#[cfg(all(test, target_os = "macos"))]
+mod oci_command_tests;

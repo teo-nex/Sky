@@ -63,7 +63,7 @@ def writable_paths(paths,manifest):
     return out
 
 def scoped(before,after,writable,*,readonly=False):
-    return (set(before)==set(after) and all(after[n]['mode']==(row['mode']&~0o222 if readonly else row['mode']) and (not readonly and n in writable or after[n]['sha256']==row['sha256']) for n,row in before.items()))
+    return (set(before)==set(after) and all(after[n]['mode']==((row['mode']&~0o222)|0o444 if readonly else row['mode']) and (not readonly and n in writable or after[n]['sha256']==row['sha256']) for n,row in before.items()))
 
 def deliver(env,result):
     files=result['files'];env.invalid_paths=result['invalid_paths']

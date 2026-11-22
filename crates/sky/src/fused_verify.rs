@@ -127,6 +127,37 @@ pub(crate) fn expand(turn: &mut Turn, schema: &[J]) -> Result<(), &'static str> 
     crate::turn_gate::validate(turn)
 }
 
+// Recognition only: the repaired clone is NEVER dispatched. The original
+// batch remains rejected and must be reissued explicitly by the model.
+#[cfg(all(feature = "study-json-recovery", feature = "study-batch-complete"))]
+pub(crate) fn misplaced_completion(turn: &Turn, tools: &J) -> bool {
+    if turn.finish_reason != "tool_calls" || turn.tool_calls.len() < 2 { return false; }
+    let mut original = turn.clone();
+    for call in &mut original.tool_calls {
+        call.name = match call.name.as_str() {
+            "read" => "code_read", "write" => "code_write", "edit" => "code_change", other => other,
+        }.to_string();
+    }
+    if crate::turn_gate::validate(&original).is_err() { return false; }
+    let Some(schema) = tools.as_array() else { return false; };
+    if !advertises(schema, "code_verify", false) { return false; }
+    let last = turn.tool_calls.last().unwrap();
+    if matches!(last.name.as_str(), "write" | "edit")
+        && last.arguments.get("complete") == Some(&J::Bool(true)) { return false; }
+    let mut probe = turn.clone();
+    let count = probe.tool_calls.len();
+    let mut found = false;
+    for (index, call) in probe.tool_calls.iter_mut().enumerate() {
+        if index + 1 == count || !matches!(call.name.as_str(), "write" | "edit")
+            || call.arguments.get("complete") != Some(&J::Bool(true)) { continue; }
+        if !advertises(schema, &call.name, true) { return false; }
+        let J::Object(fields) = &mut call.arguments else { return false; };
+        fields.retain(|(name, _)| name != "complete");
+        found = true;
+    }
+    found && crate::model_names::restore(&mut probe, tools).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,7 +174,7 @@ mod tests {
 
     fn turn(names: &[&str]) -> Turn {
         Turn {
-            content: "literal code_change".into(),
+            reasoning_content: None, content: "literal code_change".into(),
             finish_reason: "tool_calls".into(),
             usage: None,
             tool_calls: names

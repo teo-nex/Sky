@@ -1,0 +1,74 @@
+[
+  {
+    "id": "T31",
+    "repo": "mahmoud/boltons",
+    "parent": "766b5547392fe8d54c1e000098499dc556bb5cb7",
+    "fix": "c463d1633a075c398d6ffad7d8653064a615b696",
+    "prompt": "Comparing an ordered multimap or parsed URL query parameters to a plain mapping can report equality even when their values differ. Make equality and inequality agree for both APIs. Preserve multivalue-to-multivalue behavior.",
+    "differences": 2,
+    "behavior_checks": 12,
+    "preservation_checks": 76,
+    "scope_files": 30,
+    "case_sha256": "d0dfe1e5913b51be822a8dbc29ae2f6fd7ebae0198223554d41792e2b4463faf"
+  },
+  {
+    "id": "T32",
+    "repo": "uiri/toml",
+    "parent": "17625de42131c532d8e25e63607a6817ce038935",
+    "fix": "9c9d4beb2b7747ef80bf3a374bb1a4c0d60bfc30",
+    "prompt": "Expose TomlPathlibEncoder from the package and the encoder module so documents containing pathlib paths round-trip as ordinary TOML strings. Handle nested tables, arrays and pure paths from both platforms. Keep ordinary values unchanged.",
+    "differences": 8,
+    "behavior_checks": 9,
+    "preservation_checks": 28,
+    "scope_files": 5,
+    "case_sha256": "ac41a28d0d5213e72e807a066c56873eb43bf8f3ca6799b17ce7478db9e619ed"
+  },
+  {
+    "id": "T33",
+    "repo": "python-humanize/humanize",
+    "parent": "d8e27393dbf4ed3645ffc3464c9c44f4d8e47534",
+    "fix": "862748a7acd3db1257418101eec626688e0d3c78",
+    "prompt": "German-formatted numbers passed to intcomma can lose their decimal part or use a second thousands mark as the decimal point. Support numeric and already formatted string inputs. Expose decimal_separator alongside thousands_separator in the package and its localization API. Use a dot by default.",
+    "differences": 9,
+    "behavior_checks": 12,
+    "preservation_checks": 59,
+    "scope_files": 6,
+    "case_sha256": "6d3a330c101aa91b71d19f2ca0b1ce17c0d47042e0a559707efc73468ddb2e8e"
+  },
+  {
+    "id": "T34",
+    "repo": "more-itertools/more-itertools",
+    "parent": "9210d54527ddfa63ebe75cd5b5daa0201902c674",
+    "fix": "18c57c720fc5a7672439ea45a5393a8c1ff40d1e",
+    "prompt": "Extend the running statistics API for streamed iterables. Provide running_min, running_max and running_statistics, and allow running_mean to use the same optional positive maxlen sliding window as running_median. running_statistics yields immutable Stats records with size, minimum, median, maximum and mean for each prefix or trailing window. Preserve lazy consumption and support empty streams.",
+    "differences": 14,
+    "behavior_checks": 15,
+    "preservation_checks": 57,
+    "scope_files": 3,
+    "case_sha256": "05fc9ee703459a1fbecd967cc982838205ab70b56703f5e524ef13b53148b4fc"
+  },
+  {
+    "id": "T35",
+    "repo": "mahmoud/boltons",
+    "parent": "2061906940c5630f459c22fb18d1165113361fa7",
+    "fix": "f898d8f81aa85a3a7c3b187b5d45b329bc471a72",
+    "prompt": "Fix three related problems in the object-inspection utilities. Instance discovery should include indirect subclass instances unless exact types were requested, and subclass enumeration should work with metaclasses. Nested garbage-collection toggles must restore the incoming state. A trace hook that suppresses a raised exception should make the wrapped method return None.",
+    "differences": 6,
+    "behavior_checks": 9,
+    "preservation_checks": 77,
+    "scope_files": 30,
+    "case_sha256": "9fbf1a538e8eb502f5d4582e9295e4bc8733309d53fac35e7f5342a1ed01e033"
+  },
+  {
+    "id": "T36",
+    "repo": "uiri/toml",
+    "parent": "b10269ad153f676909ff4613dbf805809548b0da",
+    "fix": "1b5bb9e6d6cc95a41a99763aedc75a71314cea7c",
+    "prompt": "Add a public TomlArraySeparatorEncoder configurable via a separator string. It should honor the delimiter when dumping arrays, keep their values round-trippable and keep standard rendering with the default comma. Whitespace-only delimiters should add a comma automatically, and delimiters containing non-comma non-whitespace characters should raise ValueError. Expose the base TomlEncoder at the package level as well.",
+    "differences": 11,
+    "behavior_checks": 11,
+    "preservation_checks": 19,
+    "scope_files": 4,
+    "case_sha256": "cb94c2d8066d6b3adfbe161d8d0be3d0a7b83aab481a1c9bb5c924df783dde7d"
+  }
+]

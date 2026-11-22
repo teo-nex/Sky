@@ -266,7 +266,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sky_env_test_{}_{}_{}_{}", label, std::process::id(), ts, id));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        #[cfg(windows)]
+        return dir;
+        #[cfg(not(windows))]
+        return dir.canonicalize().unwrap();
     }
 
     fn sample_budgets() -> Budgets {
@@ -395,7 +398,6 @@ mod tests {
     #[test]
     fn test_validate_success_roundtrip() {
         let temp_dir = create_test_dir("validate_ok");
-        let temp_dir = temp_dir.canonicalize().unwrap_or(temp_dir);
         let file_path = temp_dir.join("file1.txt");
         fs::write(&file_path, "content-1").unwrap();
 
@@ -452,7 +454,6 @@ mod tests {
     #[test]
     fn test_validate_rejects_tampered_baseline_or_extra_field() {
         let temp_dir = create_test_dir("validate_tamper");
-        let temp_dir = temp_dir.canonicalize().unwrap_or(temp_dir);
         let file_path = temp_dir.join("file1.txt");
         fs::write(&file_path, "content-1").unwrap();
 

@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 pub struct Outcome {
+    pub rejected_tool_turn: Option<crate::tool_json_recovery::RejectedTurn>,
     pub content: Option<String>,
+    pub reasoning_content: Option<String>,
     pub finish_reason: Option<String>,
     pub usage: Option<JsonValue>,
     pub tool_calls: Vec<crate::stream_turn::ToolCall>,
@@ -73,14 +75,15 @@ pub fn tool_schema() -> JsonValue {
     "type": "function",
     "function": {
       "name": "code_read",
-      "description": "Read file contents. Paths must be project-relative (e.g. src/file.py); use exact granted or code_search-returned paths, never prepend /workspace, and do not use absolute paths or .. traversal. If context is ungranted or missing, use code_task request_context rather than guessing. Runtime checks end>=start/selected paths/view bounds.",
+      "description": "Read file contents. Paths must be project-relative (e.g. src/file.py); use exact granted or code_search-returned paths, never prepend /workspace, and do not use absolute paths or .. traversal. If context is ungranted or missing, use code_task request_context rather than guessing. Results are bounded to 12000 Unicode characters. If truncated, copy next verbatim to cursor with the same path to continue, without start/end; do not reread the beginning. Cursor is bound to the unchanged file; STALE_READ requires a fresh read. start/end are one-based lines. Runtime checks end>=start/selected paths/view bounds.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "path": { "type": "string" },
           "start": { "type": "integer", "minimum": 1 },
-          "end": { "type": "integer", "minimum": 1 }
+          "end": { "type": "integer", "minimum": 1 },
+          "cursor": { "type": "string", "maxLength": 127 }
         },
         "required": ["path"]
       }
@@ -137,7 +140,7 @@ pub fn tool_schema() -> JsonValue {
     "type": "function",
     "function": {
       "name": "code_write",
-      "description": "Write the complete content of a granted project-relative file. Create a missing granted file or replace an existing file after a fresh code_read. Existing-file writes consume the read freshness; reread before another write or edit. Runtime enforces exact writable paths, current hash, atomic mutation, backups and the 4 MiB limit. No parent directory creation, absolute paths, traversal or extra permissions.",
+      "description": "Write the complete content of a granted project-relative file. Create a missing granted file or replace an existing file after a fresh code_read. Existing-file writes consume the read freshness; reread before another write or edit. Runtime enforces exact writable paths, current hash, atomic mutation, backups and the 4 MiB limit. No parent directory creation, absolute paths, traversal or extra permissions. Empty content cannot erase an existing nonempty file: supply the complete replacement, or use an explicit code_change replace/delete for intentional removal. Empty new files remain allowed.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -208,7 +211,24 @@ pub fn tool_schema() -> JsonValue {
   }
 ]"#;
 
-    json::parse(SCHEMA_STR).expect("valid tool schema json")
+    #[allow(unused_mut)]
+    let mut schema = json::parse(SCHEMA_STR).expect("valid tool schema json");
+    #[cfg(feature = "study-post-write-receipt")]
+    if let JsonValue::Array(items) = &mut schema {
+        for item in items {
+            if let JsonValue::Object(fields) = item {
+                if let Some((_, JsonValue::Object(function))) = fields.iter_mut().find(|(key, _)| key == "function") {
+                    if let Some((_, JsonValue::String(description))) = function.iter_mut().find(|(key, _)| key == "description") {
+                        *description = description.replace("replace/delete require a fresh code_read", "replace/delete require a fresh code_read or your own current write_verified receipt")
+                            .replace("after a fresh code_read. Existing-file writes consume the read freshness; reread before another write or edit.", "after a fresh code_read or your own current write_verified receipt. Your own verified writes preserve freshness for the next edit; external changes require rereading.");
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(feature = "study-atomic-edits")]
+    crate::atomic_edits::advertise(&mut schema);
+    schema
 }
 
 pub fn tool_schema_with_ui(browser: bool, computer: bool) -> JsonValue {
@@ -280,8 +300,9 @@ pub fn run_with_tool_limit(
     tools.set_request_deadline(deadline);
 
     if cancel.load(Ordering::Relaxed) {
-        return Outcome {
+        return Outcome { rejected_tool_turn: None,
             content: None,
+            reasoning_content: None,
             finish_reason: None,
             usage: None,
             tool_calls: Vec::new(),
@@ -291,8 +312,9 @@ pub fn run_with_tool_limit(
     }
 
     if Instant::now() >= effective_deadline {
-        return Outcome {
+        return Outcome { rejected_tool_turn: None,
             content: None,
+            reasoning_content: None,
             finish_reason: None,
             usage: None,
             tool_calls: Vec::new(),
@@ -302,8 +324,9 @@ pub fn run_with_tool_limit(
     }
 
     if tools.is_terminal() {
-        return Outcome {
+        return Outcome { rejected_tool_turn: None,
             content: None,
+            reasoning_content: None,
             finish_reason: None,
             usage: None,
             tool_calls: Vec::new(),
@@ -337,23 +360,30 @@ pub fn run_with_tool_limit(
     }
     let wire_messages = crate::model_names::messages(&crate::model_wire::render(model_view.as_ref().unwrap_or(messages)));
     let wire_tools = crate::model_names::tools(&tools_arg);
-    let mut turn = match client.complete_with_reasoning_history(&wire_messages, &wire_tools, messages, effective_deadline, cancel) {
+    let mut rejected = None;
+    let mut turn = match client.complete_with_rejected_json(&wire_messages, &wire_tools, messages, effective_deadline, cancel, &mut rejected) {
         Ok(t) => t,
         Err(err) => {
-            return Outcome {
-                content: None,
-                finish_reason: None,
-                usage: None,
-                tool_calls: Vec::new(),
-                tool_results: Vec::new(),
-                error: Some(err),
+            if let Some(record) = rejected {
+                let error = if record.call_count() > max_tool_calls { "TOOL_BUDGET_EXCEEDED".to_string() } else { err };
+                return Outcome {
+                    content: record.assistant.get("content").and_then(JsonValue::as_str).map(str::to_string),
+                    reasoning_content: record.assistant.get("reasoning_content").and_then(JsonValue::as_str).map(str::to_string),
+                    finish_reason: Some("tool_calls".into()), usage: Some(record.usage.clone()),
+                    tool_calls: Vec::new(), tool_results: Vec::new(),
+                    error: Some(error), rejected_tool_turn: Some(record),
+                };
+            }
+            return Outcome { rejected_tool_turn: None,
+                content: None, reasoning_content: None, finish_reason: None, usage: None,
+                tool_calls: Vec::new(), tool_results: Vec::new(), error: Some(err),
             };
         }
     };
 
     if cancel.load(Ordering::Relaxed) {
-        return Outcome {
-            content: Some(turn.content),
+        return Outcome { rejected_tool_turn: None,
+            content: Some(turn.content), reasoning_content: turn.reasoning_content,
             finish_reason: Some(turn.finish_reason),
             usage: turn.usage,
             tool_calls: Vec::new(),
@@ -363,8 +393,8 @@ pub fn run_with_tool_limit(
     }
 
     if Instant::now() >= effective_deadline {
-        return Outcome {
-            content: Some(turn.content),
+        return Outcome { rejected_tool_turn: None,
+            content: Some(turn.content), reasoning_content: turn.reasoning_content,
             finish_reason: Some(turn.finish_reason),
             usage: turn.usage,
             tool_calls: Vec::new(),
@@ -374,8 +404,9 @@ pub fn run_with_tool_limit(
     }
 
     if turn.finish_reason == "length" {
-        return Outcome {
-            content: None,
+        return Outcome { rejected_tool_turn: None,
+            content: Some(turn.content),
+            reasoning_content: turn.reasoning_content,
             finish_reason: Some(turn.finish_reason),
             usage: turn.usage,
             tool_calls: Vec::new(),
@@ -385,8 +416,8 @@ pub fn run_with_tool_limit(
     }
 
     if crate::model_names::restore(&mut turn, &wire_tools).is_err() {
-        return Outcome {
-            content: Some(turn.content),
+        return Outcome { rejected_tool_turn: None,
+            content: Some(turn.content), reasoning_content: turn.reasoning_content,
             finish_reason: Some(turn.finish_reason),
             usage: turn.usage,
             tool_calls: Vec::new(),
@@ -396,8 +427,8 @@ pub fn run_with_tool_limit(
     }
 
     if let Err(e) = turn_gate::validate(&turn) {
-        return Outcome {
-            content: Some(turn.content),
+        return Outcome { rejected_tool_turn: None,
+            content: Some(turn.content), reasoning_content: turn.reasoning_content,
             finish_reason: Some(turn.finish_reason),
             usage: turn.usage,
             tool_calls: Vec::new(),
@@ -407,8 +438,8 @@ pub fn run_with_tool_limit(
     }
 
     if turn.tool_calls.len() > max_tool_calls {
-        return Outcome {
-            content: Some(turn.content),
+        return Outcome { rejected_tool_turn: None,
+            content: Some(turn.content), reasoning_content: turn.reasoning_content,
             finish_reason: Some(turn.finish_reason),
             usage: turn.usage,
             tool_calls: Vec::new(),
@@ -418,8 +449,8 @@ pub fn run_with_tool_limit(
     }
 
     if turn.tool_calls.is_empty() {
-        return Outcome {
-            content: Some(turn.content),
+        return Outcome { rejected_tool_turn: None,
+            content: Some(turn.content), reasoning_content: turn.reasoning_content,
             finish_reason: Some(turn.finish_reason),
             usage: turn.usage,
             tool_calls: Vec::new(),
@@ -431,18 +462,18 @@ pub fn run_with_tool_limit(
     match turn_gate::dispatch(&turn, tools, cancel) {
         Ok(mut results) => {
             if let Err(e) = crate::search_read::extend(&mut turn, &mut results, tools, cancel, max_tool_calls) {
-                return Outcome { content: Some(turn.content), finish_reason: Some(turn.finish_reason), usage: turn.usage, tool_calls: Vec::new(), tool_results: Vec::new(), error: Some(e.into()) };
+                return Outcome { rejected_tool_turn: None, content: Some(turn.content), reasoning_content: turn.reasoning_content, finish_reason: Some(turn.finish_reason), usage: turn.usage, tool_calls: Vec::new(), tool_results: Vec::new(), error: Some(e.into()) };
             }
-            Outcome {
-            content: Some(turn.content),
+            Outcome { rejected_tool_turn: None,
+            content: Some(turn.content), reasoning_content: turn.reasoning_content,
             finish_reason: Some(turn.finish_reason),
             usage: turn.usage,
             tool_calls: turn.tool_calls,
             tool_results: results,
             error: None,
         }},
-        Err(e) => Outcome {
-            content: Some(turn.content),
+        Err(e) => Outcome { rejected_tool_turn: None,
+            content: Some(turn.content), reasoning_content: turn.reasoning_content,
             finish_reason: Some(turn.finish_reason),
             usage: turn.usage,
             tool_calls: Vec::new(),

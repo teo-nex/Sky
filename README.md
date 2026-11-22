@@ -4,14 +4,23 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Closed beta: 0.1.0-beta.2** — unified Windows/Linux source and native packages.
-[Download the private prerelease](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2) · [Install / first task](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
+## Closed beta
 
-The beta supports bounded repositories with explicit writable paths and operator-defined checks, including Go, Rust and Node/JavaScript toolchains as well as Python. Checks build in a disposable copy, using an explicitly pinned image with dependencies prepared before execution. It requires Python 3.11+ on the host, Docker and a compatible local gateway. Windows checks run in Linux OCI through Docker Desktop. See the [acceptance record and limits](docs/CLOSED-BETA.md); integration tasks do not establish token savings or universal repository compatibility.
+**Current pilot build — `0.1.0-beta.3-rc.3+audit.1`.** Ask in the closed beta chat for your platform archive and `SHA256SUMS`. Use the installation and Agent First guides bundled in that archive.
 
-## Agent First · headless
+**Latest GitHub download — `0.1.0-beta.3-rc.2+study.2`.** This build pins selected research input files to their study hashes. [GitHub release and checksums](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) · [Installation guide](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
 
-The [Agent First add-on](beta/AGENT-FIRST.en.md) ([Русский](beta/AGENT-FIRST.ru.md)) provides project-local MCP onboarding over the same beta.2 native core. The operator fixes writable files, checks and budgets; the parent receives five Sky tools for submission, status, cancellation and candidate review. No extra desktop window, nested worker, automatic retry or auto-apply is needed. Instructions require delegation through Sky; project-local client settings disable native subagents where supported. They do not sandbox the parent or prevent bypass through unrestricted shell/network tools. [Windows/Linux packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2-agent.1) · [Tested behavior and client-loading limits](docs/AGENT-FIRST-ACCEPTANCE.md).
+| Host | Archive suffix | Runtime for checks |
+| --- | --- | --- |
+| macOS Apple Silicon | `macos-arm64.tar.gz` | Existing Podman machine |
+| Windows x86-64 | `windows-x86_64.zip` | Docker Desktop in Linux containers mode |
+| Linux x86-64 | `linux-x86_64.tar.gz` | Docker |
+
+Install Python 3.11+ and have a local OpenAI-compatible gateway with streaming tool calls. Verify the archive against `SHA256SUMS`, extract it, and run `install.py --prefix` with a new directory. Use `sky.py setup` and `sky.py doctor` before connecting your first project.
+
+## Connect Codex
+
+Run `sky.py agent-init --codex` for a project with explicit writable files and a check, then run `agent-doctor`. Reload the trusted project in Codex and call `sky_policy` to confirm the MCP server loaded. For a first task, delegate a small change through `sky_run` and review the returned candidate and check results. [Agent First guide for Study 2](beta/AGENT-FIRST.en.md) · [Подключение Codex для Study 2](beta/AGENT-FIRST.ru.md) · [Быстрый старт Study 2](https://github.com/teo-nex/Sky/blob/a7a6ae7533236a21e5edb69b73345d2d92d76ad7/docs/STUDY2-QUICKSTART.ru.md).
 
 ## How it works
 
@@ -19,7 +28,7 @@ The [Agent First add-on](beta/AGENT-FIRST.en.md) ([Русский](beta/AGENT-FI
 2. **Execution** — the worker reads its inputs, edits in a scoped workspace and runs checks.
 3. **Delivery** — retain the result and evidence for independent review.
 
-In the current Sky/mini-SWE-agent comparison, the parent is deterministic and uses no model tokens. Both workers receive identical public files and read them independently; source preloading is disabled. This setting measures the execution systems under matched task conditions, separately from broader parent-agent studies.
+In the v359 Sky/mini-SWE-agent comparison, the parent was deterministic and used no model tokens. Both workers received identical public files and read them independently with source preloading disabled.
 
 ## Platform snapshots
 
@@ -41,7 +50,7 @@ The default branch now contains the unified beta source. Historical source and o
 
 Fourteen chapters cover tasks, matched conditions, accounting, quality, token mechanisms, historical experiments, platform failures and validity limits. Both languages use the same [accepted aggregate dataset](research/evidence.json).
 
-The current **v359** controlled engineering cohort has **24 authored Python tasks**, 192 executions and 96 pairs, comparing Sky with mini-SWE-agent using Luna and DeepSeek on Windows and Linux hosts. Both agents receive identical public files and read them independently, without source preload.
+The **v359** controlled engineering cohort has **24 authored Python tasks**, 192 executions and 96 pairs, comparing Sky with mini-SWE-agent using Luna and DeepSeek on Windows and Linux hosts. Both agents receive identical public files and read them independently, without source preload.
 
 | Host / model | Sky logical tokens | mini logical tokens | Sky / mini ratio [pointwise 95% CI] | Functional Sky / mini | Strict Sky / mini |
 | --- | ---: | ---: | --- | --- | --- |
@@ -56,7 +65,7 @@ Task-cluster bootstrap: 20,000 samples, seed 359332; four strata analysed separa
 
 The [historical chapter](site/research/en/lineage.html) also inventories recovered campaigns from **8–16 October 2026**, including original result/grade artifacts and older source copies. [Archive inventory](research/historical-index.json) · [CSV](site/research/downloads/historical-index.csv). These counts are preservation evidence, not newly audited performance results or measurements of the current beta. The first-ever canonical Sky source has not been established.
 
-The report also includes the earlier 2,113-pair native-worker study, separate MBPP function cohorts, negative results and preserved unknown usage. These belong to different versions and are not pooled. For that historical research cohort, five external repository evaluators were qualified and **external model results were zero**. The current beta has a separate [multilingual repository integration record](docs/CLOSED-BETA.md); it is not pooled into those research measurements.
+The report also includes the earlier 2,113-pair native-worker study, separate MBPP function cohorts, negative results and preserved unknown usage. These belong to different versions and are not pooled. For that historical research cohort, five external repository evaluators were qualified and **external model results were zero**. The multilingual repository integration record covers beta.2. [Beta.2 integration record](docs/CLOSED-BETA.md).
 
 Exact project-capable sources: [Linux v359](https://github.com/teo-nex/Sky/tree/research/sky-linux-project-v359) (`23da18a`) and [Windows v359](https://github.com/teo-nex/Sky/tree/research/sky-windows-project-v359) (`21557e5`). These research measurements remain tied to those historical snapshots; they are not measurements of the unified beta.
 
@@ -64,6 +73,6 @@ Raw model traces, credentials, private graders, complete task banks and referenc
 
 ## Development and presentation
 
-Start with the [development notes](docs/DEVELOPMENT.ru.md), [native build provenance](docs/RESEARCH-NATIVE-v351.ru.md) and [original snapshot notes](docs/RESEARCH-BUILD-v348.ru.md). For the current beta, follow the [installation guide](beta/README.en.md) and [beta acceptance record](docs/CLOSED-BETA.md). Historical instructions still apply only to their named snapshots.
+Start with the [development notes](docs/DEVELOPMENT.ru.md), [native build provenance](docs/RESEARCH-NATIVE-v351.ru.md) and [original snapshot notes](docs/RESEARCH-BUILD-v348.ru.md).
 
 The [static website](site/) follows the supplied space/gold design direction and uses original SVG art. It contains no tracking, fabricated benchmark numbers or fake signup flow. Preview from the repository root with `python3 -m http.server 8080 --bind 127.0.0.1`, then open `/site/`. [Design tokens and assets](docs/DESIGN.md).

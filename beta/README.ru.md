@@ -1,4 +1,9 @@
-# Sky 0.1.0-beta.3-rc.1 — кандидат беты для репозиториев
+# Sky 0.1.0-beta.3-rc.2+study.2 — установка и первая задача
+
+Выберите архив для macOS Apple Silicon, Windows x86-64 или Linux x86-64.
+Study 2 сверяет отдельные файлы исследования с закреплёнными хешами. Для пилота
+`0.1.0-beta.3-rc.3+audit.1` используйте инструкции из архива в бета-чате.
+[Архивы и контрольные суммы Study 2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2).
 
 Настройте новую установку на `codex/gpt-6.1-terra`. Положите полное ТЗ в файл
 проекта, доступный воркеру только для чтения. `--task-file` принимает
@@ -12,8 +17,7 @@ python3 -I -B /path/to/sky.py run --project /path/to/repo \
 Воркер читает ТЗ, правит указанные файлы и запускает закреплённые проверки.
 В `RESULT.json` сохраняются статус, путь к кандидату и SHA-256 ТЗ. `DONE`
 выдаётся после успешных проверок и проверки области правок. Просмотрите
-кандидат перед применением. Эта сборка предназначена для Linux и Windows.
-Инструкция для Apple Silicon ниже относится к предыдущей бете.
+кандидат и результаты проверок перед применением.
 
 Нативный Rust-агент для Windows/Linux/macOS с Python-лаунчером без сторонних библиотек.
 Проверки могут использовать Go, Rust/Cargo, JavaScript/Node/npm, TypeScript и Python,
@@ -38,21 +42,22 @@ python3 -I -B /path/to/sky.py run --project /path/to/repo \
 `images/Dockerfile.polyglot.macos` через Podman. Учитывайте свободное место
 **внутри VM** для исходных образов и временных слоёв: места на SSD недостаточно.
 `prepare_image.py` использует тот же локальный движок. Подготовка зависимостей
-отдельна от выполнения без сети. macOS-добавление имеет отдельный коммит и
-таблицу runtime SHA в `SOURCE.json`; исходные Windows/Linux-архивы и тег сохранены.
+отдельна от выполнения без сети. Ревизия исходников и хеши файлов рантайма
+записаны в `SOURCE.json` пакета.
 
 ## Установка
 
-Нужны Windows/Linux x86_64 или macOS arm64, Python 3.11+, работающий Docker с Linux-контейнерами, 5 GiB свободного
-места и локальный OpenAI-совместимый шлюз с потоковыми вызовами инструментов.
+Нужны Python 3.11+, 5 ГиБ свободного места и локальный OpenAI-совместимый шлюз
+с потоковыми вызовами инструментов. На Linux нужен Docker, на Windows — Docker
+Desktop в режиме Linux-контейнеров, на macOS — запущенная машина Podman.
 Rust для установки готового пакета не нужен. Сверьте SHA архива с SHA256SUMS
 приватного релиза, распакуйте:
 
 ```sh
-python3 -I -B install.py --prefix "$HOME/sky-beta-2"
+python3 -I -B install.py --prefix "$HOME/sky-study2"
 # Только для примера на Python без внешних зависимостей:
-python3 -I -B "$HOME/sky-beta-2/sky.py" setup --model codex/gpt-6-luna --pull-image
-python3 -I -B "$HOME/sky-beta-2/sky.py" doctor
+python3 -I -B "$HOME/sky-study2/sky.py" setup --model codex/gpt-6-luna --pull-image
+python3 -I -B "$HOME/sky-study2/sky.py" doctor
 ```
 
 На Windows используйте `python` и Windows-пути. Каталог установки должен быть НОВЫМ.
@@ -76,7 +81,7 @@ docker image inspect sky-toolchains:beta2 --format '{{.Id}}'
 
 ```sh
 python3 -I -B prepare_image.py --project /absolute/repository --base sha256:BASE_ID --tag sky-project:beta2 --output /absolute/new-build-evidence
-python3 -I -B "$HOME/sky-beta-2/sky.py" setup --model codex/gpt-6-luna --image sha256:RESULT_ID
+python3 -I -B "$HOME/sky-study2/sky.py" setup --model codex/gpt-6-luna --image sha256:RESULT_ID
 ```
 
 Укажите ID готового образа, не изменяемый тег. Настройки установки неизменяемы: для другой модели/образа нужна НОВАЯ установка. Поддержаны корневые package-lock.json
@@ -94,7 +99,7 @@ lock нужен явный `--allow-unlocked`; сгенерированный lo
 ## Задача на репозитории
 
 ```sh
-python3 -I -B "$HOME/sky-beta-2/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..." --apply
+python3 -I -B "$HOME/sky-study2/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..."
 # Другие проверки: cargo test --offline; npm test; node --test; tsc --noEmit;
 # python3 -B -m unittest discover -s tests -v
 ```
@@ -143,9 +148,8 @@ usage неизвестен, не равен нулю и не является д
 Удаление после сохранения данных: `python3 -I -B /path/sky.py uninstall --yes --purge`.
 Удаляется только принадлежащая установке папка, не проект и не Docker-образы.
 
-Точные версии, внешние репозитории и исходы — в [приёмке](https://github.com/teo-nex/Sky/blob/v0.1.0-beta.2/docs/CLOSED-BETA.md).
-Это неподписанная бета с настроенными оператором зависимостями, не сертификация
-произвольных репозиториев, не проверка чистой ОС и не бенчмарк экономии токенов.
+Проверки на трёх системах и условия замеров описаны в заметках к релизу.
+[Заметки к релизу Study 2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2).
 
 ## Agent First / headless MCP-интеграция
 

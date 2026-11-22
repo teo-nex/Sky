@@ -1,4 +1,9 @@
-# Sky 0.1.0-beta.3-rc.1 — repository beta candidate
+# Sky 0.1.0-beta.3-rc.2+study.2 — installation and first task
+
+Choose the archive for macOS Apple Silicon, Windows x86-64, or Linux x86-64.
+Study 2 pins selected research input files to their exact study hashes. For
+the `0.1.0-beta.3-rc.3+audit.1` pilot, use the instructions bundled with the
+archive from the beta chat. [Study 2 archives and checksums](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2).
 
 Configure a new installation for `codex/gpt-6.1-terra` and put the full
 specification in a read-only project file such as `TASK.md` (up to 16,000
@@ -12,8 +17,7 @@ python3 -I -B /path/to/sky.py run --project /path/to/repo \
 The worker reads the task, edits the declared files and runs the sealed checks.
 `RESULT.json` records the status, candidate location and task SHA-256. `DONE`
 requires successful checks and a candidate within the declared file scope.
-Review the candidate before applying it. This candidate targets Linux and
-Windows. The Apple Silicon instructions below describe the earlier beta.
+Review the candidate and check results before applying changes.
 
 A native Windows/Linux/macOS Rust agent with a standard-library Python launcher.
 Repository checks can use Go, Rust/Cargo, JavaScript/Node/npm, TypeScript or Python
@@ -38,9 +42,8 @@ languages select an existing arm64 toolchain image or build
 `images/Dockerfile.polyglot.macos` with Podman. Allow adequate **VM disk space** for
 source images and temporary build layers; host SSD space alone is insufficient.
 `prepare_image.py` uses the same selected local engine. Toolchain/dependency
-preparation is separate from networkless execution. The macOS platform addition
-has its own source commit and runtime hash table in `SOURCE.json`; the original
-Windows/Linux release archives and tag are unchanged.
+preparation is separate from networkless execution. `SOURCE.json` records the package source
+revision and runtime hashes.
 
 ## Install
 
@@ -50,10 +53,10 @@ and a local OpenAI-compatible streaming gateway. Binary installation needs no Ru
 Verify the platform archive against the private release's SHA256SUMS, extract it:
 
 ```sh
-python3 -I -B install.py --prefix "$HOME/sky-beta-2"
+python3 -I -B install.py --prefix "$HOME/sky-study2"
 # For the dependency-free Python example only:
-python3 -I -B "$HOME/sky-beta-2/sky.py" setup --model codex/gpt-6-luna --pull-image
-python3 -I -B "$HOME/sky-beta-2/sky.py" doctor
+python3 -I -B "$HOME/sky-study2/sky.py" setup --model codex/gpt-6-luna --pull-image
+python3 -I -B "$HOME/sky-study2/sky.py" doctor
 ```
 
 Windows: use `python` and Windows paths. Installation requires a NEW destination.
@@ -79,7 +82,7 @@ network dependencies before running the agent:
 ```sh
 python3 -I -B prepare_image.py --project /absolute/repository --base sha256:BASE_ID --tag sky-project:beta2 --output /absolute/new-build-evidence
 # Select the resulting IMAGE ID, not the mutable tag:
-python3 -I -B "$HOME/sky-beta-2/sky.py" setup --model codex/gpt-6-luna --image sha256:RESULT_ID
+python3 -I -B "$HOME/sky-study2/sky.py" setup --model codex/gpt-6-luna --image sha256:RESULT_ID
 ```
 
 Setup is immutable per installation; use a NEW installation to change image/model. Dependency preparation supports root package-lock.json (npm ci), Cargo.lock
@@ -96,7 +99,7 @@ for secrets, do not publish it. Root manifests are not a universal workspace res
 ## Work on a repository
 
 ```sh
-python3 -I -B "$HOME/sky-beta-2/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..." --apply
+python3 -I -B "$HOME/sky-study2/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..."
 # Other sealed checks: cargo test --offline; npm test; node --test; tsc --noEmit;
 # python3 -B -m unittest discover -s tests -v
 ```
@@ -147,9 +150,8 @@ an actual container lifecycle with zero model calls. Updates use a NEW directory
 Removal: `python3 -I -B /path/sky.py uninstall --yes --purge` after saving evidence;
 only the owned installation is removed, not your project or Docker images.
 
-See [the acceptance record](https://github.com/teo-nex/Sky/blob/v0.1.0-beta.2/docs/CLOSED-BETA.md) for exact versions, real upstream
-repositories and failures. This operator-assisted, unsigned closed beta is not a
-universal repository certification, fresh-OS install test or token-saving benchmark.
+The release notes describe the Study 2 platform checks and measured tasks.
+[Study 2 release notes](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2).
 
 ## Agent First / headless MCP integration
 

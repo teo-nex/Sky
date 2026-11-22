@@ -1,5 +1,7 @@
 // Sky by NEXCORE - Created by Teo
 // SPDX-License-Identifier: MPL-2.0
+// Direct source mutation in the legacy Session is available only on Unix.
+#![cfg(unix)]
 use sky::{
     envelope,
     json::{self, JsonValue as J},

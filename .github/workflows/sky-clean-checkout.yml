@@ -37,7 +37,15 @@ jobs:
         shell: bash
         run: |
           features="$(python -B beta/build_package.py --print-features)"
-          cargo test --manifest-path crates/sky/Cargo.toml --locked --offline --features "$features" --no-fail-fast
+          filters=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # These fixtures use the same path boundary as an installed core.
+            export SKY_WINDOWS_NATIVE_TEST_ROOT="$(python -B -c 'from pathlib import Path; print(Path("crates/sky/target/debug/runs/ci-native-tests").resolve())')"
+            # The hosted runner lacks the pinned Docker Desktop Linux image.
+            # Compile the live tests and exercise them on a configured Windows host.
+            filters=(--skip native_fixed_helper_ --skip native_tools_package_and_independent_review_use_real_oci_checks)
+          fi
+          cargo test --manifest-path crates/sky/Cargo.toml --locked --offline --features "$features" --no-fail-fast -- "${filters[@]}"
       - name: Build, package and install the beta
         shell: bash
         env:

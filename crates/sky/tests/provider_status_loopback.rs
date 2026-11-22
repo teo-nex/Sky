@@ -1,6 +1,6 @@
 // Sky by NEXCORE · Created by Teo
 // SPDX-License-Identifier: MPL-2.0
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
@@ -81,7 +81,7 @@ fn exchange(response: Vec<u8>, fragment_bytes: usize, expected: &str) {
         let mut stream = loop {
             match listener.accept() {
                 Ok((stream, _)) => break stream,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     assert!(Instant::now() < deadline, "client did not connect");
                     thread::sleep(Duration::from_millis(2));
                 }
@@ -93,7 +93,8 @@ fn exchange(response: Vec<u8>, fragment_bytes: usize, expected: &str) {
         for fragment in response.chunks(fragment_bytes) {
             match stream.write_all(fragment) {
                 Ok(()) => {}
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset) => break,
+                // The client can close after classifying the headers, before reading the body.
+                Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => break,
                 Err(e) => panic!("loopback write failed: {e}"),
             }
             if fragment_bytes < response.len() {
@@ -130,7 +131,7 @@ fn exchange(response: Vec<u8>, fragment_bytes: usize, expected: &str) {
         String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
     let listener = server.join().unwrap();
     listener.set_nonblocking(true).unwrap();
-    assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock),
         "unexpected retry connection");
 }
 

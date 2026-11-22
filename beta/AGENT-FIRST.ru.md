@@ -1,4 +1,4 @@
-# Sky Agent First 0.1.0-beta.3-rc.3 — headless-установка
+# Sky Agent First 0.1.0-beta.3-rc.3+audit.1 — headless-установка
 
 На macOS Apple Silicon нативное ядро использует уже запущенную локальную Linux arm64 OCI VM. На Windows x86-64 проверки работают через Docker Desktop, на Linux x86-64 — через Docker.
 
@@ -11,11 +11,17 @@
 Замените абсолютные пути, выберите разрешённые файлы и команды проверки своего репозитория:
 
 ```sh
-python -I -B /absolute/sky/sky.py agent-init --project /absolute/project --write src/example.py --check 'python3 -I -B tests.py' --max-jobs 8 --max-parallel 2 --codex
+python -I -B /absolute/sky/sky.py agent-init --project /absolute/project --write src/example.py --check 'python3 -I -B tests.py' --check-input tests.py --max-jobs 8 --max-parallel 2 --codex
 python -I -B /absolute/sky/sky.py agent-doctor --project /absolute/project
 ```
 
 На Windows используйте `python -I -B C:\path\sky\sky.py` и абсолютные Windows-пути. Команды проверок называют инструменты внутри закреплённого Linux-образа и разбираются в argv без shell. Параметры `--write`, `--create` и `--check` можно повторять. `--create` разрешает только отсутствующие файлы в существующих папках.
+
+Передайте `--check-input` для каждого файла приёмки, который должен оставаться неизменным между заданиями. Эти файлы должны быть вне области записи. Sky отклонит изменённый вход до регистрации задания.
+
+Успешный результат содержит ревизию и SHA-256 квитанции `state/VERIFIED-CANDIDATE.json`. При повторной выдаче Sky проверяет кандидата. Отсутствующий или изменившийся кандидат даёт `CANDIDATE_INVALIDATED`. После аварийного выхода незавершённые задания получают статус `INTERRUPTED` и сохраняют артефакты и использованные слоты.
+
+В итоговом результате есть учёт расхода воркера со статусом `complete`, `partial` или `unknown`. Расход родительского агента учитывает его клиент.
 
 Команда создаёт `.sky-agent/policy.json`, дописывает правила родителя в `AGENTS.md` и сохраняет точные оригиналы для удаления интеграции. С `--codex` создаётся проектный `.codex/config.toml`: MCP-сервер `sky` по stdio и `[agents] enabled = false` и `features.multi_agent = false`, `features.multi_agent_v2 = false`. Существующие настройки агентов или Sky требуют явного объединения; до него файлы не меняются. Глобальный конфиг, PATH, авторизация и сервисы не изменяются. Доверьте проект клиенту, перезагрузите его и вызовите `sky_policy`: запись файлов и doctor ещё не подтверждают загрузку клиентом. Управляемые настройки и параметры запуска могут иметь приоритет.
 

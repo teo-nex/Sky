@@ -2,17 +2,19 @@
 """Package an already built native binary. Never downloads dependencies or keys."""
 import argparse,gzip,hashlib,io,json,os,shutil,struct,subprocess,tarfile,tomllib,zipfile
 from pathlib import Path
-FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery,study-json-recovery'
+FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery,study-json-recovery,study-parent-feedback'
 PROFILES={'beta':FEATURES,'research':FEATURES+',study-public-inputs'}
 ROOT=Path(__file__).resolve().parent.parent
 NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
-VERSION='0.1.0-beta.3-rc.3'
+VERSION='0.1.0-beta.3-rc.3+audit.1'
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def build(binary,platform,out,profile='beta'):
     data = binary.read_bytes()
     found = [name for name in PROFILES if f'sky::public-input-profile::{name}::v1'.encode() in data]
     if found != [profile]:
         raise ValueError(f'Native binary profile mismatch; build with --features {PROFILES[profile]}')
+    if b'sky::parent-feedback::v1' not in data:
+        raise ValueError('Native binary is missing the parent feedback feature')
     runtime = ROOT / 'beta/runtime'
     runtime_pins = json.loads((runtime / 'PINS.json').read_text())
     for name, expected in runtime_pins.items():

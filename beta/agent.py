@@ -5,6 +5,7 @@ the parent. Worker isolation remains the independently pinned Sky OCI runtime.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -17,7 +18,7 @@ import time
 import tomllib
 import uuid
 from pathlib import Path
-from file_updates import mkdir_private, publish_new, stage, write_new
+from file_updates import exclusive_lock, mkdir_private, publish_new, stage, write_new
 
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 MARKER = '<!-- SKY AGENT POLICY v1 -->'
@@ -125,10 +126,24 @@ def child_result(folder, returncode, key_env):
 def init(sky, args):
     """Install only explicit project-local files; never edits home/global config."""
     sky.verify()
+    parent_feedback = bool(getattr(args, 'parent_feedback', False))
+    if parent_feedback:
+        sky.require_parent_feedback()
     project = Path(args.project).resolve(strict=True)
     if not project.is_dir() or project == sky.BASE or project.is_relative_to(sky.BASE) or sky.BASE.is_relative_to(project):
         raise ValueError('Project and installation must be disjoint directories')
-    writes, creates, _ = validate_scope(project, sky.selected(project), args.write, args.create, args.check)
+    from general_project import MAX_FILE, MAX_FILES, MAX_TOTAL, relative
+
+    files = sky.selected(project)
+    writes, creates, _ = validate_scope(project, files, args.write, args.create, args.check)
+    if 'AGENTS.md' not in files and len(files) + len(creates) >= MAX_FILES:
+        raise ValueError('AGENTS.md added by onboarding would exceed the repository file limit')
+    check_inputs = {}
+    for name in sorted(set(getattr(args, 'check_input', ()))):
+        relative(name)
+        if name not in files or name in writes or name == 'AGENTS.md':
+            raise ValueError('Acceptance input must be an existing read-only file: ' + name)
+        check_inputs[name] = sha(files[name])
     if any(x == 'AGENTS.md' or x.startswith(('.sky-agent/', '.codex/')) for x in writes + creates):
         raise ValueError('The agent integration policy is not a worker-editable input')
     owned = project / '.sky-agent'
@@ -150,12 +165,12 @@ def init(sky, args):
               'manifest_sha256': sha(sky.BASE / 'MANIFEST.json'),
               'config_sha256': sha(sky.BASE / 'config.json'),
               'profile_sha256': sha(sky.BASE / 'runtime/profile.json'),
-              'write': writes, 'create': creates, 'checks': args.check,
+              'write': writes, 'create': creates, 'checks': args.check, 'check_inputs': check_inputs,
               'check_timeout': args.check_timeout, 'max_jobs': args.max_jobs,
               'max_parallel': args.max_parallel, 'allow_apply': False,
               'native_subagents_disabled_in_project_config': bool(args.codex),
               'parent_bypass_prevention': False, 'nested_workers': False,
-              'parent_feedback': bool(getattr(args,'parent_feedback',False))}
+              'parent_feedback': parent_feedback}
     policy_data = json_bytes(policy)
     policy_sha = hashlib.sha256(policy_data).hexdigest()
     workflow = (
@@ -176,6 +191,8 @@ def init(sky, args):
             'or lower token count does not establish correctness. This policy does not sandbox the parent.\n'
             '<!-- END SKY AGENT POLICY -->\n').encode()
     new_agents = (original_agents or b'') + text
+    if len(new_agents) > MAX_FILE or sum(path.stat().st_size for path in files.values()) + len(text) > MAX_TOTAL:
+        raise ValueError('Agent onboarding would exceed the repository byte limit')
     new_config = None
     if args.codex:
         command = {'command': str(Path(sys.executable).resolve()),
@@ -332,20 +349,44 @@ class Manager:
         self.policy = self.check_policy(sky, self.path, expected)
         self.root = sky.BASE / 'runs' / ('agent-' + expected[:24])
         self.root.mkdir(mode=0o700, exist_ok=True)
-        self.lock_path = self.root / 'SERVER.lock'
-        write(self.lock_path, json_bytes({'pid': os.getpid()}))
+        self.lock_path = self.root / 'SERVER.guard'
+        try:
+            self.lock = exclusive_lock(self.lock_path)
+        except OSError as error:
+            if error.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                raise FileExistsError('Another Sky MCP server is serving this policy') from error
+            raise
         self.mutex = threading.Lock()
         self.jobs = {}
         self.threads = []
         self.closing = False
-        # Previous unfinished submissions are never retried implicitly.
-        for folder in self.root.glob('job-*'):
-            req = sky.read(ordinary(folder / 'REQUEST.json'))
+        try:
+            self.recover_jobs()
+        except BaseException:
+            self.lock.close()
+            raise
+
+    def recover_jobs(self):
+        for folder in sorted(self.root.glob('job-*')):
+            request = folder / 'REQUEST.json'
             done = folder / 'FINAL.json'
-            if not done.is_file():
-                self.close()
-                raise ValueError('An earlier job has no final receipt; audit it before restarting')
-            self.jobs[req['request_id']] = {'folder': folder, 'request': req, 'final': sky.read(done)}
+            # A crash before REQUEST is published did not allow a child to start.
+            if not request.exists():
+                continue
+            req = self.sky.read(ordinary(request))
+            ident = req['request_id']
+            if ident in self.jobs or req.get('policy_sha256', self.expected) != self.expected:
+                raise ValueError('Invalid or duplicate saved Sky request')
+            if done.exists():
+                final = self.sky.read(ordinary(done))
+            else:
+                cancel = folder / 'CANCEL'
+                if not cancel.exists():
+                    write(cancel, b'1')
+                final = {'state': 'INTERRUPTED', 'error': 'The MCP server stopped before saving a final result',
+                         'usage': {'state': 'unknown'}, 'finished_at': time.time(), 'retries': 0}
+                write(done, json_bytes(final))
+            self.jobs[ident] = {'folder': folder, 'request': req, 'final': final}
 
     def submit(self, args):
         if set(args) != {'request_id', 'task'}:
@@ -368,8 +409,11 @@ class Manager:
                 raise ValueError('Parallel job limit reached; no hidden queue')
             self.sky.require_run_space(self.sky.BASE)
             project = Path(self.policy['project'])
-            validate_scope(project, self.sky.selected(project), self.policy['write'],
-                           self.policy['create'], self.policy['checks'])
+            files = self.sky.selected(project)
+            validate_scope(project, files, self.policy['write'], self.policy['create'], self.policy['checks'])
+            check_inputs = self.policy.get('check_inputs', {})
+            if any(name not in files or sha(files[name]) != digest for name, digest in check_inputs.items()):
+                raise ValueError('Pinned acceptance inputs have changed; review the project configuration')
             folder = self.root / ('job-' + uuid.uuid4().hex)
             folder.mkdir(mode=0o700)
             req = {'request_id': ident, 'task': task, 'policy_sha256': self.expected,
@@ -395,18 +439,37 @@ class Manager:
                 return
         notify(self.terminal_result(job, final))
 
-    @staticmethod
-    def terminal_result(job, final):
-        result = {'request_id': job['request']['request_id'], 'state': final['state'],
-                  'evidence_directory': str(job['folder'])}
-        if final['state'] == 'SUCCEEDED':
-            result['candidate'] = final['result'].get('candidate')
-        else:
-            details = final.get('result', final)
-            for field in ('error', 'next_step'):
-                if field in details:
-                    result[field] = details[field]
-        return result
+    def delivered_final(self, final):
+        if final is None or final['state'] != 'SUCCEEDED':
+            return final
+        result = final.get('result') or {}
+        try:
+            run = Path(result['artifacts'])
+            expected = result['candidate_receipt_sha256']
+            if (not isinstance(expected, str) or not re.fullmatch(r'[0-9a-f]{64}', expected)
+                    or run.parent != self.sky.BASE / 'runs' or not run.name.startswith('run-')
+                    or Path(result['candidate']) != run / 'state/prepared/workspace'):
+                raise ValueError('Invalid delivery reference')
+            _, receipt = self.sky.candidate_receipt(run, expected)
+            if receipt['revision'] != result['candidate_revision']:
+                raise ValueError('Invalid delivery revision')
+        except (ValueError, OSError, TypeError, KeyError):
+            failure = {'ok': False, 'error': 'CANDIDATE_INVALIDATED: verified candidate changed or is missing'}
+            if 'usage' in result:
+                failure['usage'] = result['usage']
+            return final | {'state': 'FAILED', 'result': failure}
+        return final
+
+    def terminal_result(self, job, final):
+        final = self.delivered_final(final)
+        value = {'request_id': job['request']['request_id'], 'state': final['state'],
+                 'evidence_directory': str(job['folder'])}
+        details = final.get('result', final)
+        value['usage'] = details.get('usage', {'state': 'unknown'})
+        names = (('candidate', 'candidate_revision', 'candidate_receipt_sha256', 'changed_file_count')
+                 if final['state'] == 'SUCCEEDED' else ('error', 'next_step'))
+        value.update((name, details[name]) for name in names if name in details)
+        return value
 
     def execute(self, ident):
         j = self.jobs[ident]
@@ -419,6 +482,8 @@ class Manager:
                 command.append('--' + key + '=' + name)
         for check in p['checks']:
             command.append('--check=' + check)
+        if p.get('check_inputs'):
+            command.append('--pinned-check-inputs=' + json.dumps(p['check_inputs']))
         if p.get('parent_feedback'):
             command.extend(['--parent-feedback-control', str(folder)])
         try:
@@ -505,14 +570,27 @@ class Manager:
             write(j['folder'] / ('PARENT-FEEDBACK-%04d.json' % args['round']),json_bytes(value))
         return self.status({'request_id':args['request_id']})
 
+    def job_status(self, j, final):
+        if final is not None:
+            state = final['state']
+        else:
+            state = 'AWAITING_REVIEW' if self.pending(j) is not None else 'RUNNING'
+        value = {'request_id': j['request']['request_id'], 'state': state,
+                 'cancel_requested': (j['folder'] / 'CANCEL').exists(), 'retries': 0}
+        if final is not None and state != 'SUCCEEDED':
+            details = final.get('result', final)
+            if 'error' in details:
+                value['error'] = details['error']
+        return value
+
     def status(self, args):
         j = self.job(args)
-        return {'request_id': args['request_id'], 'state': j.get('final', {}).get('state', 'AWAITING_REVIEW' if self.pending(j) is not None else 'RUNNING'),
-                'cancel_requested': (j['folder'] / 'CANCEL').exists(), 'retries': 0}
+        return self.job_status(j, self.delivered_final(j.get('final')))
 
     def result(self, args):
         j = self.job(args)
-        return self.status(args) | {'evidence_directory': str(j['folder']), 'final': j.get('final')}
+        final = self.delivered_final(j.get('final'))
+        return self.job_status(j, final) | {'evidence_directory': str(j['folder']), 'final': final}
 
     def cancel(self, args):
         j = self.job(args)
@@ -526,8 +604,7 @@ class Manager:
             self.cancel({'request_id': ident})
         for thread in self.threads:
             thread.join()
-        if self.lock_path.exists():
-            self.lock_path.unlink()
+        self.lock.close()
 
 
 def tools(parent_feedback=False):
@@ -660,6 +737,8 @@ def parsers(sub):
     init_parser.add_argument('--write', action='append', default=[])
     init_parser.add_argument('--create', action='append', default=[])
     init_parser.add_argument('--check', action='append', required=True)
+    init_parser.add_argument('--check-input', action='append', default=[],
+                             help='Pin an existing read-only acceptance file for every delegated job')
     init_parser.add_argument('--check-timeout', type=int, choices=range(1, 121), default=120)
     init_parser.add_argument('--max-jobs', type=int, choices=range(1, 65), default=8)
     init_parser.add_argument('--max-parallel', type=int, choices=range(1, 9), default=2)

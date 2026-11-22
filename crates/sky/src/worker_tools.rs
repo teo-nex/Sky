@@ -158,6 +158,24 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
         self.session.gate.used()
     }
 
+    pub(crate) fn candidate_receipt(&self, expected: &str) -> Result<JsonValue, String> {
+        let (revision, snapshot, directories) = checks::workspace_revision_snapshot(&self.prepared)?;
+        if revision != expected {
+            return Err(INTEGRITY_ERROR.into());
+        }
+        let mut files = snapshot.baseline;
+        for rule in snapshot.project_rules {
+            files.insert(rule.source, Some(rule.sha256));
+        }
+        Ok(JsonValue::Object(vec![
+            ("revision".into(), JsonValue::String(revision)),
+            ("files".into(), JsonValue::Object(
+                files.into_iter().filter_map(|(path, hash)| hash.map(|hash| (path, JsonValue::String(hash)))).collect()
+            )),
+            ("directories".into(), JsonValue::Array(directories.into_iter().map(JsonValue::String).collect())),
+        ]))
+    }
+
     pub fn is_terminal(&self) -> bool {
         self.poisoned || self.session.is_terminal() || self.native_quarantined()
     }

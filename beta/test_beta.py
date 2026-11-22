@@ -114,6 +114,29 @@ class RepositoryTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(target.stat().st_mode),0o755)
             self.assertEqual(target.read_bytes(),source.read_bytes())
 
+    def test_provider_usage_does_not_impute_missing_turns_or_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            stderr=Path(d)/'stderr.log'
+            stderr.write_bytes(b'{"event":"reasoning_route"}\n{"event":"reasoning_route"}\n')
+            turn={'usage':{'prompt_tokens':50,'completion_tokens':10,
+                           'prompt_tokens_details':{'cached_tokens':20}}}
+            partial=sky.worker_usage({'turns':[turn,{'usage':None}]},stderr)
+            self.assertEqual(partial['state'],'partial')
+            self.assertIsNone(partial['input_tokens'])
+            self.assertEqual(partial['known_tokens']['input_tokens'],50)
+            self.assertEqual(partial['observed_attempts'],2)
+            full=sky.worker_usage({'turns':[turn,turn]},stderr)
+            self.assertEqual(full['state'],'complete')
+            self.assertEqual(full['cached_input_tokens'],40)
+
+    def test_worker_environment_limits_ambient_worker_capabilities(self):
+        values={'SKY_KEY':'fake','SKY_UI_PROFILE':'example','SKY_STUDY_PREFILL_CORE':'1',
+                'ANOTHER_SECRET':'other','PATH':'path'}
+        with patch.dict(os.environ,values,clear=True):
+            self.assertEqual(sky.worker_environment('SKY_KEY'),{'SKY_KEY':'fake','PATH':'path'})
+            self.assertEqual(sky.worker_environment('SKY_KEY',True),
+                             {'SKY_KEY':'fake','PATH':'path','SKY_STUDY_PREFILL_CORE':'1'})
+
     def test_apply_failure_on_second_file_writes_result_and_restores_first(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d).resolve()
@@ -129,13 +152,18 @@ class RepositoryTests(unittest.TestCase):
             args=SimpleNamespace(project=str(project),write=['b.py','c.py'],create=['a.py'],
                                  check=['python3 c.py'],check_timeout=10,task='Update all three files',
                                  stdio=False,apply=True)
-            def finish_worker(command,stdout,stderr):
+            def finish_worker(command,stdout,stderr,env):
                 candidate=Path(command[command.index('--state')+1])/'prepared/workspace'
                 candidate.mkdir(parents=True)
                 for name in ('a.py','b.py','c.py'):
                     (candidate/name).write_bytes(b'candidate')
+                revision='fixture-revision'
+                receipt={'revision':revision,'files':{p.name:sky.digest(p) for p in candidate.iterdir()},
+                         'directories':[]}
+                sky.save(candidate.parent.parent/'VERIFIED-CANDIDATE.json',receipt)
                 result={'turns':[{'tool_calls':[{'id':'q','name':'code_verify','arguments':{'complete':True}}],
-                                  'tool_results':[{'id':'q','ok':True,'checks':[{'id':'acceptance','passed':True}]}]}]}
+                                  'tool_results':[{'id':'q','ok':True,'revision':revision,
+                                                   'checks':[{'id':'acceptance','passed':True,'revision':revision}]}]}]}
                 stdout.write(json.dumps(result).encode())
                 return SimpleNamespace(poll=lambda:0,returncode=0)
             real_replace=os.replace

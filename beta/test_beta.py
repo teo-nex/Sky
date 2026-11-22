@@ -34,6 +34,35 @@ class BetaTests(unittest.TestCase):
             with self.assertRaises(ValueError):installer.install(s,p/'new')
 
 class RepositoryTests(unittest.TestCase):
+    def test_partial_create_scope_applies_only_delivered_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            project, candidate, run = (root / n for n in ('project', 'candidate', 'run'))
+            for path in (project, candidate, run):
+                path.mkdir()
+            original = project / 'main.go'
+            original.write_bytes(b'old')
+            baseline = {'main.go': sky.digest(original)}
+            modes = {'main.go': stat.S_IMODE(original.stat().st_mode)}
+            (candidate / 'main.go').write_bytes(b'new')
+            allowed = {'used.go', 'unused.go'}
+            self.assertEqual(sky.candidate_creations(candidate, baseline, allowed), set())
+            (candidate / 'used.go').write_bytes(b'added')
+            created = sky.candidate_creations(candidate, baseline, allowed)
+            self.assertEqual(created, {'used.go'})
+            sky.apply_candidate(project, candidate, run, baseline, modes, ['main.go', *created], created)
+            self.assertEqual(original.read_bytes(), b'new')
+            self.assertEqual((project / 'used.go').read_bytes(), b'added')
+            self.assertFalse((project / 'unused.go').exists())
+            self.assertEqual(sky.read(run / 'APPLY-PLAN.json')['created'], ['used.go'])
+            (candidate / 'extra.go').write_bytes(b'extra')
+            with self.assertRaisesRegex(ValueError, 'Candidate file set changed'):
+                sky.candidate_creations(candidate, baseline, allowed)
+            (candidate / 'extra.go').unlink()
+            (candidate / 'main.go').unlink()
+            with self.assertRaisesRegex(ValueError, 'Candidate file set changed'):
+                sky.candidate_creations(candidate, baseline, allowed)
+
     def test_helper_protocol_preserves_unicode_with_cp1251_stdout(self):
         import io
         from unittest.mock import patch

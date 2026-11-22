@@ -9,7 +9,7 @@ class Tests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name).resolve();self.base=self.root/'install';self.base.mkdir();(self.base/'runtime').mkdir();(self.base/'runs').mkdir()
   for n,v in [('MANIFEST.json',{}),('config.json',{'api_key_env':'SKY_FIXTURE_KEY'}),('runtime/profile.json',{})]:(self.base/n).write_text(json.dumps(v))
-  (self.base/'sky.py').write_text("import json,time,sys\nfrom pathlib import Path\nc=Path(sys.argv[sys.argv.index('--cancel-file')+1])\nif 'wait' in sys.argv:\n while not c.exists():time.sleep(.02)\n print(json.dumps({'ok':False,'error':'CANCELLED'}));sys.exit(1)\nprint(json.dumps({'ok':True,'applied':False}))\n")
+  (self.base/'sky.py').write_text("import json,time,sys\nfrom pathlib import Path\nc=Path(sys.argv[sys.argv.index('--cancel-file')+1])\nif '--task=wait' in sys.argv:\n while not c.exists():time.sleep(.02)\n print(json.dumps({'ok':False,'error':'CANCELLED'}));sys.exit(1)\nprint(json.dumps({'ok':True,'applied':False}))\n")
   self.project=self.root/'project';self.project.mkdir();(self.project/'code.py').write_text('print(1)\n')
   self.stub=argparse.Namespace(BASE=self.base,VERSION='fixture',verify=lambda:None,selected=sky.selected,read=sky.read)
   self.args=argparse.Namespace(project=str(self.project),write=['code.py'],create=[],check=['python3 code.py'],check_timeout=10,max_jobs=2,max_parallel=1,codex=True)

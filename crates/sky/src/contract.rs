@@ -687,7 +687,10 @@ mod tests {
         assert!(validate_path_syntax(path, false).is_ok());
         assert!(validate_path_syntax(path, true).is_err());
         assert!(validate_path_syntax("password_validation.json", false).is_err());
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        #[cfg(target_os = "windows")]
+        let base = std::path::PathBuf::from(base.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
+        let root = base.join(format!(
             "sky-profile-{}-{}",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()

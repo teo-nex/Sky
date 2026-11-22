@@ -310,8 +310,10 @@ def run(a):
         value=json.loads(seal.stdout)
     except ValueError:
         value={}
+    if not isinstance(value,dict):
+        value={}
     if seal.returncode or not value.get('ok'):
-        reason=value.get('error')
+        reason=value.get('message') or value.get('error')
         detail=': '+reason if isinstance(reason,str) else ''
         raise ValueError('Contract seal failed'+detail+'; see '+str(run/'seal.stdout'))
     save(run/'task.contract',value['contract'])

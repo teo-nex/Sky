@@ -404,13 +404,13 @@ class Manager:
         j = self.jobs[ident]
         p, folder = self.policy, j['folder']
         command = [sys.executable, '-I', '-B', str(self.sky.BASE / 'sky.py'), 'run',
-                   '--project', p['project'], '--task', j['request']['task'],
+                   '--project', p['project'], '--task=' + j['request']['task'],
                    '--check-timeout', str(p['check_timeout']), '--cancel-file', str(folder / 'CANCEL')]
         for key in ('write', 'create'):
             for name in p[key]:
-                command.extend(['--' + key, name])
+                command.append('--' + key + '=' + name)
         for check in p['checks']:
-            command.extend(['--check', check])
+            command.append('--check=' + check)
         if p.get('parent_feedback'):
             command.extend(['--parent-feedback-control', str(folder)])
         try:

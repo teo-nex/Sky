@@ -1,4 +1,4 @@
-# Sky Agent First 0.1.0-beta.3-rc.3 — headless integration
+# Sky Agent First 0.1.0-beta.3-rc.4 — headless integration
 
 On macOS Apple Silicon the native core uses an existing local Linux arm64 OCI VM. On Windows x86-64, checks run through Docker Desktop. On Linux x86-64, they use Docker.
 
@@ -24,7 +24,7 @@ On Windows use `python -I -B C:\path\sky\sky.py` and Windows absolute paths; acc
 | Tool | Operation |
 | --- | --- |
 | `sky_policy` | Inspect the operator-fixed model/configuration hashes, writable scope, checks and limits. |
-| `sky_run` | Submit once and receive the terminal state, candidate and evidence location when the worker finishes. The candidate is never applied automatically. Available unless parent feedback is enabled. |
+| `sky_run` | Only the `task` argument is required. Submit once and receive the terminal state, candidate and evidence location when the worker finishes. The candidate is never applied automatically. Available unless parent feedback is enabled. |
 | `sky_submit` | Submit `{request_id, task}`; no authority overrides. |
 | `sky_status` | Poll RUNNING, SUCCEEDED, FAILED or CANCELLED. |
 | `sky_cancel` | Request cooperative cancellation; poll to a terminal receipt. |

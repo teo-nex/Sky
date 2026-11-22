@@ -1,4 +1,4 @@
-# Sky 0.1.0-beta.3-rc.3 — repository beta candidate
+# Sky 0.1.0-beta.3-rc.4 — repository beta candidate
 
 Configure a new installation for `codex/gpt-6.1-terra` and put the full
 specification in a read-only project file such as `TASK.md` (up to 16,000
@@ -8,6 +8,8 @@ UTF-8 bytes).
 python3 -I -B /path/to/sky.py run --project /path/to/repo \
   --task-file TASK.md --write src/module.py --check "python3 -B tests.py"
 ```
+
+To write the repair into the project in one run, add `--apply` to this command. Sky applies the changes after verification.
 
 The worker reads the task, edits the declared files and runs the sealed checks.
 `RESULT.json` records the status, candidate location and task SHA-256. `DONE`
@@ -51,10 +53,10 @@ and a local OpenAI-compatible streaming gateway. Binary installation needs no Ru
 Verify the platform archive against the private release's SHA256SUMS, extract it:
 
 ```sh
-python3 -I -B install.py --prefix "$HOME/sky-beta-rc3"
+python3 -I -B install.py --prefix "$HOME/sky-beta-rc4"
 # For the dependency-free Python example only:
-python3 -I -B "$HOME/sky-beta-rc3/sky.py" setup --model codex/gpt-6-luna --pull-image
-python3 -I -B "$HOME/sky-beta-rc3/sky.py" doctor
+python3 -I -B "$HOME/sky-beta-rc4/sky.py" setup --model codex/gpt-6.1-terra --pull-image
+python3 -I -B "$HOME/sky-beta-rc4/sky.py" doctor
 ```
 
 On Windows, use `python` and absolute Windows paths. Install into a new directory on a local volume with persistent ACLs, such as NTFS.
@@ -80,7 +82,7 @@ network dependencies before running the agent:
 ```sh
 python3 -I -B prepare_image.py --project /absolute/repository --base sha256:BASE_ID --tag sky-project:beta2 --output /absolute/new-build-evidence
 # Select the resulting IMAGE ID, not the mutable tag:
-python3 -I -B "$HOME/sky-beta-rc3/sky.py" setup --model codex/gpt-6-luna --image sha256:RESULT_ID
+python3 -I -B "$HOME/sky-beta-rc4/sky.py" setup --model codex/gpt-6.1-terra --image sha256:RESULT_ID
 ```
 
 Setup is immutable per installation; use a NEW installation to change image/model. Dependency preparation supports root package-lock.json (npm ci), Cargo.lock
@@ -97,7 +99,7 @@ for secrets, do not publish it. Root manifests are not a universal workspace res
 ## Work on a repository
 
 ```sh
-python3 -I -B "$HOME/sky-beta-rc3/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..." --apply
+python3 -I -B "$HOME/sky-beta-rc4/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..." --apply
 # Other sealed checks: cargo test --offline; npm test; node --test; tsc --noEmit;
 # python3 -B -m unittest discover -s tests -v
 ```

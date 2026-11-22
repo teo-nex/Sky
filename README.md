@@ -6,9 +6,9 @@ Sky is an experimental execution layer for AI coding agents. A parent delegates 
 
 ## Closed beta
 
-**Current pilot build — `0.1.0-beta.3-rc.3+audit.1`.** Ask in the closed beta chat for your platform archive and `SHA256SUMS`. Use the installation and Agent First guides bundled in that archive.
+**Closed beta download — `0.1.0-beta.3-rc.3+audit.1`.** Choose your platform archive and verify it against `SHA256SUMS`. [Download the pilot build](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3%2Baudit.1) · [Installation (EN)](https://github.com/teo-nex/Sky/blob/d794f979ae5e595cb02882748363768320ef7b3d/beta/README.en.md) · [Установка (RU)](https://github.com/teo-nex/Sky/blob/d794f979ae5e595cb02882748363768320ef7b3d/beta/README.ru.md).
 
-**Latest GitHub download — `0.1.0-beta.3-rc.2+study.2`.** This build pins selected research input files to their study hashes. [GitHub release and checksums](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) · [Installation guide](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
+**Study 2 release — `0.1.0-beta.3-rc.2+study.2`.** This build pins selected research input files to their study hashes. [GitHub release and checksums](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) · [Installation guide](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
 
 | Host | Archive suffix | Runtime for checks |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ Install Python 3.11+ and have a local OpenAI-compatible gateway with streaming t
 
 ## Connect Codex
 
-Run `sky.py agent-init --codex` for a project with explicit writable files and a check, then run `agent-doctor`. Reload the trusted project in Codex and call `sky_policy` to confirm the MCP server loaded. For a first task, delegate a small change through `sky_run` and review the returned candidate and check results. [Agent First guide for Study 2](beta/AGENT-FIRST.en.md) · [Подключение Codex для Study 2](beta/AGENT-FIRST.ru.md) · [Быстрый старт Study 2](https://github.com/teo-nex/Sky/blob/a7a6ae7533236a21e5edb69b73345d2d92d76ad7/docs/STUDY2-QUICKSTART.ru.md).
+Run `sky.py agent-init --codex` for a project with explicit writable files and a check, then run `agent-doctor`. Reload the trusted project in Codex and call `sky_policy` to confirm the MCP server loaded. For a first task, delegate a small change through `sky_run` and review the returned candidate and check results. [Connect Codex (EN)](https://github.com/teo-nex/Sky/blob/d794f979ae5e595cb02882748363768320ef7b3d/beta/AGENT-FIRST.en.md) · [Подключение Codex (RU)](https://github.com/teo-nex/Sky/blob/d794f979ae5e595cb02882748363768320ef7b3d/beta/AGENT-FIRST.ru.md).
 
 ## How it works
 

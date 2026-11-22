@@ -2,7 +2,8 @@
 
 Выберите архив для macOS Apple Silicon, Windows x86-64 или Linux x86-64.
 Study 2 сверяет отдельные файлы исследования с закреплёнными хешами. Для пилота
-`0.1.0-beta.3-rc.3+audit.1` используйте инструкции из архива в бета-чате.
+`0.1.0-beta.3-rc.3+audit.1` скачайте свой архив и откройте инструкцию к нему.
+[Загрузки и инструкции к закрытой бете](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3%2Baudit.1).
 [Архивы и контрольные суммы Study 2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2).
 
 Настройте новую установку на `codex/gpt-6.1-terra`. Положите полное ТЗ в файл

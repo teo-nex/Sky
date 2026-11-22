@@ -277,6 +277,7 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
         let is_allowed_config = if has_config && is_terminal && seg.is_ascii() {
             seg.rsplit('.').next().map_or(false, |ext| {
                 SOURCE_EXTS.iter().any(|&e| ext.eq_ignore_ascii_case(e)) || matches!(seg, "tsconfig.json" | "jsconfig.json")
+                    || (!is_write && !_is_private_directory && seg == ".editorconfig")
                     // Read-only specifications follow the existing JSON input
                     // exception. This does not admit credential keywords,
                     // hidden components, config directories or document writes.
@@ -895,6 +896,18 @@ mod repository_boundary_tests {
         for p in [".gitignore", ".cargo/config.toml", ".github/workflows/ci.yml", ".clippy.toml", "src/main.ts"] { assert!(validate_path_syntax(p,false).is_ok(), "{p}"); }
         assert!(validate_path_syntax("tsconfig.json",true).is_ok());
         for p in [".env", ".ssh/id_ed25519", ".aws/credentials", ".git/config", "secret.json", "auth.json", "src/../x.rs"] { assert!(validate_path_syntax(p,false).is_err(), "{p}"); }
+    }
+    #[test]
+    fn editorconfig_is_an_exact_read_only_repository_file() {
+        for path in [".editorconfig", "src/.editorconfig"] {
+            assert!(validate_path_syntax(path, false).is_ok(), "{path}");
+            assert!(validate_path_syntax(path, true).is_err(), "{path}");
+            assert!(validate_private_directory_path(path).is_err(), "{path}");
+        }
+        for path in [".editorconfig/config.json", ".editorconfig.local", ".EditorConfig",
+                     "credentials/.editorconfig", ".editorconfig.secret"] {
+            assert!(validate_path_syntax(path, false).is_err(), "{path}");
+        }
     }
     #[test] fn repository_input_count_is_bounded() {
         let inputs=(0..2048).map(|i|format!("\"src/f{i}.rs\"")).collect::<Vec<_>>().join(",");

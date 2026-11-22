@@ -192,6 +192,14 @@ def snapshot_file(source, target):
         target.chmod(0o644 | (source.stat().st_mode & 0o111))
 
 
+def candidate_creations(candidate, baseline, allowed_creates):
+    delivered = set(selected(candidate))
+    created = delivered.difference(baseline)
+    if not delivered.issuperset(baseline) or not created.issubset(allowed_creates):
+        raise ValueError('Candidate file set changed')
+    return created
+
+
 def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates):
     from general_project import canonical
     originals=run_dir/'originals'
@@ -353,13 +361,13 @@ def run(a):
                 raise ValueError('Run cancelled/timed out; partial artifacts retained at '+str(run))
         response=read(run/'stdout.json');candidate=run/'state/prepared/workspace';ok=rc==0 and verified(response,check_ids)
         if ok:
-            if set(selected(candidate))!=set(files)|creates:raise ValueError('Candidate file set changed')
+            delivered_creates = candidate_creations(candidate, baseline, creates)
             if any(digest(candidate/n)!=sha for n,sha in baseline.items() if n not in writable):raise ValueError('Candidate changed read-only inputs')
         applied=False
         apply_error=None
         if ok and a.apply:
             try:
-                apply_candidate(project,candidate,run,baseline,modes,writable,creates)
+                apply_candidate(project,candidate,run,baseline,modes,sorted(set(writes) | delivered_creates),delivered_creates)
                 applied=True
             except (ValueError,OSError,KeyboardInterrupt) as error:
                 apply_error=str(error)

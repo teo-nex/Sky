@@ -1,7 +1,8 @@
-#![cfg(feature = "study-post-write-receipt")]
+// This legacy session mutates source directly. Windows checks post-write tools
+// against an installed private workspace in windows_native_contract.rs.
+#![cfg(all(feature = "study-post-write-receipt", unix))]
 use sky::{envelope, json::{self, JsonValue as J}, sealed, session::Session};
 use std::{fs, path::PathBuf, sync::atomic::{AtomicU64, Ordering}};
-#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -11,7 +12,6 @@ impl Fixture {
         let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "sky-post-write-receipt-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir(&root).unwrap();
-        #[cfg(unix)]
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let source = root.join("source"); fs::create_dir(&source).unwrap();
         fs::write(source.join("a.txt"), "OLD\n").unwrap();

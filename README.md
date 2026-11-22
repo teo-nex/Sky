@@ -4,16 +4,13 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Closed beta: 0.1.0-beta.2-agent.1** — Agent First packages for macOS ARM64, Windows x86-64 and Linux x86-64.
-[Download the measured prerelease](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2-agent.1) · [macOS ARM64 guide](https://github.com/teo-nex/Sky/blob/bb807ad6b1ff1f3bcdf04f32df07d5a6bf203988/docs/MACOS-BETA.md) · [Install / first task](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
+**Current closed-beta candidate: Sky 0.1.0-beta.3-rc.2+study.2** (`6cc4731`).
 
-**Optional local diagnostics:** [English](docs/DIAGNOSTICS.en.md) · [Русский](docs/DIAGNOSTICS.ru.md) · [Standalone exporter](beta/sky-diagnostics.py). One Python file for macOS, Linux and Windows; manual ZIP export, no upload. The measured release archives remain unchanged.
+[Download the exact prerelease](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) · [Установка и первая проверка](docs/STUDY2-QUICKSTART.ru.md) · [Release installation CI](https://github.com/teo-nex/Sky/actions/runs/44970838190).
 
-The beta supports bounded repositories with explicit writable paths and operator-defined checks, including Go, Rust and Node/JavaScript toolchains as well as Python. Checks build in a disposable copy, using an explicitly pinned image with dependencies prepared before execution. It requires Python 3.11+ on the host, a compatible local gateway, and Docker on Windows/Linux or the separately qualified Podman setup on macOS ARM64. Windows checks run in Linux OCI through Docker Desktop. See the [acceptance record and limits](docs/CLOSED-BETA.md); integration tasks do not establish token savings or universal repository compatibility.
+The release has native macOS arm64, Windows x64 and Linux x64 packages. Agent First configures project-local MCP for Codex. It uses explicit writable paths and checks in a pinned Linux OCI image. A single `sky_run` call returns a terminal result and the path to the candidate. Review the candidate before applying it. The native Mac and Windows checks used Codex and the Relay Desk task.
 
-## Agent First · headless
-
-The [Agent First add-on](beta/AGENT-FIRST.en.md) ([Русский](beta/AGENT-FIRST.ru.md)) provides project-local MCP onboarding over the same beta.2 native core. The operator fixes writable files, checks and budgets; the parent receives five Sky tools for submission, status, cancellation and candidate review. No extra desktop window, nested worker, automatic retry or auto-apply is needed. Instructions require delegation through Sky; project-local client settings disable native subagents where supported. They do not sandbox the parent or prevent bypass through unrestricted shell/network tools. [macOS / Windows / Linux packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2-agent.1) · [Tested behavior and client-loading limits](docs/AGENT-FIRST-ACCEPTANCE.md).
+[Previous beta.2 packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2-agent.1) · [Standalone local diagnostics for beta.2](docs/DIAGNOSTICS.en.md).
 
 ## How it works
 
@@ -35,7 +32,7 @@ These historical snapshots remain unchanged. The current beta combines their pla
 
 The default branch now contains the unified beta source. Historical source and outcomes remain on their named research branches. The separately qualified [Windows cleanup update](docs/WINDOWS-CLEANUP-v355.md) is published on [`research/sky-windows-cleanup-v355`](https://github.com/teo-nex/Sky/tree/research/sky-windows-cleanup-v355), with exact source and runtime helper hashes. Historical branches remain unchanged.
 
-## Current release study — 972 MAIN attempts
+## Beta.2 study — 972 MAIN attempts
 
 **[Read the white paper](docs/research/BETA2-MIRRORED.en.md)** · **[Полный отчёт на русском](docs/research/BETA2-MIRRORED.ru.md)** · [Results and original contrasts](research/beta2-mirrored-20261104/results.json) · [Outcome metadata CSV](research/beta2-mirrored-20261104/attempts.csv)
 

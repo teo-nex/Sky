@@ -2,27 +2,32 @@
 """Package an already built native binary. Never downloads dependencies or keys."""
 import argparse,gzip,hashlib,io,json,os,shutil,struct,subprocess,tarfile,tomllib,zipfile
 from pathlib import Path
-FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery,study-json-recovery,study-public-inputs'
+FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery,study-json-recovery'
+PROFILES={'beta':FEATURES,'research':FEATURES+',study-public-inputs'}
 ROOT=Path(__file__).resolve().parent.parent
 NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
-VERSION='0.1.0-beta.3-rc.2+study.2'
+VERSION='0.1.0-beta.3-rc.3'
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
-def build(binary,platform,out):
+def build(binary,platform,out,profile='beta'):
     data = binary.read_bytes()
+    found = [name for name in PROFILES if f'sky::public-input-profile::{name}::v1'.encode() in data]
+    if found != [profile]:
+        raise ValueError(f'Native binary profile mismatch; build with --features {PROFILES[profile]}')
     runtime = ROOT / 'beta/runtime'
     runtime_pins = json.loads((runtime / 'PINS.json').read_text())
     for name, expected in runtime_pins.items():
         if sha(runtime / name) != expected or expected.encode('ascii') not in data:
             raise ValueError(f'Runtime pin mismatch for {name}. Build the native binary from this source tree.')
     out.mkdir(exist_ok=False,parents=False)
-    p=out/('sky-'+VERSION+'-'+platform);p.mkdir();(p/'bin').mkdir()
+    suffix='-research' if profile=='research' else ''
+    p=out/('sky-'+VERSION+suffix+'-'+platform);p.mkdir();(p/'bin').mkdir()
     if platform.startswith('windows') and data[:2]!=b'MZ':raise ValueError('Expected native PE executable')
     if platform.startswith('linux') and data[:4]!=b'\x7fELF':raise ValueError('Expected native ELF executable')
     if platform.startswith('macos'):
         expected=0x0100000c if platform=='macos-arm64' else 0x01000007
         if len(data)<32 or data[:4]!=b'\xcf\xfa\xed\xfe' or struct.unpack_from('<I',data,4)[0]!=expected:
             raise ValueError('Expected native Mach-O executable for '+platform)
-    for n in ['sky.py','agent.py','install.py','prepare_image.py','README.en.md','README.ru.md','AGENT-FIRST.en.md','AGENT-FIRST.ru.md']:shutil.copyfile(ROOT/'beta'/n,p/n)
+    for n in ['sky.py','agent.py','file_updates.py','install.py','prepare_image.py','README.en.md','README.ru.md','AGENT-FIRST.en.md','AGENT-FIRST.ru.md']:shutil.copyfile(ROOT/'beta'/n,p/n)
     for n in ['runtime','example','images']:shutil.copytree(ROOT/'beta'/n,p/n,ignore=shutil.ignore_patterns('__pycache__'))
     shutil.copyfile(ROOT/'LICENSE',p/'LICENSE')
     core=p/'bin'/('sky-core.exe' if platform.startswith('windows') else 'sky-core');core.write_bytes(data);core.chmod(0o755)
@@ -45,9 +50,9 @@ def build(binary,platform,out):
             relative=Path(name)
             if relative.is_absolute() or '..' in relative.parts or sha(ROOT/relative)!=expected:raise ValueError('Exported source changed')
         dirty=None  # No Git index in an export; do not invent a clean Git result.
-    (p/'SOURCE.json').write_text(json.dumps({'repository':'https://github.com/teo-nex/Sky','base_release_tag':'v0.1.0-beta.2-agent.1','historical_source_commit':'1580be60fe531f78505fc2e1447b803be4fffb66','worker_fix_source_commit':'31b5fffa089996d6652b9885508d55f0b0fae2ea','build_profile':'whitepaper-worker-fixes-v822','package_version_tag':'v'+VERSION,'source_commit':revision,'source_dirty':dirty,'source_export_verified':exported is not None,'source_export_archive_sha256':None if exported is None else exported['archive_sha256'],'adapter_version':VERSION,'features':FEATURES,'native_version':NATIVE_VERSION,'native_binary_sha256':sha(core),'native_sources':source,'runtime_pins':runtime_pins},indent=2)+'\n')
+    (p/'SOURCE.json').write_text(json.dumps({'repository':'https://github.com/teo-nex/Sky','base_release_tag':'v0.1.0-beta.3-rc.2+study.2','historical_source_commit':'1580be60fe531f78505fc2e1447b803be4fffb66','worker_fix_source_commit':'31b5fffa089996d6652b9885508d55f0b0fae2ea','build_profile':profile,'package_version_tag':'v'+VERSION,'source_commit':revision,'source_dirty':dirty,'source_export_verified':exported is not None,'source_export_archive_sha256':None if exported is None else exported['archive_sha256'],'adapter_version':VERSION,'features':PROFILES[profile],'native_version':NATIVE_VERSION,'native_binary_sha256':sha(core),'native_sources':source,'runtime_pins':runtime_pins},indent=2)+'\n')
     files={f.relative_to(p).as_posix():sha(f) for f in sorted(p.rglob('*')) if f.is_file()}
-    (p/'MANIFEST.json').write_text(json.dumps({'version':VERSION,'platform':platform,'files':files},indent=2)+'\n')
+    (p/'MANIFEST.json').write_text(json.dumps({'version':VERSION,'profile':profile,'platform':platform,'files':files},indent=2)+'\n')
     if platform.startswith('windows'):
         archive=out/(p.name+'.zip')
         with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED) as z:
@@ -62,4 +67,16 @@ def build(binary,platform,out):
                     info=tarfile.TarInfo(p.name+'/'+f.relative_to(p).as_posix());b=f.read_bytes();info.size=len(b);info.mode=0o755 if f==core else 0o644;info.mtime=0;t.addfile(info,io.BytesIO(b))
     return {'archive':str(archive),'sha256':sha(archive),'files':len(files),'binary_sha256':sha(core)}
 if __name__=='__main__':
-    a=argparse.ArgumentParser();a.add_argument('--binary',type=Path,required=True);a.add_argument('--platform',choices=['windows-x86_64','linux-x86_64','macos-arm64','macos-x86_64'],required=True);a.add_argument('--output',type=Path,required=True);v=a.parse_args();print(json.dumps(build(v.binary,v.platform,v.output)))
+    a=argparse.ArgumentParser()
+    a.add_argument('--profile',choices=PROFILES,default='beta')
+    a.add_argument('--print-features',action='store_true')
+    a.add_argument('--binary',type=Path)
+    a.add_argument('--platform',choices=['windows-x86_64','linux-x86_64','macos-arm64','macos-x86_64'])
+    a.add_argument('--output',type=Path)
+    v=a.parse_args()
+    if v.print_features:
+        print(PROFILES[v.profile])
+    elif not (v.binary and v.platform and v.output):
+        a.error('--binary, --platform and --output are required when packaging')
+    else:
+        print(json.dumps(build(v.binary,v.platform,v.output,v.profile)))

@@ -1,8 +1,8 @@
-# Sky Agent First — headless integration
+# Sky Agent First 0.1.0-beta.3-rc.3 — headless integration
 
-macOS arm64 uses a native Mach-O core and an existing local Linux arm64 OCI VM. All five MCP tools, sealed worker checks, cancellation and cleanup remain part of this platform package. Its runtime pins are rebuilt and recorded separately; no old release archive is replaced.
+On macOS Apple Silicon the native core uses an existing local Linux arm64 OCI VM. On Windows x86-64, checks run through Docker Desktop. On Linux x86-64, they use Docker.
 
-The `0.1.0-beta.2-agent.1` package adds a project-local MCP adapter to the accepted beta.2 native core. It does not change the native core or retroactively extend any research result. Python 3.11+, an existing Docker installation and an operator-pinned toolchain image remain required. Windows workers execute checks in Linux OCI through Docker Desktop.
+Each platform package includes the native core and the project-local MCP adapter. Python 3.11+ and an operator-pinned toolchain image are required.
 
 Install into a **new** directory using `install.py`, then run `sky.py setup` as described in README.en.md. Provide a local OpenAI-compatible gateway and its key through the environment. The gateway must be available on the same machine as this MCP server. A remote gateway bridge for MCP is not included; the separate `run --stdio` operator transport remains available. Never put keys in project configuration or prompts.
 
@@ -19,7 +19,7 @@ On Windows use `python -I -B C:\path\sky\sky.py` and Windows absolute paths; acc
 
 `agent-init` writes a bounded `.sky-agent/policy.json` and appends parent instructions to `AGENTS.md`, retaining exact originals for removal. `--codex` also adds `.codex/config.toml`: a stdio `sky` MCP server, `[agents] enabled = false`, and both `features.multi_agent = false` and `features.multi_agent_v2 = false`. Existing `[agents]`/`[features]` settings or an existing Sky server cause an explicit merge conflict before any write. Home/global configuration, PATH, auth and services are never edited. Trust/reload the project in the client, then call `sky_policy`; a file written or a successful doctor is not proof that the client loaded it. Client policies and command-line overrides may take precedence.
 
-## Five tools
+## MCP tools
 
 | Tool | Operation |
 | --- | --- |
@@ -29,6 +29,8 @@ On Windows use `python -I -B C:\path\sky\sky.py` and Windows absolute paths; acc
 | `sky_status` | Poll RUNNING, SUCCEEDED, FAILED or CANCELLED. |
 | `sky_cancel` | Request cooperative cancellation; poll to a terminal receipt. |
 | `sky_result` | Retrieve the candidate and evidence paths; inspect before applying. |
+
+The policy can declare up to 64 writable paths and 16 checks. A task may contain up to 1,000 Unicode characters. Validation failures are returned before a job is registered. Terminal failures include an actionable diagnostic when Sky emits one.
 
 Submission IDs are idempotent for the same task, persist across normal server restarts and reject reuse for a different task. The lifetime job budget is not reset by restarting. Concurrency is bounded; full admission fails instead of hiding a queue. No automatic retry, fallback, nested worker or auto-apply is offered. EOF/SIGTERM requests cooperative cancellation and drains owned workers. Abandoned locks or jobs without final receipts require inspection; they are not silently retried. Evidence remains under the installation's `runs` directory.
 

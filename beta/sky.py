@@ -3,21 +3,20 @@
 SPDX-License-Identifier: MPL-2.0
 """
 from __future__ import annotations
-import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, time, uuid
+import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, time, uuid
 from pathlib import Path
 
-VERSION='0.1.0-beta.3-rc.2+study.2'
+VERSION='0.1.0-beta.3-rc.3'
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/'runtime'))
 sys.path.insert(0,str(BASE))
+from file_updates import publish_new, stage, write_new
 IMAGE=('python@sha256:281d39ff02e3b389401586134ff9e6572954687822a58055ec07a60ded4e0b7f' if sys.platform=='darwin' else
        'python@sha256:47f36929d95852c8aa959380eeeea761ba7411ebe793d090da4cd518ac3af237')
 def save(path,value):
-    path=Path(path)
-    with path.open('x',encoding='utf-8') as f:json.dump(value,f,ensure_ascii=False,indent=2);f.write('\n')
-    if os.name!='nt':path.chmod(0o600)
+    write_new(Path(path), (json.dumps(value,ensure_ascii=False,indent=2)+'\n').encode('utf-8'))
 def read(path):return json.loads(Path(path).read_text(encoding='utf-8'))
 def digest(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def core():return BASE/'bin'/('sky-core.exe' if os.name=='nt' else 'sky-core')
@@ -59,18 +58,52 @@ def setup(a):
     from platform import machine
     architecture='arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'amd64'
     if image['Architecture']!=architecture or image['Os']!='linux' or image['Config'].get('Volumes'):raise ValueError('Expected volume-free linux/'+architecture+' toolchain image')
-    (BASE/'runs').mkdir(mode=0o700)
-    if sys.platform=='darwin':
-        from image_profile_macos import make_profile
-        from macos_engine import discover
-        save(BASE/'runtime/engine.json',discover())
-    else:
-        from image_profile import make_profile
-    profile=make_profile(image,BASE/'runs')
-    save(BASE/'runtime/profile.json',profile)
-    (BASE/'runtime/python.path').write_text(str(Path(sys.executable).resolve())+'\n',encoding='utf-8')
-    if os.name!='nt':(BASE/'runtime/python.path').chmod(0o600)
-    save(BASE/'config.json',config)
+    lock=BASE/'.setup-lock'
+    lock.mkdir(mode=0o700)
+    runs=BASE/'runs'
+    created_runs=False
+    written=[]
+    try:
+        if (BASE/'config.json').exists():raise ValueError('Already configured; use a fresh installation to change the beta configuration.')
+        from general_project import canonical
+        canonical(runs, existing=False)
+        try:
+            runs.mkdir(mode=0o700)
+            created_runs=True
+        except FileExistsError:
+            if not runs.is_dir() or any(runs.iterdir()):
+                raise ValueError('Existing runs directory is not empty; preserve it and use a fresh installation')
+        items=[]
+        if sys.platform=='darwin':
+            from image_profile_macos import make_profile
+            from macos_engine import CONFIG, discover, load_engine
+            items.append((BASE/'runtime/engine.json', load_engine() if CONFIG.exists() else discover()))
+        else:
+            from image_profile import make_profile
+        profile=make_profile(image,runs)
+        items.extend([(BASE/'runtime/profile.json',profile),
+                      (BASE/'runtime/python.path',str(Path(sys.executable).resolve())+'\n')])
+        for target, value in items:
+            canonical(target, existing=False)
+            if target.exists():
+                # Older launchers could leave a prefix of these outputs without config.json.
+                data=target.read_text(encoding='utf-8') if target.is_file() and target.stat().st_nlink==1 else None
+                actual=json.loads(data) if isinstance(value,dict) and data is not None else data
+                if actual!=value:
+                    raise ValueError('Partial setup data differs from this setup: '+str(target))
+                continue
+            if isinstance(value,dict):save(target,value)
+            else:write_new(target,value.encode('utf-8'))
+            written.append(target)
+        save(BASE/'config.json',config)
+    except BaseException:
+        for target in reversed(written):
+            target.unlink()
+        if created_runs and not any(runs.iterdir()):
+            runs.rmdir()
+        raise
+    finally:
+        lock.rmdir()
     print(json.dumps({'ok':True,'version':VERSION,'configured':True,'image':profile['image_id'],'credentials_saved':False}))
 def doctor(a):
     verify();config=read(BASE/'config.json')
@@ -143,31 +176,113 @@ VERIFY_CANDIDATE = (
     'the candidate in this session and verify again.'
 )
 
+def snapshot_file(source, target):
+    shutil.copyfile(source,target)
+    if os.name!='nt':
+        target.chmod(0o644 | (source.stat().st_mode & 0o111))
+
+
+def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates):
+    from general_project import canonical
+    current=selected(project)
+    if set(current)!=baseline.keys() or any(
+        digest(p)!=baseline[n] or stat.S_IMODE(p.stat().st_mode)!=modes[n]
+        for n,p in current.items()
+    ):
+        raise ValueError('Source project changed during run; refusing apply')
+    originals=run_dir/'originals'
+    originals.mkdir()
+    entries=[]
+    temporaries=[]
+    written=[]
+    conflicts=[]
+    try:
+        for name in writable:
+            target=canonical(project/name, existing=name not in creates)
+            candidate_bytes=(candidate/name).read_bytes()
+            before=None
+            mode=modes.get(name,0o644)
+            if mode & 0o7000:
+                raise ValueError('Special mode on apply destination: '+name)
+            if name not in creates:
+                data=target.read_bytes()
+                if hashlib.sha256(data).hexdigest()!=baseline[name]:
+                    raise ValueError('Source project changed during apply preparation: '+name)
+                backup=originals/name
+                backup.parent.mkdir(parents=True,exist_ok=True)
+                write_new(backup,data)
+                before=stage(target,data,mode)
+                temporaries.append(before)
+            if before is not None and hashlib.sha256(candidate_bytes).hexdigest()==baseline[name]:
+                continue
+            after=stage(target,candidate_bytes,mode)
+            temporaries.append(after)
+            entries.append((name,target,before,after,digest(after)))
+        save(run_dir/'APPLY-PLAN.json',{'source':str(project),'created':sorted(creates),'paths':{
+            name:{'before_sha256':baseline.get(name),'before_mode':modes.get(name),
+                  'candidate_sha256':sha} for name,_,_,_,sha in entries}})
+        for entry in entries:
+            name,target,before,after,sha=entry
+            canonical(target,existing=before is not None)
+            if before is None:
+                publish_new(after,target)
+            else:
+                if (not target.is_file() or target.stat().st_nlink!=1 or digest(target)!=baseline[name]
+                        or stat.S_IMODE(target.stat().st_mode)!=modes[name]):
+                    raise ValueError('Source project changed during apply: '+name)
+                os.replace(after,target)
+            written.append(entry)
+            after.unlink(missing_ok=True)
+        save(run_dir/'APPLY-STATUS.json', {'status':'applied','written':[entry[0] for entry in written]})
+    except (Exception,KeyboardInterrupt) as failure:
+        for name,target,before,after,sha in reversed(written):
+            try:
+                canonical(target)
+                mode=modes.get(name,0o644)
+                if (not target.is_file() or target.stat().st_nlink!=1 or digest(target)!=sha or
+                        (os.name!='nt' and stat.S_IMODE(target.stat().st_mode)!=mode)):
+                    raise ValueError('Destination changed after publication')
+                if before is None:
+                    target.unlink()
+                else:
+                    os.replace(before,target)
+            except (ValueError,OSError):
+                conflicts.append(name)
+        save(run_dir/'APPLY-STATUS.json',{'status':'rollback_incomplete' if conflicts else 'rolled_back',
+                                          'written':[entry[0] for entry in written],'conflicts':conflicts})
+        if conflicts:
+            raise ValueError('Apply rollback incomplete; inspect APPLY-STATUS.json and originals: '+str(run_dir)) from failure
+        raise ValueError('Apply failed; source changes rolled back: '+str(failure)) from failure
+    finally:
+        for temporary in temporaries:
+            temporary.unlink(missing_ok=True)
+
 def run(a):
     verify();config=read(BASE/'config.json');project=Path(a.project).resolve(strict=True)
     if project==BASE or project.is_relative_to(BASE) or BASE.is_relative_to(project):raise ValueError('Project and installation must be disjoint')
     if shutil.disk_usage(BASE).free<5*1024**3:raise ValueError('At least 5 GiB free disk space is required')
-    files=selected(project);writable=sorted(set(a.write+a.create));creates=set(a.create)
-    from general_project import relative
-    if not writable or len(writable)>256 or any(relative(n) not in files for n in a.write):raise ValueError('--write must name existing selected files (maximum 256 writable paths)')
-    if any(relative(n) in files or (project/n).exists() or not (project/n).parent.is_dir() for n in creates):raise ValueError('--create must name absent files under existing project directories')
-    if len(files)+len(creates)>2048:raise ValueError('New files exceed the repository file limit')
+    from agent import validate_scope, validate_task
+    files=selected(project)
+    writes,create_paths,commands=validate_scope(project,files,a.write,a.create,a.check)
+    writable=sorted(writes+create_paths)
+    creates=set(create_paths)
     task_file=getattr(a,'task_file',None)
     baseline={n:digest(p) for n,p in files.items()}
+    modes={n:stat.S_IMODE(p.stat().st_mode) for n,p in files.items()} if a.apply else {}
     if task_file is not None:
         goal=task_file_goal(task_file,project,baseline,writable)
         requirement=goal
     else:
-        requirement=a.task
-        goal = a.task + '\nRead selected files yourself. Only change: ' + ', '.join(writable) + '. ' + VERIFY_CANDIDATE
-    from check_runner import parse_command,wrapper
-    commands=[parse_command(text) for text in a.check]
+        requirement=validate_task(a.task)
+        goal = a.task + '\nRead selected files yourself. Only edit within the sealed writable scope. ' + VERIFY_CANDIDATE
+    from check_runner import wrapper
     checks=[{'id':'acceptance' if len(commands)==1 else 'check'+str(i+1),'argv':wrapper(command),'cwd':'.','timeout':a.check_timeout} for i,command in enumerate(commands)]
     check_ids=[c['id'] for c in checks]
     run=BASE/'runs'/('run-'+uuid.uuid4().hex);run.mkdir(mode=0o700);public=run/'project';public.mkdir()
     for n,p in files.items():
-        d=public/n;d.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,d)
-        if os.name!='nt':d.chmod(0o644)
+        d=public/n;d.parent.mkdir(parents=True,exist_ok=True);snapshot_file(p,d)
+        if digest(d)!=baseline[n]:
+            raise ValueError('Source file changed during snapshot: '+n)
     budget={'model_calls':32,'tool_calls':96,'seconds':600,'context_chars':192000}
     if task_file is not None:
         if digest(public/task_file)!=baseline[task_file]:
@@ -180,9 +295,15 @@ def run(a):
     save(run/'SELECTION.json',{'source':str(project),'selected_files':baseline,'checks':commands,'dependency_source':'operator-pinned image; offline at runtime','build_workspace':'disposable /scratch/check-project','preload_sources':False})
     save(run/'draft.json',draft);save(run/'operator.json',operator)
     seal=subprocess.run([str(core()),'contract','seal','--project',str(public),'--contract',str(run/'draft.json'),'--operator',str(run/'operator.json')],capture_output=True,encoding='utf-8',timeout=30)
-    (run/'seal.stdout').write_text(seal.stdout);(run/'seal.stderr').write_text(seal.stderr)
-    value=json.loads(seal.stdout)
-    if seal.returncode or not value.get('ok'):raise ValueError('Contract seal failed; see '+str(run/'seal.stdout'))
+    (run/'seal.stdout').write_text(seal.stdout,encoding='utf-8');(run/'seal.stderr').write_text(seal.stderr,encoding='utf-8')
+    try:
+        value=json.loads(seal.stdout)
+    except ValueError:
+        value={}
+    if seal.returncode or not value.get('ok'):
+        reason=value.get('error')
+        detail=': '+reason if isinstance(reason,str) else ''
+        raise ValueError('Contract seal failed'+detail+'; see '+str(run/'seal.stdout'))
     save(run/'task.contract',value['contract'])
     request={'messages':[{'role':'user','content':goal}],'limits':{'max_turns':32,'max_tool_calls':96,'max_context_bytes':192000},'timeout_ms':600000,'cancelled':False}
     if getattr(a,'parent_feedback_control',None):
@@ -223,33 +344,21 @@ def run(a):
             if set(selected(candidate))!=set(files)|creates:raise ValueError('Candidate file set changed')
             if any(digest(candidate/n)!=sha for n,sha in baseline.items() if n not in writable):raise ValueError('Candidate changed read-only inputs')
         applied=False
+        apply_error=None
         if ok and a.apply:
-            current=selected(project)
-            if set(current)!=set(files) or any(digest(p)!=baseline[n] for n,p in current.items()):raise ValueError('Source project changed during run; refusing apply')
-            if any((project/n).exists() for n in creates):raise ValueError('New-file destination appeared during run; refusing apply')
-            backup=run/'originals';backup.mkdir()
-            save(backup/'CREATED.json',sorted(creates))
-            for n in writable:
-                if n in creates:continue
-                dest=backup/n;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(project/n,dest)
-            for n in writable:
-                dest=project/n;stage=dest.with_name(dest.name+'.sky-'+uuid.uuid4().hex)
-                try:
-                    with stage.open('xb') as f:f.write((candidate/n).read_bytes())
-                    if n not in creates:shutil.copymode(dest,stage)
-                    else:stage.chmod(0o644)
-                    os.replace(stage,dest)
-                finally:
-                    if stage.exists():stage.unlink()
-            applied=True
-        result={'ok':ok,'version':VERSION,'submitted':ok,'applied':applied,'candidate':str(candidate),'artifacts':str(run),'seconds':time.monotonic()-started,
-                'error':response.get('error'),'model':config['model'],'source_changed_without_apply':False}
+            try:
+                apply_candidate(project,candidate,run,baseline,modes,writable,creates)
+                applied=True
+            except (ValueError,OSError,KeyboardInterrupt) as error:
+                apply_error=str(error)
+        result={'ok':ok and apply_error is None,'version':VERSION,'submitted':ok,'applied':applied,'candidate':str(candidate),'artifacts':str(run),'seconds':time.monotonic()-started,
+                'error':apply_error or response.get('error'),'model':config['model'],'source_changed_without_apply':False}
         if task_file is not None:
-            result.update(status='DONE' if ok else 'FAILED', task_input_sha256=baseline[task_file])
+            result.update(status='DONE' if result['ok'] else 'FAILED', task_input_sha256=baseline[task_file])
         save(run/'RESULT.json',result)
         if bridge:bridge.emit({'type':'result','result':result})
         else:print(json.dumps(result))
-        return 0 if ok else 1
+        return 0 if result['ok'] else 1
     finally:
         if bridge:bridge.close();os.environ.pop('SKY_EPHEMERAL_KEY',None)
 def uninstall(a):

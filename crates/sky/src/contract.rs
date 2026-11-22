@@ -264,9 +264,13 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
                 matches!(stem, "tokenize" | "tokenizer" | "tokenization")
                     && SOURCE_EXTS.contains(&ext)
             });
+        // An exact Python source name for validation logic is a read-only input.
+        // Arbitrary password-bearing paths and data remain forbidden.
+        let is_password_validation_source = !is_write && is_terminal
+            && seg.is_ascii() && seg.eq_ignore_ascii_case("password_validation.py");
         let is_forbidden_keyword = seg_lower.contains("secret")
             || seg_lower.contains("credential")
-            || seg_lower.contains("password")
+            || (seg_lower.contains("password") && !is_password_validation_source)
             || (seg_lower.contains("token") && !is_lexical_source);
 
         let has_config = seg_lower.contains("config");
@@ -674,6 +678,30 @@ mod tests {
             assert!(validate_path_syntax(path, false).is_err(), "{path}");
             assert!(validate_path_syntax(path, true).is_err(), "{path}");
         }
+    }
+
+    #[test]
+    #[cfg(any(unix, target_os = "windows"))]
+    fn beta_accepts_other_password_validation_source_and_research_checks_the_pin() {
+        let path = "django/contrib/auth/password_validation.py";
+        assert!(validate_path_syntax(path, false).is_ok());
+        assert!(validate_path_syntax(path, true).is_err());
+        assert!(validate_path_syntax("password_validation.json", false).is_err());
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky-profile-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let target = root.join(path);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"def validate(value): return len(value) > 23\n").unwrap();
+        let result = crate::native_fs::Root::open(&root).unwrap().read(path, 4096);
+        fs::remove_dir_all(root).unwrap();
+        #[cfg(not(feature = "study-public-inputs"))]
+        assert!(result.unwrap().is_some());
+        #[cfg(feature = "study-public-inputs")]
+        assert!(result.unwrap_err().contains("differs from pinned bytes"));
     }
 
     #[test]

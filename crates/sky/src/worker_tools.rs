@@ -36,7 +36,7 @@ pub(crate) struct VerifiedNativeSnapshot {
     execution_profile_digest: String,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "verified_snapshot_tests.rs"]
 mod verified_snapshot_tests;
 
@@ -1730,7 +1730,7 @@ mod native_profile_transport_tests {
 }
 
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod request_deadline_tests {
     use super::*;
     use crate::{envelope, json, sealed};

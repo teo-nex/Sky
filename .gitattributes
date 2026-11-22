@@ -1,1 +1,4 @@
 site/research/downloads/*.pdf binary
+
+# The native core validates the packaged runtime against byte-for-byte SHA-256 pins.
+/beta/runtime/*.py text eol=lf

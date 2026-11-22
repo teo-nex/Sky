@@ -103,16 +103,19 @@ fn exchange(response: Vec<u8>, fragment_bytes: usize, expected: &str) {
         drop(stream);
         listener
     });
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "provider_status_child", "--nocapture", "--test-threads=1"])
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "provider_status_child", "--nocapture", "--test-threads=1"])
         .env_clear()
         .env("SKY_PROVIDER_STATUS_CHILD", "1")
         .env("SKY_PROVIDER_STATUS_PORT", port.to_string())
         .env("SKY_PROVIDER_STATUS_EXPECTED", expected)
         .env("SKY_PROVIDER_STATUS_KEY", KEY)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn().unwrap();
+        .stderr(Stdio::piped());
+    // Winsock needs the system directory to load the socket provider.
+    #[cfg(windows)]
+    command.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+    let mut child = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(12);
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
@@ -123,10 +126,10 @@ fn exchange(response: Vec<u8>, fragment_bytes: usize, expected: &str) {
         thread::sleep(Duration::from_millis(5));
     }
     let result = child.wait_with_output().unwrap();
-    let listener = server.join().unwrap();
-    listener.set_nonblocking(true).unwrap();
     assert!(result.status.success(), "child assertion failed: {}\n{}",
         String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+    let listener = server.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
     assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
         "unexpected retry connection");
 }

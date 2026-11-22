@@ -1,0 +1,704 @@
+[
+  {
+    "case": "T01",
+    "arm": "codex",
+    "matches": true,
+    "checks": 77,
+    "total": 77
+  },
+  {
+    "case": "T01",
+    "arm": "range",
+    "matches": true,
+    "checks": 77,
+    "total": 77
+  },
+  {
+    "case": "T01",
+    "arm": "stock",
+    "matches": true,
+    "checks": 77,
+    "total": 77
+  },
+  {
+    "case": "T02",
+    "arm": "codex",
+    "matches": true,
+    "checks": 81,
+    "total": 81
+  },
+  {
+    "case": "T02",
+    "arm": "range",
+    "matches": true,
+    "checks": 81,
+    "total": 81
+  },
+  {
+    "case": "T02",
+    "arm": "stock",
+    "matches": true,
+    "checks": 81,
+    "total": 81
+  },
+  {
+    "case": "T03",
+    "arm": "codex",
+    "matches": true,
+    "checks": 76,
+    "total": 76
+  },
+  {
+    "case": "T03",
+    "arm": "range",
+    "matches": true,
+    "checks": 76,
+    "total": 76
+  },
+  {
+    "case": "T03",
+    "arm": "stock",
+    "matches": true,
+    "checks": 76,
+    "total": 76
+  },
+  {
+    "case": "T04",
+    "arm": "codex",
+    "matches": true,
+    "checks": 75,
+    "total": 75
+  },
+  {
+    "case": "T04",
+    "arm": "range",
+    "matches": true,
+    "checks": 75,
+    "total": 75
+  },
+  {
+    "case": "T04",
+    "arm": "stock",
+    "matches": true,
+    "checks": 75,
+    "total": 75
+  },
+  {
+    "case": "T05",
+    "arm": "codex",
+    "matches": true,
+    "checks": 73,
+    "total": 73
+  },
+  {
+    "case": "T05",
+    "arm": "range",
+    "matches": true,
+    "checks": 73,
+    "total": 73
+  },
+  {
+    "case": "T05",
+    "arm": "stock",
+    "matches": true,
+    "checks": 73,
+    "total": 73
+  },
+  {
+    "case": "T06",
+    "arm": "codex",
+    "matches": true,
+    "checks": 81,
+    "total": 81
+  },
+  {
+    "case": "T06",
+    "arm": "range",
+    "matches": true,
+    "checks": 81,
+    "total": 81
+  },
+  {
+    "case": "T06",
+    "arm": "stock",
+    "matches": true,
+    "checks": 81,
+    "total": 81
+  },
+  {
+    "case": "T07",
+    "arm": "codex",
+    "matches": true,
+    "checks": 77,
+    "total": 77
+  },
+  {
+    "case": "T07",
+    "arm": "range",
+    "matches": true,
+    "checks": 77,
+    "total": 77
+  },
+  {
+    "case": "T07",
+    "arm": "stock",
+    "matches": true,
+    "checks": 77,
+    "total": 77
+  },
+  {
+    "case": "T08",
+    "arm": "codex",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T08",
+    "arm": "range",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T08",
+    "arm": "stock",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T09",
+    "arm": "codex",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T09",
+    "arm": "range",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T09",
+    "arm": "stock",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T10",
+    "arm": "codex",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T10",
+    "arm": "range",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T10",
+    "arm": "stock",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T11",
+    "arm": "codex",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T11",
+    "arm": "range",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T11",
+    "arm": "stock",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T12",
+    "arm": "codex",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T12",
+    "arm": "range",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T12",
+    "arm": "stock",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T13",
+    "arm": "codex",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T13",
+    "arm": "range",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T13",
+    "arm": "stock",
+    "matches": true,
+    "checks": 61,
+    "total": 61
+  },
+  {
+    "case": "T14",
+    "arm": "codex",
+    "matches": true,
+    "checks": 59,
+    "total": 59
+  },
+  {
+    "case": "T14",
+    "arm": "range",
+    "matches": true,
+    "checks": 59,
+    "total": 59
+  },
+  {
+    "case": "T14",
+    "arm": "stock",
+    "matches": true,
+    "checks": 59,
+    "total": 59
+  },
+  {
+    "case": "T15",
+    "arm": "codex",
+    "matches": true,
+    "checks": 55,
+    "total": 55
+  },
+  {
+    "case": "T15",
+    "arm": "range",
+    "matches": true,
+    "checks": 55,
+    "total": 55
+  },
+  {
+    "case": "T15",
+    "arm": "stock",
+    "matches": true,
+    "checks": 55,
+    "total": 55
+  },
+  {
+    "case": "T16",
+    "arm": "codex",
+    "matches": true,
+    "checks": 55,
+    "total": 55
+  },
+  {
+    "case": "T16",
+    "arm": "range",
+    "matches": true,
+    "checks": 55,
+    "total": 55
+  },
+  {
+    "case": "T16",
+    "arm": "stock",
+    "matches": true,
+    "checks": 55,
+    "total": 55
+  },
+  {
+    "case": "T17",
+    "arm": "codex",
+    "matches": true,
+    "checks": 58,
+    "total": 58
+  },
+  {
+    "case": "T17",
+    "arm": "range",
+    "matches": true,
+    "checks": 58,
+    "total": 58
+  },
+  {
+    "case": "T17",
+    "arm": "stock",
+    "matches": true,
+    "checks": 58,
+    "total": 58
+  },
+  {
+    "case": "T18",
+    "arm": "codex",
+    "matches": true,
+    "checks": 59,
+    "total": 59
+  },
+  {
+    "case": "T18",
+    "arm": "range",
+    "matches": true,
+    "checks": 59,
+    "total": 59
+  },
+  {
+    "case": "T18",
+    "arm": "stock",
+    "matches": true,
+    "checks": 59,
+    "total": 59
+  },
+  {
+    "case": "T19",
+    "arm": "codex",
+    "matches": true,
+    "checks": 59,
+    "total": 59
+  },
+  {
+    "case": "T19",
+    "arm": "range",
+    "matches": true,
+    "checks": 59,
+    "total": 59
+  },
+  {
+    "case": "T19",
+    "arm": "stock",
+    "matches": true,
+    "checks": 59,
+    "total": 59
+  },
+  {
+    "case": "T20",
+    "arm": "codex",
+    "matches": true,
+    "checks": 59,
+    "total": 59
+  },
+  {
+    "case": "T20",
+    "arm": "range",
+    "matches": true,
+    "checks": 59,
+    "total": 59
+  },
+  {
+    "case": "T20",
+    "arm": "stock",
+    "matches": true,
+    "checks": 59,
+    "total": 59
+  },
+  {
+    "case": "T21",
+    "arm": "codex",
+    "matches": true,
+    "checks": 22,
+    "total": 22
+  },
+  {
+    "case": "T21",
+    "arm": "range",
+    "matches": true,
+    "checks": 22,
+    "total": 22
+  },
+  {
+    "case": "T21",
+    "arm": "stock",
+    "matches": true,
+    "checks": 22,
+    "total": 22
+  },
+  {
+    "case": "T22",
+    "arm": "codex",
+    "matches": true,
+    "checks": 31,
+    "total": 31
+  },
+  {
+    "case": "T22",
+    "arm": "range",
+    "matches": true,
+    "checks": 31,
+    "total": 31
+  },
+  {
+    "case": "T22",
+    "arm": "stock",
+    "matches": true,
+    "checks": 31,
+    "total": 31
+  },
+  {
+    "case": "T23",
+    "arm": "codex",
+    "matches": true,
+    "checks": 34,
+    "total": 34
+  },
+  {
+    "case": "T23",
+    "arm": "range",
+    "matches": true,
+    "checks": 34,
+    "total": 34
+  },
+  {
+    "case": "T23",
+    "arm": "stock",
+    "matches": true,
+    "checks": 34,
+    "total": 34
+  },
+  {
+    "case": "T24",
+    "arm": "codex",
+    "matches": true,
+    "checks": 28,
+    "total": 28
+  },
+  {
+    "case": "T24",
+    "arm": "range",
+    "matches": true,
+    "checks": 28,
+    "total": 28
+  },
+  {
+    "case": "T24",
+    "arm": "stock",
+    "matches": true,
+    "checks": 28,
+    "total": 28
+  },
+  {
+    "case": "T25",
+    "arm": "codex",
+    "matches": true,
+    "checks": 28,
+    "total": 28
+  },
+  {
+    "case": "T25",
+    "arm": "range",
+    "matches": true,
+    "checks": 28,
+    "total": 28
+  },
+  {
+    "case": "T25",
+    "arm": "stock",
+    "matches": true,
+    "checks": 28,
+    "total": 28
+  },
+  {
+    "case": "T26",
+    "arm": "codex",
+    "matches": true,
+    "checks": 24,
+    "total": 24
+  },
+  {
+    "case": "T26",
+    "arm": "range",
+    "matches": true,
+    "checks": 24,
+    "total": 24
+  },
+  {
+    "case": "T26",
+    "arm": "stock",
+    "matches": true,
+    "checks": 24,
+    "total": 24
+  },
+  {
+    "case": "T27",
+    "arm": "codex",
+    "matches": true,
+    "checks": 11,
+    "total": 11
+  },
+  {
+    "case": "T27",
+    "arm": "range",
+    "matches": true,
+    "checks": 11,
+    "total": 11
+  },
+  {
+    "case": "T27",
+    "arm": "stock",
+    "matches": true,
+    "checks": 11,
+    "total": 11
+  },
+  {
+    "case": "T28",
+    "arm": "codex",
+    "matches": true,
+    "checks": 11,
+    "total": 11
+  },
+  {
+    "case": "T28",
+    "arm": "range",
+    "matches": true,
+    "checks": 11,
+    "total": 11
+  },
+  {
+    "case": "T28",
+    "arm": "stock",
+    "matches": true,
+    "checks": 11,
+    "total": 11
+  },
+  {
+    "case": "T29",
+    "arm": "codex",
+    "matches": true,
+    "checks": 7,
+    "total": 8,
+    "functional_differences": [
+      {
+        "index": 1,
+        "expression": "f(True)",
+        "expected": [
+          "return",
+          [
+            true,
+            true,
+            true,
+            true
+          ]
+        ],
+        "observed": [
+          "return",
+          [
+            false,
+            false,
+            false,
+            true
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "case": "T29",
+    "arm": "range",
+    "matches": true,
+    "checks": 7,
+    "total": 8,
+    "functional_differences": [
+      {
+        "index": 1,
+        "expression": "f(True)",
+        "expected": [
+          "return",
+          [
+            true,
+            true,
+            true,
+            true
+          ]
+        ],
+        "observed": [
+          "return",
+          [
+            false,
+            false,
+            false,
+            true
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "case": "T29",
+    "arm": "stock",
+    "matches": true,
+    "checks": 7,
+    "total": 8,
+    "functional_differences": [
+      {
+        "index": 1,
+        "expression": "f(True)",
+        "expected": [
+          "return",
+          [
+            true,
+            true,
+            true,
+            true
+          ]
+        ],
+        "observed": [
+          "return",
+          [
+            false,
+            false,
+            false,
+            true
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "case": "T30",
+    "arm": "codex",
+    "matches": true,
+    "checks": 7,
+    "total": 7
+  },
+  {
+    "case": "T30",
+    "arm": "range",
+    "matches": true,
+    "checks": 7,
+    "total": 7
+  },
+  {
+    "case": "T30",
+    "arm": "stock",
+    "matches": true,
+    "checks": 7,
+    "total": 7
+  }
+]

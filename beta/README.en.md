@@ -146,7 +146,9 @@ Use `APPLY-PLAN.json` and the backups to verify source state in that case.
 Each run keeps its selection hashes, sealed checks, native response, candidate,
 check receipts, RESULT.json and logs. Keep these private. HTTP 200 is not success;
 missing upstream usage is unknown, never zero or a monetary price. `doctor` tests
-an actual container lifecycle with zero model calls. Updates use a NEW directory.
+an actual container lifecycle with zero model calls and reports whether the
+installation volume meets the launch space requirement in `run_disk_ready`.
+Updates use a NEW directory.
 Removal: `python3 -I -B /path/sky.py uninstall --yes --purge` after saving evidence;
 only the owned installation is removed, not your project or Docker images.
 

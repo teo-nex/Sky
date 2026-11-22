@@ -11,7 +11,7 @@ class Tests(unittest.TestCase):
   for n,v in [('MANIFEST.json',{}),('config.json',{'api_key_env':'SKY_FIXTURE_KEY'}),('runtime/profile.json',{})]:(self.base/n).write_text(json.dumps(v))
   (self.base/'sky.py').write_text("import json,time,sys\nfrom pathlib import Path\nc=Path(sys.argv[sys.argv.index('--cancel-file')+1])\nif '--task=wait' in sys.argv:\n while not c.exists():time.sleep(.02)\n print(json.dumps({'ok':False,'error':'CANCELLED'}));sys.exit(1)\nprint(json.dumps({'ok':True,'applied':False}))\n")
   self.project=self.root/'project';self.project.mkdir();(self.project/'code.py').write_text('print(1)\n')
-  self.stub=argparse.Namespace(BASE=self.base,VERSION='fixture',verify=lambda:None,selected=sky.selected,read=sky.read)
+  self.stub=argparse.Namespace(BASE=self.base,VERSION='fixture',verify=lambda:None,selected=sky.selected,read=sky.read,require_run_space=sky.require_run_space)
   self.args=argparse.Namespace(project=str(self.project),write=['code.py'],create=[],check=['python3 code.py'],check_timeout=10,max_jobs=2,max_parallel=1,codex=True)
   self.manager=None
  def tearDown(self):
@@ -96,6 +96,17 @@ class Tests(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'16 acceptance'):
    self.install()
   self.assertFalse((self.project/'.sky-agent').exists())
+ def test_insufficient_disk_does_not_register_a_job(self):
+  self.args.max_jobs=1;self.install();m=self.manager_open()
+  usage=argparse.Namespace(free=sky.MIN_RUN_DISK_BYTES-1)
+  with patch.object(sky.shutil,'disk_usage',return_value=usage),self.assertRaisesRegex(ValueError,'5 GiB free'):
+   m.submit({'request_id':'low-disk','task':'valid'})
+  self.assertEqual(list(m.root.glob('job-*')),[])
+  usage.free+=1
+  with patch.object(sky.shutil,'disk_usage',return_value=usage):
+   m.submit({'request_id':'ready','task':'valid'})
+   m.threads[0].join(10)
+  self.assertEqual(m.status({'request_id':'ready'})['state'],'SUCCEEDED')
  def test_cli_stderr_reason_reaches_terminal_mcp_and_redacts_key(self):
   (self.base/'sky.py').write_text(
    "import json,os,sys\nprint(json.dumps({'ok':False,'error':'Contract seal failed: '+os.environ['SKY_FIXTURE_KEY'],"

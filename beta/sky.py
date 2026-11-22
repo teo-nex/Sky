@@ -7,6 +7,7 @@ import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, ti
 from pathlib import Path
 
 VERSION='0.1.0-beta.3-rc.3'
+MIN_RUN_DISK_BYTES=5*1024**3
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent
@@ -19,6 +20,10 @@ def save(path,value):
     write_new(Path(path), (json.dumps(value,ensure_ascii=False,indent=2)+'\n').encode('utf-8'))
 def read(path):return json.loads(Path(path).read_text(encoding='utf-8'))
 def digest(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+def require_run_space(prefix):
+    free=shutil.disk_usage(prefix).free
+    if free<MIN_RUN_DISK_BYTES:
+        raise ValueError(f'Sky needs at least 5 GiB free on its installation volume ({free/1024**3:.2f} GiB available at {prefix})')
 def core():return BASE/'bin'/('sky-core.exe' if os.name=='nt' else 'sky-core')
 def verify():
     manifest=read(BASE/'MANIFEST.json')
@@ -120,9 +125,11 @@ def doctor(a):
         if result['returncode']!=0 or 'SKY_OCI_OK' not in result['output'] or not env.scope_valid:raise ValueError('OCI self-test failed')
     finally:
         if env:env.close()
+    free=shutil.disk_usage(BASE).free
     out={'ok':True,'version':VERSION,'native_core':subprocess.check_output([str(core()),'--version'],encoding='utf-8').strip(),
          'oci':'networkless Linux container','model':config['model'],'key_available':bool(os.environ.get(config['api_key_env'])),
-         'model_calls':0,'container_cleanup_verified':True}
+         'model_calls':0,'container_cleanup_verified':True,
+         'run_disk_ready':free>=MIN_RUN_DISK_BYTES,'run_disk_free_bytes':free,'run_disk_min_bytes':MIN_RUN_DISK_BYTES}
     save(run/'RESULT.json',out);print(json.dumps(out))
 def selected(project):
     from general_project import relative,excluded,canonical,MAX_FILES,MAX_FILE,MAX_TOTAL
@@ -263,7 +270,7 @@ def apply_candidate(project, candidate, run_dir, baseline, modes, writable, crea
 def run(a):
     verify();config=read(BASE/'config.json');project=Path(a.project).resolve(strict=True)
     if project==BASE or project.is_relative_to(BASE) or BASE.is_relative_to(project):raise ValueError('Project and installation must be disjoint')
-    if shutil.disk_usage(BASE).free<5*1024**3:raise ValueError('At least 5 GiB free disk space is required')
+    require_run_space(BASE)
     from agent import validate_scope, validate_task
     files=selected(project)
     writes,create_paths,commands=validate_scope(project,files,a.write,a.create,a.check)

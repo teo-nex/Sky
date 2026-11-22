@@ -366,6 +366,7 @@ class Manager:
                 raise ValueError('Project submission budget exhausted; no automatic reset')
             if sum('final' not in j for j in self.jobs.values()) >= self.policy['max_parallel']:
                 raise ValueError('Parallel job limit reached; no hidden queue')
+            self.sky.require_run_space(self.sky.BASE)
             project = Path(self.policy['project'])
             validate_scope(project, self.sky.selected(project), self.policy['write'],
                            self.policy['create'], self.policy['checks'])

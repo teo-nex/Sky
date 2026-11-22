@@ -170,6 +170,7 @@ pub fn validate_resume_layout(
             None => return Err(INVALID_ARGUMENT),
         };
 
+        if arr[idx].get("role").and_then(JsonValue::as_str) == Some("assistant") { break; }
         if entries.len() == 2 {
             // Check prefix message
             let mut role_val: Option<&str> = None;
@@ -236,10 +237,16 @@ pub fn validate_resume_layout(
             Some(e) => e,
             None => return Err(INVALID_ARGUMENT),
         };
-        if entries.len() != 3 {
-            return Err(INVALID_ARGUMENT);
+        if entries.len() == 2 && arr[idx].get("role").and_then(JsonValue::as_str) == Some("user") {
+            if !entries.iter().all(|(k,_)| k == "role" || k == "content")
+                || arr[idx].get("content").and_then(JsonValue::as_str).is_none_or(|s| s.is_empty() || s.len() > 192000) {
+                return Err(INVALID_ARGUMENT);
+            }
+            idx += 1;
+            continue;
         }
-
+        if !(2..=4).contains(&entries.len()) { return Err(INVALID_ARGUMENT); }
+        let mut reasoning_seen = false;
         let mut role_seen = false;
         let mut content_seen = false;
         let mut tool_calls_val: Option<&Vec<JsonValue>> = None;
@@ -270,6 +277,10 @@ pub fn validate_resume_layout(
                         _ => return Err(INVALID_ARGUMENT),
                     }
                 }
+                "reasoning_content" => {
+                    if reasoning_seen || v.as_str().is_none_or(|s| s.len() > 192000) { return Err(INVALID_ARGUMENT); }
+                    reasoning_seen = true;
+                }
                 "tool_calls" => {
                     if tool_calls_val.is_some() {
                         return Err(INVALID_ARGUMENT);
@@ -293,7 +304,7 @@ pub fn validate_resume_layout(
 
         let tool_calls = match tool_calls_val {
             Some(tc) => tc,
-            None => return Err(INVALID_ARGUMENT),
+            None => { idx += 1; continue; }
         };
 
         let group_calls_len = tool_calls.len();
@@ -525,6 +536,7 @@ fn parse_lex_key(bytes: &[u8], pos: &mut usize) -> Result<&'static str, &'static
     match key_bytes {
         b"action" => Ok("action"),
         b"content" => Ok("content"),
+        b"cursor" => Ok("cursor"),
         b"end" => Ok("end"),
         b"id" => Ok("id"),
         b"new" => Ok("new"),
@@ -645,6 +657,26 @@ pub fn validate_resume_arguments(
         return Err(CONTEXT_LIMIT);
     }
 
+    #[cfg(feature = "study-atomic-edits")]
+    if name == "code_change" {
+        let parsed = crate::json::parse(arguments).map_err(|_| INVALID_ARGUMENT)?;
+        if parsed.get("action").and_then(crate::json::JsonValue::as_str) == Some("batch_replace") {
+            if crate::json::stringify(&parsed) != arguments {
+                return Err(INVALID_ARGUMENT);
+            }
+            crate::atomic_edits::parse(&parsed).map_err(|_| INVALID_ARGUMENT)?;
+            return Ok(());
+        }
+        if parsed.get("sha256").is_some() {
+            if crate::json::stringify(&parsed) != arguments {
+                return Err(INVALID_ARGUMENT);
+            }
+            let (single, _) = crate::atomic_edits::single_with_hash(&parsed)
+                .map_err(|_| INVALID_ARGUMENT)?;
+            return validate_resume_arguments(name, &crate::json::stringify(&single), max_bytes);
+        }
+    }
+
     if name == "code_tools" {
         let parsed = crate::json::parse(arguments).map_err(|_| INVALID_ARGUMENT)?;
         if crate::json::stringify(&parsed) != arguments {
@@ -749,10 +781,10 @@ pub fn validate_resume_arguments(
 
     match name {
         "code_read" => {
-            // keys: path required string, start/end optional positive u64; end>=start when both. ONLY these keys.
+            // path plus either a bounded continuation or optional line range.
             for i in 0..count {
                 match keys[i] {
-                    "end" | "path" | "start" => {}
+                    "cursor" | "end" | "path" | "start" => {}
                     _ => return Err(INVALID_ARGUMENT),
                 }
             }
@@ -760,6 +792,13 @@ pub fn validate_resume_arguments(
             match path_val {
                 LexVal::Str(_, _) => {}
                 _ => return Err(INVALID_ARGUMENT),
+            }
+            if let Some(value) = get_val("cursor") {
+                match value {
+                    LexVal::Str(raw, _) if crate::tool_text::ReadCursor::parse(raw).is_ok()
+                        && get_val("start").is_none() && get_val("end").is_none() => {},
+                    _ => return Err(INVALID_ARGUMENT),
+                }
             }
             let start_val = get_val("start");
             let end_val = get_val("end");
@@ -1143,8 +1182,9 @@ pub fn validate_resume(
                         }
                     }
 
-                    // A failed write is history, not permission to execute malformed arguments.
-                    if fn_name == "code_write" {
+                    // A failed mutation is history, not permission to execute malformed arguments.
+                    if fn_name == "code_write"
+                        || (cfg!(feature = "study-atomic-edits") && fn_name == "code_change") {
                         if let Some(res_msg) = arr.get(i + 1 + call_idx) {
                             if res_msg.get("role").and_then(JsonValue::as_str) == Some("tool")
                                 && res_msg.get("tool_call_id").and_then(JsonValue::as_str) == Some(tc_id)
@@ -1178,4 +1218,17 @@ pub fn validate_resume(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod review_history_tests {
+    use super::*;
+    #[test]
+    fn retains_reasoning_and_parent_review_without_permitting_orphan_tools() {
+        let parse=|s| crate::json::Parser::new(s).unwrap().parse().unwrap();
+        let valid=parse(r#"[{"role":"user","content":"task"},{"role":"assistant","content":"partial","reasoning_content":"plan"},{"role":"user","content":"Continue"}]"#);
+        assert!(validate_resume_layout(&valid,96).is_ok());
+        let orphan=parse(r#"[{"role":"user","content":"task"},{"role":"assistant","content":"partial","reasoning_content":"plan"},{"role":"tool","tool_call_id":"x","content":"{}"}]"#);
+        assert!(validate_resume_layout(&orphan,96).is_err());
+    }
 }

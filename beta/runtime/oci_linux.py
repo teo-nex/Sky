@@ -82,7 +82,7 @@ def resource_spec(profile=PROFILE, *, readonly=False):
             'tmpfs': TMPFS, 'user_bind_mounts': [], 'image_volumes': 'forbidden',
             'docker_engine_generated_files': 'Docker-owned hostname/hosts/resolv files; no public/project/oracle bind',
             'host_credentials_in_container': False, 'image_environment': 'exact separately pinned Config.Env',
-            'workspace_mode': 'root-owned snapshot with write bits stripped, directory0555; nonroot check process'
+            'workspace_mode': 'root-owned readable snapshot, write bits stripped, directory0555; nonroot check process'
                               if readonly else 'private writable tmpfs, deliver only explicit registered writable files',
             'historical_arm64_equivalence': False, 'live_acceptance': False}
 
@@ -99,7 +99,7 @@ if p['op']=='hydrate':
         if not isinstance(name,str) or not name or pathlib.PurePosixPath(name).is_absolute() or pathlib.PurePosixPath(name).as_posix()!=name or any(x in ('..','.') for x in pathlib.PurePosixPath(name).parts) or chr(92) in name or ':' in name:raise RuntimeError('Unsafe input')
         data=base64.b64decode(row['body'],validate=True)
         if hashlib.sha256(data).hexdigest()!=row['sha256']:raise RuntimeError('Hydration digest mismatch')
-        f=work/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(data);f.chmod(row['mode']&~0o222 if p['readonly'] else row['mode'])
+        f=work/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(data);f.chmod((row['mode']&~0o222)|0o444 if p['readonly'] else row['mode'])
     if p['readonly']:
         for d in sorted(work.rglob('*'),reverse=True):
             if d.is_dir():d.chmod(0o555)

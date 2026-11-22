@@ -1,0 +1,105 @@
+name: Sky clean checkout tests
+on:
+  push:
+    branches: [main, 'release/**', fix/study2-clean-tests-20261122]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  clean-source:
+    name: Clean source on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+            binary: sky
+          - runner: macos-15
+            platform: macos-arm64
+            binary: sky
+          - runner: windows-2025
+            platform: windows-x86_64
+            binary: sky.exe
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify frozen research evidence
+        shell: bash
+        run: |
+          python -B - <<'PYTHON'
+          from pathlib import Path
+          from hashlib import sha256
+          root = Path('research/blind-codex-30-20261122')
+          for row in (root / 'SHA256SUMS').read_text().splitlines():
+              expected, name = row.split('  ', 1)
+              assert sha256((root / name).read_bytes()).hexdigest() == expected, name
+          PYTHON
+      - name: Verify historical research and documentation
+        if: runner.os == 'Linux'
+        run: python -B research/verify.py
+      - name: Test the Python launcher and MCP fixtures
+        shell: bash
+        run: python -B -m unittest discover -s beta -p 'test_*.py'
+      - name: Test the Rust core with the beta package features
+        if: always()
+        shell: bash
+        run: |
+          features="$(python -B beta/build_package.py --print-features)"
+          filters=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # These fixtures use the same path boundary as an installed core.
+            export SKY_WINDOWS_NATIVE_TEST_ROOT="$(python -B -c 'from pathlib import Path; print(Path("crates/sky/target/debug/runs/ci-native-tests").resolve())')"
+            # The hosted runner lacks the pinned Docker Desktop Linux image.
+            # Compile the live tests and exercise them on a configured Windows host.
+            filters=(--skip native_fixed_helper_ --skip native_tools_package_and_independent_review_use_real_oci_checks)
+          fi
+          cargo test --manifest-path crates/sky/Cargo.toml --locked --offline --features "$features" --no-fail-fast -- "${filters[@]}"
+      - name: Build, package and install the beta
+        shell: bash
+        env:
+          SKY_PACKAGE_PLATFORM: ${{ matrix.platform }}
+          SKY_PACKAGE_BINARY: ${{ matrix.binary }}
+        run: |
+          features="$(python -B beta/build_package.py --print-features)"
+          cargo build --manifest-path crates/sky/Cargo.toml --release --locked --offline --features "$features" --bin sky
+          python -B beta/build_package.py --binary "crates/sky/target/release/$SKY_PACKAGE_BINARY" --platform "$SKY_PACKAGE_PLATFORM" --output "$RUNNER_TEMP/sky-beta-output"
+          python -I -B -c 'import shutil,sys; from pathlib import Path; out=Path(sys.argv[1]); archive,=tuple(out.glob("*.zip"))+tuple(out.glob("*.tar.gz")); shutil.unpack_archive(archive, sys.argv[2])' "$RUNNER_TEMP/sky-beta-output" "$RUNNER_TEMP/sky-beta-extracted"
+          python -I -B "$RUNNER_TEMP/sky-beta-extracted/sky-0.1.0-beta.3-rc.3-$SKY_PACKAGE_PLATFORM/install.py" --prefix "$RUNNER_TEMP/sky-beta-installed"
+          core=sky-core
+          if [[ "$SKY_PACKAGE_BINARY" == *.exe ]]; then core=sky-core.exe; fi
+          "$RUNNER_TEMP/sky-beta-installed/bin/$core" --version
+          test "$("$RUNNER_TEMP/sky-beta-installed/bin/$core" --build-profile)" = sky::public-input-profile::beta::v1
+          python -I -B "$RUNNER_TEMP/sky-beta-installed/sky.py" --help
+          python -I -B - "$RUNNER_TEMP/sky-beta-extracted/sky-0.1.0-beta.3-rc.3-$SKY_PACKAGE_PLATFORM/SOURCE.json" <<'PYTHON'
+          import json, os, sys
+          from pathlib import Path
+          source = json.loads(Path(sys.argv[1]).read_bytes())
+          assert source['source_commit'] == os.environ['GITHUB_SHA']
+          assert source['source_dirty'] is False and source['build_profile'] == 'beta'
+          PYTHON
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sky-rc3-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/sky-beta-output/*.zip
+            ${{ runner.temp }}/sky-beta-output/*.tar.gz
+          if-no-files-found: error
+      - name: Verify the research profile on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          features="$(python -B beta/build_package.py --profile research --print-features)"
+          cargo test --manifest-path crates/sky/Cargo.toml --locked --offline --features "$features" --no-fail-fast
+          cargo build --manifest-path crates/sky/Cargo.toml --locked --offline --features "$features" --bin sky
+          binary=crates/sky/target/debug/sky
+          test "$("$binary" --build-profile)" = sky::public-input-profile::research::v1
+          if python -B beta/build_package.py --binary "$binary" --platform linux-x86_64 --output "$RUNNER_TEMP/sky-invalid-output"; then
+            exit 1
+          fi
+          python -B beta/build_package.py --profile research --binary "$binary" --platform linux-x86_64 --output "$RUNNER_TEMP/sky-research-output"

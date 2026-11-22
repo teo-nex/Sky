@@ -152,6 +152,7 @@ fn canonical_string_len(value: &JsonValue, budget: usize) -> Result<usize, &'sta
 fn history_pair_len(
     committed: &JsonValue,
     turn: &one_turn::Outcome,
+    public_checks: &[String],
     budget: usize,
 ) -> Result<usize, &'static str> {
     let mut total: usize = canonical_json_len(committed, 0, budget)?;
@@ -168,6 +169,11 @@ fn history_pair_len(
         // replace null (4) with escaped string
         assistant_len = assistant_len.checked_sub(4).ok_or(CONTEXT_LIMIT)?;
         assistant_len = assistant_len.checked_add(esc).ok_or(CONTEXT_LIMIT)?;
+    }
+    if let Some(reasoning) = &turn.reasoning_content {
+        assistant_len = assistant_len
+            .checked_add(",\"reasoning_content\":".len()).ok_or(CONTEXT_LIMIT)?
+            .checked_add(escaped_str_len(reasoning, budget)?).ok_or(CONTEXT_LIMIT)?;
     }
 
     let n_calls = turn.tool_calls.len();
@@ -208,7 +214,11 @@ fn history_pair_len(
         total = total.checked_add(1).ok_or(CONTEXT_LIMIT)?; // separator comma
         let call = turn.tool_calls.get(i).ok_or(CONTEXT_LIMIT)?;
         let id_len = escaped_str_len(&call.id, budget)?;
-        let res_esc = canonical_string_len(res, budget)?;
+        // Count the same validated public result appended below. A successful
+        // check's full audit receipt is retained in turn.tool_results, but its
+        // command/authority metadata is not part of the committed model history.
+        let projected = crate::model_tool_result::project(call, res, public_checks, budget)?;
+        let res_esc = canonical_string_len(&projected, budget)?;
 
         // Base tool message empty strings: 46 bytes (with 2 empty strings = 2+2 = 4 bytes)
         let tool_len = 46usize
@@ -290,6 +300,8 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
          .replace("do not edit a path again without rereading", "reuse your own current write_verified receipt for another edit to that path");
     }
     let guidance = economy.guidance();
+    #[cfg(feature = "study-atomic-edits")]
+    system_instructions.push_str("\nFor several replacements in one file, prefer one code_change action:batch_replace with the current read/write receipt sha256 and sequential edits:[{old,new},...]. All replacements are validated before one atomic write. Batch independent file mutations as multiple tool_calls in one response. When the last mutation fulfills the task, use complete:true to run the selected checks and submit for same-job parent review; fix real failures before resubmitting. Do not add style-only cleanup or preliminary duplicate verification. A truncated code_read gives next: copy its continuation arguments exactly instead of rereading an overlapping range. Source from your own verified write is already known; reread for a concrete unresolved diagnostic or external STALE_READ.");
     if !guidance.is_empty() { system_instructions.push('\n'); system_instructions.push_str(&guidance); }
     if grouped_inputs { system_instructions.push('\n'); system_instructions.push_str(crate::model_economy::INPUT_CATALOG_GUIDANCE); }
     let system_msg = JsonValue::Object(vec![
@@ -360,14 +372,123 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
 #[path = "source_prefill.rs"]
 mod source_prefill;
 
-pub fn run(
+pub fn run(client: &Client, messages: &JsonValue, tools: &mut Tools, limits: Limits,
+    deadline: impl Into<Deadline>, cancel: &AtomicBool) -> Outcome {
+    run_with_feedback(client, messages, tools, limits, deadline, cancel, None)
+}
+
+fn parent_completion_briefing(messages: &mut JsonValue) {
+    if let JsonValue::Array(items) = messages {
+        if let Some(JsonValue::Object(fields)) = items.first_mut() {
+            for (key, value) in fields {
+                if key == "content" {
+                    if let JsonValue::String(text) = value {
+                        *text = text.replace(
+                            "- Once all task requirements are satisfied and all selected checks passed on the unchanged final revision, conclude with concise ordinary text; extra diff/reread/recheck is optional when a concrete unresolved concern warrants it.",
+                            "- Parent review is enabled. Ordinary final text does not submit a candidate. When ready, call code_verify with complete:true on the current revision; this opens the same-process parent review. A normal code_verify without complete:true only checks the code. Follow parent comments in this same session and original budgets.");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn incomplete_parent_completion(messages: &JsonValue, turn: &one_turn::Outcome,
+                                max_bytes: usize) -> Result<JsonValue, &'static str> {
+    let mut next = messages.as_array().ok_or(PROTOCOL_ERROR)?.to_vec();
+    let mut assistant = vec![
+        ("role".into(), JsonValue::String("assistant".into())),
+        ("content".into(), turn.content.clone().map(JsonValue::String).unwrap_or(JsonValue::Null)),
+    ];
+    if let Some(reasoning) = &turn.reasoning_content {
+        assistant.push(("reasoning_content".into(), JsonValue::String(reasoning.clone())));
+    }
+    next.push(JsonValue::Object(assistant));
+    next.push(JsonValue::Object(vec![
+        ("role".into(), JsonValue::String("user".into())),
+        ("content".into(), JsonValue::String("Your ordinary final response did not submit a candidate for parent review. Continue in this same session and workspace. Fix any remaining failures, then call code_verify with complete:true. A previous successful check without complete:true does not submit. No restart or budget reset.".into())),
+    ]));
+    let result = JsonValue::Array(next);
+    canonical_json_len(&result, 0, max_bytes)?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod parent_completion_tests {
+    use super::*;
+    fn text_turn() -> one_turn::Outcome {
+        one_turn::Outcome { rejected_tool_turn: None, content: Some("Finished the component".into()),
+            reasoning_content: Some("original reasoning".into()),
+            finish_reason: Some("stop".into()), usage: None, error: None,
+            tool_calls: vec![], tool_results: vec![] }
+    }
+    #[test]
+    fn feedback_briefing_removes_only_the_conflicting_system_instruction() {
+        let phrase = "- Once all task requirements are satisfied and all selected checks passed on the unchanged final revision, conclude with concise ordinary text; extra diff/reread/recheck is optional when a concrete unresolved concern warrants it.";
+        let user = JsonValue::Object(vec![("role".into(), JsonValue::String("user".into())), ("content".into(), JsonValue::String(phrase.into()))]);
+        let mut messages = JsonValue::Array(vec![JsonValue::Object(vec![("role".into(), JsonValue::String("system".into())), ("content".into(), JsonValue::String(phrase.into()))]), user.clone()]);
+        parent_completion_briefing(&mut messages);
+        let items=messages.as_array().unwrap();
+        assert!(items[0].get("content").and_then(JsonValue::as_str).unwrap().contains("Ordinary final text does not submit"));
+        assert_eq!(items[1], user);
+    }
+    #[test]
+    fn completion_correction_retains_actual_assistant_and_reasoning_without_submission() {
+        let original=JsonValue::Array(vec![JsonValue::Object(vec![("role".into(),JsonValue::String("user".into())),("content".into(),JsonValue::String("task".into()))])]);
+        let next=incomplete_parent_completion(&original,&text_turn(),192000).unwrap();
+        assert_eq!(original.as_array().unwrap().len(),1);
+        let items=next.as_array().unwrap();assert_eq!(items.len(),3);assert_eq!(items[0],original.as_array().unwrap()[0]);
+        assert_eq!(items[1].get("content").and_then(JsonValue::as_str),Some("Finished the component"));
+        assert_eq!(items[1].get("reasoning_content").and_then(JsonValue::as_str),Some("original reasoning"));
+        assert!(items[1].get("tool_calls").is_none());
+        assert!(items[2].get("content").and_then(JsonValue::as_str).unwrap().contains("code_verify with complete:true"));
+        assert!(!crate::model_completion::verified(&text_turn(), &["acceptance".into()]));
+    }
+    #[test]
+    fn completion_correction_keeps_the_original_byte_guard() {
+        assert_eq!(incomplete_parent_completion(&JsonValue::Array(vec![]),&text_turn(),32).unwrap_err(), CONTEXT_LIMIT);
+    }
+}
+
+fn append_rejected_json(messages: &JsonValue, record: &crate::tool_json_recovery::RejectedTurn,
+    max_bytes: usize) -> Result<JsonValue, &'static str> {
+    let mut next = messages.as_array().ok_or(INVALID_ARGUMENT)?.clone();
+    next.extend(record.exchange());
+    let next = JsonValue::Array(next);
+    canonical_json_len(&next, 0, max_bytes)?;
+    Ok(next)
+}
+
+#[cfg(all(test, feature = "study-json-recovery"))]
+mod rejected_json_history_tests {
+    use super::*;
+    #[test]
+    fn canonical_guard_counts_the_complete_original_rejection_exchange() {
+        let assistant = json::parse(r#"{"role":"assistant","content":"original","reasoning_content":"retained reasoning","tool_calls":[{"id":"broken","type":"function","function":{"name":"read","arguments":"{\"path\":\"unterminated"}}]}"#).unwrap();
+        let usage = json::parse(r#"{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}"#).unwrap();
+        let schema = json::parse(r#"[{"function":{"name":"read"}}]"#).unwrap();
+        let record = crate::tool_json_recovery::RejectedTurn::from_wire(assistant, usage, &schema).unwrap();
+        let messages = json::parse(r#"[{"role":"user","content":"task"}]"#).unwrap();
+        let before = messages.clone();
+        let full = append_rejected_json(&messages, &record, 192000).unwrap();
+        let bytes = json::stringify(&full).len();
+        assert_eq!(append_rejected_json(&messages, &record, bytes).unwrap(), full);
+        assert_eq!(append_rejected_json(&messages, &record, bytes - 1).unwrap_err(), CONTEXT_LIMIT);
+        assert_eq!(messages, before);
+        assert_eq!(full.as_array().unwrap().len(), 3);
+    }
+}
+
+pub fn run_with_feedback(
     client: &Client,
     messages: &JsonValue,
     tools: &mut Tools,
     limits: Limits,
     deadline: impl Into<Deadline>,
     cancel: &AtomicBool,
+    feedback_state: Option<&std::path::Path>,
 ) -> Outcome {
+    let mut review_round = 0u64;
     let deadline: Deadline = deadline.into();
     let effective_deadline = deadline.min(tools.deadline());
     tools.set_request_deadline(deadline);
@@ -392,11 +513,12 @@ pub fn run(
     }
 
     let mut committed = {
-        let compiled = compile_briefing_messages(
+        let mut compiled = compile_briefing_messages(
             &tools.prepared().authority().draft, messages,
             crate::model_interface::duplicate_run(&tools.prepared().authority().draft, tools.prepared().policy()),
             client.economy(),
         );
+        if feedback_state.is_some() { parent_completion_briefing(&mut compiled); }
         if let Err(e) = model_history::validate_initial(&compiled, limits.max_context_bytes) {
             return Outcome {
                 messages: JsonValue::Array(Vec::new()),
@@ -420,7 +542,9 @@ pub fn run(
             error: Some(error.to_string()),
         },
     };
+    let mut json_corrections: usize = 0;
     let mut invalid_turn_corrections: usize = 0;
+    let mut incomplete_completion_corrections: usize = 0;
     let mut turn_idx: usize = 0;
 
     loop {
@@ -461,6 +585,35 @@ pub fn run(
             cancel,
             remaining_tool_calls,
         );
+
+        // Only typed, fully received, known-usage rejections can reach this path.
+        // JSON syntax and misplaced completion share the same finite correction budget.
+        // No part of the original batch has been dispatched.
+        if matches!(turn_outcome.error.as_deref(), Some(crate::tool_json_recovery::INVALID_TOOL_JSON | crate::tool_json_recovery::INVALID_COMPLETE_POSITION)) {
+            let record = turn_outcome.rejected_tool_turn.as_ref().expect("typed rejected batch");
+            let attempted = record.call_count();
+            let limit_code = record.limit_code();
+            let next = append_rejected_json(&committed, record, limits.max_context_bytes);
+            total_tool_calls_used = total_tool_calls_used.saturating_add(attempted);
+            turns_record.push(turn_outcome);
+            if json_corrections >= crate::tool_json_recovery::MAX_CORRECTIONS {
+                return Outcome { messages: committed, turns: turns_record,
+                    error: Some(limit_code.into()) };
+            }
+            if limits.max_turns != 0 && turn_idx + 1 >= limits.max_turns {
+                return Outcome { messages: committed, turns: turns_record, error: Some(TURN_BUDGET_EXCEEDED.into()) };
+            }
+            if limits.max_tool_calls != usize::MAX && total_tool_calls_used >= limits.max_tool_calls {
+                return Outcome { messages: committed, turns: turns_record, error: Some("TOOL_BUDGET_EXCEEDED".into()) };
+            }
+            committed = match next {
+                Ok(value) => value,
+                Err(error) => return Outcome { messages: committed, turns: turns_record, error: Some(error.into()) },
+            };
+            json_corrections += 1;
+            turn_idx += 1;
+            continue;
+        }
 
         for (call, res) in turn_outcome.tool_calls.iter().zip(turn_outcome.tool_results.iter()) {
             if let Err(e) = crate::model_tool_result::validate(
@@ -513,7 +666,26 @@ pub fn run(
                     ("content".to_string(), JsonValue::String(feedback_text.to_string())),
                 ]);
 
-                let committed_len = match canonical_json_len(&committed, 0, limits.max_context_bytes) {
+                let mut pending = committed.clone();
+                if is_output_limit {
+                    let previous = turns_record.last().expect("recorded truncated turn");
+                    let mut partial = vec![
+                        ("role".into(), JsonValue::String("assistant".into())),
+                        ("content".into(), if previous.content.as_deref().is_none_or(str::is_empty)
+                            && previous.reasoning_content.as_deref().is_some_and(|s| !s.is_empty()) {
+                            JsonValue::Null
+                        } else {
+                            JsonValue::String(previous.content.clone().unwrap_or_default())
+                        }),
+                    ];
+                    if let Some(reasoning) = &previous.reasoning_content {
+                        partial.push(("reasoning_content".into(), JsonValue::String(reasoning.clone())));
+                    }
+                    if let JsonValue::Array(items) = &mut pending {
+                        items.push(JsonValue::Object(partial));
+                    }
+                }
+                let committed_len = match canonical_json_len(&pending, 0, limits.max_context_bytes) {
                     Ok(l) => l,
                     Err(e) => {
                         return Outcome {
@@ -533,7 +705,7 @@ pub fn run(
                         };
                     }
                 };
-                let old_count = match &committed {
+                let old_count = match &pending {
                     JsonValue::Array(a) => a.len(),
                     _ => 0,
                 };
@@ -554,7 +726,7 @@ pub fn run(
                 };
                 let _ = total_len;
 
-                let mut next_committed = match committed {
+                let mut next_committed = match pending {
                     JsonValue::Array(arr) => arr,
                     _ => Vec::new(),
                 };
@@ -621,15 +793,15 @@ pub fn run(
                             let is_inv = code == Some("INVALID_ARGUMENTS");
                             let is_edit_precondition = matches!(call.name.as_str(), "code_change" | "code_write")
                                 && matches!(code, Some("PATCH_NOT_UNIQUE" | "STALE_READ" | "FILE_EXISTS" | "FILE_NOT_FOUND"));
-                            let is_missing_read = call.name.as_str() == "code_read"
-                                && code == Some("FILE_NOT_FOUND");
+                            let is_read_precondition = call.name.as_str() == "code_read"
+                                && matches!(code, Some("FILE_NOT_FOUND" | "STALE_READ"));
                             // Scope rejection remains enforced. Only denied reads/searches
                             // may return feedback so the model can choose an admitted input.
                             // Writes, commands, UI actions and malformed replies stay terminal.
                             let is_denied_read = cfg!(feature = "study-denied-read-recovery")
                                 && matches!(call.name.as_str(), "code_read" | "code_search")
                                 && code == Some("DENIED");
-                            (is_official && is_inv) || is_edit_precondition || is_missing_read || is_denied_read
+                            (is_official && is_inv) || is_edit_precondition || is_read_precondition || is_denied_read
                         } else if n == 7 {
                             if call.name.as_str() != "code_run" {
                                 false
@@ -702,6 +874,25 @@ pub fn run(
         // If no tool calls: stop
         if tool_calls_count == 0 {
             turns_record.push(turn_outcome);
+            if feedback_state.is_some() {
+                if incomplete_completion_corrections >= 2 {
+                    return Outcome { messages: committed, turns: turns_record,
+                                     error: Some("INCOMPLETE_SUBMISSION".into()) };
+                }
+                if limits.max_turns != 0 && turn_idx + 1 >= limits.max_turns {
+                    return Outcome { messages: committed, turns: turns_record,
+                                     error: Some(TURN_BUDGET_EXCEEDED.into()) };
+                }
+                committed = match incomplete_parent_completion(&committed,
+                    turns_record.last().unwrap(), limits.max_context_bytes) {
+                    Ok(next) => next,
+                    Err(error) => return Outcome { messages: committed, turns: turns_record,
+                                                  error: Some(error.into()) },
+                };
+                incomplete_completion_corrections += 1;
+                turn_idx += 1;
+                continue;
+            }
             return Outcome {
                 messages: committed,
                 turns: turns_record,
@@ -754,11 +945,12 @@ pub fn run(
             };
         }
 
-        // Check context limit BEFORE allocations/cloning
-        if let Err(e) = history_pair_len(&committed, &turn_outcome, limits.max_context_bytes) {
+        // Bound the exact projected pair before cloning the whole history.
+        if let Err(e) = history_pair_len(&committed, &turn_outcome,
+            &tools.prepared().authority().draft.checks, limits.max_context_bytes) {
             turns_record.push(turn_outcome);
             return Outcome {
-                messages: committed,
+                messages: if e == PROTOCOL_ERROR { JsonValue::Array(Vec::new()) } else { committed },
                 turns: turns_record,
                 error: Some(e.to_string()),
             };
@@ -785,11 +977,17 @@ pub fn run(
             None => JsonValue::Null,
         };
 
-        let assistant_msg = JsonValue::Object(vec![
+        let mut assistant_msg = JsonValue::Object(vec![
             ("role".to_string(), JsonValue::String("assistant".to_string())),
             ("content".to_string(), assistant_content),
             ("tool_calls".to_string(), JsonValue::Array(tool_calls_arr)),
         ]);
+
+        if let Some(reasoning) = &turn_outcome.reasoning_content {
+            if let JsonValue::Object(fields) = &mut assistant_msg {
+                fields.push(("reasoning_content".to_string(), JsonValue::String(reasoning.clone())));
+            }
+        }
 
         let mut tool_msgs = Vec::with_capacity(turn_outcome.tool_results.len());
         for (call, res) in turn_outcome.tool_calls.iter().zip(turn_outcome.tool_results.iter()) {
@@ -852,7 +1050,31 @@ pub fn run(
             && !cancel.load(Ordering::Relaxed) && Instant::now() < deadline.min(tools.deadline());
         turns_record.push(turn_outcome);
         if complete {
-            return Outcome { messages: committed, turns: turns_record, error: None };
+            if let Some(state) = feedback_state {
+                review_round += 1;
+                match crate::parent_feedback::wait(state, review_round, tools,
+                    &turns_record.last().unwrap().tool_results, current_deadline, cancel) {
+                    Ok(crate::parent_feedback::Decision::Accept) =>
+                        return Outcome { messages: committed, turns: turns_record, error: None },
+                    Ok(crate::parent_feedback::Decision::Revise(feedback)) => {
+                        let mut next = committed.as_array().unwrap().clone();
+                        next.push(JsonValue::Object(vec![
+                            ("role".into(), JsonValue::String("user".into())),
+                            ("content".into(), JsonValue::String(format!("Parent review round {review_round}: {feedback}\nContinue this same task and workspace. Preserve scope and budgets. Re-run checks and finish with code_verify complete=true."))),
+                        ]));
+                        let candidate = JsonValue::Array(next);
+                        if let Err(e) = canonical_json_len(&candidate, 0, limits.max_context_bytes) {
+                            return Outcome { messages: committed, turns: turns_record, error: Some(e.into()) };
+                        }
+                        committed = candidate;
+                    }
+                    Ok(crate::parent_feedback::Decision::Reject) =>
+                        return Outcome { messages: committed, turns: turns_record, error: Some("PARENT_REJECTED".into()) },
+                    Err(e) => return Outcome { messages: committed, turns: turns_record, error: Some(e.into()) },
+                }
+            } else {
+                return Outcome { messages: committed, turns: turns_record, error: None };
+            }
         }
 
         turn_idx = match turn_idx.checked_add(1) {
@@ -1162,15 +1384,15 @@ pub fn run_resume(
                             let is_inv = code == Some("INVALID_ARGUMENTS");
                             let is_edit_precondition = matches!(call.name.as_str(), "code_change" | "code_write")
                                 && matches!(code, Some("PATCH_NOT_UNIQUE" | "STALE_READ" | "FILE_EXISTS" | "FILE_NOT_FOUND"));
-                            let is_missing_read = call.name.as_str() == "code_read"
-                                && code == Some("FILE_NOT_FOUND");
+                            let is_read_precondition = call.name.as_str() == "code_read"
+                                && matches!(code, Some("FILE_NOT_FOUND" | "STALE_READ"));
                             // Scope rejection remains enforced. Only denied reads/searches
                             // may return feedback so the model can choose an admitted input.
                             // Writes, commands, UI actions and malformed replies stay terminal.
                             let is_denied_read = cfg!(feature = "study-denied-read-recovery")
                                 && matches!(call.name.as_str(), "code_read" | "code_search")
                                 && code == Some("DENIED");
-                            (is_official && is_inv) || is_edit_precondition || is_missing_read || is_denied_read
+                            (is_official && is_inv) || is_edit_precondition || is_read_precondition || is_denied_read
                         } else if n == 7 {
                             if call.name.as_str() != "code_run" {
                                 false
@@ -1275,12 +1497,13 @@ pub fn run_resume(
             };
         }
 
-        // Pair admission check BEFORE any allocation, clone, or json::stringify
-        if let Err(e) = history_pair_len(&committed, &turn_outcome, max_context_bytes) {
+        // Bound the exact projected pair before cloning the whole history.
+        if let Err(e) = history_pair_len(&committed, &turn_outcome,
+            &session.tools().prepared().authority().draft.checks, max_context_bytes) {
             session.close();
             turns_record.push(turn_outcome);
             return Outcome {
-                messages: committed,
+                messages: if e == PROTOCOL_ERROR { JsonValue::Array(Vec::new()) } else { committed },
                 turns: turns_record,
                 error: Some(e.to_string()),
             };
@@ -1307,11 +1530,17 @@ pub fn run_resume(
             None => JsonValue::Null,
         };
 
-        let assistant_msg = JsonValue::Object(vec![
+        let mut assistant_msg = JsonValue::Object(vec![
             ("role".to_string(), JsonValue::String("assistant".to_string())),
             ("content".to_string(), assistant_content),
             ("tool_calls".to_string(), JsonValue::Array(tool_calls_arr)),
         ]);
+
+        if let Some(reasoning) = &turn_outcome.reasoning_content {
+            if let JsonValue::Object(fields) = &mut assistant_msg {
+                fields.push(("reasoning_content".to_string(), JsonValue::String(reasoning.clone())));
+            }
+        }
 
         let mut tool_msgs = Vec::with_capacity(turn_outcome.tool_results.len());
         for (call, res) in turn_outcome.tool_calls.iter().zip(turn_outcome.tool_results.iter()) {
@@ -1430,6 +1659,28 @@ mod selective_translation_regression {
     #[test] fn selective_policy_survives_chinese_workflow() { check("zh"); }
     #[test] fn selective_policy_survives_russian_workflow() { check("ru"); }
 
+    #[cfg(all(feature = "study-atomic-edits", feature = "study-post-write-receipt"))]
+    #[test]
+    fn final_wire_guidance_has_no_obsolete_freshness_rule_in_any_language() {
+        for language in [None, Some("en"), Some("ru"), Some("zh")] {
+            let policy = match language {
+                Some(language) => crate::model_economy::Policy::parse(&json::parse(&format!(
+                    r#"{{"workflow_language":"{}"}}"#, language)).unwrap()).unwrap(),
+                None => crate::model_economy::Policy::default(),
+            };
+            let compiled = compile_briefing_messages(&draft(), &J::Array(vec![]), false, &policy);
+            let wire = crate::model_names::messages(&compiled);
+            let system = wire.as_array().unwrap()[0].get("content").unwrap().as_str().unwrap();
+            for obsolete in ["invalidates that file read", "A mutation invalidates the file read", "Изменение делает чтение этого файла устаревшим", "修改会使该文件的读取失效", "Read before replace or delete.", "Перед заменой или удалением прочитай файл.", "替换或删除前必须读取。"] {
+                assert!(!system.contains(obsolete), "{language:?}: {obsolete}");
+            }
+            assert!(system.contains("write_verified"));
+            assert!(system.contains("batch_replace"));
+            assert!(system.contains("continuation arguments exactly"));
+            assert!(system.contains("selected checks"));
+        }
+    }
+
     #[test]
     fn repository_without_task_file_uses_supplied_goal() {
         let mut repository = draft();
@@ -1476,5 +1727,92 @@ mod exact_context_budget_tests {
         assert!(canonical_string_len(&v, 128000).is_err());
         let v = JsonValue::String("x".repeat(192001));
         assert_eq!(canonical_string_len(&v, 192000), Err(CONTEXT_LIMIT));
+    }
+
+    fn check_turn(passed: bool) -> one_turn::Outcome {
+        let hash = "a".repeat(64);
+        let capability = json::stringify(&JsonValue::String(crate::checks::LOCAL_CHECK_CAPABILITY.into()));
+        let receipt = json::parse(&format!(r#"{{"id":"verify-1","ok":true,"revision":"{hash}","capability":{capability},"checks":[{{"contract_digest":"{hash}","operator_sha256":"{hash}","revision":"{hash}","id":"qa","effective_argv":["python3","-c","{}"],"capability":{capability},"passed":{passed},"command":{{"exit_code":{},"timed_out":false,"wall_seconds":0.1,"stdout":"assert expected 2, got 3\n","stderr":"","output_truncated":false}}}}]}}"#,
+            "x".repeat(10000), if passed {0} else {1})).unwrap();
+        one_turn::Outcome { rejected_tool_turn: None, content: Some("".into()),
+            reasoning_content: Some("Original reasoning: Привет 😀 \"quoted\"\n".into()),
+            finish_reason: Some("tool_calls".into()), usage: None, error: None,
+            tool_calls: vec![crate::stream_turn::ToolCall {index:0,id:"verify-1".into(),name:"code_verify".into(),arguments:json::parse(r#"{"complete":true}"#).unwrap()}],
+            tool_results:vec![receipt] }
+    }
+
+    fn candidate(committed: &JsonValue, turn: &one_turn::Outcome, checks: &[String]) -> JsonValue {
+        let mut items = committed.as_array().unwrap().to_vec();
+        let calls = turn.tool_calls.iter().map(|c| JsonValue::Object(vec![
+            ("id".into(), JsonValue::String(c.id.clone())),
+            ("type".into(), JsonValue::String("function".into())),
+            ("function".into(), JsonValue::Object(vec![
+                ("name".into(),JsonValue::String(c.name.clone())),
+                ("arguments".into(),JsonValue::String(json::stringify(&c.arguments)))]))])).collect();
+        let mut assistant = vec![("role".into(),JsonValue::String("assistant".into())),
+            ("content".into(),turn.content.clone().map(JsonValue::String).unwrap_or(JsonValue::Null)),
+            ("tool_calls".into(),JsonValue::Array(calls))];
+        if let Some(reasoning) = &turn.reasoning_content {
+            assistant.push(("reasoning_content".into(),JsonValue::String(reasoning.clone())));
+        }
+        items.push(JsonValue::Object(assistant));
+        for (call, raw) in turn.tool_calls.iter().zip(&turn.tool_results) {
+            let result = crate::model_tool_result::project(call, raw, checks, 192000).unwrap();
+            items.push(JsonValue::Object(vec![("role".into(),JsonValue::String("tool".into())),
+                ("tool_call_id".into(),JsonValue::String(call.id.clone())),
+                ("content".into(),JsonValue::String(json::stringify(&result)))]));
+        }
+        JsonValue::Array(items)
+    }
+
+    #[test]
+    fn near_cap_success_uses_projected_check_and_retains_the_full_receipt() {
+        let turn = check_turn(true);
+        let before = json::stringify(&turn.tool_results[0]);
+        let committed = JsonValue::Array(vec![JsonValue::Object(vec![
+            ("role".into(),JsonValue::String("user".into())),
+            ("content".into(),JsonValue::String("x".repeat(189000)))])]);
+        let checks = vec!["qa".into()];
+        let expected = json::stringify(&candidate(&committed,&turn,&checks)).len();
+        assert!(expected < 192000);
+        assert!(expected + before.len() > 192000);
+        assert_eq!(history_pair_len(&committed,&turn,&checks,192000),Ok(expected));
+        assert_eq!(history_pair_len(&committed,&turn,&checks,expected),Ok(expected));
+        assert_eq!(history_pair_len(&committed,&turn,&checks,expected-1),Err(CONTEXT_LIMIT));
+        assert_eq!(json::stringify(&turn.tool_results[0]),before);
+        assert!(crate::model_completion::verified(&turn,&checks));
+    }
+
+    #[test]
+    fn reasoning_content_is_counted_including_empty_unicode_and_escaping() {
+        let committed = JsonValue::Array(vec![]);
+        let checks = vec!["qa".into()];
+        for reasoning in [None,Some("".into()),Some("\u{0000}\n\tПривет 😀 \\\"".into())] {
+            let mut turn=check_turn(true);turn.reasoning_content=reasoning;
+            let expected=json::stringify(&candidate(&committed,&turn,&checks)).len();
+            assert_eq!(history_pair_len(&committed,&turn,&checks,192000),Ok(expected));
+        }
+    }
+
+    #[test]
+    fn failed_check_diagnostics_are_counted_but_do_not_complete() {
+        let turn=check_turn(false);let checks=vec!["qa".into()];
+        let committed=JsonValue::Array(vec![]);
+        let value=candidate(&committed,&turn,&checks);
+        assert!(json::stringify(&value).contains("assert expected 2, got 3"));
+        assert_eq!(history_pair_len(&committed,&turn,&checks,192000),Ok(json::stringify(&value).len()));
+        assert!(!crate::model_completion::verified(&turn,&checks));
+    }
+
+    #[test]
+    fn malformed_raw_receipts_still_fail_before_history_admission() {
+        let mut turn=check_turn(true);turn.tool_calls[0].id="other".into();
+        assert_eq!(history_pair_len(&JsonValue::Array(vec![]),&turn,&["qa".into()],192000),Err(PROTOCOL_ERROR));
+    }
+
+    #[test]
+    fn authentic_reasoning_cannot_bypass_the_context_guard() {
+        let mut turn=check_turn(true);turn.reasoning_content=Some("r".repeat(192000));
+        assert_eq!(history_pair_len(&JsonValue::Array(vec![]),&turn,&["qa".into()],192000),Err(CONTEXT_LIMIT));
     }
 }

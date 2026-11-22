@@ -27,7 +27,7 @@ pub(crate) fn verify(
         validate_path_syntax(path, false)?;
     }
     for path in dirs {
-        validate_path_syntax(path, false)?;
+        crate::contract::validate_private_directory_path(path)?;
     }
 
     // Verify original root before traversal
@@ -122,9 +122,6 @@ pub(crate) fn verify(
                 format!("{}/{}", rel_dir, name_str)
             };
 
-            // Entry names must be UTF-8 and valid relative paths, reject symlinks/devices/nonregular leaves.
-            validate_path_syntax(&rel_entry_path, false)?;
-
             // Inspect entry metadata with symlink_metadata to reject symlinks
             let entry_sym_meta = entry
                 .metadata()
@@ -138,6 +135,7 @@ pub(crate) fn verify(
             let ino = entry_sym_meta.ino();
 
             if file_type.is_dir() {
+                crate::contract::validate_private_directory_path(&rel_entry_path)?;
                 // A directory must belong to expected dirs, have 0700 mode, and be ordinary/pinned before descent.
                 if !dirs.contains(&rel_entry_path) {
                     return Err("unexpected directory encountered".to_string());
@@ -156,6 +154,7 @@ pub(crate) fn verify(
 
                 subdirs.push(rel_entry_path);
             } else if file_type.is_file() {
+                validate_path_syntax(&rel_entry_path, false)?;
                 // Leaf non-regular check
                 if !file_type.is_file() {
                     return Err("nonregular leaf rejected".to_string());

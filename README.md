@@ -4,13 +4,15 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Current closed-beta candidate: Sky 0.1.0-beta.3-rc.2+study.2** (`6cc4731`).
+**Current closed beta: Sky 0.1.0-beta.3-rc.3** for macOS arm64, Windows x86-64 and Linux x86-64.
 
-[Download the exact prerelease](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) · [Установка и первая проверка](docs/STUDY2-QUICKSTART.ru.md) · [Release installation CI](https://github.com/teo-nex/Sky/actions/runs/44970838190).
+[Download RC3](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3) · [Install and run a first task](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
 
-The release has native macOS arm64, Windows x64 and Linux x64 packages. Agent First configures project-local MCP for Codex. It uses explicit writable paths and checks in a pinned Linux OCI image. A single `sky_run` call returns a terminal result and the path to the candidate. Review the candidate before applying it. The native Mac and Windows checks used Codex and the Relay Desk task.
+[Agent First](beta/AGENT-FIRST.en.md) ([Русский](beta/AGENT-FIRST.ru.md)) connects a parent agent to Sky through project-local MCP. The operator chooses writable files, checks and budgets. One `sky_run` call returns a candidate and its verification evidence for review before applying changes. The worker runs project checks in a pinned Linux OCI image.
 
-[Previous beta.2 packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2-agent.1) · [Standalone local diagnostics for beta.2](docs/DIAGNOSTICS.en.md).
+The RC3 study compared native Codex CLI with the same Codex parent using Sky on 36 tasks from six Python repositories. Stock Sky used 21.5% fewer logical tokens per accepted fix across both cohorts and passed 33/36 tasks. Codex passed 34/36. The total includes parent and worker calls. Reading lines around a search match is opt-in. [Study and per-task results](research/blind-codex-30-20261122/REPORT.ru.md).
+
+Earlier versions: [RC2 Study 2 packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) · [RC2 installation](docs/STUDY2-QUICKSTART.ru.md) · [RC2 installation CI](https://github.com/teo-nex/Sky/actions/runs/44970838190) · [beta.2 packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2-agent.1) · [Standalone beta.2 diagnostics](docs/DIAGNOSTICS.en.md).
 
 ## How it works
 
@@ -18,7 +20,7 @@ The release has native macOS arm64, Windows x64 and Linux x64 packages. Agent Fi
 2. **Execution** — the worker reads its inputs, edits in a scoped workspace and runs checks.
 3. **Delivery** — retain the result and evidence for independent review.
 
-In the current Sky/mini-SWE-agent/Codex CLI comparison, the parent is deterministic and uses no model tokens. All three systems receive identical public files and read them independently; source preloading is disabled. This setting measures the execution systems under matched task conditions, separately from broader parent-agent studies.
+In the earlier beta.2 Sky/mini-SWE-agent/Codex CLI comparison, the parent is deterministic and uses no model tokens. All three systems receive identical public files and read them independently; source preloading is disabled. This setting measures the execution systems under matched task conditions, separately from broader parent-agent studies.
 
 ## Platform snapshots
 

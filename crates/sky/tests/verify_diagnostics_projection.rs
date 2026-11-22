@@ -21,7 +21,7 @@ fn receipt(id: &str, passed: bool, stdout: &str, stderr: &str) -> J {
         ("operator_sha256", J::String(hash.clone())),
         ("revision", J::String(hash)),
         ("id", J::String(id.into())),
-        ("capability", J::String("single-process".into())),
+        ("capability", J::String(sky::checks::LOCAL_CHECK_CAPABILITY.into())),
         ("passed", J::Bool(passed)),
         ("effective_argv", J::Array(vec![J::String("check".into())])),
         ("command", object(vec![
@@ -41,7 +41,7 @@ fn raw(receipts: Vec<J>) -> J {
         ("ok", J::Bool(true)),
         ("checks", J::Array(receipts)),
         ("revision", J::String("a".repeat(64))),
-        ("capability", J::String("single-process".into())),
+        ("capability", J::String(sky::checks::LOCAL_CHECK_CAPABILITY.into())),
     ])
 }
 

@@ -193,7 +193,13 @@ impl Root {
         match (res, root_recheck) {
             (Err(e), _) => Err(e),
             (Ok(_), Err(e)) => Err(e),
-            (Ok(val), Ok(())) => Ok(val),
+            (Ok(val), Ok(())) => {
+                #[cfg(feature = "study-public-inputs")]
+                if let Some(ref snapshot) = val {
+                    crate::contract::verify_study_public_input(relative, &snapshot.sha256)?;
+                }
+                Ok(val)
+            }
         }
     }
 

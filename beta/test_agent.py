@@ -9,9 +9,9 @@ class Tests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name).resolve();self.base=self.root/'install';self.base.mkdir();(self.base/'runtime').mkdir();(self.base/'runs').mkdir()
   for n,v in [('MANIFEST.json',{}),('config.json',{'api_key_env':'SKY_FIXTURE_KEY'}),('runtime/profile.json',{})]:(self.base/n).write_text(json.dumps(v))
-  (self.base/'sky.py').write_text("import json,time,sys\nfrom pathlib import Path\nc=Path(sys.argv[sys.argv.index('--cancel-file')+1])\nif 'wait' in sys.argv:\n while not c.exists():time.sleep(.02)\n print(json.dumps({'ok':False,'error':'CANCELLED'}));sys.exit(1)\nprint(json.dumps({'ok':True,'applied':False}))\n")
+  (self.base/'sky.py').write_text("import json,time,sys\nfrom pathlib import Path\nc=Path(sys.argv[sys.argv.index('--cancel-file')+1])\nif '--task=wait' in sys.argv:\n while not c.exists():time.sleep(.02)\n print(json.dumps({'ok':False,'error':'CANCELLED'}));sys.exit(1)\nprint(json.dumps({'ok':True,'applied':False}))\n")
   self.project=self.root/'project';self.project.mkdir();(self.project/'code.py').write_text('print(1)\n')
-  self.stub=argparse.Namespace(BASE=self.base,VERSION='fixture',verify=lambda:None,selected=sky.selected,read=sky.read)
+  self.stub=argparse.Namespace(BASE=self.base,VERSION='fixture',verify=lambda:None,selected=sky.selected,read=sky.read,require_run_space=sky.require_run_space)
   self.args=argparse.Namespace(project=str(self.project),write=['code.py'],create=[],check=['python3 code.py'],check_timeout=10,max_jobs=2,max_parallel=1,codex=True)
   self.manager=None
  def tearDown(self):
@@ -27,6 +27,19 @@ class Tests(unittest.TestCase):
   self.assertEqual((self.project/'AGENTS.md').read_bytes(),b'Original\r\n');self.assertEqual((self.project/'.codex/config.toml').read_bytes(),b'model = "example"\n')
  def test_new_files_removed(self):
   self.install();agent.remove(self.stub,self.args);self.assertFalse((self.project/'AGENTS.md').exists());self.assertFalse((self.project/'.codex').exists())
+ def test_init_rolls_back_after_receipt_failure_and_retries(self):
+  instructions=self.project/'AGENTS.md';instructions.write_bytes(b'Original\r\n')
+  real_write=agent.write
+  def fail_receipt(path,data):
+   if path.name=='INSTALL.json':raise OSError('injected receipt failure')
+   real_write(path,data)
+  with patch.object(agent,'write',side_effect=fail_receipt), self.assertRaisesRegex(OSError,'injected'):
+   self.install()
+  self.assertEqual(instructions.read_bytes(),b'Original\r\n')
+  self.assertFalse((self.project/'.sky-agent').exists())
+  self.assertFalse((self.project/'.codex').exists())
+  self.install()
+  self.assertTrue(agent.doctor(self.stub,self.args)['ok'])
  def test_existing_agent_settings_unchanged(self):
   (self.project/'.codex').mkdir();p=self.project/'.codex/config.toml';p.write_text('[agents]\nenabled=true\n');b=p.read_bytes()
   with self.assertRaises(ValueError):self.install()
@@ -38,6 +51,9 @@ class Tests(unittest.TestCase):
  def test_both_native_backends_explicitly_disabled(self):
   self.install();config=agent.tomllib.loads((self.project/'.codex/config.toml').read_text())
   self.assertEqual(config['features'],{'multi_agent':False,'multi_agent_v2':False});self.assertFalse(config['agents']['enabled'])
+  self.assertEqual(config['mcp_servers']['sky']['tool_timeout_sec'],720)
+  instruction=(self.project/'AGENTS.md').read_text()
+  self.assertIn('// @exec: {"yield_time_ms": 720000}',instruction)
  def test_policy_drift_refuses_submit(self):
   self.install();m=self.manager_open();self.policy.write_text('{}')
   with self.assertRaises(ValueError):m.submit({'request_id':'a','task':'task'})
@@ -61,10 +77,70 @@ class Tests(unittest.TestCase):
   for k in ['write','apply','model','max_jobs','checks']:
    with self.assertRaises(ValueError):m.submit({'request_id':'a','task':'task',k:True})
   self.assertEqual(len(m.jobs),0)
+ def test_invalid_task_does_not_spend_last_job(self):
+  self.args.max_jobs=1;self.install();m=self.manager_open()
+  for task in ('x'*1001,' ','x\x00','\ud800'):
+   with self.assertRaisesRegex(ValueError,'Unicode characters'):
+    m.submit({'request_id':'invalid','task':task})
+  self.assertEqual(list(m.root.glob('job-*')),[])
+  m.submit({'request_id':'valid','task':'🚀'*1000})
+  m.threads[0].join(10)
+  self.assertEqual(m.status({'request_id':'valid'})['state'],'SUCCEEDED')
+ def test_excess_scope_fails_before_install(self):
+  for i in range(64):
+   path=f'f{i}.py';(self.project/path).write_text('pass');self.args.write.append(path)
+  with self.assertRaisesRegex(ValueError,'64 distinct'):
+   self.install()
+  self.args.write.pop()
+  self.args.check*=17
+  with self.assertRaisesRegex(ValueError,'16 acceptance'):
+   self.install()
+  self.assertFalse((self.project/'.sky-agent').exists())
+ def test_insufficient_disk_does_not_register_a_job(self):
+  self.args.max_jobs=1;self.install();m=self.manager_open()
+  usage=argparse.Namespace(free=sky.MIN_RUN_DISK_BYTES-1)
+  with patch.object(sky.shutil,'disk_usage',return_value=usage),self.assertRaisesRegex(ValueError,'5 GiB free'):
+   m.submit({'request_id':'low-disk','task':'valid'})
+  self.assertEqual(list(m.root.glob('job-*')),[])
+  usage.free+=1
+  with patch.object(sky.shutil,'disk_usage',return_value=usage):
+   m.submit({'request_id':'ready','task':'valid'})
+   m.threads[0].join(10)
+  self.assertEqual(m.status({'request_id':'ready'})['state'],'SUCCEEDED')
+ def test_cli_stderr_reason_reaches_terminal_mcp_and_redacts_key(self):
+  (self.base/'sky.py').write_text(
+   "import json,os,sys\nprint(json.dumps({'ok':False,'error':'Contract seal failed: '+os.environ['SKY_FIXTURE_KEY'],"
+   "'next_step':'Check the selected input path'}),file=sys.stderr);sys.exit(2)\n")
+  self.install();m=self.manager_open();results=[]
+  with patch.dict(os.environ,{'SKY_FIXTURE_KEY':'example-secret'}):
+   m.submit_and_notify({'request_id':'bad','task':'valid'},results.append)
+   m.threads[0].join(10)
+  self.assertEqual(results[0]['state'],'FAILED')
+  self.assertEqual(results[0]['error'],'Contract seal failed: [redacted]')
+  self.assertEqual(results[0]['next_step'],'Check the selected input path')
  def test_parallel_limit_and_real_cancel(self):
   self.install();m=self.manager_open();m.submit({'request_id':'a','task':'wait'})
   with self.assertRaises(ValueError):m.submit({'request_id':'b','task':'task'})
   m.cancel({'request_id':'a'});m.threads[0].join(10);self.assertEqual(m.status({'request_id':'a'})['state'],'CANCELLED')
+ def test_run_defers_result_and_allows_cancellation(self):
+  self.install();m=self.manager_open();results=[]
+  args={'request_id':'a','task':'wait'}
+  m.submit_and_notify(args,results.append)
+  self.assertEqual(results,[])
+  with self.assertRaisesRegex(ValueError,'already awaits'):
+   m.submit_and_notify(args,results.append)
+  m.cancel({'request_id':'a'})
+  m.threads[0].join(10)
+  self.assertEqual([r['state'] for r in results],['CANCELLED'])
+  self.assertTrue((Path(results[0]['evidence_directory'])/'FINAL.json').is_file())
+  m.submit_and_notify(args,results.append)
+  self.assertEqual(results[0],results[1])
+  self.assertEqual(len(m.jobs),1)
+ def test_run_requires_no_parent_feedback(self):
+  self.args.parent_feedback=True;self.install();m=self.manager_open()
+  with self.assertRaisesRegex(ValueError,'asynchronous'):
+   m.submit_and_notify({'request_id':'a','task':'task'},lambda result:None)
+  self.assertEqual(m.jobs,{})
  def test_close_drains_real_child(self):
   self.install();m=self.manager_open();m.submit({'request_id':'a','task':'wait'});m.close();self.assertEqual(m.status({'request_id':'a'})['state'],'CANCELLED');self.assertTrue(all(not t.is_alive() for t in m.threads))
  def test_lifetime_budget_survives_restart(self):
@@ -75,7 +151,37 @@ class Tests(unittest.TestCase):
   with self.assertRaises(FileExistsError):agent.Manager(self.stub,self.policy,agent.sha(self.policy))
   m.close();f=m.root/'job-unfinished';f.mkdir();(f/'REQUEST.json').write_text('{"request_id":"x","task":"x"}')
   with self.assertRaises(ValueError):agent.Manager(self.stub,self.policy,agent.sha(self.policy))
+ def pending_fixture(self):
+  self.args.parent_feedback=True;self.install();m=self.manager_open()
+  folder=m.root/'job-fixture';folder.mkdir();run=self.base/'runs/run-fixture';state=run/'state';state.mkdir(parents=True)
+  (folder/'PARENT-CHANNEL.json').write_text(json.dumps({'run':str(run),'state':str(state),'schema':1}))
+  request={'round':1,'worker_pid':123,'state':'AWAITING_REVIEW','candidate':str(state/'prepared/workspace'),'files':{},'tool_results':[]}
+  path=state/'parent-review-0001.request.json';path.write_text(json.dumps(request))
+  m.jobs['x']={'folder':folder,'request':{'request_id':'x','task':'fixture'}}
+  return m,state
+ def test_feedback_binds_one_round_and_rejects_replay(self):
+  m,state=self.pending_fixture();r=m.review({'request_id':'x'})
+  self.assertEqual(m.status({'request_id':'x'})['state'],'AWAITING_REVIEW')
+  args={'request_id':'x','round':1,'request_sha256':r['request_sha256'],'decision':'revise','feedback':'Fix Unicode aggregation'}
+  with self.assertRaises(ValueError):m.feedback(args|{'request_sha256':'wrong'})
+  with self.assertRaises(ValueError):m.feedback(args|{'round':True})
+  self.assertFalse((state/'parent-review-0001.reply.json').exists())
+  self.assertEqual(m.feedback(args)['state'],'RUNNING')
+  self.assertEqual(json.loads((state/'parent-review-0001.reply.json').read_text())['feedback'],args['feedback'])
+  with self.assertRaises(ValueError):m.feedback(args)
+  self.assertEqual(len(m.jobs),1)
+  m.jobs['x']['final']={'state':'FAILED'}
+ def test_feedback_cannot_rebind_candidate(self):
+  m,state=self.pending_fixture();path=state/'parent-review-0001.request.json';v=json.loads(path.read_text());v['candidate']=str(self.project);path.write_text(json.dumps(v))
+  with self.assertRaises(ValueError):m.review({'request_id':'x'})
+  m.jobs['x']['final']={'state':'FAILED'}
+ def test_tools_feedback_is_explicit_opt_in(self):
+  self.assertIn('sky_run',{t['name'] for t in agent.tools()})
+  self.assertNotIn('sky_run',{t['name'] for t in agent.tools(True)})
+  self.assertEqual(len(agent.tools(True)),7)
  def test_tools_expose_no_authority_overrides(self):
-  tools=agent.tools();self.assertEqual(len(tools),5)
-  submit=next(x for x in tools if x['name']=='sky_submit');self.assertEqual(set(submit['inputSchema']['properties']),{'request_id','task'});self.assertFalse(submit['inputSchema']['additionalProperties'])
+  tools={t['name']:t['inputSchema'] for t in agent.tools()};self.assertEqual(len(tools),6)
+  for name in ('sky_submit','sky_run'):
+   self.assertEqual(set(tools[name]['properties']),{'request_id','task'});self.assertFalse(tools[name]['additionalProperties'])
+   self.assertEqual(tools[name]['properties']['task']['maxLength'],1000)
 if __name__=='__main__':unittest.main()

@@ -144,17 +144,16 @@ struct FileMetaInfo {
 }
 
 fn open_and_read_regular_file(
+    _root: &SecureRootDescriptor,
     path: &Path,
     path_display: &str,
     max_bytes: u64,
 ) -> Result<(Vec<u8>, FileMetaInfo), String> {
     #[cfg(target_os = "windows")]
     {
-        let parent: std::path::PathBuf=path.parent().ok_or("snapshot parent absent")?.components().collect();
-        let root=crate::native_fs::Root::open(&parent)?;
-        let leaf=path.file_name().and_then(|n|n.to_str()).ok_or("snapshot leaf absent")?;
-        let value=root.read(leaf,max_bytes as usize)?.ok_or("snapshot leaf absent")?;
-        return Ok((value.bytes,FileMetaInfo{dev:value.dev,ino:value.inode}));
+        let value = _root.root.read(path_display, max_bytes as usize)?
+            .ok_or("snapshot leaf absent")?;
+        return Ok((value.bytes, FileMetaInfo { dev: value.dev, ino: value.inode }));
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
@@ -265,6 +264,7 @@ fn open_and_read_regular_file(
 fn collect_snapshot_once(
     project: &Path,
     draft: &Draft,
+    root: &SecureRootDescriptor,
 ) -> Result<
     (
         BTreeMap<String, Option<String>>,
@@ -324,6 +324,7 @@ fn collect_snapshot_once(
                 }
 
                 let (bytes, meta_info) = open_and_read_regular_file(
+                    root,
                     &full_path,
                     path_str,
                     MAX_SNAPSHOT_FILE_BYTES,
@@ -446,6 +447,7 @@ fn collect_snapshot_once(
     for rule_rel in &applicable_rule_sources {
         let full_rule_path = project.join(rule_rel);
         let (bytes, meta_info) = open_and_read_regular_file(
+            root,
             &full_rule_path,
             rule_rel,
             MAX_RULE_FILE_BYTES,
@@ -483,7 +485,7 @@ pub fn snapshot(project: &Path, draft: &Draft) -> Result<Snapshot, String> {
     let root_desc = SecureRootDescriptor::open(project)?;
 
     // 2. First pass read (validates case aliases, file existence, sizes, caps, inodes, rules)
-    let (baseline1, rules1, bytes1, rule_bytes1) = collect_snapshot_once(project, draft)?;
+    let (baseline1, rules1, bytes1, rule_bytes1) = collect_snapshot_once(project, draft, &root_desc)?;
 
     // 3. Validate draft filesystem via accepted helper
     validate_draft_filesystem(project, draft)?;
@@ -492,7 +494,7 @@ pub fn snapshot(project: &Path, draft: &Draft) -> Result<Snapshot, String> {
     root_desc.verify_current(project)?;
 
     // 4. Second pass rereading whole snapshot to prevent concurrent modification
-    let (baseline2, rules2, bytes2, rule_bytes2) = collect_snapshot_once(project, draft)?;
+    let (baseline2, rules2, bytes2, rule_bytes2) = collect_snapshot_once(project, draft, &root_desc)?;
 
     // Verify root descriptor identity after pass 2
     root_desc.verify_current(project)?;
@@ -517,6 +519,14 @@ mod tests {
     use super::*;
     use crate::sealed::{parse_draft, Draft};
     use std::fs;
+
+    fn test_temp_dir() -> std::path::PathBuf {
+        let path = std::env::temp_dir();
+        #[cfg(windows)]
+        return path;
+        #[cfg(not(windows))]
+        return path.canonicalize().unwrap();
+    }
 
     fn create_test_draft(inputs: Vec<&str>, write: Vec<&str>) -> Draft {
         let draft_json = format!(
@@ -554,9 +564,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_rule_ordering_and_readonly_agents() {
-        let temp_base = std::env::temp_dir();
-        let canonical_temp = fs::canonicalize(&temp_base).unwrap_or(temp_base);
-        let project = canonical_temp.join(format!("sky_test_snap_{}", std::process::id()));
+        let project = test_temp_dir().join(format!("sky_test_snap_{}", std::process::id()));
         let _ = fs::remove_dir_all(&project);
         fs::create_dir_all(project.join("b_sub")).unwrap();
         fs::create_dir_all(project.join("a_sub")).unwrap();
@@ -592,9 +600,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_case_alias_rejected() {
-        let temp_base = std::env::temp_dir();
-        let canonical_temp = fs::canonicalize(&temp_base).unwrap_or(temp_base);
-        let project = canonical_temp.join(format!("sky_test_snap_case_{}", std::process::id()));
+        let project = test_temp_dir().join(format!("sky_test_snap_case_{}", std::process::id()));
         let _ = fs::remove_dir_all(&project);
         fs::create_dir_all(&project).unwrap();
 
@@ -614,9 +620,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_unicode_security_name_fold_collision_and_allowed_unicode() {
-        let temp_base = std::env::temp_dir();
-        let canonical_temp = fs::canonicalize(&temp_base).unwrap_or(temp_base);
-        let project = canonical_temp.join(format!("sky_test_snap_uni_{}", std::process::id()));
+        let project = test_temp_dir().join(format!("sky_test_snap_uni_{}", std::process::id()));
         let _ = fs::remove_dir_all(&project);
         fs::create_dir_all(&project).unwrap();
 

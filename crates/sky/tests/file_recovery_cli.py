@@ -55,6 +55,13 @@ def main():
                        limits=dict(max_turns=8, max_tool_calls=8, max_context_bytes=128000),
                        timeout_ms=30000, cancelled=False)
         env = dict(PATH='/usr/bin:/bin', HOME=str(directory), LANG='C', SKY_REVIEW_KEY='synthetic-loopback')
+        if os.name == 'nt':
+            # WinHTTP needs the normal Windows runtime environment even for
+            # localhost. Keep the same fixture isolation used by the other
+            # portable CLI tests; never inherit provider credentials.
+            for variable in ['PATH', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP']:
+                if variable in os.environ:
+                    env[variable] = os.environ[variable]
         for stem, value in [('draft', draft), ('operator', policy), ('request', request)]:
             (directory / (stem + '.json')).write_text(json.dumps(value))
         seal = subprocess.run([str(binary), 'contract', 'seal', '--contract', str(directory / 'draft.json'),

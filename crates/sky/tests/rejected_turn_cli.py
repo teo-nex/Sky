@@ -18,6 +18,8 @@ def main():
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--heartbeat', action='store_true', help='Also check empty SSE events after terminal finish')
+    parser.add_argument('--denied-read-recovery', action='store_true', help='Check the existing opt-in study-denied-read-recovery behavior')
+    parser.add_argument('--reasoning-only', action='store_true', help='Check authentic reasoning-only length continuations')
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     assert not args.output.exists(), 'output must be new'
@@ -53,6 +55,16 @@ def main():
         'pre_cancel': 'CANCELLED',
         'zero_tool_budget': 'TOOL_BUDGET_EXCEEDED',
     }
+    if args.reasoning_only:
+        assert not args.heartbeat and not args.denied_read_recovery
+        scenarios = {'reasoning_once':['reasoning_only','read','stop'],
+                     'reasoning_twice':['reasoning_only','reasoning_only','read','stop'],
+                     'reasoning_third':['reasoning_only','reasoning_only','reasoning_only'],
+                     'reasoning_with_text':['reasoning_text','read','stop']}
+        expected_error = {'reasoning_third':'OUTPUT_LIMIT'}
+    if args.denied_read_recovery:
+        scenarios['foreign_read'] = ['foreign_read', 'read', 'stop']
+        expected_error.pop('foreign_read')
     if args.heartbeat:
         for suffix in ('empty', 'empty_null_usage', 'empty_multiple', 'content', 'tool', 'index',
                        'finish', 'role', 'missing_delta', 'usage', 'extra_choice', 'missing_done'):
@@ -87,12 +99,19 @@ def main():
         if name == 'context_limit':
             assert first_context_length is not None
             # Different task IDs are not sent to the model. The briefing is identical.
-            request['limits']['max_context_bytes'] = first_context_length + 1
+            # Leave room for the canonical names hidden by the wire aliases.
+            # The rejection feedback still exceeds this margin. Exact byte
+            # boundaries are covered by the Rust canonical-history tests.
+            request['limits']['max_context_bytes'] = first_context_length + 128
         if name == 'zero_tool_budget':
             request['limits']['max_tool_calls'] = 0
         for stem, value in [('draft', draft), ('operator', policy), ('request', request)]:
             (directory / (stem + '.json')).write_text(json.dumps(value))
-        env = dict(PATH='/usr/bin:/bin', HOME=str(directory), LANG='C', SKY_REVIEW_KEY='loopback-synthetic')
+        env = dict(PATH=os.environ.get('PATH', ''), HOME=str(directory), LANG='C', SKY_REVIEW_KEY='loopback-synthetic')
+        if os.name == 'nt':
+            for variable in ['SystemRoot', 'WINDIR', 'TEMP', 'TMP']:
+                if variable in os.environ:
+                    env[variable] = os.environ[variable]
         seal = subprocess.run([str(binary), 'contract', 'seal', '--contract', str(directory / 'draft.json'),
                                '--project', str(project), '--operator', str(directory / 'operator.json')],
                               env=env, capture_output=True, timeout=20)
@@ -137,8 +156,14 @@ def main():
                     message['content'] = 'UNTRUSTED_PROVIDER_SENTINEL'
                     if action == 'incomplete_tool':
                         calls = [call('code_read', {'path': 'outside.txt'})]
+                if action in ('reasoning_only','reasoning_text'):
+                    finish = 'length'
+                    message['content'] = '' if action == 'reasoning_only' else 'Authentic partial text.'
+                    message['reasoning_content'] = 'AUTHENTIC_SCRIPTED_REASONING_ONLY'
                 if calls:
-                    message.update(content='', tool_calls=calls)
+                    message['tool_calls'] = calls
+                    if action != 'incomplete_tool':
+                        message['content'] = ''
                     if action not in ('bad_finish', 'incomplete_tool'):
                         finish = 'tool_calls'
                 event = dict(id='fixture', object='chat.completion.chunk', model='fixture',
@@ -208,7 +233,27 @@ def main():
         assert not (project / 'outside.txt').exists()
         for payload in received:
             wire = json.dumps(payload['messages'])
-            assert 'UNTRUSTED_PROVIDER_SENTINEL' not in wire and 'malformed_tool_call' not in wire
+            assert 'malformed_tool_call' not in wire
+            if name not in ('incomplete_response', 'incomplete_tool_response'):
+                assert 'UNTRUSTED_PROVIDER_SENTINEL' not in wire
+        if name in ('incomplete_response', 'incomplete_tool_response'):
+            # A length response retains its authentic partial assistant content,
+            # while none of its incomplete tool calls become executable history.
+            retained = received[1]['messages']
+            assert any(m.get('role') == 'assistant' and m.get('content') == 'UNTRUSTED_PROVIDER_SENTINEL'
+                       and not m.get('tool_calls') for m in retained)
+            assert all('outside.txt' not in json.dumps(p['messages']) for p in received)
+        if args.reasoning_only:
+            for payload in received[1:]:
+                retained=[m for m in payload['messages'] if m.get('role')=='assistant'
+                          and m.get('reasoning_content')=='AUTHENTIC_SCRIPTED_REASONING_ONLY']
+                assert retained, 'AUTHENTIC_REASONING_MISSING'
+                for m in retained:
+                    assert m['content'] == ('Authentic partial text.' if name=='reasoning_with_text' else None), 'REASONING_ONLY_CONTENT_WAS_DROPPABLE_EMPTY_STRING'
+                    assert not m.get('tool_calls')
+            assert result['tools_used']==(0 if name=='reasoning_third' else 1)
+            assert len(result['turns'])==len(sequence)
+            assert all(t.get('usage') for t in result['turns'])
         if name == 'once':
             canonical = list(received[0]['messages'])
             assert canonical[0]['content'].count('- read shows a receipt header') == 1
@@ -235,6 +280,11 @@ def main():
             assert result['turns'][0]['error'] == 'INVALID_TURN', result
             assert result['turns'][0]['tool_calls'] == [] and result['turns'][0]['tool_results'] == []
             assert result['tools_used'] == 1 and len(received) == 3, result
+        if name == 'foreign_read' and args.denied_read_recovery:
+            assert result['tools_used'] == 2 and len(received) == 3, result
+            assert result['turns'][0]['tool_results'][0]['code'] == 'DENIED', result
+            assert any(m.get('role') == 'tool' and json.loads(m['content']).get('code') == 'DENIED'
+                       for m in received[1]['messages'])
         if name in ('incomplete_response', 'incomplete_tool_response'):
             assert result['tools_used'] == 1, result
             assert result['turns'][0]['error'] == 'OUTPUT_LIMIT', result

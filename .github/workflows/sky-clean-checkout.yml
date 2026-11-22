@@ -1,0 +1,29 @@
+name: Sky clean checkout tests
+on:
+  push:
+    branches: [fix/study2-clean-tests-20261122]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  clean-source:
+    name: Clean source on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test the Python launcher and MCP fixtures
+        shell: bash
+        run: python -B -m unittest discover -s beta -p 'test_*.py'
+      - name: Test the Rust core
+        if: always()
+        shell: bash
+        run: cargo test --manifest-path crates/sky/Cargo.toml --locked --offline --no-fail-fast

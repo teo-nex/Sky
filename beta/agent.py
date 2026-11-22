@@ -235,14 +235,21 @@ def init(sky, args):
                    'config_original_sha256': hashlib.sha256(original_config).hexdigest() if original_config is not None else None,
                    'model_calls': 0, 'global_changes': False}
         write(owned / 'INSTALL.json', json_bytes(receipt))
-    except BaseException:
+    except BaseException as failure:
+        conflicts = []
         for path, before, content in reversed(written):
-            if ordinary(path).read_bytes() != content:
-                raise ValueError('Project file changed during agent-init rollback; originals retained in ' + str(owned))
-            if before is None:
-                path.unlink()
-            else:
-                os.replace(before, path)
+            try:
+                if ordinary(path).read_bytes() != content:
+                    raise ValueError('Project file changed during rollback')
+                if before is None:
+                    path.unlink()
+                else:
+                    os.replace(before, path)
+            except (OSError, ValueError):
+                conflicts.append(str(path))
+        if conflicts:
+            raise ValueError('Agent-init rollback incomplete for ' + ', '.join(conflicts)
+                             + '. Originals retained in ' + str(owned)) from failure
         for name in ('policy.json', 'AGENTS.original', 'config.original', 'INSTALL.json'):
             (owned / name).unlink(missing_ok=True)
         owned.rmdir()

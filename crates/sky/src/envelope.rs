@@ -266,7 +266,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sky_env_test_{}_{}_{}_{}", label, std::process::id(), ts, id));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        #[cfg(windows)]
+        return dir;
+        #[cfg(not(windows))]
+        return dir.canonicalize().unwrap();
     }
 
     fn sample_budgets() -> Budgets {

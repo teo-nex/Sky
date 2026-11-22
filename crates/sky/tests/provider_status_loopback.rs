@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -76,11 +76,10 @@ fn exchange(response: Vec<u8>, fragment_bytes: usize, expected: &str) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server_listener = listener.try_clone().unwrap();
     let server = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut stream = loop {
-            match server_listener.accept() {
+            match listener.accept() {
                 Ok((stream, _)) => break stream,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     assert!(Instant::now() < deadline, "client did not connect");
@@ -101,16 +100,31 @@ fn exchange(response: Vec<u8>, fragment_bytes: usize, expected: &str) {
                 thread::sleep(Duration::from_millis(1));
             }
         }
+        drop(stream);
+        listener
     });
-    let result = Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "provider_status_child", "--nocapture", "--test-threads=1"])
         .env_clear()
         .env("SKY_PROVIDER_STATUS_CHILD", "1")
         .env("SKY_PROVIDER_STATUS_PORT", port.to_string())
         .env("SKY_PROVIDER_STATUS_EXPECTED", expected)
         .env("SKY_PROVIDER_STATUS_KEY", KEY)
-        .output().unwrap();
-    server.join().unwrap();
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("loopback client did not finish");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let result = child.wait_with_output().unwrap();
+    let listener = server.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
     assert!(result.status.success(), "child assertion failed: {}\n{}",
         String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
     assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),

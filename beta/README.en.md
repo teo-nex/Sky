@@ -1,4 +1,4 @@
-# Sky 0.1.0-beta.3-rc.3+audit.1 — repository beta candidate
+# Sky 0.1.0-beta.3-rc.3+audit.2 — repository beta candidate
 
 Configure a new installation for `codex/gpt-6.1-terra` and put the full
 specification in a read-only project file such as `TASK.md` (up to 16,000
@@ -21,6 +21,9 @@ Repository checks can use Go, Rust/Cargo, JavaScript/Node/npm, TypeScript or Pyt
 when their toolchains and dependencies are in the selected Linux OCI image.
 On Windows the agent is native PE; checks use Linux containers through Docker
 Desktop. This is not native Windows process isolation.
+If Docker Desktop lives outside Program Files, add its CLI directory to PATH
+before setup. Sky records the resolved docker.exe for doctor and worker checks.
+If Docker has moved after setup, configure a new Sky installation.
 
 
 ## macOS Apple Silicon

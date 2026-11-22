@@ -40,7 +40,7 @@ const PINS:&[(&str,&str)]=&[
     ("oci_environment.py","e3920acb1237bc7812a795ce479f7289147e1b21daf27898aaa398f52b0e8a13"),
     ("oci_linux.py","a7b646f629d9bd80f0ccd14da42b5ac54f6d94f2c52d12bd77a43429fb931bbd"),
     ("oci_macos.py","2afb4155c4fb8c2c9dbbd8dda6c147f07408937fc03e26799e60931e500e4947"),
-    ("oci_windows.py","850736b269a7e6381bca5e05a4593a699d4264430c05f46716665ba7859f892f"),
+    ("oci_windows.py","20b90dd21757a988ee9f08aa19d7fe1a1c82d6a0f922a6b6a9c84928f9f1497c"),
     ("sky_oci_command.py","7e6ab2f6595c4577a49f1f27e4e16288f54ccb77fb9a53c06888e5aaa0fcf0cf"),
     ("stdio_bridge.py","1cccfad625a713bd6c060b0eadb1f224917fff9433851caa5af72e1d934f7465"),
 ];

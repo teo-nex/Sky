@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, time, uuid
 from pathlib import Path
 
-VERSION='0.1.0-beta.3-rc.3+audit.1'
+VERSION='0.1.0-beta.3-rc.3+audit.2'
 MIN_RUN_DISK_BYTES=5*1024**3
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
@@ -35,12 +35,16 @@ def verify():
         p=BASE/name
         if Path(name).is_absolute() or '..' in Path(name).parts or not p.resolve().is_relative_to(BASE) or p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1 or digest(p)!=sha:raise ValueError('Package integrity failed: '+name)
     return manifest
-def docker(*args):
+def docker(*args, windows_executable=None):
     if sys.platform=='darwin':
         from macos_engine import invoke
         return invoke(args)
+    if sys.platform=='win32':
+        from oci_windows import DAEMON, discover_docker
+        executable = windows_executable if windows_executable is not None else discover_docker()
+        return subprocess.run([str(executable), '--host='+DAEMON, *args],
+                              capture_output=True, text=True, timeout=90)
     executable=shutil.which('docker')
-    if not executable and os.name=='nt':executable=r'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
     if not executable or not Path(executable).is_file():raise ValueError('Docker is required. Install/start Docker separately, then run setup again.')
     return subprocess.run([executable,*args],capture_output=True,text=True,timeout=90)
 def model_config(a):
@@ -58,15 +62,19 @@ def setup(a):
     if not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1',a.base_url) or not 1<=int(a.base_url.split(':')[-1].split('/')[0])<=65535:raise ValueError('Use a local OpenAI-compatible HTTP gateway: http://127.0.0.1:PORT/v1')
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}',a.key_env):raise ValueError('Invalid API-key environment variable name')
     if not re.fullmatch(r'(?:sha256:[0-9a-f]{64}|[a-z0-9./:_-]+@sha256:[0-9a-f]{64})',a.image):raise ValueError('--image requires an exact image digest; mutable tags are forbidden')
-    r=docker('image','inspect',a.image)
-    if r.returncode and docker('info').returncode:
+    docker_options={}
+    if sys.platform=='win32':
+        from oci_windows import DOCKER_PATH_FILE, discover_docker
+        docker_options['windows_executable']=discover_docker()
+    r=docker('image','inspect',a.image,**docker_options)
+    if r.returncode and docker('info',**docker_options).returncode:
         raise ValueError('Container engine is unavailable. Start Docker or the existing Podman VM, then run setup again.')
     if r.returncode and a.pull_image:
         from platform import machine
         target='linux/arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'linux/amd64'
-        r=docker('pull','--platform',target,a.image)
+        r=docker('pull','--platform',target,a.image,**docker_options)
         if r.returncode:raise ValueError('Pinned image pull failed; check Docker/registry access.')
-        r=docker('image','inspect',a.image)
+        r=docker('image','inspect',a.image,**docker_options)
     if r.returncode:raise ValueError('Pinned toolchain image is missing. Re-run setup with --pull-image to download it.')
     image=json.loads(r.stdout)[0]
     from platform import machine
@@ -96,6 +104,8 @@ def setup(a):
         profile=make_profile(image,runs)
         items.extend([(BASE/'runtime/profile.json',profile),
                       (BASE/'runtime/python.path',str(Path(sys.executable).resolve())+'\n')])
+        if docker_options:
+            items.append((BASE/'runtime'/DOCKER_PATH_FILE,str(docker_options['windows_executable'])+'\n'))
         for target, value in items:
             canonical(target, existing=False)
             if target.exists():
@@ -499,7 +509,7 @@ def uninstall(a):
     if not a.yes:raise ValueError('Use uninstall --yes [--purge] after saving any run artifacts')
     manifest=verify();install=read(BASE/'INSTALL.json')
     if install['prefix']!=str(BASE) or BASE==Path.home() or len(BASE.parts)<3:raise ValueError('Invalid installation ownership marker')
-    allowed=set(manifest['files'])|{'MANIFEST.json','INSTALL.json','config.json','runtime/profile.json','runtime/python.path','runtime/engine.json','.setup-guard'}
+    allowed=set(manifest['files'])|{'MANIFEST.json','INSTALL.json','config.json','runtime/profile.json','runtime/python.path','runtime/engine.json','runtime/docker.path','.setup-guard'}
     unexpected=[p.relative_to(BASE).as_posix() for p in BASE.rglob('*') if p.is_file() and p.relative_to(BASE).as_posix() not in allowed and 'runs' not in p.relative_to(BASE).parts]
     if unexpected:raise ValueError('Unrecognized files prevent uninstall: '+repr(unexpected[:5]))
     runs=BASE/'runs'

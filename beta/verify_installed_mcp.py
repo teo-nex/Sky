@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -132,8 +133,24 @@ def exercise(args, root, prefix, env, relay):
 
     run('install', [args.package / 'install.py', '--prefix', prefix])
     sky = prefix / 'sky.py'
+    alternate_docker = None
+    if args.windows_docker_path_regression:
+        if sys.platform != 'win32':
+            raise ValueError('The Docker path regression requires Windows')
+        original_path = env['PATH']
+        docker_cli = shutil.which('docker.exe', path=original_path)
+        if docker_cli is None:
+            docker_cli = Path(os.environ['ProgramFiles']) / 'Docker/Docker/resources/bin/docker.exe'
+        alternate_docker = root / 'Alternate Docker CLI' / 'docker.exe'
+        alternate_docker.parent.mkdir()
+        shutil.copy2(docker_cli, alternate_docker)
+        env['PATH'] = str(alternate_docker.parent) + os.pathsep + original_path
     run('setup', [sky, 'setup', '--image', args.image, '--model', 'sky-acceptance-fixture',
                   '--key-env', KEY_NAME, '--base-url', f'http://127.0.0.1:{relay.server_port}/v1'])
+    if alternate_docker is not None:
+        pinned = (prefix / 'runtime/docker.path').read_text(encoding='utf-8').strip()
+        assert Path(pinned) == alternate_docker
+        env['PATH'] = original_path
     assert run('doctor', [sky, 'doctor'])['container_cleanup_verified']
     outcomes = {}
     for case in ('pass', 'fail', 'feedback'):
@@ -201,7 +218,16 @@ def exercise(args, root, prefix, env, relay):
                 assert again['state'] == 'FAILED' and 'CANDIDATE_INVALIDATED' in again['error'], again
                 outcomes[case]['invalidated_after_edit'] = True
         assert relay.plan.empty() and not relay.errors, relay.errors
-    return {'outcomes': outcomes, 'fixture_requests': len(relay.calls), 'external_model_calls': 0}
+    evidence = {'outcomes': outcomes, 'fixture_requests': len(relay.calls), 'external_model_calls': 0}
+    if alternate_docker is not None:
+        observations = [json.loads(p.read_bytes()) for p in (prefix / 'runs').rglob('ENVIRONMENT.json')
+                        if p.with_name('CREATE.json').exists()]
+        assert len(observations) >= 4, observations
+        assert all(Path(row['docker_executable']) == alternate_docker for row in observations)
+        evidence['docker_path_regression'] = {'executable': str(alternate_docker),
+                                              'container_observations': len(observations),
+                                              'alternate_directory_removed_from_path_after_setup': True}
+    return evidence
 
 
 if __name__ == '__main__':
@@ -209,4 +235,6 @@ if __name__ == '__main__':
     parser.add_argument('--package', type=Path, required=True, help='Extracted release package directory')
     parser.add_argument('--workspace', type=Path, required=True, help='Absent path for test results')
     parser.add_argument('--image', required=True, help='Locally installed pinned OCI image')
+    parser.add_argument('--windows-docker-path-regression', action='store_true',
+                        help='Run Windows checks through a copied Docker CLI outside Program Files')
     print(json.dumps(install_releases(parser.parse_args()), indent=2))

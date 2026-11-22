@@ -54,7 +54,7 @@ class SetupReasoningTests(unittest.TestCase):
         for engine_rc,message in [(1,'Container engine is unavailable'),(0,'Pinned toolchain image is missing')]:
             with self.subTest(engine_rc=engine_rc),tempfile.TemporaryDirectory() as d:
                 root=Path(d).resolve()
-                with patch.object(sky,'BASE',root),patch.object(sky,'verify'),patch.object(
+                with patch.object(sky,'BASE',root),patch.object(sky,'verify'),patch.object(sky.sys,'platform','linux'),patch.object(
                     sky,'docker',side_effect=[inspect_failed,types.SimpleNamespace(returncode=engine_rc)]
                 ) as docker:
                     with self.assertRaisesRegex(ValueError,message):

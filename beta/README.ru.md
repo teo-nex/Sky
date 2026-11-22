@@ -1,4 +1,4 @@
-# Sky 0.1.0-beta.3-rc.3+audit.1 — кандидат беты для репозиториев
+# Sky 0.1.0-beta.3-rc.3+audit.2 — кандидат беты для репозиториев
 
 Настройте новую установку на `codex/gpt-6.1-terra`. Положите полное ТЗ в файл
 проекта, доступный воркеру только для чтения. `--task-file` принимает
@@ -20,6 +20,9 @@ python3 -I -B /path/to/sky.py run --project /path/to/repo \
 Проверки могут использовать Go, Rust/Cargo, JavaScript/Node/npm, TypeScript и Python,
 если инструменты и зависимости находятся в выбранном Linux OCI-образе.
 На Windows агент — нативный PE, проверки — Linux-контейнеры Docker Desktop.
+Если Docker Desktop установлен вне Program Files, добавьте каталог с docker.exe
+в PATH перед setup. Sky сохраняет найденный путь для doctor и проверок воркера.
+Если Docker перенесли после setup, настройте новую установку Sky.
 Это не нативная изоляция Windows-процессов.
 
 

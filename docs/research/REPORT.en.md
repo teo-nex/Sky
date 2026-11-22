@@ -1,7 +1,7 @@
 # Context. Execution. Evidence.
 An experimental report on Sky and coding-agent efficiency.
 RESEARCH EDITION / 03 NOVEMBER 2026
-In the controlled engineering cohort, Sky used 31.0–47.7% fewer logical tokens with Luna and 62.6–64.3% fewer with DeepSeek than mini. Both systems passed every functional check. The study also documents mixed earlier results, incomplete accounting and the limits of what this comparison can establish.
+The controlled engineering cohort used fewer logical tokens with Sky in four host/model strata. Both systems passed every functional check. The study also documents mixed earlier results, incomplete accounting and the limits of what this comparison can establish.
 
 ## 01. What the evidence says
 A measured reduction in tokens, within a specific experimental boundary.
@@ -12,23 +12,6 @@ Sky is an experimental execution layer for coding agents. This report asks wheth
 
 The v359 main cohort contains 24 authored Python engineering tasks, executed by Sky and mini-SWE-agent with Luna and DeepSeek on two hosts: 192 executions and 96 execution pairs. Every functional evaluation passed. Sky satisfied the full strict contract in 96/96 executions; mini did so in 91/96. The five differences were file-scope violations, not failing functional solutions.
 
-| Model | Fewer logical tokens, Sky / mini |
-| --- | --- |
-| Luna | 31.0–47.7% |
-| DeepSeek | 62.6–64.3% |
-
-Observed range across the two tested configurations for each model: minimum and maximum reductions of total logical tokens versus mini. These are not confidence intervals, a pooled estimate, or a guaranteed saving. Configuration-level results and uncertainty remain in the methods.
-
-| Comparison | Status | Condition |
-| --- | --- | --- |
-| Sky / mini-SWE-agent | Measured · v359 | 24 tasks · 192 executions · Luna and DeepSeek |
-| Sky / Codex CLI · clean | No matched result yet | Separate minimal profile; no personal MCP servers, skills or memory. |
-| Sky / Codex · daily profile | No matched result yet | Frozen daily profile with MCP servers, skills and instructions; all deviations disclosed. |
-
-Separate historical evidence: 704 matched Codex-parent pairs on MBPP functions used 180,745,271 known logical tokens with the native worker versus 84,048,526 with Sky (53.5% fewer); strict successes were 597 versus 594. This used the historical configured native worker and Sky v177, not clean Codex or the current daily profile. Parent plus worker totals are counted. The wider programme is partial with 13 unresolved operational usage attempts; the secondary readout did not freshly reparse every raw SSE stream. It is not a result for the v359 tasks or the current beta.
-
-### Configuration-level evidence
-
 | Host / model | Sky tokens | mini tokens | Ratio [95% CI] | Reduction | Strict Sky · mini |
 | --- | --- | --- | --- | --- | --- |
 | PC1 · Windows / Luna | 309 713 | 449 152 | 0.690× [0.539–0.856] | 31.0% | 24/24 · 24/24 |
@@ -36,7 +19,7 @@ Separate historical evidence: 704 matched Codex-parent pairs on MBPP functions u
 | PC2 · Linux / Luna | 227 103 | 434 387 | 0.523× [0.456–0.606] | 47.7% | 24/24 · 23/24 |
 | PC2 · Linux / DeepSeek | 395 883 | 1 058 090 | 0.374× [0.314–0.448] | 62.6% | 24/24 · 22/24 |
 
-The per-model ranges above summarize configuration-level point estimates. All four pointwise task-cluster bootstrap intervals are below a ratio of 1. These are results for this authored bank and these configurations. They do not establish a universal saving, financial price reduction, equal population quality or repository-scale effectiveness.
+Within these four host/model strata, Sky used 31.0–64.3% fewer logical tokens. All four pointwise task-cluster bootstrap intervals are below a ratio of 1. These are results for this authored bank and these configurations. They do not establish a universal saving, financial price reduction, equal population quality or repository-scale effectiveness.
 
 ### The important counterevidence
 

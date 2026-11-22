@@ -1,4 +1,4 @@
-# Sky 0.1.0-beta.3-rc.4 — repository beta candidate
+# Sky 0.1.0-beta.3-rc.1 — repository beta candidate
 
 Configure a new installation for `codex/gpt-6.1-terra` and put the full
 specification in a read-only project file such as `TASK.md` (up to 16,000
@@ -9,14 +9,11 @@ python3 -I -B /path/to/sky.py run --project /path/to/repo \
   --task-file TASK.md --write src/module.py --check "python3 -B tests.py"
 ```
 
-To write the repair into the project in one run, add `--apply` to this command. Sky applies the changes after verification.
-
 The worker reads the task, edits the declared files and runs the sealed checks.
 `RESULT.json` records the status, candidate location and task SHA-256. `DONE`
 requires successful checks and a candidate within the declared file scope.
-Review the candidate before applying it. Packages target Linux and Windows x86-64
-and macOS Apple Silicon. The default beta profile uses the operator's project revision.
-The separately built `research` profile retains the frozen study input hashes.
+Review the candidate before applying it. This candidate targets Linux and
+Windows. The Apple Silicon instructions below describe the earlier beta.
 
 A native Windows/Linux/macOS Rust agent with a standard-library Python launcher.
 Repository checks can use Go, Rust/Cargo, JavaScript/Node/npm, TypeScript or Python
@@ -53,13 +50,13 @@ and a local OpenAI-compatible streaming gateway. Binary installation needs no Ru
 Verify the platform archive against the private release's SHA256SUMS, extract it:
 
 ```sh
-python3 -I -B install.py --prefix "$HOME/sky-beta-rc4"
+python3 -I -B install.py --prefix "$HOME/sky-beta-2"
 # For the dependency-free Python example only:
-python3 -I -B "$HOME/sky-beta-rc4/sky.py" setup --model codex/gpt-6.1-terra --pull-image
-python3 -I -B "$HOME/sky-beta-rc4/sky.py" doctor
+python3 -I -B "$HOME/sky-beta-2/sky.py" setup --model codex/gpt-6-luna --pull-image
+python3 -I -B "$HOME/sky-beta-2/sky.py" doctor
 ```
 
-On Windows, use `python` and absolute Windows paths. Install into a new directory on a local volume with persistent ACLs, such as NTFS.
+Windows: use `python` and Windows paths. Installation requires a NEW destination.
 No elevation, global PATH, SSH, network, Docker daemon or gateway changes.
 Set `SKY_API_KEY` in the current shell through your existing secret manager.
 Only its variable name is saved. Never put credentials in a task or repository.
@@ -82,7 +79,7 @@ network dependencies before running the agent:
 ```sh
 python3 -I -B prepare_image.py --project /absolute/repository --base sha256:BASE_ID --tag sky-project:beta2 --output /absolute/new-build-evidence
 # Select the resulting IMAGE ID, not the mutable tag:
-python3 -I -B "$HOME/sky-beta-rc4/sky.py" setup --model codex/gpt-6.1-terra --image sha256:RESULT_ID
+python3 -I -B "$HOME/sky-beta-2/sky.py" setup --model codex/gpt-6-luna --image sha256:RESULT_ID
 ```
 
 Setup is immutable per installation; use a NEW installation to change image/model. Dependency preparation supports root package-lock.json (npm ci), Cargo.lock
@@ -99,13 +96,12 @@ for secrets, do not publish it. Root manifests are not a universal workspace res
 ## Work on a repository
 
 ```sh
-python3 -I -B "$HOME/sky-beta-rc4/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..." --apply
+python3 -I -B "$HOME/sky-beta-2/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..." --apply
 # Other sealed checks: cargo test --offline; npm test; node --test; tsc --noEmit;
 # python3 -B -m unittest discover -s tests -v
 ```
 
-Declare up to 64 writable paths across `--write` and `--create`, and up to 16
-checks. Inline tasks can contain up to 1,000 Unicode characters. Every declared check must pass. Use
+Repeat `--write` and `--check` as needed. Every declared check must pass. Use
 `--create path/new.ts` for an absent file under an existing directory. Check argv
 is parsed without a host shell; use an existing project script for pipelines.
 `--check-timeout` is 1–120 seconds per check, default 120. A model receives the task
@@ -140,17 +136,14 @@ to your model provider. Unknown hidden files remain excluded.
 
 Without `--apply`, original files remain unchanged. Apply requires all checks,
 explicit final `code_verify`, exact file scope and source hashes. Existing originals
-are backed up in `runs/*/originals`. An apply failure triggers rollback of files
-already published and records the outcome in `RESULT.json` and `APPLY-STATUS.json`.
-A process kill, power loss or concurrent edits can require manual recovery.
-Use `APPLY-PLAN.json` and the backups to verify source state in that case.
+are backed up in runs/*/originals; newly created paths are recorded. Multi-file apply
+is not transactional: keep version control and inspect the diff. Ctrl+C retains
+partial evidence. No automatic quality retries or provider fallback.
 
 Each run keeps its selection hashes, sealed checks, native response, candidate,
 check receipts, RESULT.json and logs. Keep these private. HTTP 200 is not success;
 missing upstream usage is unknown, never zero or a monetary price. `doctor` tests
-an actual container lifecycle with zero model calls and reports whether the
-installation volume meets the launch space requirement in `run_disk_ready`.
-Updates use a NEW directory.
+an actual container lifecycle with zero model calls. Updates use a NEW directory.
 Removal: `python3 -I -B /path/sky.py uninstall --yes --purge` after saving evidence;
 only the owned installation is removed, not your project or Docker images.
 

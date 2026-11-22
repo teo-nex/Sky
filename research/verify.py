@@ -3,7 +3,6 @@
 import csv,hashlib,json,pathlib,re,sys,urllib.parse
 from html.parser import HTMLParser
 from build import ROOT,DATA,RECOVERED,CHAPTERS,LANGS
-from comparison import BASELINES,model_ranges,percent_range
 class Page(HTMLParser):
  def __init__(self,text):
   super().__init__();self.links=[];self.ids=set();self.lang=None;self.feed(text)
@@ -60,20 +59,8 @@ def check():
  assert [r['study'] for r in archive_rows]==[r['study'] for r in RECOVERED['studies']]
  assert (ROOT/'site/research/downloads/historical-index.json').read_bytes()==(ROOT/'research/historical-index.json').read_bytes()
  for lang in LANGS:
-  overview=(ROOT/f'site/research/{lang}/index.html').read_text()
-  assert all(percent_range(row,lang) in overview for row in model_ranges(DATA))
-  assert 'class="forest"' not in overview
-  assert 'Codex CLI' in overview
-  assert ('daily profile' if lang=='en' else 'повседневный профиль') in overview
-  assert '0.690×' in (ROOT/f'site/research/{lang}/results.html').read_text()
+  assert '0.690×' in (ROOT/f'site/research/{lang}/index.html').read_text()
   assert 'research-v3-20261008' in (ROOT/f'site/research/{lang}/lineage.html').read_text()
- assert (ROOT/'site/research/downloads/comparators.json').read_bytes()==(ROOT/'research/comparators.json').read_bytes()
- assert all(BASELINES[k]['logical_ratio'] is None and BASELINES[k]['matched_executions']==0 for k in ['codex_clean','codex_daily'])
- old=BASELINES['historical_configured_codex']
- assert old['pairs']==704 and old['native']['combined']['logical_tokens']==180745271 and old['sky']['combined']['logical_tokens']==84048526
- assert old['combined_logical_ratio']==old['sky']['combined']['logical_tokens']/old['native']['combined']['logical_tokens']
- assert not old['fresh_raw_SSE_reaudit'] and not old['clean_CLI'] and not old['current_daily_profile']
- assert old['historical_program_operational_unknown_usage']==13
  sensitive=re.compile(r'/Volumes/|/Users/|100\.126\.|BEGIN (?:OPENSSH|RSA) PRIVATE KEY|sk-(?:proj-)?[A-Za-z0-9]{20}')
  for p in [ROOT/'README.md',*list((ROOT/'site/research').rglob('*.html')),*list((ROOT/'docs/research').glob('*.md')),ROOT/'research/evidence.json',ROOT/'research/historical-index.json']:
   if sensitive.search(p.read_text()):errors.append('operator-specific or secret-shaped content '+str(p))

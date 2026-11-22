@@ -4,14 +4,15 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Closed beta: 0.1.0-beta.2** — unified Windows/Linux source and native packages.
-[Download the private prerelease](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2) · [Install / first task](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
+**Closed beta candidate 0.1.0-beta.3-rc.3** targets macOS Apple Silicon, Windows x86-64 and Linux x86-64.
+[Install / first task](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
+The [RC2 Study 2 prerelease](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) is the archived research build and has its own [installation instructions](https://github.com/teo-nex/Sky/blob/main/docs/STUDY2-QUICKSTART.ru.md).
 
 The beta supports bounded repositories with explicit writable paths and operator-defined checks, including Go, Rust and Node/JavaScript toolchains as well as Python. Checks build in a disposable copy, using an explicitly pinned image with dependencies prepared before execution. It requires Python 3.11+ on the host, Docker and a compatible local gateway. Windows checks run in Linux OCI through Docker Desktop. See the [acceptance record and limits](docs/CLOSED-BETA.md); integration tasks do not establish token savings or universal repository compatibility.
 
 ## Agent First · headless
 
-The [Agent First add-on](beta/AGENT-FIRST.en.md) ([Русский](beta/AGENT-FIRST.ru.md)) provides project-local MCP onboarding over the same beta.2 native core. The operator fixes writable files, checks and budgets; the parent receives five Sky tools for submission, status, cancellation and candidate review. No extra desktop window, nested worker, automatic retry or auto-apply is needed. Instructions require delegation through Sky; project-local client settings disable native subagents where supported. They do not sandbox the parent or prevent bypass through unrestricted shell/network tools. [Windows/Linux packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2-agent.1) · [Tested behavior and client-loading limits](docs/AGENT-FIRST-ACCEPTANCE.md).
+The package includes [Agent First](beta/AGENT-FIRST.en.md) ([Русский](beta/AGENT-FIRST.ru.md)) for project-local MCP onboarding. The operator fixes writable files, checks and budgets. The parent calls `sky_run` for ordinary delegation or the lifecycle tools for asynchronous jobs. Sky returns a candidate for explicit review. The optional Codex project configuration disables native subagents where the client honors it. Parent shell and network access remain under the host client policy.
 
 ## How it works
 

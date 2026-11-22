@@ -1,6 +1,8 @@
 """Boundary regressions for the distributed launcher/installer, no model calls."""
-import importlib.util,json,os,tempfile,unittest
+import contextlib,importlib.util,io,json,os,stat,tempfile,unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 HERE=Path(__file__).resolve().parent
 def load(name,path):
     spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
@@ -100,5 +102,66 @@ class RepositoryTests(unittest.TestCase):
         p=make_profile(image,'/owned/runs');self.assertTrue(matches_image(p,image))
         changed=copy.deepcopy(image);changed['Config']['Env']=['PATH=/evil'];self.assertFalse(matches_image(p,changed))
         changed=copy.deepcopy(image);changed['RootFS']['Layers']=['sha256:'+'c'*64];self.assertFalse(matches_image(p,changed))
+
+    @unittest.skipIf(os.name=='nt','POSIX executable bits')
+    def test_snapshot_keeps_executable_without_special_bits(self):
+        with tempfile.TemporaryDirectory() as d:
+            source=Path(d)/'gradlew'
+            target=Path(d)/'snapshot'
+            source.write_bytes(b'#!/bin/sh\nexit 0\n')
+            source.chmod(0o4755)
+            sky.snapshot_file(source,target)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode),0o755)
+            self.assertEqual(target.read_bytes(),source.read_bytes())
+
+    def test_apply_failure_on_second_file_writes_result_and_restores_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            base=root/'install'
+            (base/'runs').mkdir(parents=True)
+            project=root/'project'
+            project.mkdir()
+            (project/'b.py').write_bytes(b'original b')
+            (project/'c.py').write_bytes(b'original c')
+            if os.name!='nt':
+                (project/'b.py').chmod(0o755)
+            sky.save(base/'config.json',{'model':'fixture','api_key_env':'SKY_FIXTURE_KEY'})
+            args=SimpleNamespace(project=str(project),write=['b.py','c.py'],create=['a.py'],
+                                 check=['python3 c.py'],check_timeout=10,task='Update all three files',
+                                 stdio=False,apply=True)
+            def finish_worker(command,stdout,stderr):
+                candidate=Path(command[command.index('--state')+1])/'prepared/workspace'
+                candidate.mkdir(parents=True)
+                for name in ('a.py','b.py','c.py'):
+                    (candidate/name).write_bytes(b'candidate')
+                result={'turns':[{'tool_calls':[{'id':'q','name':'code_verify','arguments':{'complete':True}}],
+                                  'tool_results':[{'id':'q','ok':True,'checks':[{'id':'acceptance','passed':True}]}]}]}
+                stdout.write(json.dumps(result).encode())
+                return SimpleNamespace(poll=lambda:0,returncode=0)
+            real_replace=os.replace
+            def fail_second(source,target):
+                if target==project/'c.py':
+                    raise OSError('injected replacement failure')
+                real_replace(source,target)
+            seal=SimpleNamespace(returncode=0,stdout='{"ok":true,"contract":{}}',stderr='')
+            with (patch.object(sky,'BASE',base),patch.object(sky,'verify'),
+                  patch.dict(os.environ,{'SKY_FIXTURE_KEY':'fixture-key'}),
+                  patch.object(sky.shutil,'disk_usage',return_value=SimpleNamespace(free=10*1024**3)),
+                  patch.object(sky.subprocess,'run',return_value=seal),
+                  patch.object(sky.subprocess,'Popen',side_effect=finish_worker),
+                  patch.object(sky.os,'replace',side_effect=fail_second),contextlib.redirect_stdout(io.StringIO())):
+                self.assertEqual(sky.run(args),1)
+            (run,)=list((base/'runs').iterdir())
+            result=sky.read(run/'RESULT.json')
+            self.assertFalse(result['ok'])
+            self.assertTrue(result['submitted'])
+            self.assertFalse(result['applied'])
+            self.assertIn('injected replacement failure',result['error'])
+            self.assertEqual(sky.read(run/'APPLY-STATUS.json')['status'],'rolled_back')
+            self.assertEqual(sorted(p.name for p in project.iterdir()),['b.py','c.py'])
+            self.assertEqual((project/'b.py').read_bytes(),b'original b')
+            self.assertEqual((project/'c.py').read_bytes(),b'original c')
+            if os.name!='nt':
+                self.assertEqual(stat.S_IMODE((project/'b.py').stat().st_mode),0o755)
 
 if __name__=='__main__':unittest.main()

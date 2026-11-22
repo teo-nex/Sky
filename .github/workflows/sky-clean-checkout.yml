@@ -11,11 +11,20 @@ jobs:
   clean-source:
     name: Clean source on ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, macos-15, windows-2025]
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+            binary: sky
+          - runner: macos-15
+            platform: macos-arm64
+            binary: sky
+          - runner: windows-2025
+            platform: windows-x86_64
+            binary: sky.exe
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -23,7 +32,38 @@ jobs:
       - name: Test the Python launcher and MCP fixtures
         shell: bash
         run: python -B -m unittest discover -s beta -p 'test_*.py'
-      - name: Test the Rust core
+      - name: Test the Rust core with the beta package features
         if: always()
         shell: bash
-        run: cargo test --manifest-path crates/sky/Cargo.toml --locked --offline --no-fail-fast
+        run: |
+          features="$(python -B beta/build_package.py --print-features)"
+          cargo test --manifest-path crates/sky/Cargo.toml --locked --offline --features "$features" --no-fail-fast
+      - name: Build, package and install the beta
+        shell: bash
+        env:
+          SKY_PACKAGE_PLATFORM: ${{ matrix.platform }}
+          SKY_PACKAGE_BINARY: ${{ matrix.binary }}
+        run: |
+          features="$(python -B beta/build_package.py --print-features)"
+          cargo build --manifest-path crates/sky/Cargo.toml --release --locked --offline --features "$features" --bin sky
+          python -B beta/build_package.py --binary "crates/sky/target/release/$SKY_PACKAGE_BINARY" --platform "$SKY_PACKAGE_PLATFORM" --output "$RUNNER_TEMP/sky-beta-output"
+          python -I -B -c 'import shutil,sys; from pathlib import Path; out=Path(sys.argv[1]); archive,=tuple(out.glob("*.zip"))+tuple(out.glob("*.tar.gz")); shutil.unpack_archive(archive, sys.argv[2])' "$RUNNER_TEMP/sky-beta-output" "$RUNNER_TEMP/sky-beta-extracted"
+          python -I -B "$RUNNER_TEMP/sky-beta-extracted/sky-0.1.0-beta.3-rc.3-$SKY_PACKAGE_PLATFORM/install.py" --prefix "$RUNNER_TEMP/sky-beta-installed"
+          core=sky-core
+          if [[ "$SKY_PACKAGE_BINARY" == *.exe ]]; then core=sky-core.exe; fi
+          "$RUNNER_TEMP/sky-beta-installed/bin/$core" --version
+          test "$("$RUNNER_TEMP/sky-beta-installed/bin/$core" --build-profile)" = sky::public-input-profile::beta::v1
+          python -I -B "$RUNNER_TEMP/sky-beta-installed/sky.py" --help
+      - name: Verify the research profile on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          features="$(python -B beta/build_package.py --profile research --print-features)"
+          cargo test --manifest-path crates/sky/Cargo.toml --locked --offline --features "$features" --no-fail-fast
+          cargo build --manifest-path crates/sky/Cargo.toml --locked --offline --features "$features" --bin sky
+          binary=crates/sky/target/debug/sky
+          test "$("$binary" --build-profile)" = sky::public-input-profile::research::v1
+          if python -B beta/build_package.py --binary "$binary" --platform linux-x86_64 --output "$RUNNER_TEMP/sky-invalid-output"; then
+            exit 1
+          fi
+          python -B beta/build_package.py --profile research --binary "$binary" --platform linux-x86_64 --output "$RUNNER_TEMP/sky-research-output"

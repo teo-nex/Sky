@@ -1,7 +1,7 @@
 """Explicit fixed reasoning survives setup; no provider or Docker calls."""
 import contextlib, importlib.util, io, json, sys, tempfile, types, unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 HERE=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location('sky_reasoning_setup',HERE/'sky.py')
@@ -48,6 +48,19 @@ class SetupReasoningTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'Already configured'):
                     sky.setup(args(reasoning_effort='high'))
                 self.assertEqual((root/'config.json').read_bytes(),before)
+
+    def test_setup_distinguishes_offline_engine_from_missing_pinned_image(self):
+        inspect_failed=types.SimpleNamespace(returncode=1)
+        for engine_rc,message in [(1,'Container engine is unavailable'),(0,'Pinned toolchain image is missing')]:
+            with self.subTest(engine_rc=engine_rc),tempfile.TemporaryDirectory() as d:
+                root=Path(d).resolve()
+                with patch.object(sky,'BASE',root),patch.object(sky,'verify'),patch.object(
+                    sky,'docker',side_effect=[inspect_failed,types.SimpleNamespace(returncode=engine_rc)]
+                ) as docker:
+                    with self.assertRaisesRegex(ValueError,message):
+                        sky.setup(args())
+                    self.assertEqual(docker.call_args_list,[call('image','inspect',args().image),call('info')])
+                    self.assertEqual(list(root.iterdir()),[])
 
     def test_setup_retries_after_generated_profile_and_interpreter(self):
         image={'Architecture':'amd64','Os':'linux','Config':{'Volumes':None}}

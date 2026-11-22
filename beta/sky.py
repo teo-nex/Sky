@@ -59,6 +59,8 @@ def setup(a):
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}',a.key_env):raise ValueError('Invalid API-key environment variable name')
     if not re.fullmatch(r'(?:sha256:[0-9a-f]{64}|[a-z0-9./:_-]+@sha256:[0-9a-f]{64})',a.image):raise ValueError('--image requires an exact image digest; mutable tags are forbidden')
     r=docker('image','inspect',a.image)
+    if r.returncode and docker('info').returncode:
+        raise ValueError('Container engine is unavailable. Start Docker or the existing Podman VM, then run setup again.')
     if r.returncode and a.pull_image:
         from platform import machine
         target='linux/arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'linux/amd64'

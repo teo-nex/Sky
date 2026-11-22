@@ -42,6 +42,9 @@ def model_config(a):
 def setup(a):
     verify()
     if (BASE/'config.json').exists():raise ValueError('Already configured; use a fresh installation to change the beta configuration.')
+    if os.name=='nt':
+        from install import require_windows_acl_volume
+        require_windows_acl_volume(BASE)
     config=model_config(a)
     if not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1',a.base_url) or not 1<=int(a.base_url.split(':')[-1].split('/')[0])<=65535:raise ValueError('Use a local OpenAI-compatible HTTP gateway: http://127.0.0.1:PORT/v1')
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}',a.key_env):raise ValueError('Invalid API-key environment variable name')

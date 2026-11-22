@@ -57,7 +57,7 @@ python3 -I -B "$HOME/sky-beta-rc3/sky.py" setup --model codex/gpt-6-luna --pull-
 python3 -I -B "$HOME/sky-beta-rc3/sky.py" doctor
 ```
 
-Windows: use `python` and Windows paths. Installation requires a NEW destination.
+On Windows, use `python` and absolute Windows paths. Install into a new directory on a local volume with persistent ACLs, such as NTFS.
 No elevation, global PATH, SSH, network, Docker daemon or gateway changes.
 Set `SKY_API_KEY` in the current shell through your existing secret manager.
 Only its variable name is saved. Never put credentials in a task or repository.

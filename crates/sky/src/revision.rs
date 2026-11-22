@@ -520,6 +520,14 @@ mod tests {
     use crate::sealed::{parse_draft, Draft};
     use std::fs;
 
+    fn test_temp_dir() -> std::path::PathBuf {
+        let path = std::env::temp_dir();
+        #[cfg(windows)]
+        return path;
+        #[cfg(not(windows))]
+        return path.canonicalize().unwrap();
+    }
+
     fn create_test_draft(inputs: Vec<&str>, write: Vec<&str>) -> Draft {
         let draft_json = format!(
             r#"{{
@@ -556,9 +564,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_rule_ordering_and_readonly_agents() {
-        let temp_base = std::env::temp_dir();
-        let canonical_temp = fs::canonicalize(&temp_base).unwrap_or(temp_base);
-        let project = canonical_temp.join(format!("sky_test_snap_{}", std::process::id()));
+        let project = test_temp_dir().join(format!("sky_test_snap_{}", std::process::id()));
         let _ = fs::remove_dir_all(&project);
         fs::create_dir_all(project.join("b_sub")).unwrap();
         fs::create_dir_all(project.join("a_sub")).unwrap();
@@ -594,9 +600,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_case_alias_rejected() {
-        let temp_base = std::env::temp_dir();
-        let canonical_temp = fs::canonicalize(&temp_base).unwrap_or(temp_base);
-        let project = canonical_temp.join(format!("sky_test_snap_case_{}", std::process::id()));
+        let project = test_temp_dir().join(format!("sky_test_snap_case_{}", std::process::id()));
         let _ = fs::remove_dir_all(&project);
         fs::create_dir_all(&project).unwrap();
 
@@ -616,9 +620,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_unicode_security_name_fold_collision_and_allowed_unicode() {
-        let temp_base = std::env::temp_dir();
-        let canonical_temp = fs::canonicalize(&temp_base).unwrap_or(temp_base);
-        let project = canonical_temp.join(format!("sky_test_snap_uni_{}", std::process::id()));
+        let project = test_temp_dir().join(format!("sky_test_snap_uni_{}", std::process::id()));
         let _ = fs::remove_dir_all(&project);
         fs::create_dir_all(&project).unwrap();
 

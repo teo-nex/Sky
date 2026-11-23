@@ -1,14 +1,63 @@
 #!/usr/bin/env python3
 """Package an already built native binary. Never downloads dependencies or keys."""
-import argparse,gzip,hashlib,io,json,os,shutil,struct,subprocess,tarfile,tomllib,zipfile
+import argparse,gzip,hashlib,io,json,os,shutil,struct,subprocess,tarfile,tempfile,tomllib,zipfile
 from pathlib import Path
 FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery,study-json-recovery,study-parent-feedback'
 PROFILES={'beta':FEATURES,'research':FEATURES+',study-public-inputs'}
 ROOT=Path(__file__).resolve().parent.parent
 NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
-VERSION='0.1.0-beta.3-rc.3+audit.2'
+VERSION='0.1.0-beta.3-rc.3+chatgpt.1'
+INSTALLERS={
+    'windows-x86_64':'Install Sky.cmd',
+    'macos-arm64':'Install Sky.command',
+    'macos-x86_64':'Install Sky.command',
+    'linux-x86_64':'install-sky.sh',
+}
+# Astral CPython 3.12.16, release 20261110, install_only_stripped assets.
+PYTHON_ARCHIVE_SHA256={
+    'macos-arm64':'2f11b8aa3726bdbd87dd9eb76568412faddf4f47e26913fa45d6a2e424972acd',
+    'windows-x86_64':'355ee61b8207b91574491b1c6dc9b0ebb4408fc56bfafe498f3ef439314b52dc',
+    'linux-x86_64':'6a9e62dad033790aef722dbd370e0ce76ce17b73627ba3ae679f537049350b39',
+}
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
-def build(binary,platform,out,profile='beta'):
+
+def add_installer(package, platform, python_runtime):
+    windows = platform.startswith('windows')
+    interpreter = 'python.exe' if windows else 'bin/python3'
+    if platform not in PYTHON_ARCHIVE_SHA256 or sha(python_runtime) != PYTHON_ARCHIVE_SHA256[platform]:
+        raise ValueError('Standalone Python archive does not match the pinned platform asset')
+    with tempfile.TemporaryDirectory(dir=package.parent) as directory:
+        with tarfile.open(python_runtime) as archive:
+            # Standalone Linux also ships terminal definitions with case-sensitive
+            # aliases. Sky has no curses UI and the package may be built on macOS.
+            entries = [member for member in archive.getmembers()
+                       if not member.name.startswith('python/share/terminfo/')]
+            archive.extractall(directory, members=entries, filter='data')
+        runtime = Path(directory)/'python'
+        if not (runtime/interpreter).is_file():
+            raise ValueError('Standalone Python archive does not contain the interpreter')
+        for path in runtime.rglob('*'):
+            if path.is_symlink() and (not path.resolve(strict=True).is_relative_to(runtime) or path.is_dir()):
+                raise ValueError('Standalone Python has a link outside the portable file layout')
+        shutil.copytree(runtime, package/'python', ignore=shutil.ignore_patterns('__pycache__'))
+    launcher = package/INSTALLERS[platform]
+    if windows:
+        launcher.write_bytes(
+            b'@echo off\r\nsetlocal\r\n'
+            b'"%~dp0python\x5cpython.exe" -I -B "%~dp0install.py" --onboard %*\r\n'
+            b'set "SKY_RESULT=%errorlevel%"\r\n'
+            b'if "%~1"=="" pause\r\nexit /b %SKY_RESULT%\r\n'
+        )
+    else:
+        launcher.write_text(
+            '#!/bin/sh\nset -eu\n'
+            'here=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)\n'
+            'exec "$here/python/bin/python3" -I -B "$here/install.py" --onboard "$@"\n',
+            encoding='utf-8',
+        )
+        launcher.chmod(0o755)
+
+def build(binary,platform,out,profile='beta',python_runtime=None):
     data = binary.read_bytes()
     found = [name for name in PROFILES if f'sky::public-input-profile::{name}::v1'.encode() in data]
     if found != [profile]:
@@ -29,10 +78,14 @@ def build(binary,platform,out,profile='beta'):
         expected=0x0100000c if platform=='macos-arm64' else 0x01000007
         if len(data)<32 or data[:4]!=b'\xcf\xfa\xed\xfe' or struct.unpack_from('<I',data,4)[0]!=expected:
             raise ValueError('Expected native Mach-O executable for '+platform)
-    for n in ['sky.py','agent.py','file_updates.py','install.py','prepare_image.py','README.en.md','README.ru.md','AGENT-FIRST.en.md','AGENT-FIRST.ru.md']:shutil.copyfile(ROOT/'beta'/n,p/n)
+    for n in ['sky.py','agent.py','file_updates.py','install.py','prepare_image.py','chatgpt_auth.py','chatgpt_provider.py',
+              'README.en.md','README.ru.md','AGENT-FIRST.en.md','AGENT-FIRST.ru.md','CHATGPT-INSTALL.md']:
+        shutil.copyfile(ROOT/'beta'/n,p/n)
     for n in ['runtime','example','images']:shutil.copytree(ROOT/'beta'/n,p/n,ignore=shutil.ignore_patterns('__pycache__'))
     shutil.copyfile(ROOT/'LICENSE',p/'LICENSE')
     core=p/'bin'/('sky-core.exe' if platform.startswith('windows') else 'sky-core');core.write_bytes(data);core.chmod(0o755)
+    if python_runtime is not None:
+        add_installer(p,platform,python_runtime)
     source={f.relative_to(ROOT).as_posix():sha(f) for f in sorted((ROOT/'crates/sky/src').glob('*.rs'))}
     source.update({n:sha(ROOT/n) for n in ['crates/sky/Cargo.toml','crates/sky/Cargo.lock','crates/sky/src/study_public_inputs.tsv']})
     exported=None
@@ -54,19 +107,24 @@ def build(binary,platform,out,profile='beta'):
         dirty=None  # No Git index in an export; do not invent a clean Git result.
     (p/'SOURCE.json').write_text(json.dumps({'repository':'https://github.com/teo-nex/Sky','base_release_tag':'v0.1.0-beta.3-rc.2+study.2','historical_source_commit':'1580be60fe531f78505fc2e1447b803be4fffb66','worker_fix_source_commit':'31b5fffa089996d6652b9885508d55f0b0fae2ea','build_profile':profile,'package_version_tag':'v'+VERSION,'source_commit':revision,'source_dirty':dirty,'source_export_verified':exported is not None,'source_export_archive_sha256':None if exported is None else exported['archive_sha256'],'adapter_version':VERSION,'features':PROFILES[profile],'native_version':NATIVE_VERSION,'native_binary_sha256':sha(core),'native_sources':source,'runtime_pins':runtime_pins},indent=2)+'\n')
     files={f.relative_to(p).as_posix():sha(f) for f in sorted(p.rglob('*')) if f.is_file()}
-    (p/'MANIFEST.json').write_text(json.dumps({'version':VERSION,'profile':profile,'platform':platform,'files':files},indent=2)+'\n')
+    executables=[f.relative_to(p).as_posix() for f in sorted(p.rglob('*'))
+                 if f.is_file() and f.stat().st_mode & 0o111]
+    (p/'MANIFEST.json').write_text(json.dumps({'version':VERSION,'profile':profile,'platform':platform,
+                                            'files':files,'executables':executables},indent=2)+'\n')
+    def mode(f):
+        return 0o755 if f.stat().st_mode & 0o111 else 0o644
     if platform.startswith('windows'):
         archive=out/(p.name+'.zip')
         with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED) as z:
             for f in sorted(p.rglob('*')):
                 if f.is_file():
-                    info=zipfile.ZipInfo(p.name+'/'+f.relative_to(p).as_posix(),date_time=(2026,11,2,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=(0o100755 if f==core else 0o100644)<<16;z.writestr(info,f.read_bytes())
+                    info=zipfile.ZipInfo(p.name+'/'+f.relative_to(p).as_posix(),date_time=(2026,11,2,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=(0o100000 | mode(f))<<16;z.writestr(info,f.read_bytes())
     else:
         archive=out/(p.name+'.tar.gz')
         with archive.open('xb') as raw,gzip.GzipFile(fileobj=raw,mode='wb',mtime=0,filename='') as gz,tarfile.open(fileobj=gz,mode='w') as t:
             for f in sorted(p.rglob('*')):
                 if f.is_file():
-                    info=tarfile.TarInfo(p.name+'/'+f.relative_to(p).as_posix());b=f.read_bytes();info.size=len(b);info.mode=0o755 if f==core else 0o644;info.mtime=0;t.addfile(info,io.BytesIO(b))
+                    info=tarfile.TarInfo(p.name+'/'+f.relative_to(p).as_posix());b=f.read_bytes();info.size=len(b);info.mode=mode(f);info.mtime=0;t.addfile(info,io.BytesIO(b))
     return {'archive':str(archive),'sha256':sha(archive),'files':len(files),'binary_sha256':sha(core)}
 if __name__=='__main__':
     a=argparse.ArgumentParser()
@@ -75,10 +133,11 @@ if __name__=='__main__':
     a.add_argument('--binary',type=Path)
     a.add_argument('--platform',choices=['windows-x86_64','linux-x86_64','macos-arm64','macos-x86_64'])
     a.add_argument('--output',type=Path)
+    a.add_argument('--python-runtime',type=Path,help='Pinned standalone Python .tar.gz for a self-contained installer')
     v=a.parse_args()
     if v.print_features:
         print(PROFILES[v.profile])
     elif not (v.binary and v.platform and v.output):
         a.error('--binary, --platform and --output are required when packaging')
     else:
-        print(json.dumps(build(v.binary,v.platform,v.output,v.profile)))
+        print(json.dumps(build(v.binary,v.platform,v.output,v.profile,v.python_runtime)))

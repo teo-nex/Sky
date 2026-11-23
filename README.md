@@ -4,6 +4,8 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
+This development branch adds a per-user installer with bundled Python and browser sign-in using an eligible ChatGPT plan. [Install and connect a project](beta/CHATGPT-INSTALL.md).
+
 **[Audit 2 closed beta 0.1.0-beta.3-rc.3+audit.2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3%2Baudit.2)** targets macOS Apple Silicon, Windows x86-64 and Linux x86-64.
 [Install the beta / first task](beta/README.en.md) · [Установка беты и первая задача](beta/README.ru.md).
 The [published RC2 Study 2 release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) has its own installation notes and downloads.

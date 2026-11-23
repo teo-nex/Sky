@@ -146,3 +146,10 @@ class ChatGPTTests(unittest.TestCase):
         self.assertEqual(denied.exception.code, 403)
         denied.exception.close()
         self.assertEqual(bridge.requests, 0)
+
+    def test_tcp_connect_budget_is_separate_from_stream_timeout(self):
+        endpoint = ("api.openai.com", 443)
+        with patch.object(auth.socket, "create_connection") as connect:
+            self.assertIs(auth.ShortConnect.connect_socket(endpoint, 85, None), connect.return_value)
+            connect.assert_called_once_with(endpoint, 5, None)
+            connect.return_value.settimeout.assert_called_once_with(85)

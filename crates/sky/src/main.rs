@@ -240,6 +240,25 @@ fn parse_subcommand_args(args: &[String]) -> (Option<PathBuf>, Option<PathBuf>, 
     (contract_opt, project_opt, operator_opt, state_opt)
 }
 
+fn check_model_route(path: &std::path::Path) -> i32 {
+    use sky::model_client::{check_route, Config, ERR_INVALID_CONFIG};
+
+    let result = read_control_file(path)
+        .map_err(|_| ERR_INVALID_CONFIG.to_string())
+        .and_then(|text| Config::parse(&text))
+        .and_then(check_route);
+    match result {
+        Ok(()) => {
+            println!(r#"{{"ok":true}}"#);
+            0
+        }
+        Err(code) => {
+            println!(r#"{{"ok":false,"code":{}}}"#, JsonValue::String(code));
+            1
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.len() == 1 && args[0] == "--supports-parent-feedback" {
@@ -255,6 +274,12 @@ fn main() {
         #[cfg(not(feature = "study-public-inputs"))]
         println!("sky::public-input-profile::beta::v1");
         return;
+    }
+    if args.first().is_some_and(|arg| arg == "--check-model-route") {
+        if args.len() != 2 {
+            print_usage_and_exit("expected --check-model-route CONFIG");
+        }
+        exit(check_model_route(std::path::Path::new(&args[1])));
     }
     if args.len() == 1 && args[0] == "capabilities" {
         #[cfg(target_os = "windows")]

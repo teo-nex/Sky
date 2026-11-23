@@ -32,9 +32,19 @@ fn provider_status_child() {
     );
     match result {
         Ok(turn) => {
-            assert_eq!(expected, "OK");
+            assert!(matches!(expected.as_str(), "OK" | "GATEWAY_USAGE"));
             assert_eq!(turn.content, "OK");
             assert!(turn.tool_calls.is_empty());
+            if expected == "GATEWAY_USAGE" {
+                let usage = turn.usage.unwrap();
+                assert_eq!(usage.get("prompt_tokens").and_then(J::as_u64), Some(10));
+                assert_eq!(usage.get("completion_tokens").and_then(J::as_u64), Some(2));
+                let cached = usage.get("prompt_tokens_details").and_then(|details| details.get("cached_tokens"));
+                assert_eq!(cached.and_then(J::as_u64), Some(4));
+                assert_eq!(usage.get("estimated").and_then(J::as_bool), Some(false));
+                assert_eq!(usage.get("usage_evidence").and_then(J::as_str), Some("provider"));
+                assert_eq!(usage.get("tokens_per_second").and_then(J::as_f64), Some(4.5));
+            }
         }
         Err(error) => {
             assert_eq!(error, expected);
@@ -200,6 +210,29 @@ fn invalid_status_lines_and_oversized_headers_are_protocol_errors() {
 #[test]
 fn successful_fragmented_sse_still_succeeds() {
     exchange(http(200, "text/event-stream", &successful_body()), 5, "OK");
+}
+
+#[test]
+fn gateway_heartbeat_and_decorated_duplicate_usage_preserve_the_turn() {
+    let heartbeat = r#"{"object":"chat.completion.chunk","model":"keepalive","choices":[]}"#;
+    let terminal = r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12,"prompt_tokens_details":{"cached_tokens":4},"estimated":false,"tokens_per_second":3.5}}"#;
+    let usage = r#"{"choices":[],"usage":{"total_tokens":12,"completion_tokens":2,"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":4},"tokens_per_second":4.5,"usage_evidence":"provider"}}"#;
+    let body = format!("data: {heartbeat}\n\ndata: {terminal}\n\ndata: {heartbeat}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
+    exchange(http(200, "text/event-stream", &body), 17, "GATEWAY_USAGE");
+}
+
+#[test]
+fn conflicting_gateway_accounting_and_heartbeat_only_remain_errors() {
+    let terminal = r#"{"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":4}}}"#;
+    for usage in [
+        r#"{"prompt_tokens":11,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":4},"estimated":true}"#,
+        r#"{"prompt_tokens":10,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":5},"usage_evidence":"provider"}"#,
+    ] {
+        let body = format!("data: {terminal}\n\ndata: {{\"choices\":[],\"usage\":{usage}}}\n\ndata: [DONE]\n\n");
+        exchange(http(200, "text/event-stream", &body), usize::MAX, "PROTOCOL_ERROR");
+    }
+    let body = "data: {\"model\":\"keepalive\",\"choices\":[],\"usage\":null}\n\ndata: [DONE]\n\n";
+    exchange(http(200, "text/event-stream", body), usize::MAX, "PROTOCOL_ERROR");
 }
 
 #[test]

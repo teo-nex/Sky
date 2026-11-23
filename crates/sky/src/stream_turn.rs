@@ -9,9 +9,62 @@ pub const MAX_CUMULATIVE_EVENT_BYTES:usize = 8_388_608;
 pub const MAX_CONTENT_BYTES:usize = 256_000;pub const MAX_TOOL_ARGUMENTS_BYTES:usize = 256_000;pub const MAX_TOOL_ID_CHARS:usize = 128;pub const MAX_TOOL_NAME_CHARS:usize = 64;pub const MAX_TOOL_CALLS:usize = 32;#[derive(Debug,Clone,PartialEq)]pub struct ToolCall{pub index:u64,pub id:String,pub name:String,pub arguments:JsonValue,}#[derive(Debug,Clone,PartialEq)]pub struct Turn{pub content:String,pub reasoning_content:Option<String>,pub tool_calls:Vec<ToolCall>,pub finish_reason:String,pub usage:Option<JsonValue>,}#[derive(Debug,Clone,PartialEq)]struct ToolAccumulator{id:String,name:String,arguments:String,had_type_function:bool,}#[derive(Debug,Clone,PartialEq)]pub struct Assembler{content:String,reasoning_content:Option<String>,tool_accumulators:BTreeMap<u64,ToolAccumulator>,terminal_finish_reason:Option<String>,usage:Option<JsonValue>,cumulative_event_data_bytes:usize,received_done:bool,poisoned:bool,}impl Assembler{pub fn new()-> Assembler{Assembler{content:String::new(),reasoning_content:None,tool_accumulators:BTreeMap::new(),terminal_finish_reason:None,usage:None,cumulative_event_data_bytes:0,received_done:false,poisoned:false,}}pub fn accept(&mut self,event:Event)-> Result<(),String>{if self.poisoned{return Err("ASSEMBLER_POISONED".to_string());}match self.accept_inner(event){Ok(())=> Ok(()),Err(e)=>{self.poisoned = true;Err(e)}}}fn accept_inner(&mut self,event:Event)-> Result<(),String>{if self.received_done{return Err("EVENT_AFTER_DONE".to_string());}if event.event.as_deref()== Some("error"){return Err("MODEL_ERROR".to_string());}if event.data == "[DONE]"{self.received_done = true;return Ok(());}let data_len = event.data.len();if self
 .cumulative_event_data_bytes
 .checked_add(data_len).map_or(true,|v| v > MAX_CUMULATIVE_EVENT_BYTES){return Err("CUMULATIVE_LIMIT_EXCEEDED".to_string());}self.cumulative_event_data_bytes += data_len;let json = Parser::new(&event.data).map_err(|_| "INVALID_JSON".to_string())?
-.parse().map_err(|_| "INVALID_JSON".to_string())?;let obj = json.as_object().ok_or_else(|| "ROOT_NOT_OBJECT".to_string())?;for(k,_)in obj{if k == "error"{return Err("MODEL_ERROR".to_string());}}let mut usage_val:Option<&JsonValue> = None;let mut choices_val:Option<&JsonValue> = None;for(k,v)in obj{match k.as_str(){"usage" =>{usage_val = Some(v);}"choices" =>{choices_val = Some(v);}_ =>{}}}if let Some(u)= usage_val{self.process_usage(u)?;}let choices = match choices_val{Some(c)=> c.as_array().ok_or_else(|| "CHOICES_NOT_ARRAY".to_string())?,None =>{return Err("MISSING_CHOICES".to_string());}};if choices.is_empty(){if let Some(u)= usage_val{if u != &JsonValue::Null{return Ok(());}}return Err("EMPTY_CHOICES_WITHOUT_USAGE".to_string());}if self.terminal_finish_reason.is_some(){if choices.len()== 1{if let Some(choice_obj)= choices[0].as_object(){let mut has_idx = false;let mut has_delta = false;let mut has_fr = false;let mut valid = choice_obj.len()== 3;for(k,v)in choice_obj{match k.as_str(){"index" =>{if v.as_u64()== Some(0){has_idx = true;}else{valid = false;}}"delta" =>{if let Some(d)= v.as_object(){if d.is_empty(){has_delta = true;}else{valid = false;}}else{valid = false;}}"finish_reason" =>{if v == &JsonValue::Null{has_fr = true;}else{valid = false;}}_ =>{valid = false;}}}let usage_empty = match usage_val{None => true,Some(u)=> u == &JsonValue::Null,};if valid && has_idx && has_delta && has_fr && usage_empty{return Ok(());}}}return Err("CHOICE_AFTER_TERMINAL".to_string());}if choices.len()!= 1{return Err("INVALID_CHOICES_COUNT".to_string());}let choice = choices[0].as_object().ok_or_else(|| "CHOICE_NOT_OBJECT".to_string())?;let mut choice_index:Option<u64> = None;let mut delta_val:Option<&JsonValue> = None;let mut finish_reason_val:Option<&JsonValue> = None;for(k,v)in choice{match k.as_str(){"index" =>{let idx = v.as_u64().ok_or_else(|| "INVALID_CHOICE_INDEX".to_string())?;choice_index = Some(idx);}"delta" =>{delta_val = Some(v);}"finish_reason" =>{finish_reason_val = Some(v);}_ =>{}}}if let Some(idx)= choice_index{if idx != 0{return Err("NONZERO_CHOICE_INDEX".to_string());}}else{return Err("MISSING_CHOICE_INDEX".to_string());}if let Some(delta)= delta_val{let delta_obj = delta
+.parse().map_err(|_| "INVALID_JSON".to_string())?;let obj = json.as_object().ok_or_else(|| "ROOT_NOT_OBJECT".to_string())?;for(k,_)in obj{if k == "error"{return Err("MODEL_ERROR".to_string());}}let mut usage_val:Option<&JsonValue> = None;let mut choices_val:Option<&JsonValue> = None;for(k,v)in obj{match k.as_str(){"usage" =>{usage_val = Some(v);}"choices" =>{choices_val = Some(v);}_ =>{}}}if let Some(u)= usage_val{self.process_usage(u)?;}let choices = match choices_val{Some(c)=> c.as_array().ok_or_else(|| "CHOICES_NOT_ARRAY".to_string())?,None =>{return Err("MISSING_CHOICES".to_string());}};
+if choices.is_empty() {
+    if usage_val.is_some_and(|usage| usage != &JsonValue::Null)
+        || json.get("model").and_then(JsonValue::as_str) == Some("keepalive")
+    {
+        return Ok(());
+    }
+    return Err("EMPTY_CHOICES_WITHOUT_USAGE".to_string());
+}
+if self.terminal_finish_reason.is_some(){if choices.len()== 1{if let Some(choice_obj)= choices[0].as_object(){let mut has_idx = false;let mut has_delta = false;let mut has_fr = false;let mut valid = choice_obj.len()== 3;for(k,v)in choice_obj{match k.as_str(){"index" =>{if v.as_u64()== Some(0){has_idx = true;}else{valid = false;}}"delta" =>{if let Some(d)= v.as_object(){if d.is_empty(){has_delta = true;}else{valid = false;}}else{valid = false;}}"finish_reason" =>{if v == &JsonValue::Null{has_fr = true;}else{valid = false;}}_ =>{valid = false;}}}let usage_empty = match usage_val{None => true,Some(u)=> u == &JsonValue::Null,};if valid && has_idx && has_delta && has_fr && usage_empty{return Ok(());}}}return Err("CHOICE_AFTER_TERMINAL".to_string());}if choices.len()!= 1{return Err("INVALID_CHOICES_COUNT".to_string());}let choice = choices[0].as_object().ok_or_else(|| "CHOICE_NOT_OBJECT".to_string())?;let mut choice_index:Option<u64> = None;let mut delta_val:Option<&JsonValue> = None;let mut finish_reason_val:Option<&JsonValue> = None;for(k,v)in choice{match k.as_str(){"index" =>{let idx = v.as_u64().ok_or_else(|| "INVALID_CHOICE_INDEX".to_string())?;choice_index = Some(idx);}"delta" =>{delta_val = Some(v);}"finish_reason" =>{finish_reason_val = Some(v);}_ =>{}}}if let Some(idx)= choice_index{if idx != 0{return Err("NONZERO_CHOICE_INDEX".to_string());}}else{return Err("MISSING_CHOICE_INDEX".to_string());}if let Some(delta)= delta_val{let delta_obj = delta
 .as_object().ok_or_else(|| "DELTA_NOT_OBJECT".to_string())?;self.process_delta(delta_obj)?;}if let Some(fr)= finish_reason_val{if fr != &JsonValue::Null{let fr_str = fr
-.as_str().ok_or_else(|| "INVALID_FINISH_REASON".to_string())?;match fr_str{"stop" | "tool_calls" | "length" =>{self.terminal_finish_reason = Some(fr_str.to_string());}_ =>{return Err("INCOMPLETE_TURN".to_string());}}}}Ok(())}fn process_usage(&mut self,usage:&JsonValue)-> Result<(),String>{if usage == &JsonValue::Null{return Ok(());}let obj = usage.as_object().ok_or_else(|| "USAGE_NOT_OBJECT".to_string())?;for(k,v)in obj{match k.as_str(){"prompt_tokens" | "completion_tokens" | "total_tokens" =>{if v.as_u64().is_none(){return Err("INVALID_USAGE_TOKENS".to_string());}}_ =>{}}}if let Some(ref existing)= self.usage{if existing != usage{return Err("CONFLICTING_USAGE".to_string());}}else{self.usage = Some(usage.clone());}Ok(())}fn process_delta(&mut self,delta:&[(String,JsonValue)])-> Result<(),String>{for(k,v)in delta{match k.as_str(){"role" =>{let role = v.as_str().ok_or_else(|| "INVALID_ROLE".to_string())?;if role != "assistant"{return Err("UNEXPECTED_ROLE".to_string());}}"refusal" =>{if let Some(s)= v.as_str(){if !s.is_empty(){return Err("MODEL_REFUSAL".to_string());}}else if v != &JsonValue::Null{return Err("MODEL_REFUSAL".to_string());}}"function_call" =>{return Err("LEGACY_FUNCTION_CALL".to_string());}"content" =>{if v != &JsonValue::Null{let text = v.as_str().ok_or_else(|| "INVALID_CONTENT".to_string())?;if self
+.as_str().ok_or_else(|| "INVALID_FINISH_REASON".to_string())?;match fr_str{"stop" | "tool_calls" | "length" =>{self.terminal_finish_reason = Some(fr_str.to_string());}_ =>{return Err("INCOMPLETE_TURN".to_string());}}}}Ok(())}
+
+fn process_usage(&mut self, usage: &JsonValue) -> Result<(), String> {
+    if usage == &JsonValue::Null {
+        return Ok(());
+    }
+    let fields = usage.as_object().ok_or("USAGE_NOT_OBJECT")?;
+    for (key, value) in fields {
+        if matches!(key.as_str(), "prompt_tokens" | "completion_tokens" | "total_tokens")
+            && value.as_u64().is_none()
+        {
+            return Err("INVALID_USAGE_TOKENS".into());
+        }
+    }
+    let Some(JsonValue::Object(existing)) = &mut self.usage else {
+        self.usage = Some(usage.clone());
+        return Ok(());
+    };
+
+    // Gateways can decorate duplicate usage frames. Keep those fields for
+    // telemetry, while requiring the accounting data itself to stay consistent.
+    fn gateway_metadata(key: &str) -> bool {
+        matches!(key, "estimated" | "usage_evidence" | "tokens_per_second")
+    }
+    let accounting_fields = |items: &[(String, JsonValue)]| {
+        items.iter().filter(|(key, _)| !gateway_metadata(key)).count()
+    };
+    if accounting_fields(existing) != accounting_fields(fields)
+        || existing.iter().any(|(key, value)| {
+            !gateway_metadata(key) && usage.get(key) != Some(value)
+        })
+    {
+        return Err("CONFLICTING_USAGE".into());
+    }
+    for (key, value) in fields.iter().filter(|(key, _)| gateway_metadata(key)) {
+        if let Some((_, previous)) = existing.iter_mut().find(|(name, _)| name == key) {
+            *previous = value.clone();
+        } else {
+            existing.push((key.clone(), value.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn process_delta(&mut self,delta:&[(String,JsonValue)])-> Result<(),String>{for(k,v)in delta{match k.as_str(){"role" =>{let role = v.as_str().ok_or_else(|| "INVALID_ROLE".to_string())?;if role != "assistant"{return Err("UNEXPECTED_ROLE".to_string());}}"refusal" =>{if let Some(s)= v.as_str(){if !s.is_empty(){return Err("MODEL_REFUSAL".to_string());}}else if v != &JsonValue::Null{return Err("MODEL_REFUSAL".to_string());}}"function_call" =>{return Err("LEGACY_FUNCTION_CALL".to_string());}"content" =>{if v != &JsonValue::Null{let text = v.as_str().ok_or_else(|| "INVALID_CONTENT".to_string())?;if self
 .content
 .len().checked_add(text.len()).map_or(true,|l| l > MAX_CONTENT_BYTES){return Err("CONTENT_LIMIT_EXCEEDED".to_string());}self.content.push_str(text);}}"reasoning_content" | "reasoning" =>{let text=v.as_str().ok_or_else(|| "INVALID_REASONING".to_string())?;self.reasoning_content.get_or_insert_with(String::new).push_str(text);}"reasoning_details" =>{}"tool_calls" =>{if v != &JsonValue::Null{let calls = v
 .as_array().ok_or_else(|| "TOOL_CALLS_NOT_ARRAY".to_string())?;self.process_tool_calls(calls)?;}else{return Err("TOOL_CALLS_NOT_ARRAY".to_string());}}_ =>{}}}Ok(())}fn process_tool_calls(&mut self,calls:&[JsonValue])-> Result<(),String>{for call_val in calls{let call_obj = call_val

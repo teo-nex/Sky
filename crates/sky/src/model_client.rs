@@ -285,6 +285,20 @@ fn validate_request_input(
     Ok(())
 }
 
+pub fn check_route(mut config: Config) -> Result<(), String> {
+    config.max_output_tokens = config.max_output_tokens.min(128);
+    let client = Client::open(config)?;
+    let messages = crate::json::parse(r#"[{"role":"user","content":"Reply OK."}]"#)
+        .expect("valid diagnostic message");
+    client.complete(
+        &messages,
+        &JsonValue::Array(Vec::new()),
+        Instant::now() + Duration::from_secs(45),
+        &AtomicBool::new(false),
+    )?;
+    Ok(())
+}
+
 fn check_for_credential(v: &JsonValue, api_key: &str) -> Result<(), String> {
     match v {
         JsonValue::Null | JsonValue::Bool(_) => Ok(()),

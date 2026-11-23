@@ -1,7 +1,7 @@
 name: Sky clean checkout tests
 on:
   push:
-    branches: [fix/study2-astra-audit-20261122]
+    branches: [fix/study2-astra-audit-20261122, fix/omniroute-issues-1-2]
   workflow_dispatch:
 
 permissions:
@@ -56,16 +56,19 @@ jobs:
           cargo build --manifest-path crates/sky/Cargo.toml --release --locked --offline --features "$features" --bin sky
           python -B beta/build_package.py --binary "crates/sky/target/release/$SKY_PACKAGE_BINARY" --platform "$SKY_PACKAGE_PLATFORM" --output "$RUNNER_TEMP/sky-beta-output"
           python -I -B -c 'import shutil,sys; from pathlib import Path; out=Path(sys.argv[1]); archive,=tuple(out.glob("*.zip"))+tuple(out.glob("*.tar.gz")); shutil.unpack_archive(archive, sys.argv[2])' "$RUNNER_TEMP/sky-beta-output" "$RUNNER_TEMP/sky-beta-extracted"
-          python -I -B "$RUNNER_TEMP/sky-beta-extracted/sky-0.1.0-beta.3-rc.3+audit.2-$SKY_PACKAGE_PLATFORM/install.py" --prefix "$RUNNER_TEMP/sky-beta-installed"
+          sky_version="$(python -I -B beta/sky.py --version)"
+          python -I -B "$RUNNER_TEMP/sky-beta-extracted/sky-$sky_version-$SKY_PACKAGE_PLATFORM/install.py" --prefix "$RUNNER_TEMP/sky-beta-installed"
           core=sky-core
           if [[ "$SKY_PACKAGE_BINARY" == *.exe ]]; then core=sky-core.exe; fi
           "$RUNNER_TEMP/sky-beta-installed/bin/$core" --version
           test "$("$RUNNER_TEMP/sky-beta-installed/bin/$core" --supports-parent-feedback)" = sky::parent-feedback::v1
           test "$("$RUNNER_TEMP/sky-beta-installed/bin/$core" --build-profile)" = sky::public-input-profile::beta::v1
           python -I -B "$RUNNER_TEMP/sky-beta-installed/sky.py" --help
+          python -I -B "$RUNNER_TEMP/sky-beta-installed/sky.py" doctor --help
+          SKY_TEST_INSTALLED_PREFIX="$RUNNER_TEMP/sky-beta-installed" python -B beta/test_beta.py BetaTests.test_installed_native_gateway_probe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: sky-audit2-${{ matrix.platform }}
+          name: sky-audit3-${{ matrix.platform }}
           path: |
             ${{ runner.temp }}/sky-beta-output/*.zip
             ${{ runner.temp }}/sky-beta-output/*.tar.gz

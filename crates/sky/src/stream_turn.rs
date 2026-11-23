@@ -44,14 +44,11 @@ fn process_usage(&mut self, usage: &JsonValue) -> Result<(), String> {
     fn gateway_metadata(key: &str) -> bool {
         matches!(key, "estimated" | "usage_evidence" | "tokens_per_second")
     }
-    let accounting_fields = |items: &[(String, JsonValue)]| {
-        items.iter().filter(|(key, _)| !gateway_metadata(key)).count()
-    };
-    if accounting_fields(existing) != accounting_fields(fields)
-        || existing.iter().any(|(key, value)| {
-            !gateway_metadata(key) && usage.get(key) != Some(value)
-        })
-    {
+    fn accounting_fields(items: &[(String, JsonValue)]) -> BTreeMap<&str, &JsonValue> {
+        items.iter().filter(|(key, _)| !gateway_metadata(key))
+            .map(|(key, value)| (key.as_str(), value)).collect()
+    }
+    if accounting_fields(existing) != accounting_fields(fields) {
         return Err("CONFLICTING_USAGE".into());
     }
     for (key, value) in fields.iter().filter(|(key, _)| gateway_metadata(key)) {

@@ -9,7 +9,7 @@ import threading
 import time
 from urllib.error import HTTPError
 
-from chatgpt_auth import API, open_request
+from chatgpt_auth import API, OpenAIConnectionError, open_request
 
 MAX_REQUEST = 256_000
 MAX_RESPONSE = 4 * 1024 * 1024
@@ -147,6 +147,10 @@ def request_turn(payload, model, token, reasoning):
     except HTTPError as exc:
         status = exc.code if exc.code in HTTP_ERRORS else 502
         raise ProviderError(status, HTTP_ERRORS.get(status, "ChatGPT could not serve this request.")) from None
+    except TimeoutError as exc:
+        raise ProviderError(504, "Connection to OpenAI stalled before Sky received the final response.") from exc
+    except OpenAIConnectionError as exc:
+        raise ProviderError(503, str(exc)) from exc
     return completion_wire(response, length, reasoning)
 
 

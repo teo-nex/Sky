@@ -9,14 +9,16 @@ import json
 import os
 import re
 import secrets
+import socket
 import sys
 import time
 import uuid
 import webbrowser
+from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
 
 from file_updates import exclusive_lock, mkdir_private, stage, write_new
 from general_project import canonical
@@ -35,13 +37,41 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class OpenAIConnectionError(ValueError):
+    pass
+
+
+class ShortConnect(HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = self.connect_socket
+
+    @staticmethod
+    def connect_socket(address, timeout, source_address):
+        connection = socket.create_connection(address, min(timeout, 5), source_address)
+        connection.settimeout(timeout)
+        return connection
+
+
+class OpenAIHTTPS(HTTPSHandler):
+    def https_open(self, request):
+        return self.do_open(ShortConnect, request, context=self._context)
+
+
 def open_request(url, *, body=None, token=None, content_type=None, timeout=25):
     headers = {"User-Agent": "Sky"}
     if token:
         headers["Authorization"] = "Bearer " + token
     if content_type:
         headers["Content-Type"] = content_type
-    return build_opener(NoRedirect()).open(Request(url, data=body, headers=headers), timeout=timeout)
+    try:
+        return build_opener(NoRedirect(), OpenAIHTTPS()).open(
+            Request(url, data=body, headers=headers), timeout=timeout)
+    except HTTPError:
+        raise
+    except URLError as exc:
+        raise OpenAIConnectionError(
+            f"Cannot connect to {urlsplit(url).hostname}. Check network access to OpenAI.") from exc
 
 
 def read_json(url, *, token=None):

@@ -1,4 +1,4 @@
-# Sky Agent First 0.1.0-beta.3-rc.3+audit.2 — headless-установка
+# Sky Agent First 0.1.0-beta.3-rc.3+audit.3 — headless-установка
 
 На macOS Apple Silicon нативное ядро использует уже запущенную локальную Linux arm64 OCI VM. На Windows x86-64 проверки работают через Docker Desktop, на Linux x86-64 — через Docker.
 

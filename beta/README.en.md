@@ -1,4 +1,4 @@
-# Sky 0.1.0-beta.3-rc.3+audit.2 — repository beta candidate
+# Sky 0.1.0-beta.3-rc.3+audit.3 — repository beta candidate
 
 For the separate build with bundled Python and ChatGPT sign-in, use the [ChatGPT installer guide](CHATGPT-INSTALL.md). The manual local-gateway procedure below describes Audit 2.
 
@@ -66,6 +66,21 @@ On Windows, use `python` and absolute Windows paths. Install into a new director
 No elevation, global PATH, SSH, network, Docker daemon or gateway changes.
 Set `SKY_API_KEY` in the current shell through your existing secret manager.
 Only its variable name is saved. Never put credentials in a task or repository.
+
+### Verify the local model route
+
+Use the model ID exposed by your local gateway and pass its loopback API URL
+as `setup --base-url http://127.0.0.1:PORT/v1`. Both `setup` and plain `doctor`
+report `model_route: not_checked`. Once the gateway and key are ready, run
+`sky.py doctor --check-model` using the same Python command as above. This
+sends one short streaming request and may consume model quota. A failed check
+returns a nonzero exit code and a diagnostic in `RESULT.json`.
+
+If OmniRoute uses `codex-app-server` and returns 503, start a local Codex
+app-server WebSocket listener with capability-token authentication. Configure
+that transport in OmniRoute with the matching WebSocket URL, token-file
+reference, and working directory. A model listing checks only the gateway's
+catalog. Re-run `doctor --check-model` to check streaming on the selected route.
 
 ## Toolchains and dependencies
 
@@ -151,8 +166,9 @@ Use `APPLY-PLAN.json` and the backups to verify source state in that case.
 Each run keeps its selection hashes, sealed checks, native response, candidate,
 check receipts, RESULT.json and logs. Keep these private. HTTP 200 is not success;
 missing upstream usage is unknown, never zero or a monetary price. `doctor` tests
-an actual container lifecycle with zero model calls and reports whether the
-installation volume meets the launch space requirement in `run_disk_ready`.
+an actual container lifecycle and reports whether the installation volume
+meets the launch space requirement in `run_disk_ready`. Only `doctor --check-model`
+also attempts a model call.
 Updates use a NEW directory.
 Removal: `python3 -I -B /path/sky.py uninstall --yes --purge` after saving evidence;
 only the owned installation is removed, not your project or Docker images.

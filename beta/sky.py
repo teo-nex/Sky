@@ -182,9 +182,30 @@ def setup(a):
     finally:
         lock.close()
     print(json.dumps({'ok':True,'version':VERSION,'configured':True,'image':profile['image_id'],
-                      'credentials_saved':chatgpt,'setup_timing':timing}))
+                      'credentials_saved':chatgpt,'setup_timing':timing,'model_route':'not_checked'}))
+
+def check_model_route():
+    try:
+        proc = subprocess.run([str(core()), '--check-model-route', str(BASE/'config.json')],
+                              capture_output=True, encoding='utf-8', timeout=55)
+        result = json.loads(proc.stdout)
+        if proc.returncode == 0 and result.get('ok') is True:
+            return 'ok', None
+        code = result.get('code')
+        if proc.returncode == 1 and isinstance(code, str) and re.fullmatch(r'[A-Z_]{1,64}', code):
+            return 'failed', code
+    except subprocess.TimeoutExpired:
+        return 'failed', 'DEADLINE_EXCEEDED'
+    except (AttributeError, OSError, ValueError):
+        pass
+    return 'failed', 'MODEL_PROBE_FAILED'
+
 def doctor(a):
     verify();config=read(BASE/'config.json')
+    probe_model = getattr(a, 'check_model', False)
+    chatgpt = config.get('provider') == 'chatgpt'
+    if probe_model and chatgpt:
+        raise ValueError('doctor --check-model checks a configured local gateway. Use the Sky sample task to check ChatGPT sign-in.')
     from oci_environment import OCIEnvironment
     run=BASE/'runs'/('doctor-'+uuid.uuid4().hex);run.mkdir(mode=0o700);project=run/'project';project.mkdir()
     (project/'probe.py').write_text("print('SKY_OCI_OK')\n")
@@ -197,14 +218,25 @@ def doctor(a):
         if env:env.close()
     free=shutil.disk_usage(BASE).free
     available = bool(os.environ.get(config['api_key_env']))
-    if config.get('provider') == 'chatgpt':
+    if chatgpt:
         from chatgpt_auth import Session
         available = bool(Session(BASE).read().get('refresh_token'))
     out={'ok':True,'version':VERSION,'native_core':subprocess.check_output([str(core()),'--version'],encoding='utf-8').strip(),
          'oci':'networkless Linux container','model':config['model'],'key_available':available,
-         'model_calls':0,'container_cleanup_verified':True,
+         'model_route':'not_checked','model_probe_attempts':0,'container_cleanup_verified':True,
          'run_disk_ready':free>=MIN_RUN_DISK_BYTES,'run_disk_free_bytes':free,'run_disk_min_bytes':MIN_RUN_DISK_BYTES}
+    if probe_model:
+        out['model_route'], code = check_model_route()
+        out['model_probe_attempts'] = 1
+        if code:
+            out.update(ok=False, model_error=code)
+            if code == 'MODEL_PROVIDER_UNAVAILABLE':
+                out['model_hint'] = ('Check the local gateway upstream. For OmniRoute codex-app-server, verify '
+                                     'the app-server WebSocket URL, matching token-file reference and working directory.')
+    else:
+        out['model_calls'] = 0
     save(run/'RESULT.json',out);print(json.dumps(out))
+    return 0 if out['ok'] else 1
 def selected(project):
     from general_project import relative,excluded,canonical,MAX_FILES,MAX_FILE,MAX_TOTAL
     canonical(project);files={};total=0;folded=set()
@@ -602,7 +634,9 @@ def main():
     sub=p.add_subparsers(dest='command',required=True)
     s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model');s.add_argument('--chatgpt',action='store_true',help='Use your ChatGPT plan without an external model gateway');s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
     s.add_argument('--reasoning-effort',choices=REASONING_EFFORTS,default='high',help='Fixed model reasoning effort for this fresh installation; default: high. Must be supported by the selected provider/model.')
-    sub.add_parser('doctor')
+    d=sub.add_parser('doctor')
+    d.add_argument('--check-model',action='store_true',
+                   help='also send one bounded streaming completion to the configured local gateway (may use quota)')
     login = sub.add_parser('chatgpt-login', help='Open official browser sign-in for this installation')
     login.add_argument('--new-account', action='store_true', help='Register a different account after signing out')
     sub.add_parser('chatgpt-logout', help='Clear this installation’s ChatGPT session')

@@ -8,6 +8,97 @@ def load(name,path):
     spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 sky=load('beta_sky',HERE/'sky.py');installer=load('beta_installer',HERE/'install.py')
 class BetaTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get('SKY_TEST_INSTALLED_PREFIX'), 'requires the installed package')
+    def test_installed_native_gateway_probe(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+
+        base = Path(os.environ['SKY_TEST_INSTALLED_PREFIX']).resolve()
+        requests = []
+        secret = 'synthetic-sky-gateway-key'
+        events = [
+            {'choices': [], 'model': 'keepalive'},
+            {'choices': [{'index': 0, 'delta': {'content': 'OK'}, 'finish_reason': 'stop'}]},
+            {'choices': [], 'usage': {'prompt_tokens': 4, 'completion_tokens': 1, 'total_tokens': 5,
+                                     'usage_evidence': 'synthetic', 'tokens_per_second': 1.25}},
+        ]
+        stream = (''.join('data: '+json.dumps(event)+'\n\n' for event in events) + 'data: [DONE]\n\n').encode()
+
+        class Gateway(BaseHTTPRequestHandler):
+            def log_message(self, *unused):
+                pass
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                requests.append((self.path, self.headers['Authorization'], request))
+                ready = len(requests) > 1
+                body = stream if ready else b'{"error":"missing url or token"}'
+                self.send_response(200 if ready else 503)
+                self.send_header('Content-Type', 'text/event-stream' if ready else 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as gateway:
+            config = base/'config.json'
+            sky.save(config, {'base_url': f'http://127.0.0.1:{gateway.server_port}/v1',
+                              'model': 'synthetic-worker', 'api_key_env': 'SKY_GATEWAY_TEST_KEY',
+                              'max_output_tokens': 12000})
+            self.addCleanup(config.unlink)
+            thread = Thread(target=gateway.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(sky, 'BASE', base), patch.dict(os.environ, {'SKY_GATEWAY_TEST_KEY': secret}):
+                    self.assertEqual(sky.check_model_route(), ('failed', 'MODEL_PROVIDER_UNAVAILABLE'))
+                    self.assertEqual(sky.check_model_route(), ('ok', None))
+            finally:
+                gateway.shutdown()
+                thread.join()
+        self.assertEqual(len(requests), 2)
+        for path, auth, request in requests:
+            self.assertEqual(path, '/v1/chat/completions')
+            self.assertEqual(auth, 'Bearer '+secret)
+            self.assertEqual(request['model'], 'synthetic-worker')
+            self.assertTrue(request['stream'])
+            self.assertEqual(request['tools'], [])
+            self.assertLessEqual(request['max_tokens'], 128)
+
+    def test_doctor_distinguishes_local_checks_from_opt_in_model_route(self):
+        env = SimpleNamespace(scope_valid=True, execute_argv=lambda *args, **kw:
+                              {'returncode': 0, 'output': 'SKY_OCI_OK'}, close=lambda: None)
+        cases = [
+            (False, None, 'not_checked', 0),
+            (True, (0, '{"ok":true}'), 'ok', 0),
+            (True, (1, '{"ok":false,"code":"MODEL_PROVIDER_UNAVAILABLE"}'), 'failed', 1),
+        ]
+        for check_model, probe, route, exit_code in cases:
+            with self.subTest(route=route), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                runs = base/'runs'
+                runs.mkdir()
+                sky.save(base/'config.json', {'model': 'test-model', 'api_key_env': 'SKY_TEST_KEY'})
+                output = io.StringIO()
+                with patch.object(sky, 'BASE', base), patch.object(sky, 'verify'), \
+                     patch.dict('sys.modules', {'oci_environment': SimpleNamespace(OCIEnvironment=lambda *args, **kw: env)}), \
+                     patch.object(sky.subprocess, 'check_output', return_value='Sky test'), \
+                     patch.object(sky.subprocess, 'run') as invoke, contextlib.redirect_stdout(output):
+                    if probe:
+                        invoke.return_value = SimpleNamespace(returncode=probe[0], stdout=probe[1])
+                    self.assertEqual(sky.doctor(SimpleNamespace(check_model=check_model)), exit_code)
+                receipt = json.loads(output.getvalue())
+                self.assertEqual(receipt, sky.read(next(runs.glob('*/RESULT.json'))))
+                self.assertEqual(receipt['model_route'], route)
+                self.assertEqual(receipt['model_probe_attempts'], int(check_model))
+                if not check_model:
+                    invoke.assert_not_called()
+                    self.assertEqual(receipt['model_calls'], 0)
+                else:
+                    self.assertEqual(invoke.call_args.args[0][1:], ['--check-model-route', str(base/'config.json')])
+                if exit_code:
+                    self.assertFalse(receipt['ok'])
+                    self.assertEqual(receipt['model_error'], 'MODEL_PROVIDER_UNAVAILABLE')
+                    self.assertIn('token-file reference', receipt['model_hint'])
+
     def test_source_is_not_completion(self):self.assertFalse(sky.verified({'turns':[]}));self.assertFalse(sky.verified({'error':'MODEL_HTTP_401'}))
     def test_error_cannot_be_success(self):self.assertFalse(sky.verified({'error':'x','turns':[{'tool_calls':[{'name':'code_verify','arguments':{'complete':True}}],'tool_results':[{'ok':True,'checks':[{'passed':True}]}]}]}))
     def test_scope_hides_credentials(self):

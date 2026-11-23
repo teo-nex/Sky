@@ -15,7 +15,8 @@ MAX_REQUEST = 256_000
 MAX_RESPONSE = 4 * 1024 * 1024
 NAMESPACE = "sky"
 ERROR_CODES = {
-    "subscription_sharing_usage_limit_exceeded": (429, "ChatGPT plan usage limit reached."),
+    "subscription_sharing_usage_limit_exceeded": (
+        429, "ChatGPT plan usage limit reached. Check chatgpt.com/settings/usage for the reset."),
     "subscription_sharing_usage_unavailable": (403, "ChatGPT plan usage is unavailable for Sky."),
 }
 HTTP_ERRORS = {
@@ -91,7 +92,8 @@ def terminal_response(stream, deadline):
         if kind == "response.incomplete" and (response.get("incomplete_details") or {}).get("reason") == "max_output_tokens":
             return response, True
         if kind in ("error", "response.failed", "response.incomplete", "response.cancelled"):
-            code = (response.get("error") or {}).get("code", event.get("code"))
+            error = response.get("error") or event.get("error") or event
+            code = error.get("code")
             status, message = ERROR_CODES.get(code, (502, "ChatGPT did not complete the model turn."))
             raise ProviderError(status, message)
     raise ProviderError(502, "ChatGPT stream ended before a final response.")

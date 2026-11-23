@@ -134,6 +134,10 @@ class ChatGPTTests(unittest.TestCase):
         status = {"status": "failed", "error": {"code": "subscription_sharing_usage_limit_exceeded"}}
         with self.assertRaisesRegex(provider.ProviderError, "plan usage limit"):
             provider.terminal_response(io.BytesIO(sse(status, "response.failed")), time.monotonic() + 2)
+        nested = b'data: {"type":"error","error":{"code":"subscription_sharing_usage_limit_exceeded"}}\n\n'
+        with self.assertRaisesRegex(provider.ProviderError, "plan usage limit") as limited:
+            provider.terminal_response(io.BytesIO(nested), time.monotonic() + 2)
+        self.assertEqual(limited.exception.status, 429)
         with self.assertRaisesRegex(provider.ProviderError, "before a final response"):
             provider.terminal_response(io.BytesIO(b'data: {"type":"response.output_text.delta"}\n\n'),
                                        time.monotonic() + 2)

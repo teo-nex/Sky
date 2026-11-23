@@ -197,13 +197,14 @@ def init(sky, args):
     if args.codex:
         command = {'command': str(Path(sys.executable).resolve()),
                    'args': ['-I', '-B', str(sky.BASE / 'sky.py'), 'serve', '--policy', str(owned / 'policy.json'), '--policy-sha256', policy_sha]}
-        key_env = sky.read(sky.BASE / 'config.json')['api_key_env']
+        configuration = sky.read(sky.BASE / 'config.json')
+        key_env = [] if configuration.get('provider') == 'chatgpt' else [configuration['api_key_env']]
         block = ('\n\n# Sky project-local integration; disable both native multi-agent backends.\n'
                  '[features]\nmulti_agent = false\nmulti_agent_v2 = false\n\n'
                  '[agents]\nenabled = false\n\n[mcp_servers.sky]\n')
         block += 'command = ' + json.dumps(command['command']) + '\n'
         block += 'args = ' + json.dumps(command['args']) + '\n'
-        block += 'env_vars = ' + json.dumps([key_env]) + '\n'
+        block += 'env_vars = ' + json.dumps(key_env) + '\n'
         tool_timeout = 60 if policy['parent_feedback'] else SKY_RUN_TIMEOUT_SECONDS
         block += f'startup_timeout_sec = 20\ntool_timeout_sec = {tool_timeout}\n'
         new_config = (original_config or b'') + block.encode()

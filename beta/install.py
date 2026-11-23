@@ -3,6 +3,18 @@
 import argparse,hashlib,json,os,platform,shutil,subprocess,sys,uuid
 from pathlib import Path
 
+def interpreter(prefix):
+    return prefix/('python/python.exe' if os.name=='nt' else 'python/bin/python3')
+
+def default_prefix(version):
+    if sys.platform=='win32':
+        root=Path(os.environ['LOCALAPPDATA'])/'Sky'
+    elif sys.platform=='darwin':
+        root=Path.home()/'Library/Application Support/Sky'
+    else:
+        root=Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local/share')/'sky'
+    return root/version
+
 def require_windows_acl_volume(path):
     import ctypes
     from ctypes import wintypes
@@ -35,6 +47,7 @@ def install(source,prefix):
     if prefix.parent.resolve()!=prefix.parent:raise ValueError('Installation parent must not be a symlink')
     if os.name=='nt':require_windows_acl_volume(prefix.parent)
     manifest=json.loads((source/'MANIFEST.json').read_text())
+    executables=set(manifest.get('executables', ()))
     for n,sha in manifest['files'].items():
         p=source/n
         if Path(n).is_absolute() or '..' in Path(n).parts or not p.resolve().is_relative_to(source) or p.is_symlink() or not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest()!=sha:raise ValueError('Package integrity failed: '+n)
@@ -53,15 +66,94 @@ def install(source,prefix):
             subprocess.run(['icacls',str(stage),'/inheritance:r','/grant:r',user+':(OI)(CI)F'],check=True,capture_output=True)
         for n in [*manifest['files'],'MANIFEST.json']:
             dest=stage/n;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source/n,dest)
-            if os.name!='nt':dest.chmod(0o700 if n.startswith('bin/') else 0o600)
+            if os.name!='nt':dest.chmod(0o700 if n in executables or n.startswith('bin/') else 0o600)
         if os.name=='nt':
             subprocess.run(['icacls',str(stage/'runtime'),'/inheritance:r','/grant:r',user+':(OI)(CI)F'],check=True,capture_output=True)
         (stage/'INSTALL.json').write_text(json.dumps({'prefix':str(prefix),'version':manifest['version'],'owned':True})+'\n')
         stage.rename(prefix)
     except BaseException:
         shutil.rmtree(stage,ignore_errors=True);raise
-    print(json.dumps({'ok':True,'installed':str(prefix),'version':manifest['version'],'global_changes':False,'next':str(prefix/'sky.py')+' setup --model YOUR_MODEL'}))
+    return {'ok':True,'installed':str(prefix),'version':manifest['version'],'global_changes':False}
+
+def onboard(source, args):
+    manifest=json.loads((source/'MANIFEST.json').read_text())
+    prefix=(Path(args.prefix) if args.prefix else default_prefix(manifest['version'])).absolute()
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    prefix=prefix.parent.resolve(strict=True)/prefix.name
+    if prefix.is_symlink():
+        raise ValueError('Choose a Sky installation directory that is not a link')
+    if prefix.exists():
+        marker=json.loads((prefix/'INSTALL.json').read_text())
+        installed_manifest=prefix/'MANIFEST.json'
+        if (marker.get('prefix')!=str(prefix) or marker.get('owned') is not True
+                or installed_manifest.read_bytes()!=(source/'MANIFEST.json').read_bytes()):
+            raise ValueError('Choose the existing directory for this exact package, or a new installation directory')
+        for name, digest in manifest['files'].items():
+            path=prefix/name
+            if (not path.resolve().is_relative_to(prefix) or path.is_symlink() or not path.is_file()
+                    or path.stat().st_nlink!=1 or hashlib.sha256(path.read_bytes()).hexdigest()!=digest):
+                raise ValueError('Installed file failed verification: '+name)
+        receipt={'ok':True,'installed':str(prefix),'version':manifest['version'],'resumed':True}
+    else:
+        receipt=install(source,prefix)
+    command=[str(interpreter(prefix)), '-I','-B',str(prefix/'sky.py')]
+    if not interpreter(prefix).is_file():
+        raise ValueError('Portable Python is missing from this package')
+    receipt['sky_command']=command
+    print(json.dumps(receipt), flush=True)
+    subprocess.run([*command,'--version'],check=True)
+    subprocess.run([str(prefix/'bin'/('sky-core.exe' if os.name=='nt' else 'sky-core')),'--version'],check=True)
+    if args.install_only:
+        return
+    if args.login_only:
+        subprocess.run([*command,'chatgpt-login'],check=True)
+        return
+    if not (prefix/'config.json').exists():
+        setup=['setup','--chatgpt','--pull-image']
+        if args.model:
+            setup.extend(['--model',args.model])
+        subprocess.run([*command,*setup],check=True)
+    else:
+        config=json.loads((prefix/'config.json').read_text())
+        if config.get('provider')!='chatgpt' or (args.model and args.model!=config.get('model')):
+            raise ValueError('This installation already uses another provider or model. Choose a new --prefix.')
+    subprocess.run([*command,'doctor'],check=True)
+    if args.project:
+        agent=['agent-init','--project',args.project]
+        for value in args.write:
+            agent.extend(['--write',value])
+        for value in args.check:
+            agent.extend(['--check',value])
+        if args.codex:
+            agent.append('--codex')
+        subprocess.run([*command,*agent],check=True)
+
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--prefix',required=True);a=p.parse_args()
-    try:install(Path(__file__).resolve().parent,Path(a.prefix))
+    p=argparse.ArgumentParser()
+    p.add_argument('--prefix')
+    p.add_argument('--onboard',action='store_true')
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--install-only',action='store_true',help='Install and verify binaries without account or engine access')
+    mode.add_argument('--login-only',action='store_true',help='Install and connect ChatGPT before setting up the container engine')
+    p.add_argument('--model',help='Choose a model available on your ChatGPT plan')
+    p.add_argument('--project',help='Optional project directory for MCP configuration')
+    p.add_argument('--write',action='append',default=[])
+    p.add_argument('--check',action='append',default=[])
+    p.add_argument('--codex',action='store_true',help='Add project-local Codex MCP configuration')
+    a=p.parse_args()
+    if not a.onboard and not a.prefix:
+        p.error('--prefix is required for manual installations')
+    if a.project and (not a.onboard or not a.check or a.install_only or a.login_only):
+        p.error('--project requires onboarding and at least one --check')
+    if not a.project and (a.codex or a.write or a.check):
+        p.error('--codex, --write and --check require --project')
+    source=Path(__file__).resolve().parent
+    try:
+        if a.onboard:
+            onboard(source,a)
+        else:
+            print(json.dumps(install(source,Path(a.prefix))))
+    except subprocess.CalledProcessError as e:
+        print('Sky stopped at the step reported above. You can rerun this installer.',file=sys.stderr)
+        sys.exit(e.returncode or 2)
     except (ValueError,OSError,subprocess.SubprocessError) as e:print(str(e),file=sys.stderr);sys.exit(2)

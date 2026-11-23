@@ -1,0 +1,225 @@
+"""Per-run adapter between Sky's tool loop and the public OpenAI Responses API."""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
+import json
+import re
+import secrets
+import threading
+import time
+from urllib.error import HTTPError
+
+from chatgpt_auth import API, open_request
+
+MAX_REQUEST = 256_000
+MAX_RESPONSE = 4 * 1024 * 1024
+NAMESPACE = "sky"
+ERROR_CODES = {
+    "subscription_sharing_usage_limit_exceeded": (429, "ChatGPT plan usage limit reached."),
+    "subscription_sharing_usage_unavailable": (403, "ChatGPT plan usage is unavailable for Sky."),
+}
+HTTP_ERRORS = {
+    400: "ChatGPT rejected the model request. Check the selected model and reasoning setting.",
+    401: "ChatGPT session is no longer valid. Run chatgpt-login again.",
+    403: "This ChatGPT plan does not allow the selected operation.",
+    429: "ChatGPT plan usage limit reached. See chatgpt.com/settings/usage.",
+}
+
+
+class ProviderError(ValueError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def make_request(payload, model, reasoning):
+    if payload["model"] != model:
+        raise ValueError("Worker requested an unexpected model.")
+    inputs = []
+    for message in payload["messages"]:
+        role = message["role"]
+        content = message.get("content")
+        if role == "tool":
+            inputs.append({"type": "function_call_output", "call_id": message["tool_call_id"], "output": content})
+            continue
+        if role not in ("system", "developer", "assistant", "user"):
+            raise ValueError("Worker requested an unsupported message role.")
+        calls = message.get("tool_calls") or []
+        if calls and calls[0]["id"] in reasoning:
+            inputs.extend(reasoning[calls[0]["id"]])
+        if content:
+            inputs.append({"role": "developer" if role == "system" else role, "content": content})
+        for call in calls:
+            inputs.append({"type": "function_call", "call_id": call["id"], "namespace": NAMESPACE,
+                           "name": call["function"]["name"], "arguments": call["function"]["arguments"]})
+
+    tools = []
+    for tool in payload.get("tools", []):
+        if tool["type"] != "function":
+            raise ValueError("Unsupported Sky tool type.")
+        tools.append({"type": "function", **tool["function"], "strict": False})
+    body = {"model": model, "input": inputs, "stream": True, "store": False,
+            "include": ["reasoning.encrypted_content"]}
+    if tools:
+        body["tools"] = [{"type": "namespace", "name": NAMESPACE,
+                          "description": "Tools governed by the Sky task contract.", "tools": tools}]
+    if payload.get("reasoning_effort"):
+        body["reasoning"] = {"effort": payload["reasoning_effort"]}
+    return body
+
+
+def terminal_response(stream, deadline):
+    total = 0
+    pending = []
+    while time.monotonic() < deadline:
+        line = stream.readline(MAX_RESPONSE + 1)
+        if not line:
+            break
+        total += len(line)
+        if total > MAX_RESPONSE:
+            raise ProviderError(502, "ChatGPT response exceeded Sky's transport limit.")
+        if line.startswith(b"data:"):
+            pending.append(line[5:].strip())
+        if line.strip() or not pending:
+            continue
+        event = json.loads(b"\n".join(pending))
+        pending.clear()
+        kind = event.get("type")
+        response = event.get("response") or {}
+        if kind == "response.completed" and response.get("status") == "completed":
+            return response, False
+        if kind == "response.incomplete" and (response.get("incomplete_details") or {}).get("reason") == "max_output_tokens":
+            return response, True
+        if kind in ("error", "response.failed", "response.incomplete", "response.cancelled"):
+            code = (response.get("error") or {}).get("code", event.get("code"))
+            status, message = ERROR_CODES.get(code, (502, "ChatGPT did not complete the model turn."))
+            raise ProviderError(status, message)
+    raise ProviderError(502, "ChatGPT stream ended before a final response.")
+
+
+def completion_wire(response, length, reasoning):
+    # The core consumes Chat Completions SSE. Only the provider's completed items
+    # can become actionable tool calls. Preserve usage as reported by OpenAI.
+    text = []
+    tool_calls = []
+    items = []
+    for item in response["output"] if not length else []:
+        if item["type"] == "reasoning" and item.get("encrypted_content"):
+            items.append(item)
+        elif item["type"] == "message":
+            for part in item.get("content", []):
+                if part["type"] == "refusal":
+                    raise ProviderError(422, "ChatGPT declined the model turn.")
+                if part["type"] == "output_text":
+                    text.append(part["text"])
+        elif item["type"] == "function_call":
+            if item.get("namespace") not in (None, NAMESPACE):
+                raise ProviderError(502, "ChatGPT returned an unexpected tool namespace.")
+            tool_calls.append({"index": len(tool_calls), "id": item["call_id"], "type": "function",
+                               "function": {"name": item["name"], "arguments": item["arguments"]}})
+        elif item["type"] != "reasoning":
+            raise ProviderError(502, "ChatGPT returned an unsupported output item.")
+    if items and tool_calls:
+        reasoning[tool_calls[0]["id"]] = items
+    delta = {"role": "assistant", "content": "".join(text)}
+    if tool_calls:
+        delta["tool_calls"] = tool_calls
+    finish = "length" if length else "tool_calls" if tool_calls else "stop"
+    frames = [{"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}]
+    if isinstance(response.get("usage"), dict):
+        frames.append({"choices": [], "usage": response["usage"]})
+    output = b"".join(b"data: " + json.dumps(frame, ensure_ascii=False).encode("utf-8") + b"\n\n"
+                      for frame in frames) + b"data: [DONE]\n\n"
+    if len(output) > MAX_REQUEST:
+        raise ProviderError(502, "ChatGPT output exceeded Sky's model-turn limit.")
+    return output
+
+
+def request_turn(payload, model, token, reasoning):
+    data = json.dumps(make_request(payload, model, reasoning)).encode("utf-8")
+    if len(data) > MAX_RESPONSE:
+        raise ProviderError(400, "ChatGPT tool history exceeded the request limit.")
+    try:
+        deadline = time.monotonic() + 95
+        with open_request(API + "/responses", token=token, body=data,
+                          content_type="application/json", timeout=85) as stream:
+            response, length = terminal_response(stream, deadline)
+    except HTTPError as exc:
+        status = exc.code if exc.code in HTTP_ERRORS else 502
+        raise ProviderError(status, HTTP_ERRORS.get(status, "ChatGPT could not serve this request.")) from None
+    return completion_wire(response, length, reasoning)
+
+
+class Bridge:
+    """An ephemeral loopback listener for one already scoped native worker."""
+    def __init__(self, session, model):
+        self.session = session
+        self.model = model
+        self.token = secrets.token_urlsafe(32)
+        self.failure = None
+        self.reasoning = {}
+        self.requests = 0
+        self.lock = threading.Lock()
+
+    @contextmanager
+    def listen(self):
+        bridge = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def setup(self):
+                super().setup()
+                self.connection.settimeout(5)
+
+            def do_POST(self):
+                supplied = self.headers.get("Authorization", "")
+                if self.path != "/v1/chat/completions" or not hmac.compare_digest(
+                        supplied.encode("latin1"), ("Bearer " + bridge.token).encode("ascii")):
+                    self.respond(403, b"")
+                    return
+                with bridge.lock:
+                    bridge.requests += 1
+                    if bridge.requests > 32:
+                        self.respond(429, b"")
+                        return
+                    try:
+                        size = self.headers.get("Content-Length", "")
+                        if not re.fullmatch(r"[0-9]{1,6}", size) or not 0 < int(size) <= MAX_REQUEST:
+                            raise ProviderError(400, "Invalid Sky model request size.")
+                        payload = json.loads(self.rfile.read(int(size)))
+                        try:
+                            token = bridge.session.access_token()
+                        except (ValueError, OSError) as exc:
+                            raise ProviderError(401, "ChatGPT session unavailable. Run chatgpt-login again.") from exc
+                        reply = request_turn(payload, bridge.model, token, bridge.reasoning)
+                    except ProviderError as exc:
+                        bridge.failure = str(exc)
+                        self.respond(exc.status, b"")
+                    except (KeyError, TypeError, ValueError, OSError):
+                        bridge.failure = "ChatGPT model request failed or the stream was interrupted."
+                        self.respond(502, b"")
+                    else:
+                        bridge.failure = None
+                        self.respond(200, reply)
+
+            def respond(self, status, content):
+                self.send_response(status)
+                self.send_header("Content-Type", "text/event-stream" if status == 200 else "text/plain")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    self.wfile.write(content)
+                except OSError:
+                    pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            thread.start()
+            try:
+                yield f"http://127.0.0.1:{server.server_port}/v1"
+            finally:
+                server.shutdown()
+                thread.join()

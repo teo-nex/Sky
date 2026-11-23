@@ -4,9 +4,10 @@ SPDX-License-Identifier: MPL-2.0
 """
 from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, time, uuid
+from contextlib import ExitStack
 from pathlib import Path
 
-VERSION='0.1.0-beta.3-rc.3+audit.2'
+VERSION='0.1.0-beta.3-rc.3+chatgpt.1'
 MIN_RUN_DISK_BYTES=5*1024**3
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
@@ -58,6 +59,9 @@ def setup(a):
     if os.name=='nt':
         from install import require_windows_acl_volume
         require_windows_acl_volume(BASE)
+    chatgpt = getattr(a, 'chatgpt', False)
+    if not chatgpt and not a.model:
+        raise ValueError('Use setup --chatgpt or specify a gateway model with --model.')
     config=model_config(a)
     if not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1',a.base_url) or not 1<=int(a.base_url.split(':')[-1].split('/')[0])<=65535:raise ValueError('Use a local OpenAI-compatible HTTP gateway: http://127.0.0.1:PORT/v1')
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}',a.key_env):raise ValueError('Invalid API-key environment variable name')
@@ -80,6 +84,13 @@ def setup(a):
     from platform import machine
     architecture='arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'amd64'
     if image['Architecture']!=architecture or image['Os']!='linux' or image['Config'].get('Volumes'):raise ValueError('Expected volume-free linux/'+architecture+' toolchain image')
+    if chatgpt:
+        from chatgpt_auth import Session, select_model
+        session = Session(BASE)
+        session.ensure_root()
+        if not session.read().get('refresh_token'):
+            session.sign_in()
+        config.update(model=select_model(session, a.model), provider='chatgpt')
     lock=exclusive_lock(BASE/'.setup-guard')
     runs=BASE/'runs'
     created_runs=False
@@ -127,7 +138,7 @@ def setup(a):
         raise
     finally:
         lock.close()
-    print(json.dumps({'ok':True,'version':VERSION,'configured':True,'image':profile['image_id'],'credentials_saved':False}))
+    print(json.dumps({'ok':True,'version':VERSION,'configured':True,'image':profile['image_id'],'credentials_saved':chatgpt}))
 def doctor(a):
     verify();config=read(BASE/'config.json')
     from oci_environment import OCIEnvironment
@@ -141,8 +152,12 @@ def doctor(a):
     finally:
         if env:env.close()
     free=shutil.disk_usage(BASE).free
+    available = bool(os.environ.get(config['api_key_env']))
+    if config.get('provider') == 'chatgpt':
+        from chatgpt_auth import Session
+        available = bool(Session(BASE).read().get('refresh_token'))
     out={'ok':True,'version':VERSION,'native_core':subprocess.check_output([str(core()),'--version'],encoding='utf-8').strip(),
-         'oci':'networkless Linux container','model':config['model'],'key_available':bool(os.environ.get(config['api_key_env'])),
+         'oci':'networkless Linux container','model':config['model'],'key_available':available,
          'model_calls':0,'container_cleanup_verified':True,
          'run_disk_ready':free>=MIN_RUN_DISK_BYTES,'run_disk_free_bytes':free,'run_disk_min_bytes':MIN_RUN_DISK_BYTES}
     save(run/'RESULT.json',out);print(json.dumps(out))
@@ -425,21 +440,36 @@ def run(a):
         request['parent_feedback']=True
         save(control/'PARENT-CHANNEL.json',{'state':str(run/'state'),'run':str(run),'schema':1})
     save(run/'request.json',request)
-    bridge=None
-    if a.stdio:
-        from stdio_bridge import Bridge
-        bridge=Bridge({'model':config['model']},sys.stdin.buffer,sys.stdout.buffer,run/'relay').start()
-        config['base_url']=bridge.endpoint.removesuffix('/chat/completions');config['api_key_env']='SKY_EPHEMERAL_KEY';os.environ['SKY_EPHEMERAL_KEY']=bridge.token
-    elif not os.environ.get(config['api_key_env']):raise ValueError('Missing '+config['api_key_env']+' in environment; credentials are never saved by Sky')
-    save(run/'config.json',config)
-    cmd=[str(core()),'model','--contract',str(run/'task.contract'),'--project',str(public),'--operator',str(run/'operator.json'),'--state',str(run/'state'),'--config',str(run/'config.json'),'--request',str(run/'request.json')]
-    started=time.monotonic();proc=None
-    try:
+    bridge = provider = None
+    chatgpt = config.pop('provider', None) == 'chatgpt'
+    ephemeral = {}
+    if chatgpt and a.stdio:
+        raise ValueError('The ChatGPT sign-in installation uses its own local model transport.')
+    with ExitStack() as cleanup:
+        if a.stdio:
+            from stdio_bridge import Bridge
+            bridge = Bridge({'model':config['model']},sys.stdin.buffer,sys.stdout.buffer,run/'relay').start()
+            cleanup.callback(bridge.close)
+            config['base_url'] = bridge.endpoint.removesuffix('/chat/completions')
+            config['api_key_env'] = 'SKY_EPHEMERAL_KEY'
+            ephemeral[config['api_key_env']] = bridge.token
+        elif chatgpt:
+            from chatgpt_auth import Session
+            from chatgpt_provider import Bridge
+            provider = Bridge(Session(BASE), config['model'])
+            config['base_url'] = cleanup.enter_context(provider.listen())
+            config['api_key_env'] = 'SKY_EPHEMERAL_KEY'
+            ephemeral[config['api_key_env']] = provider.token
+        elif not os.environ.get(config['api_key_env']):
+            raise ValueError('Missing '+config['api_key_env']+' in environment; gateway credentials are never saved by Sky')
+        save(run/'config.json',config)
+        cmd=[str(core()),'model','--contract',str(run/'task.contract'),'--project',str(public),'--operator',str(run/'operator.json'),'--state',str(run/'state'),'--config',str(run/'config.json'),'--request',str(run/'request.json')]
+        started=time.monotonic();proc=None
         with (run/'stdout.json').open('xb') as out,(run/'stderr.log').open('xb') as err:
             if getattr(a, 'cancel_file', None) and Path(a.cancel_file).exists():
                 raise ValueError('Run cancelled before launching the provider')
             proc=subprocess.Popen(cmd,stdout=out,stderr=err,env=worker_environment(
-                config['api_key_env'], manifest.get('profile') == 'research'))
+                config['api_key_env'], manifest.get('profile') == 'research') | ephemeral)
             try:
                 while proc.poll() is None:
                     if getattr(a,'cancel_file',None) and Path(a.cancel_file).exists():
@@ -462,6 +492,8 @@ def run(a):
         candidate=run/'state/prepared/workspace'
         ok=rc==0 and verified(response,check_ids)
         error=response.get('error')
+        if not ok and provider is not None and provider.failure:
+            error = provider.failure
         receipt_sha=None
         receipt=None
         if ok:
@@ -492,6 +524,7 @@ def run(a):
         result={'ok':ok and apply_error is None,'version':VERSION,'submitted':ok,'applied':applied,
                 'candidate':str(candidate) if ok else None,'artifacts':str(run),
                 'seconds':time.monotonic()-started,'error':apply_error or error,'model':config['model'],
+                'model_provider':'chatgpt_plan' if chatgpt else 'gateway',
                 'source_changed_without_apply':False,'usage':worker_usage(response,run/'stderr.log')}
         if ok:
             changed=sum(receipt['files'].get(name)!=baseline.get(name) for name in writable)
@@ -503,24 +536,32 @@ def run(a):
         if bridge:bridge.emit({'type':'result','result':result})
         else:print(json.dumps(result))
         return 0 if result['ok'] else 1
-    finally:
-        if bridge:bridge.close();os.environ.pop('SKY_EPHEMERAL_KEY',None)
 def uninstall(a):
     if not a.yes:raise ValueError('Use uninstall --yes [--purge] after saving any run artifacts')
+    if os.name=='nt' and Path(sys.executable).resolve().is_relative_to(BASE):
+        raise ValueError('Run uninstall with the Python interpreter from the extracted Windows archive, '
+                         'because Windows keeps the installed Python locked while it runs.')
     manifest=verify();install=read(BASE/'INSTALL.json')
     if install['prefix']!=str(BASE) or BASE==Path.home() or len(BASE.parts)<3:raise ValueError('Invalid installation ownership marker')
-    allowed=set(manifest['files'])|{'MANIFEST.json','INSTALL.json','config.json','runtime/profile.json','runtime/python.path','runtime/engine.json','runtime/docker.path','.setup-guard'}
+    allowed=set(manifest['files'])|{'MANIFEST.json','INSTALL.json','config.json','runtime/profile.json','runtime/python.path','runtime/engine.json','runtime/docker.path','.setup-guard','auth/chatgpt.json','auth/host-id','auth/session.lock'}
     unexpected=[p.relative_to(BASE).as_posix() for p in BASE.rglob('*') if p.is_file() and p.relative_to(BASE).as_posix() not in allowed and 'runs' not in p.relative_to(BASE).parts]
     if unexpected:raise ValueError('Unrecognized files prevent uninstall: '+repr(unexpected[:5]))
     runs=BASE/'runs'
     if runs.exists() and any(runs.iterdir()) and not a.purge:raise ValueError('Run artifacts exist. Archive them, then use uninstall --yes --purge.')
+    if (BASE/'auth/chatgpt.json').exists():
+        from chatgpt_auth import Session
+        if not Session(BASE).sign_out():
+            print('Remote session revocation not confirmed. Disconnect Sky in ChatGPT Settings.', file=sys.stderr)
     shutil.rmtree(BASE);print(json.dumps({'ok':True,'removed':str(BASE),'global_settings_changed':False}))
 def main():
     p=argparse.ArgumentParser(description='Sky closed beta — bounded repository work. Existing Linux OCI engine + Python 3.11+ required.');p.add_argument('--version',action='version',version=VERSION)
     sub=p.add_subparsers(dest='command',required=True)
-    s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model',required=True);s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
+    s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model');s.add_argument('--chatgpt',action='store_true',help='Use your ChatGPT plan without an external model gateway');s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
     s.add_argument('--reasoning-effort',choices=REASONING_EFFORTS,default='high',help='Fixed model reasoning effort for this fresh installation; default: high. Must be supported by the selected provider/model.')
     sub.add_parser('doctor')
+    login = sub.add_parser('chatgpt-login', help='Open official browser sign-in for this installation')
+    login.add_argument('--new-account', action='store_true', help='Register a different account after signing out')
+    sub.add_parser('chatgpt-logout', help='Clear this installation’s ChatGPT session')
     r=sub.add_parser('run');r.add_argument('--project',required=True);r.add_argument('--write',action='append',default=[]);r.add_argument('--create',action='append',default=[]);r.add_argument('--check',action='append',required=True);r.add_argument('--check-timeout',type=int,choices=range(1,121),default=120,metavar='1..120');r.add_argument('--apply',action='store_true');r.add_argument('--stdio',action='store_true',help='Use framed SSH stdio relay; gateway key stays on the parent')
     task=r.add_mutually_exclusive_group(required=True)
     task.add_argument('--task',help='Short inline task')
@@ -533,6 +574,16 @@ def main():
     agent.parsers(sub)
     a=p.parse_args()
     try:
+        if a.command in ('chatgpt-login', 'chatgpt-logout'):
+            verify()
+            from chatgpt_auth import Session
+            session = Session(BASE)
+            if a.command == 'chatgpt-login':
+                session.sign_in(change_account=a.new_account)
+                print(json.dumps({'ok': True, 'models': session.models()}))
+            else:
+                print(json.dumps({'ok': True, 'remote_revocation_confirmed': session.sign_out()}))
+            return 0
         if a.command in ('agent-init','agent-doctor','agent-remove','serve'):
             handler={'agent-init':agent.init,'agent-doctor':agent.doctor,'agent-remove':agent.remove,'serve':agent.serve}[a.command]
             value=handler(sys.modules[__name__],a)

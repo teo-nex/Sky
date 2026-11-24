@@ -211,7 +211,7 @@ def init(sky, args):
         block = ('\n\n# Sky project-local integration; disable both native multi-agent backends.\n'
                  '[features]\nmulti_agent = false\nmulti_agent_v2 = false\n\n'
                  '[agents]\nenabled = false\n\n[mcp_servers.sky]\n')
-        block += ''.join(key + ' = ' + json.dumps(value) + '\n' for key, value in entry.items())
+        block += ''.join(key + ' = ' + json.dumps(value, ensure_ascii=False) + '\n' for key, value in entry.items())
         new_config = (original_config or b'') + block.encode()
         tomllib.loads(new_config.decode())
     # All conflict and scope checks precede project writes. Save exact originals.

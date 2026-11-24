@@ -67,14 +67,18 @@ def git_fixture(project):
                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=True)
 
 
-def run_parent(binary, project, home, model, effort, prompt):
-    # Ignore user config in both arms. Explicit project trust is process-local.
-    trust = 'projects.' + json.dumps(str(project)) + '.trust_level="trusted"'
+def run_parent(binary, project, home, model, effort, prompt, *, mcp=None):
+    # Project trust normally comes from user config. Pass the one generated
+    # MCP server as a process-local override while ignoring that config.
     command = [binary, '-a', 'never', 'exec', '--ignore-user-config', '--ignore-rules',
                '--ephemeral', '--sandbox', 'workspace-write', '--json', '--cd', str(project),
                '-m', model, '-c', 'model_reasoning_effort=' + json.dumps(effort),
                '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false',
-               '-c', 'agents.enabled=false', '-c', trust, prompt]
+               '-c', 'agents.enabled=false']
+    if mcp is not None:
+        fields = ', '.join(key + ' = ' + json.dumps(value, ensure_ascii=False) for key, value in mcp.items())
+        command.extend(['-c', 'mcp_servers.sky={' + fields + '}'])
+    command.append(prompt)
     logs = project.with_name(project.name + '-events.jsonl')
     stderr = project.with_name(project.name + '-stderr.log')
     env = os.environ | {'CODEX_HOME': str(home)}
@@ -137,7 +141,7 @@ def benchmark(sky, args):
     team_prompt = (TASK + ' Do not edit files yourself. Call the Sky MCP sky_run tool once with request_id '
                    + REQUEST_ID + ' and the original task as its task argument. Wait for terminal status. '
                    'Return the candidate reference without applying it. No fallback or retries.')
-    team_result = run_parent(binary, team, home, args.model, args.reasoning_effort, team_prompt)
+    team_result = run_parent(binary, team, home, args.model, args.reasoning_effort, team_prompt, mcp=entry)
     try:
         with mcp_client(entry, team, root / 'mcp.log') as send:
             job = call_tool(send, 'sky_result', request_id=REQUEST_ID)

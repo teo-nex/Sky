@@ -23,7 +23,7 @@ Successful results carry a revision and the SHA-256 of `state/VERIFIED-CANDIDATE
 
 The terminal result summarizes worker usage as complete, partial, or unknown. Parent-client usage is recorded by the client.
 
-`agent-init` writes a bounded `.sky-agent/policy.json` and appends parent instructions to `AGENTS.md`, retaining exact originals for removal. `--codex` also adds `.codex/config.toml`: a stdio `sky` MCP server, `[agents] enabled = false`, and both `features.multi_agent = false` and `features.multi_agent_v2 = false`. Existing `[agents]`/`[features]` settings or an existing Sky server cause an explicit merge conflict before any write. Home/global configuration, PATH, auth and services are never edited. Trust/reload the project in the client, then call `sky_policy`; a file written or a successful doctor is not proof that the client loaded it. Client policies and command-line overrides may take precedence.
+`agent-init` writes a bounded `.sky-agent/policy.json` and appends parent instructions to `AGENTS.md`, retaining exact originals for removal. `--codex` also adds `.codex/config.toml`: a stdio `sky` MCP server and both `features.multi_agent = false` and `features.multi_agent_v2 = false`. Existing `[features]` settings or an existing Sky server cause an explicit merge conflict before any write. Home/global configuration, PATH, auth and services are never edited. Trust/reload the project in the client, then call `sky_policy`; a file written or a successful doctor is not proof that the client loaded it. Client policies and command-line overrides may take precedence.
 
 ## MCP tools
 

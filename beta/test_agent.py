@@ -58,8 +58,11 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   self.install()
   self.assertTrue(agent.doctor(self.stub,self.args)['ok'])
  def test_existing_agent_settings_unchanged(self):
-  (self.project/'.codex').mkdir();p=self.project/'.codex/config.toml';p.write_text('[agents]\nenabled=true\n');b=p.read_bytes()
-  with self.assertRaises(ValueError):self.install()
+  (self.project/'.codex').mkdir();p=self.project/'.codex/config.toml';p.write_text('[agents]\nmax_threads=4\n');b=p.read_bytes()
+  self.install()
+  config=agent.tomllib.loads(p.read_text())
+  self.assertEqual(config['agents'],{'max_threads':4})
+  agent.remove(self.stub,self.args)
   self.assertEqual(p.read_bytes(),b);self.assertFalse((self.project/'.sky-agent').exists())
  def test_existing_feature_settings_unchanged(self):
   (self.project/'.codex').mkdir();p=self.project/'.codex/config.toml';p.write_text('[features]\nmulti_agent_v2=true\n');b=p.read_bytes()
@@ -67,7 +70,7 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   self.assertEqual(p.read_bytes(),b);self.assertFalse((self.project/'.sky-agent').exists())
  def test_both_native_backends_explicitly_disabled(self):
   self.install();config=agent.tomllib.loads((self.project/'.codex/config.toml').read_text())
-  self.assertEqual(config['features'],{'multi_agent':False,'multi_agent_v2':False});self.assertFalse(config['agents']['enabled'])
+  self.assertEqual(config['features'],{'multi_agent':False,'multi_agent_v2':False});self.assertNotIn('agents',config)
   self.assertEqual(config['mcp_servers']['sky']['tool_timeout_sec'],720)
   instruction=(self.project/'AGENTS.md').read_text()
   self.assertIn('// @exec: {"yield_time_ms": 720000}',instruction)

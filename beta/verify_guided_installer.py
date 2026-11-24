@@ -84,7 +84,8 @@ def verify(archive, root, source_commit):
         assert not (project / '.sky-agent').exists() and not (project / '.codex').exists()
         assert sample.read_bytes() == b'VALUE = 1\n'
         checked['codex_config' if mode == '1' else 'manual_stdio'] = 'verified'
-    return {'archive': archive.name, 'sha256': digest, 'source_commit': source_commit,
+    return {'archive': archive.name, 'archive_size_bytes': archive.stat().st_size,
+            'sha256': digest, 'source_commit': source_commit,
             'platform': sys.platform, 'installer_and_resume': 'verified',
             'mcp_handshake': 'verified', 'decline_and_restore': 'verified',
             'archive_verification_to_install_seconds': unpack_to_install,

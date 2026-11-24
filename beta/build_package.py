@@ -6,7 +6,7 @@ FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,
 PROFILES={'beta':FEATURES,'research':FEATURES+',study-public-inputs'}
 ROOT=Path(__file__).resolve().parent.parent
 NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
-VERSION='0.1.0-beta.3-rc.3+onboarding.2'
+VERSION='0.1.0-beta.3-rc.3+onboarding.3'
 INSTALLERS={
     'windows-x86_64':'Install Sky.cmd',
     'macos-arm64':'Install Sky.command',
@@ -39,7 +39,17 @@ def add_installer(package, platform, python_runtime):
         for path in runtime.rglob('*'):
             if path.is_symlink() and (not path.resolve(strict=True).is_relative_to(runtime) or path.is_dir()):
                 raise ValueError('Standalone Python has a link outside the portable file layout')
-        shutil.copytree(runtime, package/'python', ignore=shutil.ignore_patterns('__pycache__'))
+        bundled = package/'python'
+        shutil.copytree(runtime, bundled, ignore=shutil.ignore_patterns('__pycache__'))
+        if platform == 'linux-x86_64':
+            # copytree follows the upstream aliases. Keep Sky's interpreter and the
+            # versioned shared library as regular files in the verified package.
+            aliases = {'bin/python': 'bin/python3', 'bin/python3.12': 'bin/python3',
+                       'lib/libpython3.12.so': 'lib/libpython3.12.so.1.0'}
+            for alias, retained in aliases.items():
+                duplicate = bundled/alias
+                if duplicate.is_file() and sha(duplicate) == sha(bundled/retained):
+                    duplicate.unlink()
     launcher = package/INSTALLERS[platform]
     if windows:
         launcher.write_bytes(

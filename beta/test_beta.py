@@ -1,5 +1,5 @@
 """Boundary regressions for the distributed launcher/installer, no model calls."""
-import contextlib,importlib.util,io,json,os,stat,tempfile,unittest
+import contextlib,importlib.util,io,json,os,stat,tempfile,threading,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -28,6 +28,37 @@ class BetaTests(unittest.TestCase):
     def test_install_refuses_existing(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(ValueError):installer.install(HERE,Path(d))
+    def test_first_setup_overlaps_image_pull_with_chatgpt(self):
+        pulling = threading.Event()
+        signed_in = threading.Event()
+        image = {'Id':'sha256:fixture'}
+        args = SimpleNamespace(image='fixture-image', pull_image=True)
+
+        def docker(*argv, **kwargs):
+            if argv[0] == 'pull':
+                pulling.set()
+                self.assertTrue(signed_in.wait(3))
+                return SimpleNamespace(returncode=0)
+            if argv[0] == 'info' or signed_in.is_set():
+                return SimpleNamespace(returncode=0, stdout=json.dumps([image]))
+            return SimpleNamespace(returncode=1)
+
+        def browser(*unused):
+            self.assertTrue(pulling.wait(3))
+            signed_in.set()
+            return 0.2
+
+        with patch.object(sky,'docker',side_effect=docker), patch.object(sky,'configure_chatgpt',side_effect=browser):
+            prepared, timing = sky.prepare_setup(args, {}, True, {})
+        self.assertEqual(prepared, image)
+        self.assertTrue(timing['download_and_account_can_overlap'])
+        self.assertEqual(timing['account'], 0.2)
+    def test_missing_engine_does_not_start_login_or_report_ready(self):
+        args = SimpleNamespace(image='fixture-image', pull_image=True)
+        with patch.object(sky,'docker',return_value=SimpleNamespace(returncode=1)), patch.object(sky,'configure_chatgpt') as login:
+            with self.assertRaisesRegex(ValueError,'Container engine is unavailable'):
+                sky.prepare_setup(args, {}, True, {})
+        login.assert_not_called()
     def test_traversal_manifest_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d).resolve();(p/'outside').write_text('x');s=p/'src';s.mkdir();(s/'MANIFEST.json').write_text(json.dumps({'files':{'../outside':'abc'},'platform':'linux-x86_64'}))

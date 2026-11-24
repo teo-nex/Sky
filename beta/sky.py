@@ -4,10 +4,11 @@ SPDX-License-Identifier: MPL-2.0
 """
 from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, time, uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
-VERSION='0.1.0-beta.3-rc.3+onboarding.1'
+VERSION='0.1.0-beta.3-rc.3+onboarding.2'
 MIN_RUN_DISK_BYTES=5*1024**3
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
@@ -53,6 +54,61 @@ def model_config(a):
     if effort not in REASONING_EFFORTS:raise ValueError('Invalid reasoning effort')
     return {'base_url':a.base_url,'model':a.model,'api_key_env':a.key_env,'max_output_tokens':12000,'reasoning_effort':effort,
             'economy':{'selective_inputs':True,'prefill_sources':False,'prefill_references':False}}
+
+
+def pull_toolchain(image, docker_options):
+    from platform import machine
+
+    target = 'linux/arm64' if sys.platform == 'darwin' and machine().lower() in ('arm64', 'aarch64') else 'linux/amd64'
+    started = time.monotonic()
+    if docker('pull', '--platform', target, image, **docker_options).returncode:
+        raise ValueError('Pinned image pull failed. Check Docker and registry access, then rerun the installer.')
+    inspected = docker('image', 'inspect', image, **docker_options)
+    return inspected, round(time.monotonic() - started, 3)
+
+
+def configure_chatgpt(args, config):
+    from chatgpt_auth import Session, select_model
+
+    started = time.monotonic()
+    session = Session(BASE)
+    session.ensure_root()
+    if not session.read().get('refresh_token'):
+        session.sign_in()
+    config.update(model=select_model(session, args.model), provider='chatgpt')
+    return round(time.monotonic() - started, 3)
+
+
+def prepare_setup(args, config, chatgpt, docker_options):
+    started = time.monotonic()
+    inspected = docker('image', 'inspect', args.image, **docker_options)
+    needs_pull = bool(inspected.returncode)
+    if needs_pull and docker('info', **docker_options).returncode:
+        raise ValueError('Container engine is unavailable. Start Docker or the existing Podman VM, then run setup again.')
+    if needs_pull and not args.pull_image:
+        raise ValueError('Pinned toolchain image is missing. Re-run setup with --pull-image to download it.')
+    probe_seconds = round(time.monotonic() - started, 3)
+    account_seconds = None
+    pull_seconds = None
+    if needs_pull:
+        print('Downloading the pinned worker image in the background…', file=sys.stderr, flush=True)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pulling = pool.submit(pull_toolchain, args.image, docker_options)
+            if chatgpt:
+                account_seconds = configure_chatgpt(args, config)
+            if not pulling.done():
+                print('Waiting for the pinned worker image…', file=sys.stderr, flush=True)
+            inspected, pull_seconds = pulling.result()
+    elif chatgpt:
+        account_seconds = configure_chatgpt(args, config)
+    if inspected.returncode:
+        raise ValueError('The pinned worker image could not be inspected after download.')
+    return json.loads(inspected.stdout)[0], {
+        'engine_probe': probe_seconds, 'image_download': pull_seconds, 'account': account_seconds,
+        'download_and_account_can_overlap': bool(needs_pull and chatgpt),
+    }
+
+
 def setup(a):
     verify()
     if (BASE/'config.json').exists():raise ValueError('Already configured; use a fresh installation to change the beta configuration.')
@@ -70,27 +126,10 @@ def setup(a):
     if sys.platform=='win32':
         from oci_windows import DOCKER_PATH_FILE, discover_docker
         docker_options['windows_executable']=discover_docker()
-    r=docker('image','inspect',a.image,**docker_options)
-    if r.returncode and docker('info',**docker_options).returncode:
-        raise ValueError('Container engine is unavailable. Start Docker or the existing Podman VM, then run setup again.')
-    if r.returncode and a.pull_image:
-        from platform import machine
-        target='linux/arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'linux/amd64'
-        r=docker('pull','--platform',target,a.image,**docker_options)
-        if r.returncode:raise ValueError('Pinned image pull failed; check Docker/registry access.')
-        r=docker('image','inspect',a.image,**docker_options)
-    if r.returncode:raise ValueError('Pinned toolchain image is missing. Re-run setup with --pull-image to download it.')
-    image=json.loads(r.stdout)[0]
+    image,timing=prepare_setup(a,config,chatgpt,docker_options)
     from platform import machine
     architecture='arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'amd64'
     if image['Architecture']!=architecture or image['Os']!='linux' or image['Config'].get('Volumes'):raise ValueError('Expected volume-free linux/'+architecture+' toolchain image')
-    if chatgpt:
-        from chatgpt_auth import Session, select_model
-        session = Session(BASE)
-        session.ensure_root()
-        if not session.read().get('refresh_token'):
-            session.sign_in()
-        config.update(model=select_model(session, a.model), provider='chatgpt')
     lock=exclusive_lock(BASE/'.setup-guard')
     runs=BASE/'runs'
     created_runs=False
@@ -138,7 +177,8 @@ def setup(a):
         raise
     finally:
         lock.close()
-    print(json.dumps({'ok':True,'version':VERSION,'configured':True,'image':profile['image_id'],'credentials_saved':chatgpt}))
+    print(json.dumps({'ok':True,'version':VERSION,'configured':True,'image':profile['image_id'],
+                      'credentials_saved':chatgpt,'setup_timing':timing}))
 def doctor(a):
     verify();config=read(BASE/'config.json')
     from oci_environment import OCIEnvironment

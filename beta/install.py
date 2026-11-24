@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Install a verified beta package into a new owned directory; no elevation/PATH edits."""
-import argparse,hashlib,json,os,platform,shutil,subprocess,sys,uuid
+import argparse,hashlib,json,os,platform,shutil,subprocess,sys,time,uuid
 from pathlib import Path
 
 def interpreter(prefix):
@@ -76,6 +76,7 @@ def install(source,prefix):
     return {'ok':True,'installed':str(prefix),'version':manifest['version'],'global_changes':False}
 
 def onboard(source, args):
+    started = time.monotonic()
     manifest=json.loads((source/'MANIFEST.json').read_text())
     prefix=(Path(args.prefix) if args.prefix else default_prefix(manifest['version'])).absolute()
     prefix.parent.mkdir(parents=True, exist_ok=True)
@@ -100,6 +101,7 @@ def onboard(source, args):
     if not interpreter(prefix).is_file():
         raise ValueError('Portable Python is missing from this package')
     receipt['sky_command']=command
+    receipt['install_seconds']=round(time.monotonic()-started, 3)
     print(json.dumps(receipt), flush=True)
     subprocess.run([*command,'--version'],check=True)
     subprocess.run([str(prefix/'bin'/('sky-core.exe' if os.name=='nt' else 'sky-core')),'--version'],check=True)
@@ -108,6 +110,7 @@ def onboard(source, args):
     if args.login_only:
         subprocess.run([*command,'chatgpt-login'],check=True)
         return
+    setup_started = time.monotonic()
     if not (prefix/'config.json').exists():
         setup=['setup','--chatgpt','--pull-image']
         if args.model:
@@ -117,7 +120,13 @@ def onboard(source, args):
         config=json.loads((prefix/'config.json').read_text())
         if config.get('provider')!='chatgpt' or (args.model and args.model!=config.get('model')):
             raise ValueError('This installation already uses another provider or model. Choose a new --prefix.')
+    doctor_started = time.monotonic()
     subprocess.run([*command,'doctor'],check=True)
+    ready = time.monotonic()
+    print(json.dumps({'stage':'worker_ready', 'version':manifest['version'],
+                      'setup_seconds':round(doctor_started-setup_started, 3),
+                      'doctor_seconds':round(ready-doctor_started, 3),
+                      'launcher_to_ready_seconds':round(ready-started, 3)}),flush=True)
     if args.project:
         agent=['agent-init','--project',args.project]
         for value in args.write:

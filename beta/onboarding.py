@@ -7,6 +7,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -218,6 +219,7 @@ def sky_candidate_accepted(project, result):
 def demo(sky, args):
     if not args.allow_model_calls:
         raise ValueError('Demo uses one Sky job and may consume model quota. Rerun with --allow-model-calls.')
+    started = time.monotonic()
     root = case_directory(sky, 'sky-demo')
     project = public_fixture(root / 'project')
     entry = fixture_mcp(sky, project)
@@ -228,7 +230,8 @@ def demo(sky, args):
                            timeout=agent.SKY_RUN_TIMEOUT_SECONDS)
     ok = sky_candidate_accepted(project, result)
     report = {'ok': ok, 'scenario': 'public MCP demo', 'sky_version': sky.VERSION, 'result': result,
-              'independent_acceptance': ok, 'parent_client': 'built-in MCP test client'}
+              'independent_acceptance': ok, 'parent_client': 'built-in MCP test client',
+              'duration_seconds': round(time.monotonic()-started, 3)}
     sky.save(root / 'DEMO.json', report)
     print_json(report | {'report': str(root / 'DEMO.json')})
     return 0 if ok else 2

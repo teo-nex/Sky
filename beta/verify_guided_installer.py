@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 import uuid
 from pathlib import Path
@@ -13,6 +14,7 @@ from pathlib import Path
 
 def verify(archive, root, source_commit):
     root.mkdir()
+    started = time.monotonic()
     with archive.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     extracted = root / 'extracted'
@@ -35,6 +37,7 @@ def verify(archive, root, source_commit):
         return result.stdout
 
     installed = json.loads(run(launcher).splitlines()[0])
+    unpack_to_install = round(time.monotonic() - started, 3)
     resumed = json.loads(run(launcher).splitlines()[0])
     assert installed['installed'] == str(prefix) and resumed['resumed']
     sky = installed['sky_command']
@@ -84,6 +87,9 @@ def verify(archive, root, source_commit):
     return {'archive': archive.name, 'sha256': digest, 'source_commit': source_commit,
             'platform': sys.platform, 'installer_and_resume': 'verified',
             'mcp_handshake': 'verified', 'decline_and_restore': 'verified',
+            'archive_verification_to_install_seconds': unpack_to_install,
+            'launcher_install_seconds': installed['install_seconds'],
+            'fixture_scope': 'local archive and MCP; engine, browser and model excluded',
             'model_calls': 0, **checked}
 
 

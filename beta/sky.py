@@ -7,7 +7,7 @@ import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, ti
 from contextlib import ExitStack
 from pathlib import Path
 
-VERSION='0.1.0-beta.3-rc.3+chatgpt.1'
+VERSION='0.1.0-beta.3-rc.3+onboarding.1'
 MIN_RUN_DISK_BYTES=5*1024**3
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
@@ -570,10 +570,16 @@ def main():
     r.add_argument('--pinned-check-inputs',default='{}',help=argparse.SUPPRESS)
     r.add_argument('--parent-feedback-control',help=argparse.SUPPRESS)
     u=sub.add_parser('uninstall');u.add_argument('--yes',action='store_true');u.add_argument('--purge',action='store_true')
-    import agent
+    import agent, benchmark, onboarding
     agent.parsers(sub)
+    onboarding.parsers(sub)
+    benchmark.parser(sub, REASONING_EFFORTS)
     a=p.parse_args()
     try:
+        guided = {'onboard': onboarding.menu, 'connect': onboarding.connect,
+                  'demo': onboarding.demo, 'benchmark': benchmark.benchmark}
+        if a.command in guided:
+            return guided[a.command](sys.modules[__name__], a)
         if a.command in ('chatgpt-login', 'chatgpt-logout'):
             verify()
             from chatgpt_auth import Session

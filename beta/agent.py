@@ -38,6 +38,18 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def mcp_entry(sky, policy_path, policy_sha, parent_feedback=False):
+    configuration = sky.read(sky.BASE / 'config.json')
+    return {
+        'command': str(Path(sys.executable).resolve()),
+        'args': ['-I', '-B', str(sky.BASE / 'sky.py'), 'serve', '--policy', str(policy_path),
+                 '--policy-sha256', policy_sha],
+        'env_vars': [] if configuration.get('provider') == 'chatgpt' else [configuration['api_key_env']],
+        'startup_timeout_sec': 20,
+        'tool_timeout_sec': 60 if parent_feedback else SKY_RUN_TIMEOUT_SECONDS,
+    }
+
+
 def write(path, data):
     write_new(Path(path), data)
 
@@ -193,20 +205,13 @@ def init(sky, args):
     new_agents = (original_agents or b'') + text
     if len(new_agents) > MAX_FILE or sum(path.stat().st_size for path in files.values()) + len(text) > MAX_TOTAL:
         raise ValueError('Agent onboarding would exceed the repository byte limit')
+    entry = mcp_entry(sky, owned / 'policy.json', policy_sha, parent_feedback)
     new_config = None
     if args.codex:
-        command = {'command': str(Path(sys.executable).resolve()),
-                   'args': ['-I', '-B', str(sky.BASE / 'sky.py'), 'serve', '--policy', str(owned / 'policy.json'), '--policy-sha256', policy_sha]}
-        configuration = sky.read(sky.BASE / 'config.json')
-        key_env = [] if configuration.get('provider') == 'chatgpt' else [configuration['api_key_env']]
         block = ('\n\n# Sky project-local integration; disable both native multi-agent backends.\n'
                  '[features]\nmulti_agent = false\nmulti_agent_v2 = false\n\n'
                  '[agents]\nenabled = false\n\n[mcp_servers.sky]\n')
-        block += 'command = ' + json.dumps(command['command']) + '\n'
-        block += 'args = ' + json.dumps(command['args']) + '\n'
-        block += 'env_vars = ' + json.dumps(key_env) + '\n'
-        tool_timeout = 60 if policy['parent_feedback'] else SKY_RUN_TIMEOUT_SECONDS
-        block += f'startup_timeout_sec = 20\ntool_timeout_sec = {tool_timeout}\n'
+        block += ''.join(key + ' = ' + json.dumps(value) + '\n' for key, value in entry.items())
         new_config = (original_config or b'') + block.encode()
         tomllib.loads(new_config.decode())
     # All conflict and scope checks precede project writes. Save exact originals.
@@ -278,7 +283,7 @@ def init(sky, args):
         if created_codex and not (owned / 'INSTALL.json').is_file() and not any(codex.iterdir()):
             codex.rmdir()
     return {'ok': True, 'project': str(project), 'policy_sha256': policy_sha,
-            'headless': True, 'global_changes': False, 'parent_bypass_prevention': False,
+            'headless': True, 'global_changes': False, 'parent_bypass_prevention': False, 'mcp': entry,
             'next': 'Restart/reload the trusted project in the client, then call sky_policy. Client loading is not yet verified.'}
 
 

@@ -1,28 +1,40 @@
-# Sky с входом через ChatGPT
+# Sky с мастером подключения
 
-Экспериментальная сборка `0.1.0-beta.3-rc.3+chatgpt.1` для macOS на Apple Silicon, Windows x64 и Linux x64.
+Кандидат **0.1.0-beta.3-rc.3+onboarding.1** для macOS Apple Silicon, Windows x64 и Linux x64. Скачайте архив своей платформы из [успешной сборки ветки](https://github.com/teo-nex/Sky/actions/workflows/sky-guided-onboarding.yml?query=branch%3Afeature%2Fsky-guided-onboarding). В артефакте лежат архив и квитанция INSTALL-CHECK.json с его SHA-256.
 
-## Установка
+## Быстрая установка
 
-1. Распакуйте архив полностью. На macOS откройте `Install Sky.command`, на Windows — `Install Sky.cmd`. На Linux запустите в распакованной папке `./install-sky.sh`.
-2. Sky проверит установленный контейнерный движок и откроет страницу OpenAI в браузере. Войдите в свой аккаунт и разрешите Sky использовать лимиты вашего плана ChatGPT. Установщик вернётся к диагностике и выведет команду для запуска Sky.
-3. Откройте проект в своём кодинг-агенте и попросите его подключить Sky через MCP. Передайте ему выведенную команду Sky и укажите, какие файлы можно менять и какие проверки запускать.
+1. Распакуйте архив целиком. Запустите **Install Sky.command** на Mac, **Install Sky.cmd** на Windows или **./install-sky.sh** в Linux.
+2. Держите запущенным контейнерный движок. На Windows используйте Docker Desktop в режиме Linux. На Mac подойдёт Docker Desktop или существующая VM Podman. Python входит в пакет.
+3. В открывшейся странице OpenAI войдите в ChatGPT и подтвердите подключение. Доступные модели и квота зависят от плана, региона и настроек аккаунта. Sky использует [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source).
+4. В меню выберите **Connect a project**. Укажите папку, MCP-клиент, разрешённые файлы и команду проверки. Для демонстрации можно выбрать **Run a sample task with Sky**. Перед единственным заданием установщик спросит согласие на расход квоты.
 
-Установщик ставит Sky в каталог текущего пользователя и поставляет свой Python. Для входа хватает браузера и доступного плана ChatGPT. Для запуска воркеров нужен включённый Docker либо, на macOS, существующая VM Podman. Ветка использует официальный предварительный режим [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source). Доступ и модели определяются вашим аккаунтом, регионом и политикой рабочей области.
+Установщик работает в каталоге текущего пользователя. Повторный запуск сверяет файлы и продолжает работу с этой же установкой. Артефакты предварительной сборки не подписаны. Для установки без авторизации и контейнерной проверки передайте установщику **--install-only**, для отдельного входа через браузер — **--login-only**. Если мастер закрылся, запустите установщик снова или добавьте **onboard** к напечатанной команде Sky.
 
-Если установка остановилась, исправьте причину и откройте тот же установщик снова. Если хотите подключить аккаунт до настройки контейнера, добавьте `--login-only` к команде установщика. При локальной установке на macOS из Terminal используйте `./"Install Sky.command"`. На Windows можно запускать `& '.\Install Sky.cmd'` в PowerShell. Эти бета-архивы не подписаны.
+## Подключение и первый запуск
 
-## Подключение проекта
+Мастер показывает разрешённые файлы и команду проверки до записи. Для Codex он добавляет проектную MCP-конфигурацию и отключает штатных субагентов в этом проекте. Если обнаружатся конфликтующие настройки, воспользуйтесь ручным режимом MCP. Для другого stdio-клиента мастер выводит команду и аргументы, которые нужно скопировать в настройки этого клиента. Команда **agent-remove --project ПУТЬ** возвращает исходные проектные файлы при отсутствии конфликтов.
 
-К выведенной команде Sky добавьте `agent-init --project <путь> --write <файл> --check <проверка>`. Чтобы записать MCP-конфигурацию в проект Codex, добавьте `--codex`. Для других MCP-клиентов используйте опубликованную команду из результата `agent-init`. Затем перезапустите клиент, если он считывает MCP-конфигурацию при открытии проекта.
+После подключения откройте папку как доверенный проект в своём клиенте. Попросите родителя вызвать **sky_policy** и поручите ему одну задачу в согласованной области. Встроенная проверка мастера подтверждает MCP-соединение с сервером. Вызов **sky_policy** из вашего клиента подтверждает, что подключение видит сам клиент. Воркер возвращает проверенный кандидат для просмотра и явного применения.
 
-Sky считает входные, выходные и кэшированные токены воркера по ответам OpenAI. Родительский агент учитывается отдельно. Абонентский расход зависит от лимитов плана. Окно и расход можно посмотреть в [ChatGPT](https://chatgpt.com/settings/usage).
+## Демо и сравнение
 
-Для повторного входа используйте `chatgpt-login`, для отключения — `chatgpt-logout`.
-На Windows для удаления установки запустите `sky.py uninstall --yes` из установленного каталога через `python\python.exe` из распакованного архива. Для удаления журнала заданий тоже сначала сохраните нужные результаты, затем добавьте `--purge`.
+Ниже **sky** обозначает полную команду, которую печатает установщик. Для публичного мини-примера используйте **sky demo --allow-model-calls**. Sky создаст отдельную папку, получит кандидат через MCP, независимо проверит его и сохранит квитанцию **DEMO.json**. Рабочую копию задания он оставит без правок.
+
+Для сравнения нужны Git, Codex CLI и отдельный **CODEX_HOME** со входом через ChatGPT и файловой авторизацией. Запустите:
+
+~~~text
+sky benchmark --against codex --codex-home ПУТЬ --model МОДЕЛЬ --allow-model-calls
+~~~
+
+Команда запускает два сеанса Codex и допускает одно задание Sky на одинаковом публичном примере. Оба запуска используют заданную родительскую модель, воркер — модель из установки Sky. **BENCHMARK.json** содержит итоги независимой проверки, время, входные и выходные токены и известные кэшированные токены. В проходе Codex + Sky расход родителя и воркера указан отдельно. Разница появляется только при успешной приёмке обоих результатов и полном учёте входа и выхода. Сырые журналы, включая stderr и JSONL Codex, остаются локально. Сравнение одной задачи показывает результат этой пробы.
+
+## Если шаг остановился
+
+Запустите **sky doctor** после исправления указанной причины. Команда **chatgpt-login** повторяет вход. Команда **chatgpt-logout** отключает аккаунт от установки. Текущую квоту можно проверить в [настройках ChatGPT](https://chatgpt.com/settings/usage). При обращении с ошибкой укажите ОС, версию Sky и шаг. Перед отправкой журналов удалите ключи и приватные данные.
 
 ## English quick start
 
-Extract the entire archive. Open the installer for your platform. Keep Docker running (an existing Podman VM also works on macOS). Continue with ChatGPT in your browser, then follow the displayed command to configure your project's MCP access. The installer includes Python. Any prerequisites error can be fixed and the same installer rerun. Start it with `--login-only` to connect your account before setting up containers.
+Extract the entire archive and run the installer for your platform. Keep Docker running in Linux container mode. On macOS an existing Podman VM also works. Sign in to ChatGPT in your browser. Choose **Connect a project** to confirm the writable scope, check and client, or **Run a sample task with Sky** to test one isolated task with your model quota. Reload the trusted project in Codex or copy the manual stdio settings to your MCP client. The optional **benchmark** command compares one task using a dedicated signed-in Codex home.
 
-The release bundles [Astral standalone CPython 3.12.16](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110). Its accompanying license files are included in the Python directory.
+The package bundles [Astral standalone CPython 3.12.16](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110) and its accompanying licenses.

@@ -67,6 +67,24 @@ def git_fixture(project):
                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=True)
 
 
+def codex_binary(requested, windows):
+    found = shutil.which(requested or ('codex.exe' if windows else 'codex'))
+    if windows and not requested and not found:
+        found = shutil.which('codex.cmd')
+        if found:
+            # Launch the executable from the official npm layout directly.
+            # cmd.exe would reinterpret parts of the project path and prompt.
+            layout = Path('vendor/x86_64-pc-windows-msvc/bin/codex.exe')
+            packages = Path(found).parent / 'node_modules'
+            architecture = '@openai/codex-win32-x64'
+            candidates = [packages / architecture / layout,
+                          packages / '@openai/codex/node_modules' / architecture / layout]
+            found = next((str(path) for path in candidates if path.is_file()), None)
+    if not found or (windows and Path(found).suffix.lower() != '.exe'):
+        raise ValueError('Install Codex and provide the native Codex executable with --codex-bin.')
+    return str(Path(found).resolve(strict=True))
+
+
 def run_parent(binary, project, home, model, effort, prompt, *, mcp=None):
     # Project trust normally comes from user config. Pass the one generated
     # MCP server as a process-local override while ignoring that config.
@@ -112,10 +130,7 @@ def benchmark(sky, args):
     if not isinstance(auth, dict) or auth.get('auth_mode') != 'chatgpt':
         raise ValueError('The dedicated Codex home must use ChatGPT sign-in.')
     del auth
-    binary = shutil.which(args.codex_bin or 'codex')
-    if not binary or (os.name == 'nt' and Path(binary).suffix.lower() != '.exe'):
-        raise ValueError('Install Codex and provide the native Codex executable with --codex-bin.')
-    binary = str(Path(binary).resolve(strict=True))
+    binary = codex_binary(args.codex_bin, os.name == 'nt')
     version = subprocess.check_output([binary, '--version'], encoding='utf-8', timeout=15).strip()
     if not version.startswith('codex-cli '):
         raise ValueError('Expected the Codex CLI executable')

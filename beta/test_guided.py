@@ -62,3 +62,12 @@ class GuidedTests(unittest.TestCase):
         self.assertIn('--ignore-user-config', command)
         self.assertIn('--ephemeral', command)
         self.assertNotIn('--trust', command)
+
+    def test_windows_npm_launcher_uses_the_packaged_executable(self):
+        launcher = self.root / 'codex.cmd'
+        executable = self.root / ('node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/'
+                                  'vendor/x86_64-pc-windows-msvc/bin/codex.exe')
+        executable.parent.mkdir(parents=True)
+        executable.touch()
+        with patch.object(benchmark.shutil, 'which', side_effect=[None, str(launcher)]):
+            self.assertEqual(benchmark.codex_binary(None, windows=True), str(executable))

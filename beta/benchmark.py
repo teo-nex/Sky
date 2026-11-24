@@ -91,8 +91,7 @@ def run_parent(binary, project, home, model, effort, prompt, *, mcp=None):
     command = [binary, '-a', 'never', 'exec', '--ignore-user-config', '--ignore-rules',
                '--ephemeral', '--sandbox', 'workspace-write', '--json', '--cd', str(project),
                '-m', model, '-c', 'model_reasoning_effort=' + json.dumps(effort),
-               '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false',
-               '-c', 'agents.enabled=false']
+               '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false']
     if mcp is not None:
         fields = ', '.join(key + ' = ' + json.dumps(value, ensure_ascii=False) for key, value in mcp.items())
         command.extend(['-c', 'mcp_servers.sky={' + fields + '}'])

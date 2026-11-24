@@ -1,5 +1,6 @@
 import io
 import json
+from contextlib import redirect_stdout
 import tempfile
 import threading
 import time
@@ -22,6 +23,16 @@ def sse(response, kind="response.completed"):
 
 
 class ChatGPTTests(unittest.TestCase):
+    def test_non_default_catalog_prompts_for_a_worker_model(self):
+        session = type('FixtureSession', (), {'models': lambda _: ['model-a', 'model-b']})()
+        with patch.object(auth.sys.stdin, 'isatty', return_value=True), patch('builtins.input', return_value='2'):
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(auth.select_model(session, None), 'model-b')
+        with patch.object(auth.sys.stdin, 'isatty', return_value=False):
+            with self.assertRaisesRegex(ValueError, '--model'):
+                auth.select_model(session, None)
+        self.assertEqual(auth.select_model(session, 'model-a'), 'model-a')
+
     def test_sign_in_binds_registration_state_nonce_pkce_and_redirect(self):
         with tempfile.TemporaryDirectory() as root:
             session = auth.Session(Path(root).resolve())

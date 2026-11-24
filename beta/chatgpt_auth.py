@@ -343,7 +343,19 @@ class Session:
 def select_model(session, selected):
     options = session.models()
     model = selected or next((candidate for candidate in PREFERRED_MODELS if candidate in options), None)
-    if model not in options:
-        raise ValueError("Model unavailable in this ChatGPT plan. Rerun setup with --model from: "
-                         + ", ".join(options[:30]))
-    return model
+    if model in options:
+        return model
+    if not options:
+        raise ValueError("This ChatGPT plan did not offer any Sky models.")
+    available = options[:30]
+    if not selected and sys.stdin.isatty():
+        print("Choose a worker model available on your ChatGPT plan.")
+        for index, option in enumerate(available, start=1):
+            print(f"[{index}] {option}")
+        try:
+            index = int(input("Worker model number: "))
+            if 1 <= index <= len(available):
+                return available[index - 1]
+        except (EOFError, KeyboardInterrupt, ValueError):
+            pass
+    raise ValueError("Rerun the installer with --model from " + ", ".join(available))

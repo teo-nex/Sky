@@ -171,8 +171,8 @@ def init(sky, args):
     config_path = codex / 'config.toml'
     original_config = ordinary(config_path).read_bytes() if config_path.exists() or config_path.is_symlink() else None
     config = tomllib.loads((original_config or b'').decode())
-    if args.codex and ('agents' in config or 'features' in config or 'sky' in config.get('mcp_servers', {})):
-        raise ValueError('Existing [agents], [features] or Sky MCP settings require an explicit manual merge; unchanged')
+    if args.codex and ('features' in config or 'sky' in config.get('mcp_servers', {})):
+        raise ValueError('Existing [features] or Sky MCP settings require an explicit manual merge; unchanged')
     policy = {'schema': 1, 'project': str(project), 'installation': str(sky.BASE),
               'manifest_sha256': sha(sky.BASE / 'MANIFEST.json'),
               'config_sha256': sha(sky.BASE / 'config.json'),
@@ -209,8 +209,7 @@ def init(sky, args):
     new_config = None
     if args.codex:
         block = ('\n\n# Sky project-local integration; disable both native multi-agent backends.\n'
-                 '[features]\nmulti_agent = false\nmulti_agent_v2 = false\n\n'
-                 '[agents]\nenabled = false\n\n[mcp_servers.sky]\n')
+                 '[features]\nmulti_agent = false\nmulti_agent_v2 = false\n\n[mcp_servers.sky]\n')
         block += ''.join(key + ' = ' + json.dumps(value, ensure_ascii=False) + '\n' for key, value in entry.items())
         new_config = (original_config or b'') + block.encode()
         tomllib.loads(new_config.decode())

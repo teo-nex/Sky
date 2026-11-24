@@ -6,7 +6,7 @@ FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,
 PROFILES={'beta':FEATURES,'research':FEATURES+',study-public-inputs'}
 ROOT=Path(__file__).resolve().parent.parent
 NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
-VERSION='0.1.0-beta.3-rc.3+chatgpt.1'
+VERSION='0.1.0-beta.3-rc.3+onboarding.1'
 INSTALLERS={
     'windows-x86_64':'Install Sky.cmd',
     'macos-arm64':'Install Sky.command',
@@ -78,7 +78,7 @@ def build(binary,platform,out,profile='beta',python_runtime=None):
         expected=0x0100000c if platform=='macos-arm64' else 0x01000007
         if len(data)<32 or data[:4]!=b'\xcf\xfa\xed\xfe' or struct.unpack_from('<I',data,4)[0]!=expected:
             raise ValueError('Expected native Mach-O executable for '+platform)
-    for n in ['sky.py','agent.py','file_updates.py','install.py','prepare_image.py','chatgpt_auth.py','chatgpt_provider.py',
+    for n in ['sky.py','agent.py','onboarding.py','benchmark.py','file_updates.py','install.py','prepare_image.py','chatgpt_auth.py','chatgpt_provider.py',
               'README.en.md','README.ru.md','AGENT-FIRST.en.md','AGENT-FIRST.ru.md','CHATGPT-INSTALL.md']:
         shutil.copyfile(ROOT/'beta'/n,p/n)
     for n in ['runtime','example','images']:shutil.copytree(ROOT/'beta'/n,p/n,ignore=shutil.ignore_patterns('__pycache__'))

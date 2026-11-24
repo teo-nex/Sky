@@ -127,6 +127,8 @@ def onboard(source, args):
         if args.codex:
             agent.append('--codex')
         subprocess.run([*command,*agent],check=True)
+    elif args.guided or sys.stdin.isatty():
+        subprocess.run([*command,'onboard'],check=True)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
@@ -135,6 +137,7 @@ if __name__=='__main__':
     mode=p.add_mutually_exclusive_group()
     mode.add_argument('--install-only',action='store_true',help='Install and verify binaries without account or engine access')
     mode.add_argument('--login-only',action='store_true',help='Install and connect ChatGPT before setting up the container engine')
+    mode.add_argument('--guided',action='store_true',help='Open the onboarding menu, also with redirected input')
     p.add_argument('--model',help='Choose a model available on your ChatGPT plan')
     p.add_argument('--project',help='Optional project directory for MCP configuration')
     p.add_argument('--write',action='append',default=[])
@@ -143,7 +146,7 @@ if __name__=='__main__':
     a=p.parse_args()
     if not a.onboard and not a.prefix:
         p.error('--prefix is required for manual installations')
-    if a.project and (not a.onboard or not a.check or a.install_only or a.login_only):
+    if a.project and (not a.onboard or not a.check or a.install_only or a.login_only or a.guided):
         p.error('--project requires onboarding and at least one --check')
     if not a.project and (a.codex or a.write or a.check):
         p.error('--codex, --write and --check require --project')

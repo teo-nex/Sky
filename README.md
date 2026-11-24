@@ -6,7 +6,13 @@ Sky is an experimental execution layer for AI coding agents. A parent delegates 
 
 ## Closed beta
 
-**Closed beta download — `0.1.0-beta.3-rc.3+audit.2`.** Choose your platform archive and verify it against `SHA256SUMS`. [Download the pilot build](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3%2Baudit.2) · [Installation (EN)](https://github.com/teo-nex/Sky/blob/6e9ea8e5e807ed94a68ad505b2b0a7252535409b/beta/README.en.md) · [Установка (RU)](https://github.com/teo-nex/Sky/blob/6e9ea8e5e807ed94a68ad505b2b0a7252535409b/beta/README.ru.md).
+**[Download Sky / Установить Sky](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3%2Bchatgpt.1)**
+
+Choose the archive for Windows x64, macOS Apple Silicon or Linux x64. Extract it, open the installer and sign in with ChatGPT in your browser. Python is included. Running a task requires an eligible ChatGPT plan with available usage and a running Docker engine. On macOS, an existing Podman machine also works.
+
+### Manual gateway setup
+
+**Gateway beta — `0.1.0-beta.3-rc.3+audit.3`.** Use this route when you already run a local OpenAI-compatible gateway. [Download from Actions](https://github.com/teo-nex/Sky/actions/runs/45280046217#artifacts) · [Installation (EN)](https://github.com/teo-nex/Sky/blob/27caf5009200f2d7b6e7e4d5920d2c25c183ab42/beta/README.en.md) · [Установка (RU)](https://github.com/teo-nex/Sky/blob/27caf5009200f2d7b6e7e4d5920d2c25c183ab42/beta/README.ru.md).
 
 **Study 2 release — `0.1.0-beta.3-rc.2+study.2`.** This build pins selected research input files to their study hashes. [GitHub release and checksums](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) · [Installation guide](beta/README.en.md) · [Установка и первая задача](beta/README.ru.md).
 
@@ -20,7 +26,7 @@ Install Python 3.11+ and have a local OpenAI-compatible gateway with streaming t
 
 ## Connect Codex
 
-Run `sky.py agent-init --codex` for a project with explicit writable files and a check, then run `agent-doctor`. Reload the trusted project in Codex and call `sky_policy` to confirm the MCP server loaded. For a first task, delegate a small change through `sky_run` and review the returned candidate and check results. [Connect Codex (EN)](https://github.com/teo-nex/Sky/blob/6e9ea8e5e807ed94a68ad505b2b0a7252535409b/beta/AGENT-FIRST.en.md) · [Подключение Codex (RU)](https://github.com/teo-nex/Sky/blob/6e9ea8e5e807ed94a68ad505b2b0a7252535409b/beta/AGENT-FIRST.ru.md).
+Use the command shown by the installer and add `agent-init --codex` with the project path, writable files and an acceptance check. Then run `agent-doctor`. Reload the trusted project in Codex and call `sky_policy` to confirm the MCP server loaded. For a first task, delegate a small change through `sky_run` and review the returned candidate and check results. [Project setup](https://github.com/teo-nex/Sky/blob/6eb9787c39216e9ddbc3c5efa5cf81595014a317/beta/CHATGPT-INSTALL.md).
 
 ## How it works
 

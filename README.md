@@ -4,13 +4,13 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Guided installer candidate 0.1.0-beta.3-rc.3+onboarding.2.** Download your platform archive from a successful [candidate build on this branch](https://github.com/teo-nex/Sky/actions/workflows/sky-guided-onboarding.yml?query=branch%3Afeature%2Fsky-install-15min). [Installation and first task](beta/CHATGPT-INSTALL.md).
+**Guided installer candidate 0.1.0-beta.3-rc.3+onboarding.3.** Download your platform archive from a successful [candidate build on this branch](https://github.com/teo-nex/Sky/actions/workflows/sky-guided-onboarding.yml?query=branch%3Afeature%2Fsky-install-15min). [Installation and first task](beta/CHATGPT-INSTALL.md).
 
 **[Audit 2 closed beta 0.1.0-beta.3-rc.3+audit.2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3%2Baudit.2)** targets macOS Apple Silicon, Windows x86-64 and Linux x86-64.
 [Install the beta / first task](beta/README.en.md) · [Установка беты и первая задача](beta/README.ru.md).
 The [published RC2 Study 2 release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) has its own installation notes and downloads.
 
-The beta supports bounded repositories with explicit writable paths and operator-defined checks for Go, Rust, Node/JavaScript and Python. Checks build in a disposable copy, using a pinned image with prepared dependencies. The host requires Python 3.11+, a compatible local gateway and a running container engine. Windows uses Docker Desktop in Linux mode. macOS supports a running local Podman machine or Docker Desktop. The [beta.2 acceptance record](docs/CLOSED-BETA.md) covers the older beta. Token savings measured for Study 2 apply to that release and its study tasks.
+The beta supports bounded repositories with explicit writable paths and operator-defined checks for Go, Rust, Node/JavaScript and Python. Checks build in a disposable copy, using a pinned image with prepared dependencies. The published Audit 2 beta uses Python 3.11+, a compatible local gateway and a running container engine. Windows uses Docker Desktop in Linux mode. macOS supports a running local Podman machine or Docker Desktop. The [beta.2 acceptance record](docs/CLOSED-BETA.md) covers the older beta. Token savings measured for Study 2 apply to that release and its study tasks.
 
 ## Agent First · headless
 

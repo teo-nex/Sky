@@ -1,6 +1,6 @@
 # Sky с мастером подключения
 
-Кандидат **0.1.0-beta.3-rc.3+onboarding.2** для macOS Apple Silicon, Windows x64 и Linux x64. Скачайте архив своей платформы из [успешной сборки ветки](https://github.com/teo-nex/Sky/actions/workflows/sky-guided-onboarding.yml?query=branch%3Afeature%2Fsky-install-15min). В артефакте лежат архив и квитанция INSTALL-CHECK.json с его SHA-256.
+Кандидат **0.1.0-beta.3-rc.3+onboarding.3** для macOS Apple Silicon, Windows x64 и Linux x64. Скачайте архив своей платформы из [успешной сборки ветки](https://github.com/teo-nex/Sky/actions/workflows/sky-guided-onboarding.yml?query=branch%3Afeature%2Fsky-install-15min). В артефакте лежат архив и квитанция INSTALL-CHECK.json с его SHA-256.
 
 ## Быстрая установка
 

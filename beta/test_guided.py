@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import benchmark
 import onboarding
@@ -45,3 +46,19 @@ class GuidedTests(unittest.TestCase):
         self.assertEqual(usage['known_tokens']['input_tokens'], 80)
         self.assertIsNone(usage['input_tokens'])
         self.assertIsNone(benchmark.combined_usage(usage, {'state': 'unknown'})['output_tokens'])
+
+    def test_isolated_parent_receives_only_the_generated_mcp_entry(self):
+        import tomllib
+
+        project = onboarding.public_fixture(self.root / 'project')
+        entry = {'command': str(self.root / 'Sky runtime' / 'python'), 'args': ['-I', 'serve'],
+                 'startup_timeout_sec': 20, 'tool_timeout_sec': 720, 'env_vars': []}
+        with patch.object(benchmark.subprocess, 'run') as launch:
+            launch.return_value.returncode = 0
+            benchmark.run_parent('codex', project, self.root, 'model', 'medium', 'task', mcp=entry)
+        command = launch.call_args.args[0]
+        config = next(flag for flag in command if flag.startswith('mcp_servers.sky='))
+        self.assertEqual(tomllib.loads(config)['mcp_servers']['sky'], entry)
+        self.assertIn('--ignore-user-config', command)
+        self.assertIn('--ephemeral', command)
+        self.assertNotIn('--trust', command)

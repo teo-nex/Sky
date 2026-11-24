@@ -119,6 +119,8 @@ def connect_prompt(sky, args):
     project_path = args.project or ask('Project folder (enter its full path, or press Enter to quit): ')
     if not project_path:
         return 0
+    if len(project_path) >= 2 and project_path[0] == project_path[-1] and project_path[0] in "'\"":
+        project_path = project_path[1:-1]
     supplied = Path(project_path).expanduser()
     if not supplied.is_absolute():
         raise ValueError('Enter the full path to the project folder')

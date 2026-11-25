@@ -2,7 +2,7 @@ name: Sky guided installer candidates
 
 on:
   push:
-    branches: [feature/sky-guided-onboarding, feature/sky-install-15min]
+    branches: [feature/sky-guided-onboarding, feature/sky-install-15min, feature/sky-full-onboarding-release]
   workflow_dispatch:
 
 permissions:

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
-VERSION='0.1.0-beta.3-rc.3+onboarding.4'
+VERSION='0.1.0-beta.3-rc.3+onboarding.5'
 MIN_RUN_DISK_BYTES=5*1024**3
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
@@ -41,14 +41,18 @@ def docker(*args, windows_executable=None):
     if sys.platform=='darwin':
         from macos_engine import invoke
         return invoke(args)
+    from engine_install import local_env
     if sys.platform=='win32':
         from oci_windows import DAEMON, discover_docker
         executable = windows_executable if windows_executable is not None else discover_docker()
-        return subprocess.run([str(executable), '--host='+DAEMON, *args],
-                              capture_output=True, text=True, timeout=90)
-    executable=shutil.which('docker')
-    if not executable or not Path(executable).is_file():raise ValueError('Docker is required. Install/start Docker separately, then run setup again.')
-    return subprocess.run([executable,*args],capture_output=True,text=True,timeout=90)
+    else:
+        from oci_linux import DAEMON, DOCKER
+        executable = DOCKER
+        if not Path(executable).is_file():
+            raise ValueError('Local Docker Engine is required. Run the Sky installer to prepare it.')
+    timeout = 600 if args and args[0] == 'pull' else 90
+    return subprocess.run([str(executable),'--host='+DAEMON,*args], env=local_env(),
+                          capture_output=True,text=True,timeout=timeout)
 def model_config(a):
     effort=getattr(a,'reasoning_effort','high')
     if effort not in REASONING_EFFORTS:raise ValueError('Invalid reasoning effort')
@@ -594,7 +598,7 @@ def uninstall(a):
             print('Remote session revocation not confirmed. Disconnect Sky in ChatGPT Settings.', file=sys.stderr)
     shutil.rmtree(BASE);print(json.dumps({'ok':True,'removed':str(BASE),'global_settings_changed':False}))
 def main():
-    p=argparse.ArgumentParser(description='Sky closed beta — bounded repository work. Existing Linux OCI engine + Python 3.11+ required.');p.add_argument('--version',action='version',version=VERSION)
+    p=argparse.ArgumentParser(description='Sky closed beta — bounded repository work. Installer includes Python and can set up a local container engine.');p.add_argument('--version',action='version',version=VERSION)
     sub=p.add_subparsers(dest='command',required=True)
     s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model');s.add_argument('--chatgpt',action='store_true',help='Use your ChatGPT plan without an external model gateway');s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
     s.add_argument('--reasoning-effort',choices=REASONING_EFFORTS,default='high',help='Fixed model reasoning effort for this fresh installation; default: high. Must be supported by the selected provider/model.')

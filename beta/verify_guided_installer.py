@@ -1,0 +1,111 @@
+"""Archive-level onboarding acceptance. By default, no OCI engine or network."""
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+import uuid
+from pathlib import Path
+
+
+def verify(archive, root, source_commit):
+    root.mkdir()
+    started = time.monotonic()
+    with archive.open('rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    extracted = root / 'extracted'
+    shutil.unpack_archive(archive, extracted)
+    package, = extracted.iterdir()
+    source = json.loads((package / 'SOURCE.json').read_bytes())
+    assert source['source_commit'] == source_commit and source['source_dirty'] is False, source
+    prefix = root / 'Installed Sky'
+    if os.name == 'nt':
+        path = package / 'Install Sky.cmd'
+        launcher = f'cmd.exe /d /s /c ""{path}" --install-only --prefix "{prefix}""'
+    else:
+        script = 'Install Sky.command' if sys.platform == 'darwin' else 'install-sky.sh'
+        launcher = [str(package / script), '--install-only', '--prefix', str(prefix)]
+
+    def run(argv, inputs='', code=0):
+        result = subprocess.run(argv, input=inputs, capture_output=True, encoding='utf-8',
+                                errors='replace', timeout=100)
+        assert result.returncode == code, (argv, result.returncode, result.stdout, result.stderr)
+        return result.stdout
+
+    installed = json.loads(run(launcher).splitlines()[0])
+    unpack_to_install = round(time.monotonic() - started, 3)
+    resumed = json.loads(run(launcher).splitlines()[0])
+    assert installed['installed'] == str(prefix) and resumed['resumed']
+    sky = installed['sky_command']
+    manifest = json.loads((prefix / 'MANIFEST.json').read_bytes())
+    version = manifest['version']
+    assert version == installed['version'] == source['adapter_version'] == source['native_version']
+    assert source['package_version_tag'] == 'v' + version
+    assert run([*sky, '--version']).strip() == version
+    core = str(prefix / 'bin' / ('sky-core.exe' if os.name == 'nt' else 'sky-core'))
+    assert run([core, '--version']).strip().endswith(' ' + version)
+    assert run([core, '--build-profile']).strip() == 'sky::public-input-profile::beta::v1'
+
+    # Only validate MCP configuration. No model, container or account access.
+    for name, value in [('config.json', {'provider': 'chatgpt', 'model': 'fixture-only'}),
+                        ('runtime/profile.json', {})]:
+        (prefix / name).write_text(json.dumps(value), encoding='utf-8')
+    (prefix / 'runs').mkdir()
+    assert 'Choose:' in run([*sky, 'onboard'], '3\n')
+    assert 'sample task' in run([*sky, 'onboard'], '2\nn\n')
+    run([*sky, 'demo'], code=2)
+    run([*sky, 'benchmark', '--against', 'codex', '--codex-home', 'unused', '--model', 'unused'], code=2)
+
+    checked = {}
+    for mode in ('1', '2'):
+        project = root / (('Codex' if mode == '1' else 'Manual') + ' project')
+        project.mkdir()
+        sample = project / 'sample.py'
+        sample.write_bytes(b'VALUE = 1\n')
+        (project / 'acceptance.py').write_bytes(b'assert True\n')
+        original = b'Project instructions.\r\n'
+        (project / 'AGENTS.md').write_bytes(original)
+        options = f'{mode}\nsample.py\n\npython3 -I -B acceptance.py\nacceptance.py\n'
+        run([*sky, 'connect', '--project', str(project)], options + 'n\n')
+        assert (project / 'AGENTS.md').read_bytes() == original and not (project / '.sky-agent').exists()
+        out = run([*sky, 'onboard'], f'1\n{project}\n' + options + 'y\n')
+        assert '"mcp_stdio": "verified"' in out and '"model_calls": 0' in out
+        assert '"parent_client_loaded": "unverified"' in out
+        policy = json.loads((project / '.sky-agent' / 'policy.json').read_bytes())
+        assert policy['write'] == ['sample.py'] and list(policy['check_inputs']) == ['acceptance.py']
+        if mode == '1':
+            assert 'sky' in tomllib.loads((project / '.codex/config.toml').read_text())['mcp_servers']
+        else:
+            assert '"tool_timeout_sec": 720' in out
+        before = (project / '.sky-agent' / 'INSTALL.json').read_bytes()
+        assert '"mcp_stdio": "verified"' in run([*sky, 'connect', '--project', str(project)])
+        assert (project / '.sky-agent' / 'INSTALL.json').read_bytes() == before
+        run([*sky, 'agent-remove', '--project', str(project)])
+        assert (project / 'AGENTS.md').read_bytes() == original
+        assert not (project / '.sky-agent').exists() and not (project / '.codex').exists()
+        assert sample.read_bytes() == b'VALUE = 1\n'
+        checked['codex_config' if mode == '1' else 'manual_stdio'] = 'verified'
+    return {'archive': archive.name, 'archive_size_bytes': archive.stat().st_size,
+            'sha256': digest, 'source_commit': source_commit, 'version': version,
+            'platform': sys.platform, 'installer_and_resume': 'verified',
+            'mcp_handshake': 'verified', 'decline_and_restore': 'verified',
+            'archive_verification_to_install_seconds': unpack_to_install,
+            'launcher_install_seconds': installed['install_seconds'],
+            'fixture_scope': 'local archive and MCP; engine, browser and model excluded',
+            'model_calls': 0, **checked}
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--archive', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--source-commit', required=True)
+    args = parser.parse_args()
+    root = args.output.resolve().parent / ('sky-check-' + uuid.uuid4().hex[:8])
+    result = verify(args.archive.resolve(), root, args.source_commit)
+    args.output.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
+    print(json.dumps(result))

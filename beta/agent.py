@@ -5,6 +5,7 @@ the parent. Worker isolation remains the independently pinned Sky OCI runtime.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -17,10 +18,14 @@ import time
 import tomllib
 import uuid
 from pathlib import Path
+from file_updates import exclusive_lock, mkdir_private, publish_new, stage, write_new
 
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 MARKER = '<!-- SKY AGENT POLICY v1 -->'
 MAX_MESSAGE = 131072
+MAX_TASK_CHARS = 1000
+MAX_WRITABLE_PATHS = 64
+MAX_CHECKS = 16
 SKY_RUN_TIMEOUT_SECONDS = 720
 SKY_RUN_INSTRUCTION = (
     'Call sky_run once and await its terminal result. '
@@ -33,11 +38,20 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def mcp_entry(sky, policy_path, policy_sha, parent_feedback=False):
+    configuration = sky.read(sky.BASE / 'config.json')
+    return {
+        'command': str(Path(sys.executable).resolve()),
+        'args': ['-I', '-B', str(sky.BASE / 'sky.py'), 'serve', '--policy', str(policy_path),
+                 '--policy-sha256', policy_sha],
+        'env_vars': [] if configuration.get('provider') == 'chatgpt' else [configuration['api_key_env']],
+        'startup_timeout_sec': 20,
+        'tool_timeout_sec': 60 if parent_feedback else SKY_RUN_TIMEOUT_SECONDS,
+    }
+
+
 def write(path, data):
-    with Path(path).open('xb') as f:
-        f.write(data)
-    if os.name != 'nt':
-        Path(path).chmod(0o600)
+    write_new(Path(path), data)
 
 
 def json_bytes(value):
@@ -51,27 +65,97 @@ def ordinary(path):
     return path
 
 
+def validate_task(task):
+    if (not isinstance(task, str) or not task.strip() or len(task) > MAX_TASK_CHARS
+            or '\x00' in task or any(0xd800 <= ord(c) <= 0xdfff for c in task)):
+        raise ValueError(f'Task must contain 1–{MAX_TASK_CHARS} Unicode characters of nonblank text, without NUL')
+    return task
+
+
+def validate_scope(project, files, write_paths, create_paths, checks):
+    from check_runner import parse_command, wrapper
+    from general_project import MAX_FILES, canonical, relative
+
+    writes = sorted({relative(path) for path in write_paths})
+    creates = sorted({relative(path) for path in create_paths})
+    if not 1 <= len(writes) + len(creates) <= MAX_WRITABLE_PATHS or set(writes) & set(creates):
+        raise ValueError(f'Declare 1–{MAX_WRITABLE_PATHS} distinct writable paths across --write and --create')
+    if any(path not in files for path in writes):
+        raise ValueError('Writable paths must already exist and be selected')
+    occupied = {path.casefold() for path in files}
+    for path in creates:
+        target = canonical(project / path, existing=False)
+        if (path.casefold() in occupied or target.exists() or not target.parent.is_dir()):
+            raise ValueError('Create paths must be absent under existing directories: ' + path)
+        occupied.add(path.casefold())
+    if len(files) + len(creates) > MAX_FILES:
+        raise ValueError('New files exceed the repository file limit')
+    if not 1 <= len(checks) <= MAX_CHECKS:
+        raise ValueError(f'Declare 1–{MAX_CHECKS} acceptance checks')
+    commands = [parse_command(command) for command in checks]
+    for command in commands:
+        wrapper(command)
+    return writes, creates, commands
+
+
+def child_result(folder, returncode, key_env):
+    def load(name):
+        try:
+            with (folder / name).open('rb') as stream:
+                value = json.loads(stream.read(MAX_MESSAGE + 1))
+            return value if isinstance(value, dict) else {}
+        except (ValueError, OSError):
+            return {}
+
+    def diagnostic(text):
+        for name in (key_env, 'SKY_EPHEMERAL_KEY'):
+            secret = os.environ.get(name)
+            if secret:
+                text = text.replace(secret, '[redacted]')
+        return ' '.join(text.split())[:1200]
+
+    result = load('stdout.json')
+    if isinstance(result.get('ok'), bool):
+        returncode_ok = returncode == 0 and result['ok']
+        if returncode_ok:
+            return result
+    else:
+        error = load('stderr.log') if returncode else {}
+        result = ({key: error[key] for key in ('error', 'next_step') if key in error}
+                  if error.get('ok') is False else {})
+    result['ok'] = False
+    message = result.get('error')
+    result['error'] = diagnostic(message) if isinstance(message, str) and message.strip() else (
+        'Sky did not deliver a verified result; inspect retained stderr and raw evidence'
+    )
+    if isinstance(result.get('next_step'), str):
+        result['next_step'] = diagnostic(result['next_step'])
+    else:
+        result.pop('next_step', None)
+    return result
+
+
 def init(sky, args):
     """Install only explicit project-local files; never edits home/global config."""
     sky.verify()
+    parent_feedback = bool(getattr(args, 'parent_feedback', False))
+    if parent_feedback:
+        sky.require_parent_feedback()
     project = Path(args.project).resolve(strict=True)
     if not project.is_dir() or project == sky.BASE or project.is_relative_to(sky.BASE) or sky.BASE.is_relative_to(project):
         raise ValueError('Project and installation must be disjoint directories')
-    from check_runner import parse_command
-    from general_project import relative
+    from general_project import MAX_FILE, MAX_FILES, MAX_TOTAL, relative
+
     files = sky.selected(project)
-    writes = sorted(set(relative(x) for x in args.write))
-    creates = sorted(set(relative(x) for x in args.create))
-    if not writes and not creates:
-        raise ValueError('Declare at least one writable or creatable path')
-    if len(writes) + len(creates) > 256 or set(writes) & set(creates):
-        raise ValueError('Invalid or excessive writable scope')
-    if any(x not in files for x in writes):
-        raise ValueError('Writable paths must already exist and be selected')
-    if any((project / x).exists() or not (project / x).parent.is_dir() for x in creates):
-        raise ValueError('Create paths must be absent under existing directories')
-    for command in args.check:
-        parse_command(command)
+    writes, creates, _ = validate_scope(project, files, args.write, args.create, args.check)
+    if 'AGENTS.md' not in files and len(files) + len(creates) >= MAX_FILES:
+        raise ValueError('AGENTS.md added by onboarding would exceed the repository file limit')
+    check_inputs = {}
+    for name in sorted(set(getattr(args, 'check_input', ()))):
+        relative(name)
+        if name not in files or name in writes or name == 'AGENTS.md':
+            raise ValueError('Acceptance input must be an existing read-only file: ' + name)
+        check_inputs[name] = sha(files[name])
     if any(x == 'AGENTS.md' or x.startswith(('.sky-agent/', '.codex/')) for x in writes + creates):
         raise ValueError('The agent integration policy is not a worker-editable input')
     owned = project / '.sky-agent'
@@ -87,18 +171,18 @@ def init(sky, args):
     config_path = codex / 'config.toml'
     original_config = ordinary(config_path).read_bytes() if config_path.exists() or config_path.is_symlink() else None
     config = tomllib.loads((original_config or b'').decode())
-    if args.codex and ('agents' in config or 'features' in config or 'sky' in config.get('mcp_servers', {})):
-        raise ValueError('Existing [agents], [features] or Sky MCP settings require an explicit manual merge; unchanged')
+    if args.codex and ('features' in config or 'sky' in config.get('mcp_servers', {})):
+        raise ValueError('Existing [features] or Sky MCP settings require an explicit manual merge; unchanged')
     policy = {'schema': 1, 'project': str(project), 'installation': str(sky.BASE),
               'manifest_sha256': sha(sky.BASE / 'MANIFEST.json'),
               'config_sha256': sha(sky.BASE / 'config.json'),
               'profile_sha256': sha(sky.BASE / 'runtime/profile.json'),
-              'write': writes, 'create': creates, 'checks': args.check,
+              'write': writes, 'create': creates, 'checks': args.check, 'check_inputs': check_inputs,
               'check_timeout': args.check_timeout, 'max_jobs': args.max_jobs,
               'max_parallel': args.max_parallel, 'allow_apply': False,
               'native_subagents_disabled_in_project_config': bool(args.codex),
               'parent_bypass_prevention': False, 'nested_workers': False,
-              'parent_feedback': bool(getattr(args,'parent_feedback',False))}
+              'parent_feedback': parent_feedback}
     policy_data = json_bytes(policy)
     policy_sha = hashlib.sha256(policy_data).hexdigest()
     workflow = (
@@ -119,37 +203,52 @@ def init(sky, args):
             'or lower token count does not establish correctness. This policy does not sandbox the parent.\n'
             '<!-- END SKY AGENT POLICY -->\n').encode()
     new_agents = (original_agents or b'') + text
+    if len(new_agents) > MAX_FILE or sum(path.stat().st_size for path in files.values()) + len(text) > MAX_TOTAL:
+        raise ValueError('Agent onboarding would exceed the repository byte limit')
+    entry = mcp_entry(sky, owned / 'policy.json', policy_sha, parent_feedback)
     new_config = None
     if args.codex:
-        command = {'command': str(Path(sys.executable).resolve()),
-                   'args': ['-I', '-B', str(sky.BASE / 'sky.py'), 'serve', '--policy', str(owned / 'policy.json'), '--policy-sha256', policy_sha]}
-        key_env = sky.read(sky.BASE / 'config.json')['api_key_env']
         block = ('\n\n# Sky project-local integration; disable both native multi-agent backends.\n'
-                 '[features]\nmulti_agent = false\nmulti_agent_v2 = false\n\n'
-                 '[agents]\nenabled = false\n\n[mcp_servers.sky]\n')
-        block += 'command = ' + json.dumps(command['command']) + '\n'
-        block += 'args = ' + json.dumps(command['args']) + '\n'
-        block += 'env_vars = ' + json.dumps([key_env]) + '\n'
-        tool_timeout = 60 if policy['parent_feedback'] else SKY_RUN_TIMEOUT_SECONDS
-        block += f'startup_timeout_sec = 20\ntool_timeout_sec = {tool_timeout}\n'
+                 '[features]\nmulti_agent = false\nmulti_agent_v2 = false\n\n[mcp_servers.sky]\n')
+        block += ''.join(key + ' = ' + json.dumps(value, ensure_ascii=False) + '\n' for key, value in entry.items())
         new_config = (original_config or b'') + block.encode()
         tomllib.loads(new_config.decode())
     # All conflict and scope checks precede project writes. Save exact originals.
-    owned.mkdir(mode=0o700)
+    mkdir_private(owned)
     written = []
+    temporary_files = []
+    created_codex = False
     try:
         write(owned / 'policy.json', policy_data)
         if original_agents is not None:
             write(owned / 'AGENTS.original', original_agents)
         if original_config is not None:
             write(owned / 'config.original', original_config)
-        agents.write_bytes(new_agents)
-        written.append((agents, original_agents))
-        created_codex = not codex.exists()
         if new_config is not None:
-            codex.mkdir(mode=0o700, exist_ok=True)
-            config_path.write_bytes(new_config)
-            written.append((config_path, original_config))
+            try:
+                mkdir_private(codex)
+                created_codex = True
+            except FileExistsError:
+                if codex.is_symlink() or not codex.is_dir():
+                    raise ValueError('Invalid .codex directory')
+        updates = [(agents, original_agents, new_agents)]
+        if new_config is not None:
+            updates.append((config_path, original_config, new_config))
+        for target, original, content in updates:
+            mode = (ordinary(target).stat().st_mode & 0o777) if original is not None else 0o600
+            before = stage(target, original, mode) if original is not None else None
+            if before is not None:
+                temporary_files.append(before)
+            after = stage(target, content, mode)
+            temporary_files.append(after)
+            if before is None:
+                publish_new(after, target)
+            else:
+                if ordinary(target).read_bytes() != original:
+                    raise ValueError('Project file changed during agent-init: ' + str(target))
+                os.replace(after, target)
+            written.append((target, before, content))
+            after.unlink(missing_ok=True)
         receipt = {'schema': 1, 'project': str(project), 'policy_sha256': policy_sha,
                    'agents_sha256': sha(agents), 'had_agents': original_agents is not None,
                    'codex_config_sha256': sha(config_path) if new_config is not None else None,
@@ -158,15 +257,32 @@ def init(sky, args):
                    'config_original_sha256': hashlib.sha256(original_config).hexdigest() if original_config is not None else None,
                    'model_calls': 0, 'global_changes': False}
         write(owned / 'INSTALL.json', json_bytes(receipt))
-    except Exception:
-        for path, before in reversed(written):
-            if before is None:
-                path.unlink()
-            else:
-                path.write_bytes(before)
+    except BaseException as failure:
+        conflicts = []
+        for path, before, content in reversed(written):
+            try:
+                if ordinary(path).read_bytes() != content:
+                    raise ValueError('Project file changed during rollback')
+                if before is None:
+                    path.unlink()
+                else:
+                    os.replace(before, path)
+            except (OSError, ValueError):
+                conflicts.append(str(path))
+        if conflicts:
+            raise ValueError('Agent-init rollback incomplete for ' + ', '.join(conflicts)
+                             + '. Originals retained in ' + str(owned)) from failure
+        for name in ('policy.json', 'AGENTS.original', 'config.original', 'INSTALL.json'):
+            (owned / name).unlink(missing_ok=True)
+        owned.rmdir()
         raise
+    finally:
+        for temporary in temporary_files:
+            temporary.unlink(missing_ok=True)
+        if created_codex and not (owned / 'INSTALL.json').is_file() and not any(codex.iterdir()):
+            codex.rmdir()
     return {'ok': True, 'project': str(project), 'policy_sha256': policy_sha,
-            'headless': True, 'global_changes': False, 'parent_bypass_prevention': False,
+            'headless': True, 'global_changes': False, 'parent_bypass_prevention': False, 'mcp': entry,
             'next': 'Restart/reload the trusted project in the client, then call sky_policy. Client loading is not yet verified.'}
 
 
@@ -227,6 +343,10 @@ class Manager:
                 raise ValueError('Pinned installation configuration changed')
         if not 1 <= p['max_jobs'] <= 64 or not 1 <= p['max_parallel'] <= 8 or p.get('allow_apply') is not False or p.get('nested_workers') is not False:
             raise ValueError('Invalid delegation limits')
+        if not 1 <= len(p['write']) + len(p['create']) <= MAX_WRITABLE_PATHS:
+            raise ValueError(f'Policy must declare 1–{MAX_WRITABLE_PATHS} writable paths')
+        if not 1 <= len(p['checks']) <= MAX_CHECKS or not 1 <= p['check_timeout'] <= 120:
+            raise ValueError(f'Policy must declare 1–{MAX_CHECKS} checks and a timeout of 1–120 seconds')
         return p
 
     def __init__(self, sky, path, expected):
@@ -234,27 +354,52 @@ class Manager:
         self.policy = self.check_policy(sky, self.path, expected)
         self.root = sky.BASE / 'runs' / ('agent-' + expected[:24])
         self.root.mkdir(mode=0o700, exist_ok=True)
-        self.lock_path = self.root / 'SERVER.lock'
-        write(self.lock_path, json_bytes({'pid': os.getpid()}))
+        self.lock_path = self.root / 'SERVER.guard'
+        try:
+            self.lock = exclusive_lock(self.lock_path)
+        except OSError as error:
+            if error.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                raise FileExistsError('Another Sky MCP server is serving this policy') from error
+            raise
         self.mutex = threading.Lock()
         self.jobs = {}
         self.threads = []
         self.closing = False
-        # Previous unfinished submissions are never retried implicitly.
-        for folder in self.root.glob('job-*'):
-            req = sky.read(ordinary(folder / 'REQUEST.json'))
+        try:
+            self.recover_jobs()
+        except BaseException:
+            self.lock.close()
+            raise
+
+    def recover_jobs(self):
+        for folder in sorted(self.root.glob('job-*')):
+            request = folder / 'REQUEST.json'
             done = folder / 'FINAL.json'
-            if not done.is_file():
-                self.close()
-                raise ValueError('An earlier job has no final receipt; audit it before restarting')
-            self.jobs[req['request_id']] = {'folder': folder, 'request': req, 'final': sky.read(done)}
+            # A crash before REQUEST is published did not allow a child to start.
+            if not request.exists():
+                continue
+            req = self.sky.read(ordinary(request))
+            ident = req['request_id']
+            if ident in self.jobs or req.get('policy_sha256', self.expected) != self.expected:
+                raise ValueError('Invalid or duplicate saved Sky request')
+            if done.exists():
+                final = self.sky.read(ordinary(done))
+            else:
+                cancel = folder / 'CANCEL'
+                if not cancel.exists():
+                    write(cancel, b'1')
+                final = {'state': 'INTERRUPTED', 'error': 'The MCP server stopped before saving a final result',
+                         'usage': {'state': 'unknown'}, 'finished_at': time.time(), 'retries': 0}
+                write(done, json_bytes(final))
+            self.jobs[ident] = {'folder': folder, 'request': req, 'final': final}
 
     def submit(self, args):
         if set(args) != {'request_id', 'task'}:
             raise ValueError('Only request_id and task are accepted; scope/model/checks cannot be overridden')
         ident, task = args['request_id'], args['task']
-        if not isinstance(ident, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', ident) or not isinstance(task, str) or not 1 <= len(task.encode()) <= 16000 or '\x00' in task:
-            raise ValueError('Invalid request identity or task')
+        if not isinstance(ident, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', ident):
+            raise ValueError('Invalid request identity')
+        validate_task(task)
         with self.mutex:
             self.check_policy(self.sky, self.path, self.expected)
             if self.closing:
@@ -267,6 +412,13 @@ class Manager:
                 raise ValueError('Project submission budget exhausted; no automatic reset')
             if sum('final' not in j for j in self.jobs.values()) >= self.policy['max_parallel']:
                 raise ValueError('Parallel job limit reached; no hidden queue')
+            self.sky.require_run_space(self.sky.BASE)
+            project = Path(self.policy['project'])
+            files = self.sky.selected(project)
+            validate_scope(project, files, self.policy['write'], self.policy['create'], self.policy['checks'])
+            check_inputs = self.policy.get('check_inputs', {})
+            if any(name not in files or sha(files[name]) != digest for name, digest in check_inputs.items()):
+                raise ValueError('Pinned acceptance inputs have changed; review the project configuration')
             folder = self.root / ('job-' + uuid.uuid4().hex)
             folder.mkdir(mode=0o700)
             req = {'request_id': ident, 'task': task, 'policy_sha256': self.expected,
@@ -292,25 +444,51 @@ class Manager:
                 return
         notify(self.terminal_result(job, final))
 
-    @staticmethod
-    def terminal_result(job, final):
-        result = {'request_id': job['request']['request_id'], 'state': final['state'],
-                  'evidence_directory': str(job['folder'])}
-        if final['state'] == 'SUCCEEDED':
-            result['candidate'] = final['result'].get('candidate')
-        return result
+    def delivered_final(self, final):
+        if final is None or final['state'] != 'SUCCEEDED':
+            return final
+        result = final.get('result') or {}
+        try:
+            run = Path(result['artifacts'])
+            expected = result['candidate_receipt_sha256']
+            if (not isinstance(expected, str) or not re.fullmatch(r'[0-9a-f]{64}', expected)
+                    or run.parent != self.sky.BASE / 'runs' or not run.name.startswith('run-')
+                    or Path(result['candidate']) != run / 'state/prepared/workspace'):
+                raise ValueError('Invalid delivery reference')
+            _, receipt = self.sky.candidate_receipt(run, expected)
+            if receipt['revision'] != result['candidate_revision']:
+                raise ValueError('Invalid delivery revision')
+        except (ValueError, OSError, TypeError, KeyError):
+            failure = {'ok': False, 'error': 'CANDIDATE_INVALIDATED: verified candidate changed or is missing'}
+            if 'usage' in result:
+                failure['usage'] = result['usage']
+            return final | {'state': 'FAILED', 'result': failure}
+        return final
+
+    def terminal_result(self, job, final):
+        final = self.delivered_final(final)
+        value = {'request_id': job['request']['request_id'], 'state': final['state'],
+                 'evidence_directory': str(job['folder'])}
+        details = final.get('result', final)
+        value['usage'] = details.get('usage', {'state': 'unknown'})
+        names = (('candidate', 'candidate_revision', 'candidate_receipt_sha256', 'changed_file_count')
+                 if final['state'] == 'SUCCEEDED' else ('error', 'next_step'))
+        value.update((name, details[name]) for name in names if name in details)
+        return value
 
     def execute(self, ident):
         j = self.jobs[ident]
         p, folder = self.policy, j['folder']
         command = [sys.executable, '-I', '-B', str(self.sky.BASE / 'sky.py'), 'run',
-                   '--project', p['project'], '--task', j['request']['task'],
+                   '--project', p['project'], '--task=' + j['request']['task'],
                    '--check-timeout', str(p['check_timeout']), '--cancel-file', str(folder / 'CANCEL')]
         for key in ('write', 'create'):
             for name in p[key]:
-                command.extend(['--' + key, name])
+                command.append('--' + key + '=' + name)
         for check in p['checks']:
-            command.extend(['--check', check])
+            command.append('--check=' + check)
+        if p.get('check_inputs'):
+            command.append('--pinned-check-inputs=' + json.dumps(p['check_inputs']))
         if p.get('parent_feedback'):
             command.extend(['--parent-feedback-control', str(folder)])
         try:
@@ -318,10 +496,7 @@ class Manager:
                 proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=err, shell=False)
                 j['process'] = proc
                 rc = proc.wait()  # sky.run owns deadline, cooperative cancellation and cleanup.
-            try:
-                result = json.loads((folder / 'stdout.json').read_text(encoding='utf-8'))
-            except (ValueError, OSError):
-                result = {'ok': False, 'error': 'Sky did not emit a result; inspect retained stderr and raw evidence'}
+            result = child_result(folder, rc, self.sky.read(self.sky.BASE / 'config.json')['api_key_env'])
             cancelled = (folder / 'CANCEL').exists()
             final = {'state': 'SUCCEEDED' if rc == 0 and result.get('ok') is True else 'CANCELLED' if cancelled else 'FAILED',
                      'exit_code': rc, 'result': result, 'finished_at': time.time(), 'retries': 0}
@@ -400,14 +575,27 @@ class Manager:
             write(j['folder'] / ('PARENT-FEEDBACK-%04d.json' % args['round']),json_bytes(value))
         return self.status({'request_id':args['request_id']})
 
+    def job_status(self, j, final):
+        if final is not None:
+            state = final['state']
+        else:
+            state = 'AWAITING_REVIEW' if self.pending(j) is not None else 'RUNNING'
+        value = {'request_id': j['request']['request_id'], 'state': state,
+                 'cancel_requested': (j['folder'] / 'CANCEL').exists(), 'retries': 0}
+        if final is not None and state != 'SUCCEEDED':
+            details = final.get('result', final)
+            if 'error' in details:
+                value['error'] = details['error']
+        return value
+
     def status(self, args):
         j = self.job(args)
-        return {'request_id': args['request_id'], 'state': j.get('final', {}).get('state', 'AWAITING_REVIEW' if self.pending(j) is not None else 'RUNNING'),
-                'cancel_requested': (j['folder'] / 'CANCEL').exists(), 'retries': 0}
+        return self.job_status(j, self.delivered_final(j.get('final')))
 
     def result(self, args):
         j = self.job(args)
-        return self.status(args) | {'evidence_directory': str(j['folder']), 'final': j.get('final')}
+        final = self.delivered_final(j.get('final'))
+        return self.job_status(j, final) | {'evidence_directory': str(j['folder']), 'final': final}
 
     def cancel(self, args):
         j = self.job(args)
@@ -421,13 +609,12 @@ class Manager:
             self.cancel({'request_id': ident})
         for thread in self.threads:
             thread.join()
-        if self.lock_path.exists():
-            self.lock_path.unlink()
+        self.lock.close()
 
 
 def tools(parent_feedback=False):
     ident = {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{1,64}$'}
-    submission = {'request_id': ident, 'task': {'type': 'string', 'minLength': 1, 'maxLength': 16000}}
+    submission = {'request_id': ident, 'task': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TASK_CHARS}}
     def tool(name, description, properties, required):
         return {'name': name, 'description': description, 'inputSchema': {
             'type': 'object', 'properties': properties, 'required': required, 'additionalProperties': False}}
@@ -555,6 +742,8 @@ def parsers(sub):
     init_parser.add_argument('--write', action='append', default=[])
     init_parser.add_argument('--create', action='append', default=[])
     init_parser.add_argument('--check', action='append', required=True)
+    init_parser.add_argument('--check-input', action='append', default=[],
+                             help='Pin an existing read-only acceptance file for every delegated job')
     init_parser.add_argument('--check-timeout', type=int, choices=range(1, 121), default=120)
     init_parser.add_argument('--max-jobs', type=int, choices=range(1, 65), default=8)
     init_parser.add_argument('--max-parallel', type=int, choices=range(1, 9), default=2)

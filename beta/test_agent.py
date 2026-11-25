@@ -1,5 +1,5 @@
 """No-inference integration safeguards; real child processes, no provider credentials."""
-import argparse,hashlib,importlib.util,json,os,sys,tempfile,time,unittest
+import argparse,hashlib,importlib.util,json,os,subprocess,sys,tempfile,time,unittest
 from pathlib import Path
 from unittest.mock import patch
 HERE=Path(__file__).resolve().parent
@@ -9,9 +9,26 @@ class Tests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name).resolve();self.base=self.root/'install';self.base.mkdir();(self.base/'runtime').mkdir();(self.base/'runs').mkdir()
   for n,v in [('MANIFEST.json',{}),('config.json',{'api_key_env':'SKY_FIXTURE_KEY'}),('runtime/profile.json',{})]:(self.base/n).write_text(json.dumps(v))
-  (self.base/'sky.py').write_text("import json,time,sys\nfrom pathlib import Path\nc=Path(sys.argv[sys.argv.index('--cancel-file')+1])\nif 'wait' in sys.argv:\n while not c.exists():time.sleep(.02)\n print(json.dumps({'ok':False,'error':'CANCELLED'}));sys.exit(1)\nprint(json.dumps({'ok':True,'applied':False}))\n")
+  (self.base/'sky.py').write_text(r"""import hashlib,json,time,sys
+from pathlib import Path
+cancel=Path(sys.argv[sys.argv.index('--cancel-file')+1])
+if '--task=wait' in sys.argv:
+ while not cancel.exists():time.sleep(.02)
+ print(json.dumps({'ok':False,'error':'CANCELLED'}));sys.exit(1)
+run=Path(__file__).parent/'runs'/'run-fixture'
+candidate=run/'state/prepared/workspace'
+candidate.mkdir(parents=True,exist_ok=True)
+data=b'print(7)\n'
+(candidate/'code.py').write_bytes(data)
+receipt=json.dumps({'revision':'fixture-revision','directories':[],
+                    'files':{'code.py':hashlib.sha256(data).hexdigest()}}).encode()
+(run/'state/VERIFIED-CANDIDATE.json').write_bytes(receipt)
+print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifacts':str(run),
+                  'candidate_revision':'fixture-revision','candidate_receipt_sha256':hashlib.sha256(receipt).hexdigest()}))
+""")
   self.project=self.root/'project';self.project.mkdir();(self.project/'code.py').write_text('print(1)\n')
-  self.stub=argparse.Namespace(BASE=self.base,VERSION='fixture',verify=lambda:None,selected=sky.selected,read=sky.read)
+  self.stub=argparse.Namespace(BASE=self.base,VERSION='fixture',verify=lambda:None,selected=sky.selected,read=sky.read,require_run_space=sky.require_run_space,
+                                require_parent_feedback=lambda:None,candidate_receipt=sky.candidate_receipt)
   self.args=argparse.Namespace(project=str(self.project),write=['code.py'],create=[],check=['python3 code.py'],check_timeout=10,max_jobs=2,max_parallel=1,codex=True)
   self.manager=None
  def tearDown(self):
@@ -27,9 +44,25 @@ class Tests(unittest.TestCase):
   self.assertEqual((self.project/'AGENTS.md').read_bytes(),b'Original\r\n');self.assertEqual((self.project/'.codex/config.toml').read_bytes(),b'model = "example"\n')
  def test_new_files_removed(self):
   self.install();agent.remove(self.stub,self.args);self.assertFalse((self.project/'AGENTS.md').exists());self.assertFalse((self.project/'.codex').exists())
+ def test_init_rolls_back_after_receipt_failure_and_retries(self):
+  instructions=self.project/'AGENTS.md';instructions.write_bytes(b'Original\r\n')
+  real_write=agent.write
+  def fail_receipt(path,data):
+   if path.name=='INSTALL.json':raise OSError('injected receipt failure')
+   real_write(path,data)
+  with patch.object(agent,'write',side_effect=fail_receipt), self.assertRaisesRegex(OSError,'injected'):
+   self.install()
+  self.assertEqual(instructions.read_bytes(),b'Original\r\n')
+  self.assertFalse((self.project/'.sky-agent').exists())
+  self.assertFalse((self.project/'.codex').exists())
+  self.install()
+  self.assertTrue(agent.doctor(self.stub,self.args)['ok'])
  def test_existing_agent_settings_unchanged(self):
-  (self.project/'.codex').mkdir();p=self.project/'.codex/config.toml';p.write_text('[agents]\nenabled=true\n');b=p.read_bytes()
-  with self.assertRaises(ValueError):self.install()
+  (self.project/'.codex').mkdir();p=self.project/'.codex/config.toml';p.write_text('[agents]\nmax_threads=4\n');b=p.read_bytes()
+  self.install()
+  config=agent.tomllib.loads(p.read_text())
+  self.assertEqual(config['agents'],{'max_threads':4})
+  agent.remove(self.stub,self.args)
   self.assertEqual(p.read_bytes(),b);self.assertFalse((self.project/'.sky-agent').exists())
  def test_existing_feature_settings_unchanged(self):
   (self.project/'.codex').mkdir();p=self.project/'.codex/config.toml';p.write_text('[features]\nmulti_agent_v2=true\n');b=p.read_bytes()
@@ -37,7 +70,7 @@ class Tests(unittest.TestCase):
   self.assertEqual(p.read_bytes(),b);self.assertFalse((self.project/'.sky-agent').exists())
  def test_both_native_backends_explicitly_disabled(self):
   self.install();config=agent.tomllib.loads((self.project/'.codex/config.toml').read_text())
-  self.assertEqual(config['features'],{'multi_agent':False,'multi_agent_v2':False});self.assertFalse(config['agents']['enabled'])
+  self.assertEqual(config['features'],{'multi_agent':False,'multi_agent_v2':False});self.assertNotIn('agents',config)
   self.assertEqual(config['mcp_servers']['sky']['tool_timeout_sec'],720)
   instruction=(self.project/'AGENTS.md').read_text()
   self.assertIn('// @exec: {"yield_time_ms": 720000}',instruction)
@@ -64,6 +97,47 @@ class Tests(unittest.TestCase):
   for k in ['write','apply','model','max_jobs','checks']:
    with self.assertRaises(ValueError):m.submit({'request_id':'a','task':'task',k:True})
   self.assertEqual(len(m.jobs),0)
+ def test_invalid_task_does_not_spend_last_job(self):
+  self.args.max_jobs=1;self.install();m=self.manager_open()
+  for task in ('x'*1001,' ','x\x00','\ud800'):
+   with self.assertRaisesRegex(ValueError,'Unicode characters'):
+    m.submit({'request_id':'invalid','task':task})
+  self.assertEqual(list(m.root.glob('job-*')),[])
+  m.submit({'request_id':'valid','task':'🚀'*1000})
+  m.threads[0].join(10)
+  self.assertEqual(m.status({'request_id':'valid'})['state'],'SUCCEEDED')
+ def test_excess_scope_fails_before_install(self):
+  for i in range(64):
+   path=f'f{i}.py';(self.project/path).write_text('pass');self.args.write.append(path)
+  with self.assertRaisesRegex(ValueError,'64 distinct'):
+   self.install()
+  self.args.write.pop()
+  self.args.check*=17
+  with self.assertRaisesRegex(ValueError,'16 acceptance'):
+   self.install()
+  self.assertFalse((self.project/'.sky-agent').exists())
+ def test_insufficient_disk_does_not_register_a_job(self):
+  self.args.max_jobs=1;self.install();m=self.manager_open()
+  usage=argparse.Namespace(free=sky.MIN_RUN_DISK_BYTES-1)
+  with patch.object(sky.shutil,'disk_usage',return_value=usage),self.assertRaisesRegex(ValueError,'5 GiB free'):
+   m.submit({'request_id':'low-disk','task':'valid'})
+  self.assertEqual(list(m.root.glob('job-*')),[])
+  usage.free+=1
+  with patch.object(sky.shutil,'disk_usage',return_value=usage):
+   m.submit({'request_id':'ready','task':'valid'})
+   m.threads[0].join(10)
+  self.assertEqual(m.status({'request_id':'ready'})['state'],'SUCCEEDED')
+ def test_cli_stderr_reason_reaches_terminal_mcp_and_redacts_key(self):
+  (self.base/'sky.py').write_text(
+   "import json,os,sys\nprint(json.dumps({'ok':False,'error':'Contract seal failed: '+os.environ['SKY_FIXTURE_KEY'],"
+   "'next_step':'Check the selected input path'}),file=sys.stderr);sys.exit(2)\n")
+  self.install();m=self.manager_open();results=[]
+  with patch.dict(os.environ,{'SKY_FIXTURE_KEY':'example-secret'}):
+   m.submit_and_notify({'request_id':'bad','task':'valid'},results.append)
+   m.threads[0].join(10)
+  self.assertEqual(results[0]['state'],'FAILED')
+  self.assertEqual(results[0]['error'],'Contract seal failed: [redacted]')
+  self.assertEqual(results[0]['next_step'],'Check the selected input path')
  def test_parallel_limit_and_real_cancel(self):
   self.install();m=self.manager_open();m.submit({'request_id':'a','task':'wait'})
   with self.assertRaises(ValueError):m.submit({'request_id':'b','task':'task'})
@@ -95,8 +169,63 @@ class Tests(unittest.TestCase):
  def test_no_second_server_or_unfinished_replay(self):
   self.install();m=self.manager_open()
   with self.assertRaises(FileExistsError):agent.Manager(self.stub,self.policy,agent.sha(self.policy))
-  m.close();f=m.root/'job-unfinished';f.mkdir();(f/'REQUEST.json').write_text('{"request_id":"x","task":"x"}')
-  with self.assertRaises(ValueError):agent.Manager(self.stub,self.policy,agent.sha(self.policy))
+  m.close()
+  job=m.root/'job-unfinished';job.mkdir()
+  (job/'REQUEST.json').write_text('{"request_id":"x","task":"x"}')
+  (m.root/'SERVER.lock').write_text('{"pid":3}')
+  abandoned = """from pathlib import Path
+import os, sys
+sys.path[:0] = [sys.argv[1], sys.argv[1]+'/runtime']
+from file_updates import exclusive_lock
+guard = exclusive_lock(Path(sys.argv[2]))
+os._exit(41)
+"""
+  rc=subprocess.run([sys.executable,'-B','-c',abandoned,str(HERE),str(m.lock_path)],timeout=10)
+  self.assertEqual(rc.returncode,41)
+  m=self.manager_open();results=[]
+  m.submit_and_notify({'request_id':'x','task':'x'},results.append)
+  self.assertEqual(results[0]['state'],'INTERRUPTED')
+  self.assertEqual(results[0]['usage'],{'state':'unknown'})
+  self.assertTrue((job/'CANCEL').is_file())
+  self.assertTrue((job/'FINAL.json').is_file())
+  self.assertFalse(m.threads)
+  m.submit({'request_id':'y','task':'valid'})
+  m.threads[0].join(10)
+  self.assertEqual(m.status({'request_id':'y'})['state'],'SUCCEEDED')
+
+ def test_delivery_rejects_changed_and_missing_candidate(self):
+  self.install();m=self.manager_open();args={'request_id':'verified','task':'valid'}
+  m.submit(args);m.threads[0].join(10)
+  results=[];m.submit_and_notify(args,results.append)
+  self.assertEqual(results[-1]['state'],'SUCCEEDED')
+  self.assertRegex(results[-1]['candidate_receipt_sha256'],r'^[0-9a-f]{64}$')
+  candidate=Path(results[-1]['candidate'])
+  (candidate/'code.py').write_bytes(b'print(8)\n')
+  m.submit_and_notify(args,results.append)
+  self.assertEqual(results[-1]['state'],'FAILED')
+  self.assertNotIn('candidate',results[-1])
+  self.assertIn('CANDIDATE_INVALIDATED',results[-1]['error'])
+  candidate.rename(candidate.with_name('moved'))
+  latest=m.result({'request_id':'verified'})
+  self.assertEqual(latest['state'],'FAILED')
+  self.assertEqual(latest['final']['state'],'FAILED')
+  self.assertEqual(len(m.threads),1)
+
+ def test_changed_pinned_acceptance_input_does_not_spend_job(self):
+  check=self.project/'acceptance.py'
+  check.write_bytes(b'assert True')
+  self.args.check=['python3 acceptance.py'];self.args.check_input=['acceptance.py']
+  self.install();m=self.manager_open()
+  check.write_bytes(b'assert False')
+  with self.assertRaisesRegex(ValueError,'Pinned acceptance inputs have changed'):
+   m.submit({'request_id':'changed','task':'valid'})
+  self.assertFalse(m.jobs)
+
+ def test_feedback_capability_is_checked_before_onboarding(self):
+  self.args.parent_feedback=True
+  with patch.object(self.stub,'require_parent_feedback',side_effect=ValueError('No native support')), self.assertRaisesRegex(ValueError,'No native support'):
+   self.install()
+  self.assertFalse((self.project/'.sky-agent').exists())
  def pending_fixture(self):
   self.args.parent_feedback=True;self.install();m=self.manager_open()
   folder=m.root/'job-fixture';folder.mkdir();run=self.base/'runs/run-fixture';state=run/'state';state.mkdir(parents=True)
@@ -129,4 +258,5 @@ class Tests(unittest.TestCase):
   tools={t['name']:t['inputSchema'] for t in agent.tools()};self.assertEqual(len(tools),6)
   for name in ('sky_submit','sky_run'):
    self.assertEqual(set(tools[name]['properties']),{'request_id','task'});self.assertFalse(tools[name]['additionalProperties'])
+   self.assertEqual(tools[name]['properties']['task']['maxLength'],1000)
 if __name__=='__main__':unittest.main()

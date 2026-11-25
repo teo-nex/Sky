@@ -30,7 +30,7 @@ pub struct Review {
     native_receipts: Option<Vec<CheckReceipt>>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "native_snapshot_tests.rs"]
 pub(crate) mod native_snapshot_tests;
 

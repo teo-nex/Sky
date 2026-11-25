@@ -1,6 +1,6 @@
 # Sky с мастером подключения
 
-Кандидат **0.1.0-beta.3-rc.3+onboarding.3** для macOS Apple Silicon, Windows x64 и Linux x64. Скачайте архив своей платформы из [успешной сборки ветки](https://github.com/teo-nex/Sky/actions/workflows/sky-guided-onboarding.yml?query=branch%3Afeature%2Fsky-install-15min). В артефакте лежат архив и квитанция INSTALL-CHECK.json с его SHA-256.
+Кандидат **0.1.0-beta.3-rc.3+onboarding.4** для macOS Apple Silicon, Windows x64 и Linux x64. Скачайте архив своей платформы из [успешной сборки ветки](https://github.com/teo-nex/Sky/actions/workflows/sky-guided-onboarding.yml?query=branch%3Afeature%2Fsky-install-15min). В артефакте лежат архив и квитанция INSTALL-CHECK.json с его SHA-256.
 
 ## Быстрая установка
 
@@ -41,4 +41,4 @@ sky benchmark --against codex --codex-home ПУТЬ --model МОДЕЛЬ --allow
 
 Extract the entire archive and run the installer for your platform. Keep Docker running in Linux container mode. On macOS an existing Podman VM also works. Sign in to ChatGPT in your browser. Choose **Connect a project** to confirm the writable scope, check and client, or **Run a sample task with Sky** to test one isolated task with your model quota. Reload the trusted project in Codex or copy the manual stdio settings to your MCP client. The optional **benchmark** command compares one task using a dedicated signed-in Codex home.
 
-The package bundles [Astral standalone CPython 3.12.16](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110) and its accompanying licenses.
+The package bundles [Astral standalone CPython 3.12.16](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110) and its accompanying licenses. The Windows package includes the interpreter for Sky. GUI libraries and Python development tools stay outside the installer.

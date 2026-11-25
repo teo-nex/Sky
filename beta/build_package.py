@@ -6,7 +6,7 @@ FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,
 PROFILES={'beta':FEATURES,'research':FEATURES+',study-public-inputs'}
 ROOT=Path(__file__).resolve().parent.parent
 NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
-VERSION='0.1.0-beta.3-rc.3+onboarding.3'
+VERSION='0.1.0-beta.3-rc.3+onboarding.4'
 INSTALLERS={
     'windows-x86_64':'Install Sky.cmd',
     'macos-arm64':'Install Sky.command',
@@ -19,6 +19,26 @@ PYTHON_ARCHIVE_SHA256={
     'windows-x86_64':'355ee61b8207b91574491b1c6dc9b0ebb4408fc56bfafe498f3ef439314b52dc',
     'linux-x86_64':'6a9e62dad033790aef722dbd370e0ce76ce17b73627ba3ae679f537049350b39',
 }
+# The installed interpreter runs Sky only. Project tooling lives in the worker image.
+WINDOWS_UNUSED_PYTHON = {
+    'tcl', 'include', 'libs', 'Scripts', 'pythonw.exe',
+    'Lib/idlelib', 'Lib/tkinter', 'Lib/turtledemo', 'Lib/ensurepip',
+    'Lib/site-packages/pip',
+    'DLLs/_tkinter.pyd', 'DLLs/tcl86t.dll', 'DLLs/tk86t.dll',
+}
+
+def portable_runtime_entry(name, windows):
+    if name.startswith('python/share/terminfo/'):
+        return False
+    if not windows:
+        return True
+    relative = name.removeprefix('python/')
+    if any(relative == path or relative.startswith(path + '/') for path in WINDOWS_UNUSED_PYTHON):
+        return False
+    parts = relative.split('/')
+    return not (parts[:2] == ['Lib', 'site-packages'] and len(parts) >= 3
+                and parts[2].startswith('pip-') and parts[2].endswith('.dist-info'))
+
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 
 def add_installer(package, platform, python_runtime):
@@ -31,7 +51,7 @@ def add_installer(package, platform, python_runtime):
             # Standalone Linux also ships terminal definitions with case-sensitive
             # aliases. Sky has no curses UI and the package may be built on macOS.
             entries = [member for member in archive.getmembers()
-                       if not member.name.startswith('python/share/terminfo/')]
+                       if portable_runtime_entry(member.name, windows)]
             archive.extractall(directory, members=entries, filter='data')
         runtime = Path(directory)/'python'
         if not (runtime/interpreter).is_file():

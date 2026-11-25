@@ -41,9 +41,14 @@ def verify(archive, root, source_commit):
     resumed = json.loads(run(launcher).splitlines()[0])
     assert installed['installed'] == str(prefix) and resumed['resumed']
     sky = installed['sky_command']
-    assert run([*sky, '--version']).strip() == source['adapter_version']
-    assert run([str(prefix / 'bin' / ('sky-core.exe' if os.name == 'nt' else 'sky-core')), '--build-profile']
-               ).strip() == 'sky::public-input-profile::beta::v1'
+    manifest = json.loads((prefix / 'MANIFEST.json').read_bytes())
+    version = manifest['version']
+    assert version == installed['version'] == source['adapter_version'] == source['native_version']
+    assert source['package_version_tag'] == 'v' + version
+    assert run([*sky, '--version']).strip() == version
+    core = str(prefix / 'bin' / ('sky-core.exe' if os.name == 'nt' else 'sky-core'))
+    assert run([core, '--version']).strip().endswith(' ' + version)
+    assert run([core, '--build-profile']).strip() == 'sky::public-input-profile::beta::v1'
 
     # Only validate MCP configuration. No model, container or account access.
     for name, value in [('config.json', {'provider': 'chatgpt', 'model': 'fixture-only'}),
@@ -85,7 +90,7 @@ def verify(archive, root, source_commit):
         assert sample.read_bytes() == b'VALUE = 1\n'
         checked['codex_config' if mode == '1' else 'manual_stdio'] = 'verified'
     return {'archive': archive.name, 'archive_size_bytes': archive.stat().st_size,
-            'sha256': digest, 'source_commit': source_commit,
+            'sha256': digest, 'source_commit': source_commit, 'version': version,
             'platform': sys.platform, 'installer_and_resume': 'verified',
             'mcp_handshake': 'verified', 'decline_and_restore': 'verified',
             'archive_verification_to_install_seconds': unpack_to_install,

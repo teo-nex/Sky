@@ -1,6 +1,6 @@
-# Sky 0.1.0-beta.3-rc.3+audit.3 — repository beta candidate
+# Sky 0.1.0-beta.3 — repository beta candidate
 
-For the separate build with bundled Python and ChatGPT sign-in, use the [ChatGPT installer guide](CHATGPT-INSTALL.md). The manual local-gateway procedure below describes Audit 2.
+For guided installation with bundled Python and ChatGPT sign-in, use the [installer guide](CHATGPT-INSTALL.md). This page describes manual setup with a local gateway.
 
 Configure a new installation for `codex/gpt-6.1-terra` and put the full
 specification in a read-only project file such as `TASK.md` (up to 16,000

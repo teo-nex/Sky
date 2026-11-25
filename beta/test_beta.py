@@ -18,7 +18,8 @@ class BetaTests(unittest.TestCase):
         secret = 'synthetic-sky-gateway-key'
         events = [
             {'choices': [], 'model': 'keepalive'},
-            {'choices': [{'index': 0, 'delta': {'content': 'OK'}, 'finish_reason': 'stop'}]},
+            {'choices': [{'index': 0, 'delta': {'content': 'OK'}, 'finish_reason': 'stop'}],
+             'usage': {'prompt_tokens': 4, 'completion_tokens': 1, 'total_tokens': 5, 'tokens_per_second': 1}},
             {'choices': [], 'usage': {'prompt_tokens': 4, 'completion_tokens': 1, 'total_tokens': 5,
                                      'usage_evidence': 'synthetic', 'tokens_per_second': 1.25}},
         ]

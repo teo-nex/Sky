@@ -538,7 +538,7 @@ The v359 measurements belong to the separate Linux and Windows project-capable r
 
 #### Linux
 
-[research/sky-linux-project-v359](https://github.com/teo-nex/Sky/tree/research/sky-linux-project-v359)
+[research/sky-linux-project-v359](https://github.com/teo-nex/Sky/tree/23da18aef0b19d7c444bbf147b4e982979832e54)
 
 Commit: 23da18aef0b19d7c444bbf147b4e982979832e54
 
@@ -548,7 +548,7 @@ Binary SHA-256: f1b53b2e8ce86018228a6ad3a83e37b41fe245c63fdc50f853cba70ef57259d5
 
 #### Windows
 
-[research/sky-windows-project-v359](https://github.com/teo-nex/Sky/tree/research/sky-windows-project-v359)
+[research/sky-windows-project-v359](https://github.com/teo-nex/Sky/tree/21557e58f9f58cee3f14259c5be3a1c636eb292e)
 
 Commit: 21557e58f9f58cee3f14259c5be3a1c636eb292e
 

@@ -166,6 +166,12 @@ fn compute_expected_tree(
 }
 
 pub fn workspace_revision(prepared: &Prepared) -> Result<String, String> {
+    workspace_revision_snapshot(prepared).map(|(revision, _, _)| revision)
+}
+
+pub(crate) fn workspace_revision_snapshot(
+    prepared: &Prepared,
+) -> Result<(String, revision::Snapshot, BTreeSet<String>), String> {
     if !prepared.is_ready() {
         return Err(WORKSPACE_NOT_READY.to_string());
     }
@@ -234,7 +240,7 @@ pub fn workspace_revision(prepared: &Prepared) -> Result<String, String> {
     // Revalidate prepared after snapshot
     prepared.verify()?;
 
-    Ok(rev)
+    Ok((rev, snap, expected_dirs_after))
 }
 
 fn current_snapshot(prepared: &Prepared) -> Result<revision::Snapshot, String> {

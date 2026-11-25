@@ -156,7 +156,7 @@ pub fn run(
         ui_runtime_install_adapters(&mut tools, ui_adapters)?;
 
 
-    let outcome = model_loop::run_with_feedback(
+    let mut outcome = model_loop::run_with_feedback(
         &client,
         request.messages,
         &mut tools,
@@ -165,6 +165,24 @@ pub fn run(
         &cancelled_flag,
                 request.parent_feedback.then_some(state),
     );
+
+    if outcome.error.is_none() {
+        if let Some(turn) = outcome.turns.last().filter(|turn|
+            crate::model_completion::verified(turn, &validated.draft.checks)
+        ) {
+            let proof = turn.tool_results.last().and_then(|verification| {
+                verification.get("revision").and_then(JsonValue::as_str)
+            }).ok_or_else(|| "Missing verification revision".to_string()).and_then(|revision| {
+                let receipt = tools.candidate_receipt(revision)?;
+                Root::open(state)?.create(
+                    "VERIFIED-CANDIDATE.json", crate::json::stringify(&receipt).as_bytes(), 0o600,
+                )
+            });
+            if proof.is_err() {
+                outcome.error = Some("INTEGRITY_ERROR".to_string());
+            }
+        }
+    }
 
     let tools_used = tools.used();
     let terminal = tools.is_terminal();

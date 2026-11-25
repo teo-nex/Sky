@@ -1,7 +1,7 @@
 """Explicit fixed reasoning survives setup; no provider or Docker calls."""
 import contextlib, importlib.util, io, json, sys, tempfile, types, unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 HERE=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location('sky_reasoning_setup',HERE/'sky.py')
@@ -38,7 +38,7 @@ class SetupReasoningTests(unittest.TestCase):
         profile={'image_id':'sha256:'+'a'*64}
         fake_profile=types.SimpleNamespace(make_profile=lambda image,root:profile)
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d);(root/'runtime').mkdir()
+            root=Path(d).resolve();(root/'runtime').mkdir()
             response=types.SimpleNamespace(returncode=0,stdout=json.dumps([image]))
             with patch.object(sky,'BASE',root),patch.object(sky,'verify'),patch.object(sky.sys,'platform','linux'),patch.object(sky,'docker',return_value=response),patch.dict(sys.modules,{'image_profile':fake_profile}),contextlib.redirect_stdout(io.StringIO()):
                 sky.setup(args(reasoning_effort='low'))
@@ -48,6 +48,41 @@ class SetupReasoningTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'Already configured'):
                     sky.setup(args(reasoning_effort='high'))
                 self.assertEqual((root/'config.json').read_bytes(),before)
+
+    def test_setup_distinguishes_offline_engine_from_missing_pinned_image(self):
+        inspect_failed=types.SimpleNamespace(returncode=1)
+        for engine_rc,message in [(1,'Container engine is unavailable'),(0,'Pinned toolchain image is missing')]:
+            with self.subTest(engine_rc=engine_rc),tempfile.TemporaryDirectory() as d:
+                root=Path(d).resolve()
+                with patch.object(sky,'BASE',root),patch.object(sky,'verify'),patch.object(sky.sys,'platform','linux'),patch.object(
+                    sky,'docker',side_effect=[inspect_failed,types.SimpleNamespace(returncode=engine_rc)]
+                ) as docker:
+                    with self.assertRaisesRegex(ValueError,message):
+                        sky.setup(args())
+                    self.assertEqual(docker.call_args_list,[call('image','inspect',args().image),call('info')])
+                    self.assertEqual(list(root.iterdir()),[])
+
+    def test_setup_retries_after_generated_profile_and_interpreter(self):
+        image={'Architecture':'amd64','Os':'linux','Config':{'Volumes':None}}
+        response=types.SimpleNamespace(returncode=0,stdout=json.dumps([image]))
+        fake_profile=types.SimpleNamespace(make_profile=lambda image,root:{'image_id':'sha256:'+'a'*64})
+        real_save=sky.save
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            (root/'runtime').mkdir()
+            (root/'runs').mkdir()
+            def fail_config(path,value):
+                if path.name=='config.json':
+                    raise OSError('injected configuration write failure')
+                real_save(path,value)
+            with patch.object(sky,'BASE',root),patch.object(sky,'verify'),patch.object(sky.sys,'platform','linux'),patch.object(sky,'docker',return_value=response),patch.dict(sys.modules,{'image_profile':fake_profile}),contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(sky,'save',side_effect=fail_config), self.assertRaisesRegex(OSError,'injected'):
+                    sky.setup(args())
+                self.assertTrue((root/'runs').is_dir())
+                self.assertEqual(list((root/'runtime').iterdir()),[])
+                self.assertFalse((root/'config.json').exists())
+                sky.setup(args())
+                self.assertTrue((root/'config.json').is_file())
 
     def test_cli_default_explicit_and_invalid_selection(self):
         for arguments,expected in [([], 'high'),(['--reasoning-effort','low'],'low')]:

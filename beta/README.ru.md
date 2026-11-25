@@ -1,10 +1,6 @@
-# Sky 0.1.0-beta.3-rc.2+study.2 — установка и первая задача
+# Sky 0.1.0-beta.3-rc.3+audit.2 — кандидат беты для репозиториев
 
-Выберите архив для macOS Apple Silicon, Windows x86-64 или Linux x86-64.
-Study 2 сверяет отдельные файлы исследования с закреплёнными хешами. Для пилота
-`0.1.0-beta.3-rc.3+audit.2` скачайте свой архив и откройте инструкцию к нему.
-[Загрузки и инструкции к закрытой бете](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3%2Baudit.2).
-[Архивы и контрольные суммы Study 2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2).
+Для пакета с Python, мастером и входом через ChatGPT используйте [руководство по установке](CHATGPT-INSTALL.md). Ниже описана ручная настройка Audit 2 через локальный шлюз.
 
 Настройте новую установку на `codex/gpt-6.1-terra`. Положите полное ТЗ в файл
 проекта, доступный воркеру только для чтения. `--task-file` принимает
@@ -18,12 +14,17 @@ python3 -I -B /path/to/sky.py run --project /path/to/repo \
 Воркер читает ТЗ, правит указанные файлы и запускает закреплённые проверки.
 В `RESULT.json` сохраняются статус, путь к кандидату и SHA-256 ТЗ. `DONE`
 выдаётся после успешных проверок и проверки области правок. Просмотрите
-кандидат и результаты проверок перед применением.
+кандидат перед применением. Пакеты предназначены для Linux и Windows x86-64
+и macOS Apple Silicon. Обычный профиль работает с выбранной оператором ревизией.
+Зафиксированные хеши входов исследования действуют в отдельной сборке `research`.
 
 Нативный Rust-агент для Windows/Linux/macOS с Python-лаунчером без сторонних библиотек.
 Проверки могут использовать Go, Rust/Cargo, JavaScript/Node/npm, TypeScript и Python,
 если инструменты и зависимости находятся в выбранном Linux OCI-образе.
 На Windows агент — нативный PE, проверки — Linux-контейнеры Docker Desktop.
+Если Docker Desktop установлен вне Program Files, добавьте каталог с docker.exe
+в PATH перед setup. Sky сохраняет найденный путь для doctor и проверок воркера.
+Если Docker перенесли после setup, настройте новую установку Sky.
 Это не нативная изоляция Windows-процессов.
 
 
@@ -43,25 +44,24 @@ python3 -I -B /path/to/sky.py run --project /path/to/repo \
 `images/Dockerfile.polyglot.macos` через Podman. Учитывайте свободное место
 **внутри VM** для исходных образов и временных слоёв: места на SSD недостаточно.
 `prepare_image.py` использует тот же локальный движок. Подготовка зависимостей
-отдельна от выполнения без сети. Ревизия исходников и хеши файлов рантайма
-записаны в `SOURCE.json` пакета.
+отдельна от выполнения без сети. macOS-добавление имеет отдельный коммит и
+таблицу runtime SHA в `SOURCE.json`; исходные Windows/Linux-архивы и тег сохранены.
 
 ## Установка
 
-Нужны Python 3.11+, 5 ГиБ свободного места и локальный OpenAI-совместимый шлюз
-с потоковыми вызовами инструментов. На Linux нужен Docker, на Windows — Docker
-Desktop в режиме Linux-контейнеров, на macOS — запущенная машина Podman.
+Нужны Windows/Linux x86_64 или macOS arm64, Python 3.11+, работающий Docker с Linux-контейнерами, 5 GiB свободного
+места и локальный OpenAI-совместимый шлюз с потоковыми вызовами инструментов.
 Rust для установки готового пакета не нужен. Сверьте SHA архива с SHA256SUMS
 приватного релиза, распакуйте:
 
 ```sh
-python3 -I -B install.py --prefix "$HOME/sky-study2"
+python3 -I -B install.py --prefix "$HOME/sky-beta-rc3"
 # Только для примера на Python без внешних зависимостей:
-python3 -I -B "$HOME/sky-study2/sky.py" setup --model codex/gpt-6-luna --pull-image
-python3 -I -B "$HOME/sky-study2/sky.py" doctor
+python3 -I -B "$HOME/sky-beta-rc3/sky.py" setup --model codex/gpt-6-luna --pull-image
+python3 -I -B "$HOME/sky-beta-rc3/sky.py" doctor
 ```
 
-На Windows используйте `python` и Windows-пути. Каталог установки должен быть НОВЫМ.
+На Windows используйте `python` и абсолютные Windows-пути. Создайте новую установку на локальном томе с поддержкой ACL, например NTFS.
 Права администратора, глобальный PATH, SSH, сеть, Docker daemon и шлюз не меняются.
 Задайте `SKY_API_KEY` в текущем окружении через свой менеджер секретов. Сохраняется
 только имя переменной. Не помещайте ключ в задачу или файлы проекта.
@@ -82,7 +82,7 @@ docker image inspect sky-toolchains:beta2 --format '{{.Id}}'
 
 ```sh
 python3 -I -B prepare_image.py --project /absolute/repository --base sha256:BASE_ID --tag sky-project:beta2 --output /absolute/new-build-evidence
-python3 -I -B "$HOME/sky-study2/sky.py" setup --model codex/gpt-6-luna --image sha256:RESULT_ID
+python3 -I -B "$HOME/sky-beta-rc3/sky.py" setup --model codex/gpt-6-luna --image sha256:RESULT_ID
 ```
 
 Укажите ID готового образа, не изменяемый тег. Настройки установки неизменяемы: для другой модели/образа нужна НОВАЯ установка. Поддержаны корневые package-lock.json
@@ -100,12 +100,13 @@ lock нужен явный `--allow-unlocked`; сгенерированный lo
 ## Задача на репозитории
 
 ```sh
-python3 -I -B "$HOME/sky-study2/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..."
+python3 -I -B "$HOME/sky-beta-rc3/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..." --apply
 # Другие проверки: cargo test --offline; npm test; node --test; tsc --noEmit;
 # python3 -B -m unittest discover -s tests -v
 ```
 
-Можно повторять `--write` и `--check`: пройти должны все проверки. Для отсутствующего
+Укажите до 64 путей суммарно в `--write` и `--create` и до 16 проверок.
+Короткое задание в `--task` вмещает до 1 000 символов Unicode. Пройти должны все проверки. Для отсутствующего
 файла в существующем каталоге есть `--create path/new.ts`. Команда разбирается как
 argv без shell на хосте; для конвейеров укажите существующий скрипт проекта.
 `--check-timeout` — 1–120 секунд, по умолчанию 120. Модель получает задачу и список
@@ -138,19 +139,22 @@ argv без shell на хосте; для конвейеров укажите с
 
 Без `--apply` исходники не меняются. Применение требует всех проверок, финального
 `code_verify`, точного набора файлов и совпадения исходных SHA. Оригиналы сохраняются
-в runs/*/originals, новые пути записываются отдельно. Применение нескольких файлов
-не транзакционно: используйте Git и проверяйте diff. Ctrl+C сохраняет частичные
-артефакты. Автоматических повторов качества и fallback провайдера нет.
+в `runs/*/originals`. При ошибке записи Sky откатывает уже опубликованные изменения
+и записывает итог в `RESULT.json` и `APPLY-STATUS.json`. После принудительного завершения,
+отключения питания или параллельной правки может потребоваться ручное восстановление
+по `APPLY-PLAN.json` и сохранённым оригиналам.
 
 Сохраняются SHA выбора, закреплённые команды, ответ ядра, кандидат, receipts,
 RESULT.json и логи. Держите их приватно. HTTP 200 не означает успех. Отсутствующий
 usage неизвестен, не равен нулю и не является денежной ценой. `doctor` проверяет
-реальный жизненный цикл контейнера без модели. Обновляйте в НОВЫЙ каталог.
+реальный жизненный цикл контейнера без модели и показывает готовность диска
+для запуска в поле `run_disk_ready`. Обновляйте в НОВЫЙ каталог.
 Удаление после сохранения данных: `python3 -I -B /path/sky.py uninstall --yes --purge`.
 Удаляется только принадлежащая установке папка, не проект и не Docker-образы.
 
-Проверки на трёх системах и условия замеров описаны в заметках к релизу.
-[Заметки к релизу Study 2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2).
+Версии, внешние репозитории и исходы предыдущей беты — в [исторической приёмке beta.2](https://github.com/teo-nex/Sky/blob/v0.1.0-beta.2/docs/CLOSED-BETA.md).
+Это неподписанная бета с настроенными оператором зависимостями, не сертификация
+произвольных репозиториев, не проверка чистой ОС и не бенчмарк экономии токенов.
 
 ## Agent First / headless MCP-интеграция
 

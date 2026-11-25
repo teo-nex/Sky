@@ -21,17 +21,38 @@ def validate(e):
     return e
 
 def discover():
-    p=shutil.which('podman')
-    if p:
-        rows=json.loads(subprocess.check_output([p,'machine','list','--format','json'],timeout=15))
-        running=[r for r in rows if r.get('Running') is True]
-        if len(running)!=1:raise ValueError('Start exactly one existing Podman machine before setup; Sky never changes machines')
-        r=json.loads(subprocess.check_output([p,'machine','inspect',running[0]['Name']],timeout=15))[0]
-        return validate({'schema':1,'kind':'podman','binary':str(Path(p).absolute()),'uri':'unix://'+r['ConnectionInfo']['PodmanSocket']['Path']})
-    p=shutil.which('docker')
-    if not p:raise ValueError('An installed, running Podman machine or Docker Desktop is required')
-    r=json.loads(subprocess.check_output([p,'context','inspect'],timeout=15))[0]
-    return validate({'schema':1,'kind':'docker','binary':str(Path(p).absolute()),'uri':r['Endpoints']['docker']['Host']})
+    failures = []
+    podman = shutil.which('podman')
+    if podman:
+        try:
+            rows = json.loads(subprocess.check_output([podman, 'machine', 'list', '--format', 'json'],
+                                                      stderr=subprocess.DEVNULL, timeout=8))
+            running = [row for row in rows if row.get('Running') is True]
+            if len(running) == 1:
+                rows = json.loads(subprocess.check_output([podman, 'machine', 'inspect', running[0]['Name']],
+                                                          stderr=subprocess.DEVNULL, timeout=8))
+                return validate({'schema': 1, 'kind': 'podman', 'binary': str(Path(podman).absolute()),
+                                 'uri': 'unix://'+rows[0]['ConnectionInfo']['PodmanSocket']['Path']})
+            failures.append('Select one running local Podman machine.')
+        except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as error:
+            failures.append(str(error))
+    cli = Path('/Applications/Docker.app/Contents/Resources/bin/docker')
+    docker = str(cli) if cli.is_file() else shutil.which('docker')
+    if docker:
+        env = os.environ.copy()
+        env.pop('DOCKER_HOST', None)
+        env.pop('DOCKER_CONTEXT', None)
+        for context in ([], ['desktop-linux']):
+            try:
+                rows = json.loads(subprocess.check_output([docker, 'context', 'inspect', *context],
+                                                          env=env, stderr=subprocess.DEVNULL, timeout=8))
+                return validate({'schema': 1, 'kind': 'docker', 'binary': str(Path(docker).absolute()),
+                                 'uri': rows[0]['Endpoints']['docker']['Host']})
+            except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as error:
+                failures.append(str(error))
+    detail = ' '+failures[-1] if failures else ''
+    raise ValueError('A local Podman machine or Docker Desktop with a private engine socket is required.'+detail)
+
 
 def load_engine():
     m=CONFIG.lstat()
@@ -45,7 +66,12 @@ def command_prefix(e):
 
 def invoke(args):
     e=load_engine() if CONFIG.exists() else discover()
-    r=subprocess.run([*command_prefix(e),*args],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=90)
+    env = os.environ.copy()
+    env.pop('DOCKER_HOST', None)
+    env.pop('DOCKER_CONTEXT', None)
+    timeout = 600 if args and args[0] == 'pull' else 90
+    r=subprocess.run([*command_prefix(e),*args],env=env,stdin=subprocess.DEVNULL,
+                     capture_output=True,text=True,timeout=timeout)
     if r.returncode==0 and list(args[:2])==['image','inspect']:
         images=json.loads(r.stdout)
         for image in images:

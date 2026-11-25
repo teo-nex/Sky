@@ -1,8 +1,6 @@
-# Sky 0.1.0-beta.3-rc.2+study.2 — installation and first task
+# Sky 0.1.0-beta.3-rc.3+audit.2 — repository beta candidate
 
-Choose the archive for macOS Apple Silicon, Windows x86-64, or Linux x86-64.
-Study 2 pins selected research input files to their exact study hashes. For
-the closed beta, see [RC3 + Audit 2 downloads and instructions](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3%2Baudit.2). [Study 2 archives and checksums](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2).
+For the separate build with bundled Python and ChatGPT sign-in, use the [ChatGPT installer guide](CHATGPT-INSTALL.md). The manual local-gateway procedure below describes Audit 2.
 
 Configure a new installation for `codex/gpt-6.1-terra` and put the full
 specification in a read-only project file such as `TASK.md` (up to 16,000
@@ -16,13 +14,18 @@ python3 -I -B /path/to/sky.py run --project /path/to/repo \
 The worker reads the task, edits the declared files and runs the sealed checks.
 `RESULT.json` records the status, candidate location and task SHA-256. `DONE`
 requires successful checks and a candidate within the declared file scope.
-Review the candidate and check results before applying changes.
+Review the candidate before applying it. Packages target Linux and Windows x86-64
+and macOS Apple Silicon. The default beta profile uses the operator's project revision.
+The separately built `research` profile retains the frozen study input hashes.
 
 A native Windows/Linux/macOS Rust agent with a standard-library Python launcher.
 Repository checks can use Go, Rust/Cargo, JavaScript/Node/npm, TypeScript or Python
 when their toolchains and dependencies are in the selected Linux OCI image.
 On Windows the agent is native PE; checks use Linux containers through Docker
 Desktop. This is not native Windows process isolation.
+If Docker Desktop lives outside Program Files, add its CLI directory to PATH
+before setup. Sky records the resolved docker.exe for doctor and worker checks.
+If Docker has moved after setup, configure a new Sky installation.
 
 
 ## macOS Apple Silicon
@@ -41,8 +44,9 @@ languages select an existing arm64 toolchain image or build
 `images/Dockerfile.polyglot.macos` with Podman. Allow adequate **VM disk space** for
 source images and temporary build layers; host SSD space alone is insufficient.
 `prepare_image.py` uses the same selected local engine. Toolchain/dependency
-preparation is separate from networkless execution. `SOURCE.json` records the package source
-revision and runtime hashes.
+preparation is separate from networkless execution. The macOS platform addition
+has its own source commit and runtime hash table in `SOURCE.json`; the original
+Windows/Linux release archives and tag are unchanged.
 
 ## Install
 
@@ -52,13 +56,13 @@ and a local OpenAI-compatible streaming gateway. Binary installation needs no Ru
 Verify the platform archive against the private release's SHA256SUMS, extract it:
 
 ```sh
-python3 -I -B install.py --prefix "$HOME/sky-study2"
+python3 -I -B install.py --prefix "$HOME/sky-beta-rc3"
 # For the dependency-free Python example only:
-python3 -I -B "$HOME/sky-study2/sky.py" setup --model codex/gpt-6-luna --pull-image
-python3 -I -B "$HOME/sky-study2/sky.py" doctor
+python3 -I -B "$HOME/sky-beta-rc3/sky.py" setup --model codex/gpt-6-luna --pull-image
+python3 -I -B "$HOME/sky-beta-rc3/sky.py" doctor
 ```
 
-Windows: use `python` and Windows paths. Installation requires a NEW destination.
+On Windows, use `python` and absolute Windows paths. Install into a new directory on a local volume with persistent ACLs, such as NTFS.
 No elevation, global PATH, SSH, network, Docker daemon or gateway changes.
 Set `SKY_API_KEY` in the current shell through your existing secret manager.
 Only its variable name is saved. Never put credentials in a task or repository.
@@ -81,7 +85,7 @@ network dependencies before running the agent:
 ```sh
 python3 -I -B prepare_image.py --project /absolute/repository --base sha256:BASE_ID --tag sky-project:beta2 --output /absolute/new-build-evidence
 # Select the resulting IMAGE ID, not the mutable tag:
-python3 -I -B "$HOME/sky-study2/sky.py" setup --model codex/gpt-6-luna --image sha256:RESULT_ID
+python3 -I -B "$HOME/sky-beta-rc3/sky.py" setup --model codex/gpt-6-luna --image sha256:RESULT_ID
 ```
 
 Setup is immutable per installation; use a NEW installation to change image/model. Dependency preparation supports root package-lock.json (npm ci), Cargo.lock
@@ -98,12 +102,13 @@ for secrets, do not publish it. Root manifests are not a universal workspace res
 ## Work on a repository
 
 ```sh
-python3 -I -B "$HOME/sky-study2/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..."
+python3 -I -B "$HOME/sky-beta-rc3/sky.py" run --project /absolute/repository --task "Fix the routing regression; preserve existing behavior" --write middleware/router.go --check "go test ./..." --apply
 # Other sealed checks: cargo test --offline; npm test; node --test; tsc --noEmit;
 # python3 -B -m unittest discover -s tests -v
 ```
 
-Repeat `--write` and `--check` as needed. Every declared check must pass. Use
+Declare up to 64 writable paths across `--write` and `--create`, and up to 16
+checks. Inline tasks can contain up to 1,000 Unicode characters. Every declared check must pass. Use
 `--create path/new.ts` for an absent file under an existing directory. Check argv
 is parsed without a host shell; use an existing project script for pipelines.
 `--check-timeout` is 1–120 seconds per check, default 120. A model receives the task
@@ -138,19 +143,23 @@ to your model provider. Unknown hidden files remain excluded.
 
 Without `--apply`, original files remain unchanged. Apply requires all checks,
 explicit final `code_verify`, exact file scope and source hashes. Existing originals
-are backed up in runs/*/originals; newly created paths are recorded. Multi-file apply
-is not transactional: keep version control and inspect the diff. Ctrl+C retains
-partial evidence. No automatic quality retries or provider fallback.
+are backed up in `runs/*/originals`. An apply failure triggers rollback of files
+already published and records the outcome in `RESULT.json` and `APPLY-STATUS.json`.
+A process kill, power loss or concurrent edits can require manual recovery.
+Use `APPLY-PLAN.json` and the backups to verify source state in that case.
 
 Each run keeps its selection hashes, sealed checks, native response, candidate,
 check receipts, RESULT.json and logs. Keep these private. HTTP 200 is not success;
 missing upstream usage is unknown, never zero or a monetary price. `doctor` tests
-an actual container lifecycle with zero model calls. Updates use a NEW directory.
+an actual container lifecycle with zero model calls and reports whether the
+installation volume meets the launch space requirement in `run_disk_ready`.
+Updates use a NEW directory.
 Removal: `python3 -I -B /path/sky.py uninstall --yes --purge` after saving evidence;
 only the owned installation is removed, not your project or Docker images.
 
-The release notes describe the Study 2 platform checks and measured tasks.
-[Study 2 release notes](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2).
+See [the historical beta.2 acceptance record](https://github.com/teo-nex/Sky/blob/v0.1.0-beta.2/docs/CLOSED-BETA.md) for the versions, upstream
+repositories and failures covered by that release. This operator-assisted, unsigned closed beta is not a
+universal repository certification, fresh-OS install test or token-saving benchmark.
 
 ## Agent First / headless MCP integration
 

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
-VERSION='0.1.0-beta.3-rc.3+onboarding.3'
+VERSION='0.1.0-beta.3-rc.3+onboarding.4'
 MIN_RUN_DISK_BYTES=5*1024**3
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True

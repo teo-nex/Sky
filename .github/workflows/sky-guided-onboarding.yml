@@ -2,7 +2,7 @@ name: Sky guided installer candidates
 
 on:
   push:
-    branches: [feature/sky-guided-onboarding, feature/sky-install-15min, feature/sky-full-onboarding-release]
+    branches: [main, feature/sky-guided-onboarding, feature/sky-install-15min, feature/sky-full-onboarding-release]
   workflow_dispatch:
 
 permissions:
@@ -35,7 +35,11 @@ jobs:
           persist-credentials: false
       - name: Run source tests
         shell: bash
-        run: python -B -m unittest discover -s beta -p 'test_*.py'
+        run: |
+          python -B -m unittest discover -s beta -p 'test_*.py'
+          features="$(python -B beta/build_package.py --print-features)"
+          cargo test --manifest-path crates/sky/Cargo.toml --locked --offline --features "$features" \
+            --test provider_status_loopback
       - name: Build the native core and portable installer
         shell: bash
         env:

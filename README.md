@@ -6,11 +6,9 @@ Sky is an experimental execution layer for AI coding agents. A parent delegates 
 
 **[Sky 0.1.0-beta.3](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3)** includes the guided installer for macOS Apple Silicon, Windows x64 and Linux x64. [Installation and first task](beta/CHATGPT-INSTALL.md).
 
-**[Audit 2 closed beta 0.1.0-beta.3-rc.3+audit.2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.3%2Baudit.2)** targets macOS Apple Silicon, Windows x86-64 and Linux x86-64.
-[Install the beta / first task](beta/README.en.md) · [Установка беты и первая задача](beta/README.ru.md).
-The [published RC2 Study 2 release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) has its own installation notes and downloads.
+Use the guided installer for ChatGPT sign-in or follow the local gateway instructions in [English](beta/README.en.md) or [Russian](beta/README.ru.md). Run `doctor --check-model` to check an already configured local gateway.
 
-The beta supports bounded repositories with explicit writable paths and operator-defined checks for Go, Rust, Node/JavaScript and Python. Checks build in a disposable copy, using a pinned image with prepared dependencies. The published Audit 2 beta uses Python 3.11+, a compatible local gateway and a running container engine. Windows uses Docker Desktop in Linux mode. macOS supports a running local Podman machine or Docker Desktop. The [beta.2 acceptance record](docs/CLOSED-BETA.md) covers the older beta. Token savings measured for Study 2 apply to that release and its study tasks.
+The beta supports bounded repositories with explicit writable paths and operator-defined checks for Go, Rust, Node/JavaScript and Python. Checks run in a disposable copy using a pinned image. Windows uses Docker Desktop in Linux mode. macOS supports a local Podman machine or Docker Desktop. Token savings measured for [RC2 Study 2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) apply to that release and its study tasks.
 
 ## Agent First · headless
 
@@ -28,13 +26,13 @@ In the current Sky/mini-SWE-agent comparison, the parent is deterministic and us
 
 | Platform | Agent | Research executor | Source branch |
 | --- | --- | --- | --- |
-| macOS | Original research runtime | Dedicated OCI research environment | [`research/sky-mini-oci-fullfeatures-v349`](https://github.com/teo-nex/Sky/tree/research/sky-mini-oci-fullfeatures-v349) |
-| Linux | Native ELF, project-capable v359 | Linux OCI | [`research/sky-linux-project-v359`](https://github.com/teo-nex/Sky/tree/research/sky-linux-project-v359) |
-| Windows | Native PE and Python 3.13, project-capable v359 | Linux OCI through Docker Desktop | [`research/sky-windows-project-v359`](https://github.com/teo-nex/Sky/tree/research/sky-windows-project-v359) |
+| macOS | Original research runtime | Dedicated OCI research environment | [`research/sky-mini-oci-fullfeatures-v349`](https://github.com/teo-nex/Sky/tree/c4cbb58db03fa20c83d2fb923451ab41df5db4ea) |
+| Linux | Native ELF, project-capable v359 | Linux OCI | [`research/sky-linux-project-v359`](https://github.com/teo-nex/Sky/tree/23da18aef0b19d7c444bbf147b4e982979832e54) |
+| Windows | Native PE and Python 3.13, project-capable v359 | Linux OCI through Docker Desktop | [`research/sky-windows-project-v359`](https://github.com/teo-nex/Sky/tree/21557e58f9f58cee3f14259c5be3a1c636eb292e) |
 
 These historical snapshots remain unchanged. The current beta combines their platform implementations in `crates/sky` with a relocatable runtime in `beta/`. The Windows agent runs natively; its executor is **Linux OCI**, not native Windows isolation. See [platform details](docs/PLATFORMS.md).
 
-The default branch now contains the unified beta source. Historical source and outcomes remain on their named research branches. The separately qualified [Windows cleanup update](docs/WINDOWS-CLEANUP-v355.md) is published on [`research/sky-windows-cleanup-v355`](https://github.com/teo-nex/Sky/tree/research/sky-windows-cleanup-v355), with exact source and runtime helper hashes. Historical branches remain unchanged.
+The default branch now contains the unified beta source. Historical source and outcomes remain on their named research branches. The separately qualified [Windows cleanup update](docs/WINDOWS-CLEANUP-v355.md) is published on [`research/sky-windows-cleanup-v355`](https://github.com/teo-nex/Sky/tree/82728aa08fd0f338f7798f438d804c32e9a6f5ca), with exact source and runtime helper hashes. Historical branches remain unchanged.
 
 ## Research edition — English + Русский
 
@@ -61,7 +59,7 @@ The [historical chapter](site/research/en/lineage.html) also inventories recover
 
 The report also includes the earlier 2,113-pair native-worker study, separate MBPP function cohorts, negative results and preserved unknown usage. These belong to different versions and are not pooled. For that historical research cohort, five external repository evaluators were qualified and **external model results were zero**. The current beta has a separate [multilingual repository integration record](docs/CLOSED-BETA.md); it is not pooled into those research measurements.
 
-Exact project-capable sources: [Linux v359](https://github.com/teo-nex/Sky/tree/research/sky-linux-project-v359) (`23da18a`) and [Windows v359](https://github.com/teo-nex/Sky/tree/research/sky-windows-project-v359) (`21557e5`). These research measurements remain tied to those historical snapshots; they are not measurements of the unified beta.
+Exact project-capable sources: [Linux v359](https://github.com/teo-nex/Sky/tree/23da18aef0b19d7c444bbf147b4e982979832e54) (`23da18a`) and [Windows v359](https://github.com/teo-nex/Sky/tree/21557e58f9f58cee3f14259c5be3a1c636eb292e) (`21557e5`). These research measurements remain tied to those historical snapshots; they are not measurements of the unified beta.
 
 Raw model traces, credentials, private graders, complete task banks and reference patches are excluded from this edition. Aggregate publication does not imply a fully independently reproducible benchmark release. [Methods and release boundaries](docs/RESEARCH.md).
 

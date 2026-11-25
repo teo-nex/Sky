@@ -49,6 +49,10 @@ def verify(archive, root, source_commit):
     core = str(prefix / 'bin' / ('sky-core.exe' if os.name == 'nt' else 'sky-core'))
     assert run([core, '--version']).strip().endswith(' ' + version)
     assert run([core, '--build-profile']).strip() == 'sky::public-input-profile::beta::v1'
+    assert '--check-model' in run([*sky, 'doctor', '--help'])
+    subprocess.run([sys.executable, '-B', str(Path(__file__).with_name('test_beta.py')),
+                    'BetaTests.test_installed_native_gateway_probe'], check=True, timeout=100,
+                   env={**os.environ, 'SKY_TEST_INSTALLED_PREFIX': str(prefix)})
 
     # Only validate MCP configuration. No model, container or account access.
     for name, value in [('config.json', {'provider': 'chatgpt', 'model': 'fixture-only'}),
@@ -93,9 +97,10 @@ def verify(archive, root, source_commit):
             'sha256': digest, 'source_commit': source_commit, 'version': version,
             'platform': sys.platform, 'installer_and_resume': 'verified',
             'mcp_handshake': 'verified', 'decline_and_restore': 'verified',
+            'local_gateway_probe': 'verified_503_heartbeat_and_usage',
             'archive_verification_to_install_seconds': unpack_to_install,
             'launcher_install_seconds': installed['install_seconds'],
-            'fixture_scope': 'local archive and MCP; engine, browser and model excluded',
+            'fixture_scope': 'local archive, MCP and synthetic loopback gateway; engine, browser and upstream model excluded',
             'model_calls': 0, **checked}
 
 

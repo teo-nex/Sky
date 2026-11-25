@@ -83,16 +83,25 @@ def canonical_path(path, *, existing=True):
     return path
 
 
+def docker_desktop_locations():
+    local = os.environ.get('LOCALAPPDATA')
+    roots = [Path(local)/'Programs/DockerDesktop'] if local else []
+    roots.append(Path(os.environ.get('ProgramFiles', r'C:\Program Files'))/'Docker/Docker')
+    return [root for root in roots if root.is_absolute()]
+
+
 def discover_docker():
     """Resolve an operator's Docker CLI during setup, outside the runtime sandbox."""
-    default = Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'Docker/Docker/resources/bin'
-    for entry in [*os.get_exec_path(), str(default)]:
+    for entry in os.get_exec_path():
         directory = Path(entry.strip('"'))
-        if directory.is_absolute():
-            executable = directory / 'docker.exe'
-            if executable.is_file():
-                return canonical_path(executable.resolve(strict=True))
-    raise ValueError('Docker Desktop CLI not found. Add its bin directory to PATH, then run setup again.')
+        executable = directory/'docker.exe'
+        if directory.is_absolute() and executable.is_file():
+            return canonical_path(executable.resolve(strict=True))
+    for root in docker_desktop_locations():
+        executable = root/'resources/bin/docker.exe'
+        if executable.is_file():
+            return canonical_path(executable.resolve(strict=True))
+    raise ValueError('Docker Desktop CLI not found. Run the Sky installer or add its bin directory to PATH.')
 
 
 def configured_docker():

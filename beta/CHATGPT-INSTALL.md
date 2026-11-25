@@ -1,19 +1,27 @@
 # Sky с мастером подключения
 
-Кандидат **0.1.0-beta.3-rc.3+onboarding.4** для macOS Apple Silicon, Windows x64 и Linux x64. Скачайте архив своей платформы из [успешной сборки ветки](https://github.com/teo-nex/Sky/actions/workflows/sky-guided-onboarding.yml?query=branch%3Afeature%2Fsky-install-15min). В артефакте лежат архив и квитанция INSTALL-CHECK.json с его SHA-256.
+Кандидат **0.1.0-beta.3-rc.3+onboarding.5** для macOS Apple Silicon, Windows x64 и Linux x64. Скачайте архив своей платформы из [успешной сборки ветки](https://github.com/teo-nex/Sky/actions/workflows/sky-guided-onboarding.yml?query=branch%3Afeature%2Fsky-full-onboarding-release). В артефакте лежат архив и квитанция INSTALL-CHECK.json с его SHA-256.
 
 ## Быстрая установка
 
 1. Распакуйте архив целиком. Запустите **Install Sky.command** на Mac, **Install Sky.cmd** на Windows или **./install-sky.sh** в Linux.
-2. Держите запущенным контейнерный движок. На Windows используйте Docker Desktop в режиме Linux. Установщик начнёт скачивать образ воркера в фоне, пока вы входите в ChatGPT. На Mac подойдёт Docker Desktop или существующая VM Podman. Python входит в пакет.
-3. В открывшейся странице OpenAI войдите в ChatGPT и подтвердите подключение. Доступные модели и квота зависят от плана, региона и настроек аккаунта. Если рекомендуемой модели нет в каталоге, мастер предложит выбрать доступную. Sky использует [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source).
+2. Установщик проверит локальный контейнерный движок. Если его нет, согласитесь на установку Docker из официального источника и подтвердите системные запросы. Python входит в пакет.
+3. Когда движок запустится, Sky начнёт скачивать закреплённый по digest образ воркера в фоне. В открывшейся странице OpenAI войдите в ChatGPT и подтвердите подключение. Доступные модели и квота зависят от плана, региона и настроек аккаунта. Если рекомендуемой модели нет в каталоге, мастер предложит выбрать доступную. Sky использует [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source).
 4. В меню выберите **Connect a project**. Укажите папку, MCP-клиент, разрешённые файлы и команду проверки. Для демонстрации можно выбрать **Run a sample task with Sky**. Перед единственным заданием установщик спросит согласие на расход квоты.
 
 Установщик работает в каталоге текущего пользователя. Повторный запуск сверяет файлы и продолжает работу с этой же установкой. Артефакты предварительной сборки не подписаны. Для установки без авторизации и контейнерной проверки передайте установщику **--install-only**, для отдельного входа через браузер — **--login-only**. Если мастер закрылся, запустите установщик снова или добавьте **onboard** к напечатанной команде Sky.
 
+## Установка Docker с нуля
+
+- **macOS Apple Silicon.** Установщик скачивает официальный Docker Desktop 4.100.1, сверяет SHA-256 и подпись приложения, устанавливает его в Applications и запускает. macOS может запросить пароль администратора, Docker — принятие лицензии. Если уже запущена подходящая VM Podman, Sky использует её.
+- **Windows x64.** На Windows 10/11 установщик использует Docker Desktop 4.100.1 для текущего пользователя и WSL 2. SHA-256 проверяется до запуска. При отсутствующем WSL 2 подготовку нужно подтвердить через Windows. После запроса перезагрузки запустите тот же установщик повторно. Если администратор отключил виртуализацию или WSL, потребуется его помощь.
+- **Linux x64.** Существующий Docker Engine используется через локальный системный сокет. На Ubuntu и Debian установщик может подключить подписанный репозиторий Docker и установить Engine через apt. Для этого нужен sudo. Доступ через группу docker эквивалентен root и требует отдельного согласия. Если установщик добавил пользователя в группу, выйдите из системы, войдите снова и повторите запуск. На других дистрибутивах можно использовать уже настроенный совместимый Docker Engine.
+
+Флаг **--install-engine** передаёт согласие на установку системной зависимости при запуске из агента. Подтверждения ОС, условия Docker, вход в ChatGPT и выдачу root-эквивалентных прав через группу docker подтверждает пользователь. Установщик сохраняет пакет Sky при прерывании и продолжает с него при повторном запуске.
+
 ## Время до первого результата
 
-Цель для чистой машины — до 15 минут от начала загрузки до первого проверенного кандидата. Сюда входят подготовка движка, вход и выполнение демонстрационной задачи. Установщик выводит время подготовки воркера, а квитанция демо содержит время выполнения. Для полного замера учитывайте общее время от загрузки. Замеры с готовым движком или имитацией входа подтверждают только пройденные шаги. Для сборки требуется установленный контейнерный движок.
+Цель для чистой машины — до 15 минут от начала загрузки до первого проверенного кандидата. Сюда входят подготовка движка, вход и выполнение демонстрационной задачи. Установщик выводит время подготовки воркера, а квитанция демо содержит время выполнения. Для полного замера учитывайте общее время от загрузки. Замеры с готовым движком или имитацией входа подтверждают только пройденные шаги.
 
 ## Подключение и первый запуск
 
@@ -39,6 +47,6 @@ sky benchmark --against codex --codex-home ПУТЬ --model МОДЕЛЬ --allow
 
 ## English quick start
 
-Extract the entire archive and run the installer for your platform. Keep Docker running in Linux container mode. On macOS an existing Podman VM also works. Sign in to ChatGPT in your browser. Choose **Connect a project** to confirm the writable scope, check and client, or **Run a sample task with Sky** to test one isolated task with your model quota. Reload the trusted project in Codex or copy the manual stdio settings to your MCP client. The optional **benchmark** command compares one task using a dedicated signed-in Codex home.
+Extract the entire archive and run the installer for your platform. The installer reuses a compatible local engine or offers to install Docker Desktop on Apple Silicon and Windows x64, or Docker Engine on Ubuntu and Debian x64. Confirm any platform, Docker or WSL prompts and rerun the same installer after a requested restart. Sign in to ChatGPT in your browser. Choose **Connect a project** to confirm the writable scope, check and client, or **Run a sample task with Sky** to test one isolated task with your model quota. Reload the trusted project in Codex or copy the manual stdio settings to your MCP client. The optional **benchmark** command compares one task using a dedicated signed-in Codex home.
 
 The package bundles [Astral standalone CPython 3.12.16](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110) and its accompanying licenses. The Windows package includes the interpreter for Sky. GUI libraries and Python development tools stay outside the installer.

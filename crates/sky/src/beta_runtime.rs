@@ -36,11 +36,11 @@ const PINS:&[(&str,&str)]=&[
     ("helper_windows.py","a20d60edb4abff0d5dc1beedacd3b91e27ca68729ab15c7a1df77eeb00f52195"),
     ("image_profile.py","3316c668aa69ac5b0111bcd2be83b44312adf6d57df566c7e513682c913eacbd"),
     ("image_profile_macos.py","a8985489821fda4a51619f451cb85b565e80011a5d82d5bcac45ab6aafde6a9e"),
-    ("macos_engine.py","7e87f400c8b1bfbb52531d3104162d99e2b2271f38c70a9f07c6caaafd35e7e0"),
+    ("macos_engine.py","9f3c191e0437016f4ed4422c3d69daa91df0b46eeb74bcb04c26738397d5a689"),
     ("oci_environment.py","e3920acb1237bc7812a795ce479f7289147e1b21daf27898aaa398f52b0e8a13"),
     ("oci_linux.py","a7b646f629d9bd80f0ccd14da42b5ac54f6d94f2c52d12bd77a43429fb931bbd"),
     ("oci_macos.py","2afb4155c4fb8c2c9dbbd8dda6c147f07408937fc03e26799e60931e500e4947"),
-    ("oci_windows.py","20b90dd21757a988ee9f08aa19d7fe1a1c82d6a0f922a6b6a9c84928f9f1497c"),
+    ("oci_windows.py","cca35b908314a76fabdde5860b62d917cf6ea823529df7fef6955056a74f3d32"),
     ("sky_oci_command.py","7e6ab2f6595c4577a49f1f27e4e16288f54ccb77fb9a53c06888e5aaa0fcf0cf"),
     ("stdio_bridge.py","1cccfad625a713bd6c060b0eadb1f224917fff9433851caa5af72e1d934f7465"),
 ];

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install a verified beta package into a new owned directory; no elevation/PATH edits."""
+"""Install a verified beta package into a new owned directory and optionally prepare the local engine."""
 import argparse,hashlib,json,os,platform,shutil,subprocess,sys,time,uuid
 from pathlib import Path
 
@@ -111,6 +111,13 @@ def onboard(source, args):
         subprocess.run([*command,'chatgpt-login'],check=True)
         return
     setup_started = time.monotonic()
+    sys.path.insert(0, str(prefix/'runtime'))
+    sys.path.insert(0, str(prefix))
+    from engine_install import ensure
+    engine = ensure(args.install_engine)
+    print(json.dumps({'stage': 'engine_ready', 'engine': engine,
+                      'engine_seconds': round(time.monotonic()-setup_started, 3)}), flush=True)
+    setup_started = time.monotonic()
     if not (prefix/'config.json').exists():
         setup=['setup','--chatgpt','--pull-image']
         if args.model:
@@ -147,6 +154,8 @@ if __name__=='__main__':
     mode.add_argument('--install-only',action='store_true',help='Install and verify binaries without account or engine access')
     mode.add_argument('--login-only',action='store_true',help='Install and connect ChatGPT before setting up the container engine')
     mode.add_argument('--guided',action='store_true',help='Open the onboarding menu, also with redirected input')
+    p.add_argument('--install-engine', action='store_true',
+                   help='Authorize official Docker installation and necessary OS setup if no engine is ready')
     p.add_argument('--model',help='Choose a model available on your ChatGPT plan')
     p.add_argument('--project',help='Optional project directory for MCP configuration')
     p.add_argument('--write',action='append',default=[])
@@ -155,6 +164,8 @@ if __name__=='__main__':
     a=p.parse_args()
     if not a.onboard and not a.prefix:
         p.error('--prefix is required for manual installations')
+    if a.install_engine and (not a.onboard or a.install_only or a.login_only):
+        p.error('--install-engine requires full onboarding')
     if a.project and (not a.onboard or not a.check or a.install_only or a.login_only or a.guided):
         p.error('--project requires onboarding and at least one --check')
     if not a.project and (a.codex or a.write or a.check):

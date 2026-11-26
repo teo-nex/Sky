@@ -505,7 +505,7 @@ class Manager:
         details = final.get('result', final)
         value['usage'] = details.get('usage', {'state': 'unknown'})
         names = (('candidate', 'candidate_revision', 'candidate_receipt_sha256', 'changed_file_count')
-                 if final['state'] == 'SUCCEEDED' else ('error', 'next_step'))
+                 if final['state'] == 'SUCCEEDED' else ('status', 'error', 'next_step', 'timed_out_checks'))
         value.update((name, details[name]) for name in names if name in details)
         return value
 
@@ -622,8 +622,8 @@ class Manager:
                  'cancel_requested': (j['folder'] / 'CANCEL').exists(), 'retries': 0}
         if final is not None and state != 'SUCCEEDED':
             details = final.get('result', final)
-            if 'error' in details:
-                value['error'] = details['error']
+            value.update((name, details[name]) for name in ('status', 'error', 'timed_out_checks')
+                         if name in details)
         return value
 
     def status(self, args):

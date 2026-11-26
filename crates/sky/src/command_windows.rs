@@ -371,6 +371,13 @@ pub fn execute_until(
             return Err(failed());
         }
         return if reason == "ROW_TIMEOUT" {
+            // The helper acknowledges the stop marker after cleanup. The core
+            // owns the cause and knows this stop came from the check's deadline.
+            let stderr = if stderr.is_empty() || stderr.starts_with("CancellationRequested:") {
+                "Check command exceeded its time limit"
+            } else {
+                stderr
+            };
             Ok(CommandReceipt {
                 exit_code: None,
                 timed_out: true,

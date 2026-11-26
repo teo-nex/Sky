@@ -250,6 +250,12 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
     }
 
     pub fn dispatch(&mut self, line: &str, cancel: &AtomicBool) -> JsonValue {
+        self.dispatch_with_read_limit(line, cancel, crate::tool_text::MAX_CHAR_CAP)
+    }
+
+    pub(crate) fn dispatch_with_read_limit(
+        &mut self, line: &str, cancel: &AtomicBool, read_limit: usize,
+    ) -> JsonValue {
         if self.poisoned || self.session.state.is_poisoned() || self.native_quarantined() {
             self.poisoned = true;
             self.session.gate.close();
@@ -279,7 +285,7 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
         };
 
         if is_core && !is_blocked {
-            let resp = self.session.dispatch(line);
+            let resp = self.session.dispatch_with_read_limit(line, read_limit);
             if self.session.state.is_poisoned() {
                 self.poisoned = true;
             }

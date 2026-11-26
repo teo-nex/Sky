@@ -26,6 +26,8 @@ pub const TOOL_NAMES: [&str; 11] = [
 
 const INVALID_TURN: &str = "INVALID_TURN";
 const MAX_CALLS: usize = 32;
+// Share at most two full read pages among the reads in a model turn.
+const MAX_BATCH_READ_CHARS: usize = 2 * crate::tool_text::MAX_CHAR_CAP;
 const MAX_ARG_NODES_TOTAL: usize = 8192;
 
 fn check_arguments_bounded(
@@ -209,8 +211,10 @@ pub fn dispatch(
 ) -> Result<Vec<JsonValue>, &'static str> {
     let lines = prepare_request_lines(turn)?;
     let mut results = Vec::with_capacity(lines.len());
+    let reads = turn.tool_calls.iter().filter(|call| call.name == "code_read").count();
+    let read_limit = (MAX_BATCH_READ_CHARS / reads.max(1)).min(crate::tool_text::MAX_CHAR_CAP);
     for line in lines {
-        results.push(tools.dispatch(&line, cancel));
+        results.push(tools.dispatch_with_read_limit(&line, cancel, read_limit));
     }
     Ok(results)
 }

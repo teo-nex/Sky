@@ -237,6 +237,44 @@ class RepositoryTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(target.stat().st_mode),0o755)
             self.assertEqual(target.read_bytes(),source.read_bytes())
 
+    def test_build_files_can_be_selected_explicitly_as_read_only(self):
+        from agent import validate_scope
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            (root / 'build').mkdir()
+            (root / 'build/source.txt').write_text('selected')
+            (root / 'build/unselected.txt').write_text('skipped')
+            (root / 'build/.env').write_text('skipped')
+            (root / 'app.py').write_text('pass')
+            self.assertEqual(set(sky.selected(root)), {'app.py'})
+            names = ['build/source.txt']
+            files = sky.selected(root, names)
+            self.assertEqual(set(files), {'app.py', 'build/source.txt'})
+            with self.assertRaisesRegex(ValueError, 'read-only'):
+                validate_scope(root, files, names, [], ['python3 app.py'], read_only=names)
+            for invalid in ('app.py', 'build/.env', 'build', 'build/missing.txt', '../outside'):
+                with self.subTest(invalid=invalid), self.assertRaises((ValueError, FileNotFoundError)):
+                    sky.selected(root, [invalid])
+
+    def test_worker_telemetry_retains_only_measurements_and_symbolic_diagnostics(self):
+        events = [
+            {'event': 'reasoning_route', 'request_bytes': 1024},
+            {'event': 'reasoning_route', 'request_bytes': True},
+            {'event': 'reasoning_route', 'request_bytes': 4096},
+            {'event': 'model_protocol_failure', 'stage': 'stream_finish', 'reason': 'MISSING_DONE',
+             'raw': 'fixture private stream content'},
+            {'event': 'model_protocol_failure', 'stage': 'sse_decode', 'reason': 'bad payload'},
+            {'event': 'context_limit', 'stage': 'append_tool_history', 'limit_bytes': 192000,
+             'history_bytes': 179000},
+        ]
+        self.assertEqual(sky.worker_telemetry(events, 'PROTOCOL_ERROR'), {
+            'request_bytes': 5120, 'peak_request_bytes': 4096, 'measured_requests': 2,
+            'diagnostic': {'stage': 'stream_finish', 'reason': 'MISSING_DONE'},
+        })
+        self.assertEqual(sky.worker_telemetry(events, 'CONTEXT_LIMIT')['diagnostic'],
+                         {'stage': 'append_tool_history', 'limit_bytes': 192000, 'history_bytes': 179000})
+        self.assertNotIn('diagnostic', sky.worker_telemetry(events, None))
+
     def test_provider_usage_does_not_impute_missing_turns_or_cache(self):
         with tempfile.TemporaryDirectory() as d:
             stderr=Path(d)/'stderr.log'

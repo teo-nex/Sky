@@ -129,6 +129,15 @@ is parsed without a host shell; use an existing project script for pipelines.
 `--check-timeout` is 1–120 seconds per check, default 120. A model receives the task
 and inventory, then reads source itself. Source is not preloaded.
 
+Use `--include-build-file build/source.txt` to include one exact read-only file under
+a directory named `build`. Repeat the flag for additional files. The rest of the
+directory stays outside the snapshot.
+
+Reads in one model turn share up to 24,000 displayed characters, with a ceiling of
+12,000 per page. Use the returned cursor for the rest of a page. An exact repeat
+within the same file version refers back to its earlier result in model history.
+The original tool receipts remain in the run artifacts.
+
 Checks run on a disposable `/scratch/check-project` copy so compilers can write
 outputs; they cannot alter the attested source. Only explicitly permitted source
 changes are candidates for delivery. Build artifacts/caches are not delivered.

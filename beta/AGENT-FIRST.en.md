@@ -21,7 +21,20 @@ Repeat `--check-input` for acceptance files that must remain unchanged across jo
 
 Successful results carry a revision and the SHA-256 of `state/VERIFIED-CANDIDATE.json`. Sky checks the candidate again on retrieval. A missing or modified candidate returns `CANDIDATE_INVALIDATED`. Following an interrupted server, saved unfinished jobs report `INTERRUPTED` and keep their evidence and consumed slots.
 
-The terminal result summarizes worker usage as complete, partial, or unknown. Parent-client usage is recorded by the client.
+The terminal result summarizes worker token usage as complete, partial, or unknown.
+`worker_telemetry` reports measured worker request body bytes and, when available,
+the context limit or symbolic protocol failure. Match `request_id` in MCP with
+`run_id` in the launcher receipt. Parent-client usage is recorded by the client.
+
+Use the compact `sky_run` response or pass `summary_only: true` to `sky_result`.
+`summary_json_bytes` measures the compact JSON before that size field is added.
+Retain raw evidence on disk. Capture acceptance logs to disk and read a bounded
+excerpt when reviewing a failure. For parallel sibling candidates on one baseline,
+review the combined diff and run acceptance on an integration branch before
+transferring the changes to the source project.
+
+Add `--include-build-file build/source.txt` at `agent-init` to select an exact
+read-only file from a normally excluded `build` directory.
 
 `agent-init` writes a bounded `.sky-agent/policy.json` and appends parent instructions to `AGENTS.md`, retaining exact originals for removal. `--codex` also adds `.codex/config.toml`: a stdio `sky` MCP server and both `features.multi_agent = false` and `features.multi_agent_v2 = false`. Existing `[features]` settings or an existing Sky server cause an explicit merge conflict before any write. Home/global configuration, PATH, auth and services are never edited. Trust/reload the project in the client, then call `sky_policy`; a file written or a successful doctor is not proof that the client loaded it. Client policies and command-line overrides may take precedence.
 
@@ -40,7 +53,7 @@ The policy can declare up to 64 writable paths and 16 checks. A task may contain
 
 Submission IDs are idempotent for the same task, persist across normal server restarts and reject reuse for a different task. The lifetime job budget is not reset by restarting. Concurrency is bounded; full admission fails instead of hiding a queue. No automatic retry, fallback, nested worker or auto-apply is offered. EOF/SIGTERM requests cooperative cancellation and drains owned workers. Abandoned locks or jobs without final receipts require inspection; they are not silently retried. Evidence remains under the installation's `runs` directory.
 
-The operator fixes files, checks and model before delegation. Per worker: 32 requests, 96 tool calls, 600 seconds, 192,000 context characters and 12,000 output tokens per request. This is an upper bound, not a reservation or financial price. Use `sky_result` to distinguish verified delivery from a failed/cancelled attempt.
+The operator fixes files, checks and model before delegation. Per worker: 32 requests, 96 tool calls, 600 seconds, 192,000 UTF-8 context bytes and 12,000 output tokens per request. This is an upper bound, not a reservation or financial price. Use `sky_result` to distinguish verified delivery from a failed/cancelled attempt.
 
 ## Enforcement boundary
 

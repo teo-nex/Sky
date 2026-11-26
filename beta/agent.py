@@ -72,7 +72,7 @@ def validate_task(task):
     return task
 
 
-def validate_scope(project, files, write_paths, create_paths, checks):
+def validate_scope(project, files, write_paths, create_paths, checks, *, read_only=()):
     from check_runner import parse_command, wrapper
     from general_project import MAX_FILES, canonical, relative
 
@@ -80,6 +80,8 @@ def validate_scope(project, files, write_paths, create_paths, checks):
     creates = sorted({relative(path) for path in create_paths})
     if not 1 <= len(writes) + len(creates) <= MAX_WRITABLE_PATHS or set(writes) & set(creates):
         raise ValueError(f'Declare 1–{MAX_WRITABLE_PATHS} distinct writable paths across --write and --create')
+    if {path.casefold() for path in writes + creates} & {path.casefold() for path in read_only}:
+        raise ValueError('Explicitly included build files are read-only')
     if any(path not in files for path in writes):
         raise ValueError('Writable paths must already exist and be selected')
     occupied = {path.casefold() for path in files}
@@ -146,8 +148,10 @@ def init(sky, args):
         raise ValueError('Project and installation must be disjoint directories')
     from general_project import MAX_FILE, MAX_FILES, MAX_TOTAL, relative
 
-    files = sky.selected(project)
-    writes, creates, _ = validate_scope(project, files, args.write, args.create, args.check)
+    include_build = sorted(set(getattr(args, 'include_build_file', ())))
+    files = sky.selected(project, include_build)
+    writes, creates, _ = validate_scope(project, files, args.write, args.create, args.check,
+                                        read_only=include_build)
     if 'AGENTS.md' not in files and len(files) + len(creates) >= MAX_FILES:
         raise ValueError('AGENTS.md added by onboarding would exceed the repository file limit')
     check_inputs = {}
@@ -183,10 +187,12 @@ def init(sky, args):
               'native_subagents_disabled_in_project_config': bool(args.codex),
               'parent_bypass_prevention': False, 'nested_workers': False,
               'parent_feedback': parent_feedback}
+    if include_build:
+        policy['include_build_files'] = include_build
     policy_data = json_bytes(policy)
     policy_sha = hashlib.sha256(policy_data).hexdigest()
     workflow = (
-        'Use sky_submit, sky_status, sky_review, sky_feedback and sky_result. '
+        'Use sky_submit, sky_status, sky_review, sky_feedback and sky_result with summary_only=true. '
         if policy['parent_feedback'] else
         SKY_RUN_INSTRUCTION + ' '
         'Use sky_policy if you need to inspect the configured scope. '
@@ -200,7 +206,10 @@ def init(sky, args):
             'The operator fixes writable files, acceptance commands, model and limits. Do not edit .sky-agent,\n'
             '.codex, the installation or policy to broaden authority. Workers use their sealed tools; no nesting.\n'
             'Return the terminal status and candidate to the operator for review before applying. A tool success\n'
-            'or lower token count does not establish correctness. This policy does not sandbox the parent.\n'
+            'or lower token count does not establish correctness. Use the compact result for routine status. '
+            'Read retained evidence only when needed and capture check output to a file before taking a bounded excerpt. '
+            'For sibling candidates on the same baseline, review their combined diff and verify it on a clean integration '
+            'branch before transferring it into the source project. This policy does not sandbox the parent.\n'
             '<!-- END SKY AGENT POLICY -->\n').encode()
     new_agents = (original_agents or b'') + text
     if len(new_agents) > MAX_FILE or sum(path.stat().st_size for path in files.values()) + len(text) > MAX_TOTAL:
@@ -414,8 +423,10 @@ class Manager:
                 raise ValueError('Parallel job limit reached; no hidden queue')
             self.sky.require_run_space(self.sky.BASE)
             project = Path(self.policy['project'])
-            files = self.sky.selected(project)
-            validate_scope(project, files, self.policy['write'], self.policy['create'], self.policy['checks'])
+            include_build = self.policy.get('include_build_files', ())
+            files = self.sky.selected(project, include_build)
+            validate_scope(project, files, self.policy['write'], self.policy['create'], self.policy['checks'],
+                           read_only=include_build)
             check_inputs = self.policy.get('check_inputs', {})
             if any(name not in files or sha(files[name]) != digest for name, digest in check_inputs.items()):
                 raise ValueError('Pinned acceptance inputs have changed; review the project configuration')
@@ -460,8 +471,9 @@ class Manager:
                 raise ValueError('Invalid delivery revision')
         except (ValueError, OSError, TypeError, KeyError):
             failure = {'ok': False, 'error': 'CANDIDATE_INVALIDATED: verified candidate changed or is missing'}
-            if 'usage' in result:
-                failure['usage'] = result['usage']
+            for key in ('run_id', 'usage', 'worker_telemetry'):
+                if key in result:
+                    failure[key] = result[key]
             return final | {'state': 'FAILED', 'result': failure}
         return final
 
@@ -471,9 +483,11 @@ class Manager:
                  'evidence_directory': str(job['folder'])}
         details = final.get('result', final)
         value['usage'] = details.get('usage', {'state': 'unknown'})
-        names = (('candidate', 'candidate_revision', 'candidate_receipt_sha256', 'changed_file_count')
+        names = (('candidate', 'candidate_revision', 'candidate_receipt_sha256', 'changed_file_count', 'checks')
                  if final['state'] == 'SUCCEEDED' else ('error', 'next_step'))
-        value.update((name, details[name]) for name in names if name in details)
+        fields = names + ('run_id', 'worker_telemetry')
+        value.update((name, details[name]) for name in fields if name in details)
+        value['summary_json_bytes'] = len(json.dumps(value, ensure_ascii=True, separators=(',', ':')).encode())
         return value
 
     def execute(self, ident):
@@ -487,6 +501,8 @@ class Manager:
                 command.append('--' + key + '=' + name)
         for check in p['checks']:
             command.append('--check=' + check)
+        for name in p.get('include_build_files', ()):
+            command.append('--include-build-file=' + name)
         if p.get('check_inputs'):
             command.append('--pinned-check-inputs=' + json.dumps(p['check_inputs']))
         if p.get('parent_feedback'):
@@ -593,7 +609,13 @@ class Manager:
         return self.job_status(j, self.delivered_final(j.get('final')))
 
     def result(self, args):
+        args = dict(args)
+        summary_only = args.pop('summary_only', False)
+        if type(summary_only) is not bool:
+            raise ValueError('summary_only must be a boolean')
         j = self.job(args)
+        if summary_only and 'final' in j:
+            return self.terminal_result(j, j['final'])
         final = self.delivered_final(j.get('final'))
         return self.job_status(j, final) | {'evidence_directory': str(j['folder']), 'final': final}
 
@@ -623,8 +645,9 @@ def tools(parent_feedback=False):
                  submission, ['request_id', 'task']),
             *[tool('sky_' + name, description, {'request_id': ident}, ['request_id']) for name, description in [
                 ('status', 'Read job lifecycle state; RUNNING is not a successful solution.'),
-                ('cancel', 'Request cooperative cancellation; poll until terminal, retain all evidence.'),
-                ('result', 'Read terminal result and evidence/candidate paths. Does not apply changes or hide failures.')]]]
+                ('cancel', 'Request cooperative cancellation; poll until terminal, retain all evidence.')]],
+            tool('sky_result', 'Read terminal result and evidence/candidate paths. Set summary_only=true '
+                 'for a compact receipt.', {'request_id': ident, 'summary_only': {'type': 'boolean'}}, ['request_id'])]
     if parent_feedback:
         result.extend([
             tool('sky_review','Read verified candidate and current review identity. No inference.',{'request_id':ident},['request_id']),
@@ -650,7 +673,7 @@ def serve(sky, args):
             print(json.dumps(response, ensure_ascii=True), flush=True)
 
     def tool_value(result):
-        return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=True)}], 'isError': False}
+        return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=True, separators=(',', ':'))}], 'isError': False}
 
     def complete(ident, result):
         try:
@@ -742,6 +765,8 @@ def parsers(sub):
     init_parser.add_argument('--write', action='append', default=[])
     init_parser.add_argument('--create', action='append', default=[])
     init_parser.add_argument('--check', action='append', required=True)
+    init_parser.add_argument('--include-build-file', action='append', default=[],
+                             help='Select an exact read-only source file normally skipped under a build directory')
     init_parser.add_argument('--check-input', action='append', default=[],
                              help='Pin an existing read-only acceptance file for every delegated job')
     init_parser.add_argument('--check-timeout', type=int, choices=range(1, 121), default=120)

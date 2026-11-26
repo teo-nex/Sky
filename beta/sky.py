@@ -237,23 +237,44 @@ def doctor(a):
         out['model_calls'] = 0
     save(run/'RESULT.json',out);print(json.dumps(out))
     return 0 if out['ok'] else 1
-def selected(project):
+def selected(project, include_build=()):
     from general_project import relative,excluded,canonical,MAX_FILES,MAX_FILE,MAX_TOTAL
-    canonical(project);files={};total=0;folded=set()
-    for root,dirs,names in os.walk(project,topdown=True,followlinks=False):
-        for name in list(dirs):
-            p=Path(root)/name
-            if excluded(name):dirs.remove(name);continue
-            canonical(p)
-        dirs.sort()
+
+    canonical(project)
+    files, folded = {}, set()
+    total = 0
+
+    def add(path):
+        nonlocal total
+        canonical(path)
+        name = relative(path.relative_to(project).as_posix())
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError('Only ordinary single-link project files are supported')
+        if name.casefold() in folded:
+            raise ValueError('Case-colliding project paths')
+        folded.add(name.casefold())
+        total += info.st_size
+        files[name] = path
+        if len(files) > MAX_FILES or total > MAX_TOTAL or info.st_size > MAX_FILE:
+            raise ValueError('Repository limit: 2048 files, 4 MiB/file, 32 MiB total')
+
+    for root, dirs, names in os.walk(project, topdown=True, followlinks=False):
+        dirs[:] = sorted(name for name in dirs if not excluded(name))
+        for name in dirs:
+            canonical(Path(root) / name)
         for name in sorted(names):
-            if excluded(name):continue
-            p=Path(root)/name;canonical(p);n=relative(p.relative_to(project).as_posix())
-            if not p.is_file() or p.stat().st_nlink!=1:raise ValueError('Only ordinary single-link project files are supported')
-            if n.casefold() in folded:raise ValueError('Case-colliding project paths')
-            folded.add(n.casefold());total+=p.stat().st_size;files[n]=p
-            if len(files)>MAX_FILES or total>MAX_TOTAL or p.stat().st_size>MAX_FILE:raise ValueError('Repository limit: 2048 files, 4 MiB/file, 32 MiB total')
-    if not files:raise ValueError('No selected project files')
+            if not excluded(name):
+                add(Path(root) / name)
+    for name in sorted(set(include_build)):
+        parts = relative(name).split('/')
+        if ('build' not in (part.casefold() for part in parts[:-1])
+                or excluded(parts[-1])
+                or any(excluded(part) and part.casefold() != 'build' for part in parts[:-1])):
+            raise ValueError('--include-build-file requires an ordinary file under a build directory: ' + name)
+        add(project / name)
+    if not files:
+        raise ValueError('No selected project files')
     return files
 
 def verified(response,check_ids=None):
@@ -344,15 +365,48 @@ def worker_environment(key_env, research=False):
             if key == key_env or key.upper() in platform_vars or (research and key.startswith('SKY_STUDY_'))}
 
 
-def worker_usage(response, stderr):
-    attempts = 0
+def worker_events(stderr):
     with stderr.open('rb') as stream:
         for line in stream:
-            if b'"reasoning_route"' in line:
-                try:
-                    attempts += json.loads(line).get('event') == 'reasoning_route'
-                except (ValueError, AttributeError):
-                    pass
+            if not line.startswith(b'{') or len(line) > 2048:
+                continue
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                yield value
+
+
+def worker_telemetry(events, error):
+    requests = [event['request_bytes'] for event in events if event.get('event') == 'reasoning_route'
+                and type(event.get('request_bytes')) is int and 0 < event['request_bytes'] <= 256_000]
+    telemetry = {
+        'request_bytes': sum(requests) if requests else None,
+        'peak_request_bytes': max(requests, default=None),
+        'measured_requests': len(requests),
+    }
+    for event in reversed(events):
+        stage = event.get('stage')
+        if (error == 'CONTEXT_LIMIT' and event.get('event') == 'context_limit'
+                and stage == 'append_tool_history'):
+            limit, history = event.get('limit_bytes'), event.get('history_bytes')
+            if type(limit) is int and type(history) is int and 0 <= history <= limit <= 192_000:
+                telemetry['diagnostic'] = {'stage': stage, 'limit_bytes': limit, 'history_bytes': history}
+                break
+        if (error == 'PROTOCOL_ERROR' and event.get('event') == 'model_protocol_failure'
+                and stage in ('http_framing', 'sse_decode', 'sse_finish', 'stream_event', 'stream_finish')):
+            reason = event.get('reason')
+            if isinstance(reason, str) and re.fullmatch(r'[A-Z_]{1,64}', reason):
+                telemetry['diagnostic'] = {'stage': stage, 'reason': reason}
+                break
+    return telemetry
+
+
+def worker_usage(response, stderr, *, events=None):
+    if events is None:
+        events = worker_events(stderr)
+    attempts = sum(event.get('event') == 'reasoning_route' for event in events)
     wanted = ('input_tokens', 'output_tokens', 'cached_input_tokens')
     known = {name: 0 for name in wanted}
     counts = {name: 0 for name in wanted}
@@ -379,7 +433,8 @@ def worker_usage(response, stderr):
             'known_tokens': {name: known[name] for name in wanted if counts[name]},
             'usage_counts': counts}
 
-def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates, verified_files):
+def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates, verified_files,
+                    *, include_build=()):
     from general_project import canonical
     originals=run_dir/'originals'
     originals.mkdir()
@@ -414,7 +469,7 @@ def apply_candidate(project, candidate, run_dir, baseline, modes, writable, crea
         save(run_dir/'APPLY-PLAN.json',{'source':str(project),'created':sorted(creates),'paths':{
             name:{'before_sha256':baseline.get(name),'before_mode':modes.get(name),
                   'candidate_sha256':sha} for name,_,_,_,sha in entries}})
-        current=selected(project)
+        current=selected(project, include_build)
         if set(current)!=baseline.keys() or any(
             digest(p)!=baseline[n] or stat.S_IMODE(p.stat().st_mode)!=modes[n]
             for n,p in current.items()
@@ -461,8 +516,10 @@ def run(a):
     if project==BASE or project.is_relative_to(BASE) or BASE.is_relative_to(project):raise ValueError('Project and installation must be disjoint')
     require_run_space(BASE)
     from agent import validate_scope, validate_task
-    files=selected(project)
-    writes,create_paths,commands=validate_scope(project,files,a.write,a.create,a.check)
+    include_build = getattr(a, 'include_build_file', ())
+    files=selected(project, include_build)
+    writes,create_paths,commands=validate_scope(project,files,a.write,a.create,a.check,
+                                                read_only=include_build)
     writable=sorted(writes+create_paths)
     creates=set(create_paths)
     task_file=getattr(a,'task_file',None)
@@ -580,7 +637,7 @@ def run(a):
                     check.get('revision') != receipt['revision'] for check in verification['checks']
                 ):
                     raise ValueError('Candidate receipt does not match the acceptance revision')
-                if set(selected(candidate))!=set(files)|creates:
+                if set(selected(candidate, include_build))!=set(files)|creates:
                     raise ValueError('Candidate file set changed')
                 if any(receipt['files'].get(n)!=sha for n,sha in baseline.items() if n not in writable):
                     raise ValueError('Candidate changed read-only inputs')
@@ -593,19 +650,25 @@ def run(a):
         apply_error=None
         if ok and a.apply:
             try:
-                apply_candidate(project,candidate,run,baseline,modes,writable,creates,receipt['files'])
+                apply_candidate(project,candidate,run,baseline,modes,writable,creates,receipt['files'],
+                                include_build=include_build)
                 applied=True
             except (ValueError,OSError,KeyboardInterrupt) as failure:
                 apply_error=str(failure)
+        events = list(worker_events(run/'stderr.log'))
         result={'ok':ok and apply_error is None,'version':VERSION,'submitted':ok,'applied':applied,
                 'candidate':str(candidate) if ok else None,'artifacts':str(run),
                 'seconds':time.monotonic()-started,'error':apply_error or error,'model':config['model'],
                 'model_provider':'chatgpt_plan' if chatgpt else 'gateway',
-                'source_changed_without_apply':False,'usage':worker_usage(response,run/'stderr.log')}
+                'source_changed_without_apply':False,'run_id':run.name,
+                'usage':worker_usage(response,run/'stderr.log',events=events),
+                'worker_telemetry':worker_telemetry(events,error)}
         if ok:
             changed=sum(receipt['files'].get(name)!=baseline.get(name) for name in writable)
             result.update(candidate_revision=receipt['revision'], candidate_receipt_sha256=receipt_sha,
-                          changed_file_count=changed)
+                          changed_file_count=changed,
+                          checks=[{'id': check['id'], 'passed': check['passed']}
+                                  for check in verification['checks']])
         if task_file is not None:
             result.update(status='DONE' if result['ok'] else 'FAILED', task_input_sha256=baseline[task_file])
         save(run/'RESULT.json',result)
@@ -641,6 +704,8 @@ def main():
     login.add_argument('--new-account', action='store_true', help='Register a different account after signing out')
     sub.add_parser('chatgpt-logout', help='Clear this installation’s ChatGPT session')
     r=sub.add_parser('run');r.add_argument('--project',required=True);r.add_argument('--write',action='append',default=[]);r.add_argument('--create',action='append',default=[]);r.add_argument('--check',action='append',required=True);r.add_argument('--check-timeout',type=int,choices=range(1,121),default=120,metavar='1..120');r.add_argument('--apply',action='store_true');r.add_argument('--stdio',action='store_true',help='Use framed SSH stdio relay; gateway key stays on the parent')
+    r.add_argument('--include-build-file', action='append', default=[],
+                   help='Select an exact read-only source file normally skipped under a build directory')
     task=r.add_mutually_exclusive_group(required=True)
     task.add_argument('--task',help='Short inline task')
     task.add_argument('--task-file',help='Selected read-only UTF-8 task file relative to --project (up to 16000 bytes)')

@@ -28,7 +28,9 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
 """)
   self.project=self.root/'project';self.project.mkdir();(self.project/'code.py').write_text('print(1)\n')
   self.stub=argparse.Namespace(BASE=self.base,VERSION='fixture',verify=lambda:None,selected=sky.selected,read=sky.read,require_run_space=sky.require_run_space,
-                                require_parent_feedback=lambda:None,candidate_receipt=sky.candidate_receipt)
+                                require_parent_feedback=lambda:None,candidate_receipt=sky.candidate_receipt,
+                                scoped_inputs=sky.scoped_inputs,
+                                validate_scoped_contract=lambda *args:None)
   self.args=argparse.Namespace(project=str(self.project),write=['code.py'],create=[],check=['python3 code.py'],check_timeout=10,max_jobs=2,max_parallel=1,codex=True)
   self.manager=None
  def tearDown(self):
@@ -38,6 +40,27 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   r=agent.init(self.stub,self.args);self.policy=self.project/'.sky-agent/policy.json';return r
  def manager_open(self):
   self.manager=agent.Manager(self.stub,self.policy,agent.sha(self.policy));return self.manager
+
+ def test_scoped_job_uses_pinned_inputs_before_spending_a_slot(self):
+  (self.project/'acceptance.py').write_text('assert True\n')
+  self.args.scoped=True
+  self.args.check_input=['acceptance.py']
+  self.args.max_jobs=1
+  self.install()
+  unrelated=self.project/'unrelated.bin'
+  with unrelated.open('wb') as stream:stream.truncate(5*1024**2)
+  manager=self.manager_open()
+  self.assertEqual(manager.policy['scoped_inputs'],['acceptance.py','code.py'])
+  with patch.object(self.stub,'validate_scoped_contract',side_effect=ValueError('Rejected by core')):
+   with self.assertRaisesRegex(ValueError,'Rejected by core'):
+    manager.submit({'request_id':'scoped','task':'Edit the selected file'})
+  self.assertEqual(manager.jobs,{})
+  manager.submit({'request_id':'scoped','task':'Edit the selected file'})
+  manager.threads[0].join(timeout=10)
+  self.assertFalse(manager.threads[0].is_alive())
+  folder=manager.jobs['scoped']['folder']
+  self.assertEqual(sky.read(folder/'SCOPED-INPUTS.json'),['acceptance.py','code.py'])
+  self.assertEqual(manager.result({'request_id':'scoped'})['state'],'SUCCEEDED')
  def test_roundtrip_exact_existing_files(self):
   (self.project/'AGENTS.md').write_bytes(b'Original\r\n');(self.project/'.codex').mkdir();(self.project/'.codex/config.toml').write_bytes(b'model = "example"\n')
   self.install();agent.doctor(self.stub,self.args);agent.remove(self.stub,self.args)

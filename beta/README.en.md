@@ -143,10 +143,18 @@ Captured check logs are retained as `CHECK-OUTPUT.txt` with a SHA256 receipt. Lo
 
 ## Boundaries and evidence
 
+For a task in a large repository, pass `--scoped --write README.md` to `run`
+or `agent-init`. Repeat `--read path/to/file` for additional exact input files.
+Existing writable files, pinned `agent-init --check-input` files and a CLI
+`--task-file` are included automatically. Checks run on the same input set,
+so include their dependency files explicitly. In scoped mode the MCP policy pins
+the file list and validates it with the native core before allocating a job.
+Without `--scoped`, Sky selects files from the repository as usual.
+
 Up to 2048 selected files, 4 MiB/file, 32 MiB total, 256 writable/created paths;
 32 model requests, 96 tool calls, 600 seconds, 192,000 UTF-8 context bytes,
 12,000 maximum output tokens per request, high reasoning. Large repositories must
-be narrowed to a suitable ordinary subtree; symlinks, submodules, LFS payloads,
+use a scoped input set or an ordinary subtree. Symlinks, submodules, LFS payloads,
 new directory trees and platform-specific Windows build commands are not supported.
 Executable source bits are normalized; invoke scripts through their interpreter.
 

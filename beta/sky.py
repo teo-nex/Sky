@@ -685,5 +685,9 @@ def main():
             return 0
         return {'setup':setup,'doctor':doctor,'run':run,'uninstall':uninstall}[a.command](a) or 0
     except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as e:
-        print(json.dumps({'ok':False,'error':str(e),'next_step':'Run doctor; include run RESULT.json/stderr.log in a private bug report. Never attach keys.'}),file=sys.stderr);return 2
+        next_step = ('Resolve the reported failure and rerun the same installer or setup step.'
+                     if a.command in ('setup', 'doctor')
+                     else 'Run doctor; include run RESULT.json/stderr.log in a private bug report. Never attach keys.')
+        print(json.dumps({'ok':False,'error':str(e),'next_step':next_step}),file=sys.stderr)
+        return 2
 if __name__=='__main__':sys.exit(main())

@@ -325,8 +325,8 @@ class RepositoryTests(unittest.TestCase):
             ('prelaunch', 'CANCELLED', 'CANCELLED', 2),
             ('cancel', 'CANCELLED', 'CANCELLED', 2),
             ('forced', 'CANCELLED', 'CANCELLED', 2),
-            ('watchdog', 'TIMED_OUT', 'DEADLINE_EXCEEDED', 2),
-            ('worker-deadline', 'TIMED_OUT', 'DEADLINE_EXCEEDED', 1),
+            ('watchdog', 'TIMEOUT', 'DEADLINE_EXCEEDED', 2),
+            ('worker-deadline', 'TIMEOUT', 'DEADLINE_EXCEEDED', 1),
         ]
         for mode, status, error, exit_code in cases:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
@@ -407,6 +407,71 @@ sys.exit(1)
                     self.assertEqual(receipt['usage']['input_tokens'], 12)
                     if mode in ('cancel', 'watchdog'):
                         self.assertEqual((run/'state/cancel').read_bytes(), b'1')
+
+    def test_unfinished_run_reports_latest_acceptance_timeout(self):
+        def turn(timed_out, name='code_verify', passed=False):
+            return {
+                'usage': {'prompt_tokens': 12, 'completion_tokens': 3},
+                'tool_calls': [{'id': 'verify', 'name': name, 'arguments': {'complete': True}}],
+                'tool_results': [{'id': 'verify', 'ok': True, 'checks': [
+                    {'id': 'acceptance', 'passed': passed, 'command': {'timed_out': timed_out}},
+                ]}],
+            }
+
+        timeout = turn(True)
+        ordinary_failure = turn(False)
+        cases = [
+            ('check timeout', [timeout, {}], None, 'TIMEOUT'),
+            ('no check', [{}], None, 'INCOMPLETE_SUBMISSION'),
+            ('ordinary check failure', [ordinary_failure, {}], None, 'INCOMPLETE_SUBMISSION'),
+            ('failed retry', [timeout, ordinary_failure, {}], None, 'INCOMPLETE_SUBMISSION'),
+            ('passing retry without final submission', [timeout, turn(False, passed=True), {}],
+             None, 'INCOMPLETE_SUBMISSION'),
+            ('non-acceptance timeout', [turn(True, name='code_run'), {}],
+             None, 'INCOMPLETE_SUBMISSION'),
+            ('cancel after timeout', [timeout], 'CANCELLED', 'CANCELLED'),
+        ]
+        for name, turns, worker_error, status in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
+                root = Path(d).resolve()
+                base = root / 'install'
+                (base / 'runs').mkdir(parents=True)
+                project = root / 'project'
+                project.mkdir()
+                (project / 'code.py').write_text('VALUE = 1\n', encoding='utf-8')
+                sky.save(base / 'config.json', {'model': 'fixture', 'api_key_env': 'SKY_FIXTURE_KEY'})
+                args = SimpleNamespace(project=str(project), write=['code.py'], create=[],
+                                       check=['python3 code.py'], check_timeout=10, task='Update code.py',
+                                       stdio=False, apply=True)
+
+                def finish_worker(command, *, stdout, stderr, env):
+                    stdout.write(json.dumps({'error': worker_error, 'turns': turns}).encode())
+                    return SimpleNamespace(poll=lambda: 0, returncode=0)
+
+                seal = SimpleNamespace(returncode=0, stdout='{"ok":true,"contract":{}}', stderr='')
+                stdout = io.StringIO()
+                with (patch.object(sky, 'BASE', base), patch.object(sky, 'verify', return_value={}),
+                      patch.dict(os.environ, {'SKY_FIXTURE_KEY': 'fixture-key'}),
+                      patch.object(sky.shutil, 'disk_usage', return_value=SimpleNamespace(free=10*1024**3)),
+                      patch.object(sky.subprocess, 'run', return_value=seal),
+                      patch.object(sky.subprocess, 'Popen', side_effect=finish_worker),
+                      contextlib.redirect_stdout(stdout)):
+                    self.assertEqual(sky.run(args), 1)
+                run, = (base / 'runs').iterdir()
+                receipt = sky.read(run / 'RESULT.json')
+                self.assertEqual(receipt, json.loads(stdout.getvalue()))
+                self.assertEqual(receipt['status'], status)
+                self.assertFalse(receipt['ok'])
+                self.assertFalse(receipt['submitted'])
+                self.assertFalse(receipt['applied'])
+                self.assertIsNone(receipt['candidate'])
+                if status == 'TIMEOUT':
+                    self.assertEqual(receipt['error'], 'CHECK_TIMEOUT')
+                    self.assertEqual(receipt['timed_out_checks'], ['acceptance'])
+                    self.assertEqual(receipt['usage']['known_tokens']['input_tokens'], 12)
+                else:
+                    self.assertTrue(receipt['error'].startswith(status))
+                    self.assertNotIn('timed_out_checks', receipt)
 
     def test_apply_failure_on_second_file_writes_result_and_restores_first(self):
         with tempfile.TemporaryDirectory() as d:

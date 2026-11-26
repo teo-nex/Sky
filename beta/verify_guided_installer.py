@@ -74,12 +74,15 @@ def verify(archive, root, source_commit):
         scoped = mode == '2'
         if scoped:
             (project / '.editorconfig').write_bytes(b'root = true\n')
+            route = project / 'app/[lang]/page.tsx'
+            route.parent.mkdir(parents=True)
+            route.write_bytes(b'export const example = 1;\n')
             with (project / 'large.bin').open('wb') as stream:
                 stream.truncate(5 * 1024**2)
         original = b'Project instructions.\r\n'
         (project / 'AGENTS.md').write_bytes(original)
         options = f'{mode}\nsample.py\n\npython3 -I -B acceptance.py\nacceptance.py\n'
-        options += 'y\n.editorconfig\n' if scoped else 'n\n'
+        options += 'y\n.editorconfig, app/[lang]/page.tsx\n' if scoped else 'n\n'
         run([*sky, 'connect', '--project', str(project)], options + 'n\n')
         assert (project / 'AGENTS.md').read_bytes() == original and not (project / '.sky-agent').exists()
         out = run([*sky, 'onboard'], f'1\n{project}\n' + options + 'y\n')
@@ -87,7 +90,8 @@ def verify(archive, root, source_commit):
         assert '"parent_client_loaded": "unverified"' in out
         policy = json.loads((project / '.sky-agent' / 'policy.json').read_bytes())
         assert policy['write'] == ['sample.py'] and list(policy['check_inputs']) == ['acceptance.py']
-        assert policy.get('scoped_inputs') == (['.editorconfig', 'acceptance.py', 'sample.py'] if scoped else None)
+        assert policy.get('scoped_inputs') == (
+            ['.editorconfig', 'acceptance.py', 'app/[lang]/page.tsx', 'sample.py'] if scoped else None)
         if mode == '1':
             assert 'sky' in tomllib.loads((project / '.codex/config.toml').read_text())['mcp_servers']
         else:

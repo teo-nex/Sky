@@ -75,6 +75,18 @@ def install(source,prefix):
         shutil.rmtree(stage,ignore_errors=True);raise
     return {'ok':True,'installed':str(prefix),'version':manifest['version'],'global_changes':False}
 
+def verify_launch(label, command):
+    print(f'Checking installed {label}: {command[0]}', file=sys.stderr, flush=True)
+    try:
+        subprocess.run([*command, '--version'], check=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = f'Installed {label} launch failed: {error}'
+        if sys.platform == 'darwin':
+            detail += (' Check System Settings > Privacy & Security for a macOS block '
+                       f'on {command[0]}.')
+        raise ValueError(detail + ' Rerun the same Sky installer after resolving the failure.') from error
+
+
 def onboard(source, args):
     started = time.monotonic()
     manifest=json.loads((source/'MANIFEST.json').read_text())
@@ -103,11 +115,12 @@ def onboard(source, args):
     receipt['sky_command']=command
     receipt['install_seconds']=round(time.monotonic()-started, 3)
     print(json.dumps(receipt), flush=True)
-    subprocess.run([*command,'--version'],check=True)
-    subprocess.run([str(prefix/'bin'/('sky-core.exe' if os.name=='nt' else 'sky-core')),'--version'],check=True)
+    verify_launch('Python and Sky CLI', command)
+    verify_launch('Sky core', [str(prefix/'bin'/('sky-core.exe' if os.name=='nt' else 'sky-core'))])
     if args.install_only:
         return
     if args.login_only:
+        print('Connecting your ChatGPT account…', file=sys.stderr, flush=True)
         subprocess.run([*command,'chatgpt-login'],check=True)
         return
     setup_started = time.monotonic()
@@ -119,6 +132,7 @@ def onboard(source, args):
                       'engine_seconds': round(time.monotonic()-setup_started, 3)}), flush=True)
     setup_started = time.monotonic()
     if not (prefix/'config.json').exists():
+        print('Configuring your ChatGPT account and worker image…', file=sys.stderr, flush=True)
         setup=['setup','--chatgpt','--pull-image']
         if args.model:
             setup.extend(['--model',args.model])
@@ -128,6 +142,7 @@ def onboard(source, args):
         if config.get('provider')!='chatgpt' or (args.model and args.model!=config.get('model')):
             raise ValueError('This installation already uses another provider or model. Choose a new --prefix.')
     doctor_started = time.monotonic()
+    print('Checking worker isolation and container cleanup…', file=sys.stderr, flush=True)
     subprocess.run([*command,'doctor'],check=True)
     ready = time.monotonic()
     print(json.dumps({'stage':'worker_ready', 'version':manifest['version'],

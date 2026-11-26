@@ -1,5 +1,5 @@
 """Boundary regressions for the distributed launcher/installer, no model calls."""
-import contextlib,importlib.util,io,json,os,stat,tempfile,threading,unittest
+import contextlib,importlib.util,io,json,os,stat,sys,tempfile,threading,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -319,6 +319,94 @@ class RepositoryTests(unittest.TestCase):
             self.assertEqual(sky.worker_environment('SKY_KEY'),{'SKY_KEY':'fake','PATH':'path'})
             self.assertEqual(sky.worker_environment('SKY_KEY',True),
                              {'SKY_KEY':'fake','PATH':'path','SKY_STUDY_PREFILL_CORE':'1'})
+
+    def test_interrupted_run_writes_terminal_receipt(self):
+        cases = [
+            ('prelaunch', 'CANCELLED', 'CANCELLED', 2),
+            ('cancel', 'CANCELLED', 'CANCELLED', 2),
+            ('forced', 'CANCELLED', 'CANCELLED', 2),
+            ('watchdog', 'TIMED_OUT', 'DEADLINE_EXCEEDED', 2),
+            ('worker-deadline', 'TIMED_OUT', 'DEADLINE_EXCEEDED', 1),
+        ]
+        for mode, status, error, exit_code in cases:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                root = Path(d).resolve()
+                base = root / 'install'
+                (base / 'runs').mkdir(parents=True)
+                project = root / 'project'
+                project.mkdir()
+                source = project / 'code.py'
+                source.write_text('VALUE = 1\n', encoding='utf-8')
+                flag = root / 'CANCEL'
+                if mode == 'prelaunch':
+                    flag.touch()
+                sky.save(base / 'config.json', {'model':'fixture','api_key_env':'SKY_FIXTURE_KEY'})
+                args = SimpleNamespace(project=str(project), write=['code.py'], create=[],
+                                       check=['python3 code.py'], check_timeout=10, task='Update code.py',
+                                       stdio=False, apply=True, cancel_file=str(flag))
+                worker = root / 'fixture.py'
+                worker.write_text("""import json, sys, time
+from pathlib import Path
+mode, state, flag = sys.argv[1:]
+state = Path(state)
+state.mkdir()
+cancel = state / 'cancel'
+cancel.write_bytes(b'0')
+print('{"event":"reasoning_route"}', file=sys.stderr, flush=True)
+if mode in ('cancel', 'forced'):
+    Path(flag).touch()
+if mode == 'forced':
+    time.sleep(10)
+if mode != 'worker-deadline':
+    end = time.monotonic() + 10
+    while cancel.read_bytes() != b'1':
+        if time.monotonic() >= end:
+            sys.exit(9)
+        time.sleep(.01)
+error = 'DEADLINE_EXCEEDED' if mode == 'worker-deadline' else 'CANCELLED'
+print(json.dumps({'error':error,'turns':[{'usage':{'prompt_tokens':12,'completion_tokens':3}}]}))
+sys.exit(1)
+""", encoding='utf-8')
+                popen = sky.subprocess.Popen
+                processes = []
+                def start_worker(command, **kwargs):
+                    state = command[command.index('--state') + 1]
+                    process = popen([sys.executable, '-I', '-B', str(worker), mode, state, str(flag)], **kwargs)
+                    processes.append(process)
+                    return process
+                seal = SimpleNamespace(returncode=0, stdout='{"ok":true,"contract":{}}', stderr='')
+                stdout = io.StringIO()
+                with (patch.object(sky, 'BASE', base), patch.object(sky, 'verify'),
+                      patch.object(sky, 'WORKER_TIMEOUT_SECONDS', 0.75 if mode == 'watchdog' else 10),
+                      patch.object(sky, 'WORKER_CANCEL_GRACE_SECONDS', 0 if mode == 'forced' else 3),
+                      patch.dict(os.environ, {'SKY_FIXTURE_KEY':'fixture-key'}),
+                      patch.object(sky.shutil, 'disk_usage', return_value=SimpleNamespace(free=10*1024**3)),
+                      patch.object(sky.subprocess, 'run', return_value=seal),
+                      patch.object(sky.subprocess, 'Popen', side_effect=start_worker),
+                      contextlib.redirect_stdout(stdout)):
+                    self.assertEqual(sky.run(args), exit_code)
+                run, = (base / 'runs').iterdir()
+                receipt = sky.read(run / 'RESULT.json')
+                self.assertEqual(json.loads(stdout.getvalue()), receipt)
+                self.assertEqual((receipt['status'], receipt['error']), (status, error))
+                self.assertFalse(receipt['ok'])
+                self.assertFalse(receipt['submitted'])
+                self.assertFalse(receipt['applied'])
+                self.assertIsNone(receipt['candidate'])
+                self.assertEqual(source.read_text(encoding='utf-8'), 'VALUE = 1\n')
+                if mode == 'prelaunch':
+                    self.assertEqual(processes, [])
+                    self.assertEqual(receipt['usage']['state'], 'unknown')
+                elif mode == 'forced':
+                    self.assertEqual(len(processes), 1)
+                    self.assertNotIn(processes[0].poll(), (None, 0))
+                    self.assertEqual(receipt['usage']['state'], 'unknown')
+                    self.assertEqual(receipt['usage']['observed_attempts'], 1)
+                else:
+                    self.assertEqual([process.poll() for process in processes], [1])
+                    self.assertEqual(receipt['usage']['input_tokens'], 12)
+                    if mode in ('cancel', 'watchdog'):
+                        self.assertEqual((run/'state/cancel').read_bytes(), b'1')
 
     def test_apply_failure_on_second_file_writes_result_and_restores_first(self):
         with tempfile.TemporaryDirectory() as d:

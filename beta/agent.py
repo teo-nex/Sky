@@ -72,7 +72,7 @@ def validate_task(task):
     return task
 
 
-def validate_scope(project, files, write_paths, create_paths, checks):
+def validate_scope(project, files, write_paths, create_paths, checks, *, scoped=False):
     from check_runner import parse_command, wrapper
     from general_project import MAX_FILES, canonical, relative
 
@@ -83,10 +83,13 @@ def validate_scope(project, files, write_paths, create_paths, checks):
     if any(path not in files for path in writes):
         raise ValueError('Writable paths must already exist and be selected')
     occupied = {path.casefold() for path in files}
+    input_dirs = {folder for name in files for folder in (project / name).parents if folder.is_relative_to(project)} if scoped else set()
     for path in creates:
         target = canonical(project / path, existing=False)
         if (path.casefold() in occupied or target.exists() or not target.parent.is_dir()):
             raise ValueError('Create paths must be absent under existing directories: ' + path)
+        if scoped and target.parent not in input_dirs:
+            raise ValueError('Select an input under the create path parent directory: ' + path)
         occupied.add(path.casefold())
     if len(files) + len(creates) > MAX_FILES:
         raise ValueError('New files exceed the repository file limit')
@@ -146,18 +149,24 @@ def init(sky, args):
         raise ValueError('Project and installation must be disjoint directories')
     from general_project import MAX_FILE, MAX_FILES, MAX_TOTAL, relative
 
-    files = sky.selected(project)
-    writes, creates, _ = validate_scope(project, files, args.write, args.create, args.check)
-    if 'AGENTS.md' not in files and len(files) + len(creates) >= MAX_FILES:
+    check_input_names = sorted(set(getattr(args, 'check_input', ())))
+    input_names = sky.scoped_inputs(args, check_input_names)
+    files = sky.selected(project, input_names)
+    writes, creates, commands = validate_scope(project, files, args.write, args.create, args.check,
+                                               scoped=input_names is not None)
+    if input_names is None and 'AGENTS.md' not in files and len(files) + len(creates) >= MAX_FILES:
         raise ValueError('AGENTS.md added by onboarding would exceed the repository file limit')
     check_inputs = {}
-    for name in sorted(set(getattr(args, 'check_input', ()))):
+    for name in check_input_names:
         relative(name)
         if name not in files or name in writes or name == 'AGENTS.md':
             raise ValueError('Acceptance input must be an existing read-only file: ' + name)
         check_inputs[name] = sha(files[name])
     if any(x == 'AGENTS.md' or x.startswith(('.sky-agent/', '.codex/')) for x in writes + creates):
         raise ValueError('The agent integration policy is not a worker-editable input')
+    if input_names is not None:
+        sky.validate_scoped_contract(project, files, sorted(writes + creates), commands, args.check_timeout,
+                                     'Validate the operator input scope.')
     owned = project / '.sky-agent'
     if owned.exists() or owned.is_symlink():
         raise ValueError('Agent integration already exists; inspect agent-doctor')
@@ -183,6 +192,8 @@ def init(sky, args):
               'native_subagents_disabled_in_project_config': bool(args.codex),
               'parent_bypass_prevention': False, 'nested_workers': False,
               'parent_feedback': parent_feedback}
+    if input_names is not None:
+        policy['scoped_inputs'] = input_names
     policy_data = json_bytes(policy)
     policy_sha = hashlib.sha256(policy_data).hexdigest()
     workflow = (
@@ -203,7 +214,8 @@ def init(sky, args):
             'or lower token count does not establish correctness. This policy does not sandbox the parent.\n'
             '<!-- END SKY AGENT POLICY -->\n').encode()
     new_agents = (original_agents or b'') + text
-    if len(new_agents) > MAX_FILE or sum(path.stat().st_size for path in files.values()) + len(text) > MAX_TOTAL:
+    added_bytes = len(text) if input_names is None or 'AGENTS.md' in files else 0
+    if len(new_agents) > MAX_FILE or sum(path.stat().st_size for path in files.values()) + added_bytes > MAX_TOTAL:
         raise ValueError('Agent onboarding would exceed the repository byte limit')
     entry = mcp_entry(sky, owned / 'policy.json', policy_sha, parent_feedback)
     new_config = None
@@ -347,6 +359,11 @@ class Manager:
             raise ValueError(f'Policy must declare 1–{MAX_WRITABLE_PATHS} writable paths')
         if not 1 <= len(p['checks']) <= MAX_CHECKS or not 1 <= p['check_timeout'] <= 120:
             raise ValueError(f'Policy must declare 1–{MAX_CHECKS} checks and a timeout of 1–120 seconds')
+        if 'scoped_inputs' in p:
+            paths = p['scoped_inputs']
+            if (not isinstance(paths, list) or not all(isinstance(name, str) for name in paths)
+                    or not set(p['write']).union(p.get('check_inputs', {})).issubset(paths)):
+                raise ValueError('Invalid scoped input policy')
         return p
 
     def __init__(self, sky, path, expected):
@@ -414,11 +431,16 @@ class Manager:
                 raise ValueError('Parallel job limit reached; no hidden queue')
             self.sky.require_run_space(self.sky.BASE)
             project = Path(self.policy['project'])
-            files = self.sky.selected(project)
-            validate_scope(project, files, self.policy['write'], self.policy['create'], self.policy['checks'])
+            input_names = self.policy.get('scoped_inputs')
+            files = self.sky.selected(project, input_names)
+            writes, creates, commands = validate_scope(project, files, self.policy['write'], self.policy['create'],
+                                                       self.policy['checks'], scoped=input_names is not None)
             check_inputs = self.policy.get('check_inputs', {})
             if any(name not in files or sha(files[name]) != digest for name, digest in check_inputs.items()):
                 raise ValueError('Pinned acceptance inputs have changed; review the project configuration')
+            if input_names is not None:
+                self.sky.validate_scoped_contract(project, files, sorted(writes + creates), commands,
+                                                  self.policy['check_timeout'], task)
             folder = self.root / ('job-' + uuid.uuid4().hex)
             folder.mkdir(mode=0o700)
             req = {'request_id': ident, 'task': task, 'policy_sha256': self.expected,
@@ -492,6 +514,10 @@ class Manager:
         if p.get('parent_feedback'):
             command.extend(['--parent-feedback-control', str(folder)])
         try:
+            if 'scoped_inputs' in p:
+                manifest = folder / 'SCOPED-INPUTS.json'
+                write(manifest, json_bytes(p['scoped_inputs']))
+                command.extend(['--scoped', '--scoped-input-manifest', str(manifest)])
             with (folder / 'stdout.json').open('xb') as out, (folder / 'stderr.log').open('xb') as err:
                 proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=err, shell=False)
                 j['process'] = proc
@@ -741,6 +767,8 @@ def parsers(sub):
     init_parser.add_argument('--project', required=True)
     init_parser.add_argument('--write', action='append', default=[])
     init_parser.add_argument('--create', action='append', default=[])
+    init_parser.add_argument('--scoped', action='store_true', help='Snapshot only declared input files')
+    init_parser.add_argument('--read', action='append', default=[], help='Additional exact input path (requires --scoped)')
     init_parser.add_argument('--check', action='append', required=True)
     init_parser.add_argument('--check-input', action='append', default=[],
                              help='Pin an existing read-only acceptance file for every delegated job')

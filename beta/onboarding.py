@@ -27,9 +27,9 @@ if ast.dump(tree) != ast.dump(expected):
 """
 
 
-def scope(project, *, write, checks, create=(), check_inputs=(), codex=False, jobs=8, parallel=2):
+def scope(project, *, write, checks, create=(), check_inputs=(), scoped=False, read=(), codex=False, jobs=8, parallel=2):
     return argparse.Namespace(project=str(project), write=list(write), create=list(create),
-                              check=list(checks), check_input=list(check_inputs), codex=codex,
+                              check=list(checks), check_input=list(check_inputs), scoped=scoped, read=list(read), codex=codex,
                               max_jobs=jobs, max_parallel=parallel, check_timeout=30 if jobs == 1 else 120)
 
 
@@ -152,14 +152,17 @@ def connect_prompt(sky, args):
         if not check:
             raise ValueError('An acceptance command is required')
         inputs = paths('Pin read-only acceptance files, comma separated (optional): ')
+        scoped = confirm('Use only declared files in the worker snapshot? [y/N] ')
+        reads = paths('Additional input files, comma separated (optional): ') if scoped else []
         print(f'\nSky will update {project / "AGENTS.md"} and create {owned}.')
         if codex:
             print(f'It will also configure {project / ".codex/config.toml"} and disable native subagents in this project.')
-        print_json({'write': write, 'create': create, 'check': check, 'pinned_checks': inputs})
+        print_json({'write': write, 'create': create, 'check': check, 'pinned_checks': inputs,
+                    'snapshot': 'explicit' if scoped else 'project', 'additional_inputs': reads})
         if not confirm('Apply this project setup? [y/N] '):
             return 0
         configuration = scope(project, write=write, checks=[check], create=create,
-                              check_inputs=inputs, codex=codex)
+                              check_inputs=inputs, scoped=scoped, read=reads, codex=codex)
         entry = agent.init(sky, configuration)['mcp']
         agent.doctor(sky, configuration)
     # Logs are kept with Sky, outside the project. The handshake starts no model.

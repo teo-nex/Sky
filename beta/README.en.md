@@ -37,7 +37,16 @@ recorded in the private installation. No SSH keys or registry credentials are
 forwarded to workers. If Podman is installed, exactly one machine must be running.
 The Docker Desktop transport is implemented but has not been accepted on this Mac.
 Intel Mac is not tested and no Intel asset is offered. The executable is ad-hoc
-signed, not Developer ID signed or notarized.
+signed. Gatekeeper may block the bundled Python or the installed core because the
+package lacks Developer ID signing and Apple notarization. The installer names
+the binary whose launch failed. Verify the package checksum and check System
+Settings → Privacy & Security for that specific block, then resume with the same
+installer and prefix.
+
+If Docker Desktop is still starting, finish its prompts while the installer
+reports readiness progress. Sky requires a private socket owned by your user.
+If Docker fails the socket policy or the networkless worker self-test, you can
+start one compatible rootless Podman machine and set up a fresh Sky prefix.
 
 The dependency-free example uses the pinned default Python image. For other
 languages select an existing arm64 toolchain image or build

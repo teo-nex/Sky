@@ -1,5 +1,5 @@
 """No-inference integration safeguards; real child processes, no provider credentials."""
-import argparse,hashlib,importlib.util,json,os,subprocess,sys,tempfile,time,unittest
+import argparse,hashlib,importlib.util,io,json,os,subprocess,sys,tempfile,time,unittest
 from pathlib import Path
 from unittest.mock import patch
 HERE=Path(__file__).resolve().parent
@@ -106,6 +106,25 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   m.submit({'request_id':'valid','task':'🚀'*1000})
   m.threads[0].join(10)
   self.assertEqual(m.status({'request_id':'valid'})['state'],'SUCCEEDED')
+ def test_sky_run_reports_snapshot_limit_before_registering_job(self):
+  self.install()
+  with (self.project/'large.zip').open('wb') as stream:
+   stream.truncate(4*1024**2+1)
+  requests=[
+   {'jsonrpc':'2.0','id':1,'method':'initialize'},
+   {'jsonrpc':'2.0','id':2,'method':'tools/call','params':{
+    'name':'sky_run','arguments':{'request_id':'oversize','task':'Update code.py'}}}
+  ]
+  incoming=io.BytesIO(b''.join(json.dumps(request).encode()+b'\n' for request in requests))
+  outgoing=io.StringIO()
+  args=argparse.Namespace(policy=self.policy,policy_sha256=agent.sha(self.policy))
+  with patch('sys.stdin',argparse.Namespace(buffer=incoming)), patch('sys.stdout',outgoing):
+   agent.serve(self.stub,args)
+  reply=json.loads(outgoing.getvalue().splitlines()[1])
+  self.assertEqual(reply['id'],2)
+  self.assertTrue(reply['result']['isError'])
+  self.assertIn('per-file limit exceeded: "large.zip" is 4,194,305 bytes',reply['result']['content'][0]['text'])
+  self.assertEqual(list((self.base/'runs').glob('agent-*/job-*')),[])
  def test_excess_scope_fails_before_install(self):
   for i in range(64):
    path=f'f{i}.py';(self.project/path).write_text('pass');self.args.write.append(path)

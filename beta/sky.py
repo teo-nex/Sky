@@ -10,6 +10,9 @@ from pathlib import Path
 
 VERSION='0.1.0-beta.3'
 MIN_RUN_DISK_BYTES=5*1024**3
+WORKER_TIMEOUT_SECONDS = 630
+WORKER_CANCEL_GRACE_SECONDS = 25
+INTERRUPTED_STATUS = {'CANCELLED': 'CANCELLED', 'DEADLINE_EXCEEDED': 'TIMED_OUT'}
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent
@@ -379,6 +382,43 @@ def worker_usage(response, stderr):
             'known_tokens': {name: known[name] for name in wanted if counts[name]},
             'usage_counts': counts}
 
+def wait_for_worker(process, run, cancel_file, started):
+    interruption = None
+    try:
+        while process.poll() is None:
+            if cancel_file is not None and cancel_file.exists():
+                interruption = 'CANCELLED'
+                break
+            if time.monotonic() - started > WORKER_TIMEOUT_SECONDS:
+                interruption = 'DEADLINE_EXCEEDED'
+                break
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        interruption = 'CANCELLED'
+    if interruption is None:
+        return None
+
+    cancel = run / 'state' / 'cancel'
+    grace_deadline = time.monotonic() + WORKER_CANCEL_GRACE_SECONDS
+    signalled = False
+    while process.poll() is None and time.monotonic() < grace_deadline:
+        if not signalled:
+            try:
+                if cancel.is_file() and not cancel.is_symlink() and cancel.stat().st_nlink == 1:
+                    cancel.write_bytes(b'1')
+                    signalled = True
+            except OSError:
+                pass  # The worker may still be starting or may have exited.
+        time.sleep(0.05)
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+    return interruption
+
 def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates, verified_files):
     from general_project import canonical
     originals=run_dir/'originals'
@@ -518,6 +558,7 @@ def run(a):
     save(run/'request.json',request)
     bridge = provider = None
     chatgpt = config.pop('provider', None) == 'chatgpt'
+    cancel_file = Path(a.cancel_file) if getattr(a, 'cancel_file', None) else None
     ephemeral = {}
     if chatgpt and a.stdio:
         raise ValueError('The ChatGPT sign-in installation uses its own local model transport.')
@@ -540,35 +581,24 @@ def run(a):
             raise ValueError('Missing '+config['api_key_env']+' in environment; gateway credentials are never saved by Sky')
         save(run/'config.json',config)
         cmd=[str(core()),'model','--contract',str(run/'task.contract'),'--project',str(public),'--operator',str(run/'operator.json'),'--state',str(run/'state'),'--config',str(run/'config.json'),'--request',str(run/'request.json')]
-        started=time.monotonic();proc=None
+        started = time.monotonic()
         with (run/'stdout.json').open('xb') as out,(run/'stderr.log').open('xb') as err:
-            if getattr(a, 'cancel_file', None) and Path(a.cancel_file).exists():
-                raise ValueError('Run cancelled before launching the provider')
-            proc=subprocess.Popen(cmd,stdout=out,stderr=err,env=worker_environment(
-                config['api_key_env'], manifest.get('profile') == 'research') | ephemeral)
-            try:
-                while proc.poll() is None:
-                    if getattr(a,'cancel_file',None) and Path(a.cancel_file).exists():
-                        raise KeyboardInterrupt
-                    if time.monotonic()-started>630:raise subprocess.TimeoutExpired(cmd,630)
-                    time.sleep(0.05)
-                rc=proc.returncode
-            except (KeyboardInterrupt,subprocess.TimeoutExpired):
-                until=time.monotonic()+25
-                while proc.poll() is None and time.monotonic()<until:
-                    cancel=run/'state/cancel'
-                    if cancel.is_file() and not cancel.is_symlink() and cancel.stat().st_nlink==1:cancel.write_bytes(b'1')
-                    time.sleep(0.05)
-                if proc.poll() is None:proc.terminate();proc.wait(timeout=20)
-                raise ValueError('Run cancelled/timed out; partial artifacts retained at '+str(run))
+            if cancel_file is not None and cancel_file.exists():
+                interruption, rc = 'CANCELLED', None
+            else:
+                proc = subprocess.Popen(cmd, stdout=out, stderr=err, env=worker_environment(
+                    config['api_key_env'], manifest.get('profile') == 'research') | ephemeral)
+                interruption = wait_for_worker(proc, run, cancel_file, started)
+                rc = proc.returncode
         try:
             response=read(run/'stdout.json')
         except (ValueError, OSError):
             response={'error': 'NATIVE_OUTPUT_UNAVAILABLE'}
         candidate=run/'state/prepared/workspace'
-        ok=rc==0 and verified(response,check_ids)
-        error=response.get('error')
-        if not ok and provider is not None and provider.failure:
+        ok = interruption is None and rc == 0 and verified(response, check_ids)
+        error = interruption or response.get('error')
+        interrupted_status = INTERRUPTED_STATUS.get(error)
+        if not ok and interrupted_status is None and provider is not None and provider.failure:
             error = provider.failure
         receipt_sha=None
         receipt=None
@@ -607,10 +637,15 @@ def run(a):
             result.update(candidate_revision=receipt['revision'], candidate_receipt_sha256=receipt_sha,
                           changed_file_count=changed)
         if task_file is not None:
-            result.update(status='DONE' if result['ok'] else 'FAILED', task_input_sha256=baseline[task_file])
+            result.update(status=interrupted_status or ('DONE' if result['ok'] else 'FAILED'),
+                          task_input_sha256=baseline[task_file])
+        elif interrupted_status is not None:
+            result['status'] = interrupted_status
         save(run/'RESULT.json',result)
         if bridge:bridge.emit({'type':'result','result':result})
         else:print(json.dumps(result))
+        if interruption is not None:
+            return 2
         return 0 if result['ok'] else 1
 def uninstall(a):
     if not a.yes:raise ValueError('Use uninstall --yes [--purge] after saving any run artifacts')

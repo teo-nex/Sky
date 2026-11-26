@@ -163,6 +163,11 @@ already published and records the outcome in `RESULT.json` and `APPLY-STATUS.jso
 A process kill, power loss or concurrent edits can require manual recovery.
 Use `APPLY-PLAN.json` and the backups to verify source state in that case.
 
+Cooperative worker cancellation records `status: CANCELLED` in `RESULT.json`.
+A worker deadline records `status: TIMED_OUT` and `error: DEADLINE_EXCEEDED`.
+Both outcomes retain available usage and evidence and return a nonzero exit code.
+MCP reports a timed-out job as `FAILED` with `DEADLINE_EXCEEDED`.
+
 Each run keeps its selection hashes, sealed checks, native response, candidate,
 check receipts, RESULT.json and logs. Keep these private. HTTP 200 is not success;
 missing upstream usage is unknown, never zero or a monetary price. `doctor` tests

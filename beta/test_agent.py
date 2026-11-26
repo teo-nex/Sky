@@ -142,6 +142,17 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   self.install();m=self.manager_open();m.submit({'request_id':'a','task':'wait'})
   with self.assertRaises(ValueError):m.submit({'request_id':'b','task':'task'})
   m.cancel({'request_id':'a'});m.threads[0].join(10);self.assertEqual(m.status({'request_id':'a'})['state'],'CANCELLED')
+ def test_cli_timeout_is_failed_even_with_late_cancel_flag(self):
+  (self.base/'sky.py').write_text(
+   "import json,sys\nfrom pathlib import Path\n"
+   "Path(sys.argv[sys.argv.index('--cancel-file')+1]).touch()\n"
+   "print(json.dumps({'ok':False,'status':'TIMED_OUT','error':'DEADLINE_EXCEEDED'}));sys.exit(2)\n")
+  self.install();m=self.manager_open()
+  m.submit({'request_id':'a','task':'wait'})
+  m.threads[0].join(10)
+  status=m.status({'request_id':'a'})
+  self.assertTrue(status['cancel_requested'])
+  self.assertEqual((status['state'],status['error']),('FAILED','DEADLINE_EXCEEDED'))
  def test_run_defers_result_and_allows_cancellation(self):
   self.install();m=self.manager_open();results=[]
   args={'request_id':'a','task':'wait'}

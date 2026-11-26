@@ -534,7 +534,8 @@ class Manager:
                 j['process'] = proc
                 rc = proc.wait()  # sky.run owns deadline, cooperative cancellation and cleanup.
             result = child_result(folder, rc, self.sky.read(self.sky.BASE / 'config.json')['api_key_env'])
-            cancelled = (folder / 'CANCEL').exists()
+            status = result.get('status')
+            cancelled = status == 'CANCELLED' or (status is None and (folder / 'CANCEL').exists())
             final = {'state': 'SUCCEEDED' if rc == 0 and result.get('ok') is True else 'CANCELLED' if cancelled else 'FAILED',
                      'exit_code': rc, 'result': result, 'finished_at': time.time(), 'retries': 0}
         except Exception as e:

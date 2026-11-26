@@ -12,7 +12,11 @@ VERSION='0.1.0-beta.3'
 MIN_RUN_DISK_BYTES=5*1024**3
 WORKER_TIMEOUT_SECONDS = 630
 WORKER_CANCEL_GRACE_SECONDS = 25
-INTERRUPTED_STATUS = {'CANCELLED': 'CANCELLED', 'DEADLINE_EXCEEDED': 'TIMED_OUT'}
+TERMINAL_FAILURE_STATUS = {
+    'CANCELLED': 'CANCELLED',
+    'DEADLINE_EXCEEDED': 'TIMEOUT',
+    'CHECK_TIMEOUT': 'TIMEOUT',
+}
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent
@@ -271,6 +275,19 @@ def verified(response,check_ids=None):
             and results[-1].get('id')==calls[-1].get('id')
             and {r.get('id') for r in results[-1].get('checks',[])}==check_ids
             and all(r.get('passed') is True for r in results[-1]['checks']))
+
+def timed_out_checks(response, check_ids):
+    latest = {}
+    for turn in response.get('turns') or []:
+        for call, result in zip(turn.get('tool_calls') or [], turn.get('tool_results') or []):
+            if (call.get('name') != 'code_verify' or call.get('id') != result.get('id')
+                    or result.get('ok') is not True):
+                continue
+            for check in result.get('checks', []):
+                latest[check.get('id')] = check
+    return [check_id for check_id in check_ids if check_id in latest
+            and latest[check_id].get('passed') is False
+            and (latest[check_id].get('command') or {}).get('timed_out') is True]
 
 def task_file_goal(name, project, baseline, writable):
     from general_project import canonical, relative
@@ -597,8 +614,9 @@ def run(a):
         candidate=run/'state/prepared/workspace'
         ok = interruption is None and rc == 0 and verified(response, check_ids)
         error = interruption or response.get('error')
-        interrupted_status = INTERRUPTED_STATUS.get(error)
-        if not ok and interrupted_status is None and provider is not None and provider.failure:
+        status = TERMINAL_FAILURE_STATUS.get(error)
+        checks_exceeded = []
+        if not ok and status is None and provider is not None and provider.failure:
             error = provider.failure
         receipt_sha=None
         receipt=None
@@ -617,8 +635,14 @@ def run(a):
             except (ValueError,OSError,KeyError,TypeError) as failure:
                 ok=False
                 error='CANDIDATE_INVALIDATED: '+str(failure)
-        elif error is None:
-            error='INCOMPLETE_SUBMISSION: worker did not complete all acceptance checks'
+        elif error in (None, 'INCOMPLETE_SUBMISSION'):
+            checks_exceeded = timed_out_checks(response, check_ids)
+            if checks_exceeded:
+                error = 'CHECK_TIMEOUT'
+                status = TERMINAL_FAILURE_STATUS[error]
+            else:
+                status = 'INCOMPLETE_SUBMISSION'
+                error = error or 'INCOMPLETE_SUBMISSION: worker did not complete all acceptance checks'
         applied=False
         apply_error=None
         if ok and a.apply:
@@ -636,11 +660,13 @@ def run(a):
             changed=sum(receipt['files'].get(name)!=baseline.get(name) for name in writable)
             result.update(candidate_revision=receipt['revision'], candidate_receipt_sha256=receipt_sha,
                           changed_file_count=changed)
+        if checks_exceeded:
+            result['timed_out_checks'] = checks_exceeded
+        if status is not None:
+            result['status'] = status
         if task_file is not None:
-            result.update(status=interrupted_status or ('DONE' if result['ok'] else 'FAILED'),
-                          task_input_sha256=baseline[task_file])
-        elif interrupted_status is not None:
-            result['status'] = interrupted_status
+            result.setdefault('status', 'DONE' if result['ok'] else 'FAILED')
+            result['task_input_sha256'] = baseline[task_file]
         save(run/'RESULT.json',result)
         if bridge:bridge.emit({'type':'result','result':result})
         else:print(json.dumps(result))

@@ -146,13 +146,15 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   (self.base/'sky.py').write_text(
    "import json,sys\nfrom pathlib import Path\n"
    "Path(sys.argv[sys.argv.index('--cancel-file')+1]).touch()\n"
-   "print(json.dumps({'ok':False,'status':'TIMED_OUT','error':'DEADLINE_EXCEEDED'}));sys.exit(2)\n")
-  self.install();m=self.manager_open()
-  m.submit({'request_id':'a','task':'wait'})
+   "print(json.dumps({'ok':False,'status':'TIMEOUT','error':'CHECK_TIMEOUT','timed_out_checks':['acceptance']}));sys.exit(1)\n")
+  self.install();m=self.manager_open();results=[]
+  m.submit_and_notify({'request_id':'a','task':'wait'},results.append)
   m.threads[0].join(10)
   status=m.status({'request_id':'a'})
   self.assertTrue(status['cancel_requested'])
-  self.assertEqual((status['state'],status['error']),('FAILED','DEADLINE_EXCEEDED'))
+  for result in (status, results[0]):
+   self.assertEqual((result['state'],result['status'],result['error']),('FAILED','TIMEOUT','CHECK_TIMEOUT'))
+   self.assertEqual(result['timed_out_checks'],['acceptance'])
  def test_run_defers_result_and_allows_cancellation(self):
   self.install();m=self.manager_open();results=[]
   args={'request_id':'a','task':'wait'}

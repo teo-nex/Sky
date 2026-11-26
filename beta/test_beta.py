@@ -201,7 +201,41 @@ class RepositoryTests(unittest.TestCase):
             for i in range(2048):(p/('f'+str(i)+'.rs')).write_text('')
             self.assertEqual(len(sky.selected(p)),2048)
             (p/'overflow.rs').write_text('')
-            with self.assertRaises(ValueError):sky.selected(p)
+            with self.assertRaisesRegex(ValueError, r'file-count limit exceeded: at least 2,049 selected files \(limit: 2,048\)'):
+                sky.selected(p)
+
+    def test_repository_per_file_boundary_reports_relative_path_and_size(self):
+        with tempfile.TemporaryDirectory() as d:
+            project = Path(d).resolve()
+            (project / 'assets').mkdir()
+            asset = project / 'assets' / 'large image.bin'
+            with asset.open('wb') as stream:
+                stream.truncate(4 * 1024**2)
+            self.assertEqual(sky.selected(project), {'assets/large image.bin': asset})
+            with asset.open('ab') as stream:
+                stream.write(b'x')
+            with self.assertRaisesRegex(
+                ValueError, r'per-file limit exceeded: "assets/large image\.bin" is 4,194,305 bytes \(limit: 4,194,304 bytes\)'
+            ) as failure:
+                sky.selected(project)
+            self.assertNotIn(str(project), str(failure.exception))
+
+    def test_repository_total_size_boundary_reports_largest_counted_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            project = Path(d).resolve()
+            for index in range(8):
+                with (project / f'asset-{index}.bin').open('wb') as stream:
+                    stream.truncate(4 * 1024**2)
+            self.assertEqual(len(sky.selected(project)), 8)
+            (project / 'overflow.txt').write_bytes(b'x')
+            with self.assertRaisesRegex(
+                ValueError, r'total-size limit exceeded: at least 33,554,433 bytes \(limit: 33,554,432 bytes\)'
+            ) as failure:
+                sky.selected(project)
+            self.assertTrue(str(failure.exception).endswith(
+                'Largest files counted so far: "asset-0.bin" (4,194,304 bytes), '
+                '"asset-1.bin" (4,194,304 bytes), "asset-2.bin" (4,194,304 bytes).'
+            ))
     def test_case_collision_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d).resolve();(p/'A.rs').write_text('');(p/'a.rs').write_text('')

@@ -702,6 +702,7 @@ fn model_cli_prepare(
 > {
     const INVALID_INPUT: &str = "INVALID_INPUT";
     const CONTEXT_LIMIT: &str = "CONTEXT_LIMIT";
+    use sky::model_cli_runtime::report_startup_failure;
 
     let opts = sky::model_cli_args::parse_native(args).map_err(|_| INVALID_INPUT)?;
 
@@ -710,16 +711,19 @@ fn model_cli_prepare(
     let project_path = std::path::Path::new(opts.project);
 
     if !contract_path.is_absolute() || !operator_path.is_absolute() || !project_path.is_absolute() {
-        return Err(INVALID_INPUT);
+        return Err(report_startup_failure("validate_control_paths", ""));
     }
 
-    let contract_text = read_control_file(contract_path).map_err(|_| INVALID_INPUT)?;
-    let operator_text = read_control_file(operator_path).map_err(|_| INVALID_INPUT)?;
+    let contract_text = read_control_file(contract_path)
+        .map_err(|_| report_startup_failure("read_contract", ""))?;
+    let operator_text = read_control_file(operator_path)
+        .map_err(|_| report_startup_failure("read_operator", ""))?;
 
-    let policy = sky::sealed::parse_policy(&operator_text).map_err(|_| INVALID_INPUT)?;
+    let policy = sky::sealed::parse_policy(&operator_text)
+        .map_err(|e| report_startup_failure("parse_operator", &e))?;
 
     let validated = sky::envelope::validate(project_path, &contract_text, &policy)
-        .map_err(|_| INVALID_INPUT)?;
+        .map_err(|e| report_startup_failure("validate_envelope", &e))?;
 
     let route_path = match opts.route {
         sky::model_cli_args::Route::Config(cfg) => cfg,
@@ -727,17 +731,29 @@ fn model_cli_prepare(
     };
 
     let (parent_dir, route_leaf, request_leaf) =
-        model_cli_input_paths(route_path, opts.request)?;
+        model_cli_input_paths(route_path, opts.request)
+            .map_err(|e| report_startup_failure("validate_input_paths", e))?;
 
-    let root = sky::native_fs::Root::open(parent_dir).map_err(|_| INVALID_INPUT)?;
+    let root = sky::native_fs::Root::open(parent_dir)
+        .map_err(|e| report_startup_failure("open_input_root", &e))?;
 
     let req_snap = sky::model_cli_input::read_public_input(&root, request_leaf, 131072)
-        .map_err(|_| INVALID_INPUT)?;
-    let req_text = std::str::from_utf8(&req_snap.bytes).map_err(|_| INVALID_INPUT)?;
-    let mut parser = sky::json::Parser::new(req_text).map_err(|_| INVALID_INPUT)?;
-    let req_val = parser.parse().map_err(|_| INVALID_INPUT)?;
+        .map_err(|e| report_startup_failure("read_request", e))?;
+    let req_text = std::str::from_utf8(&req_snap.bytes)
+        .map_err(|_| report_startup_failure("decode_request", ""))?;
+    let mut parser = sky::json::Parser::new(req_text)
+        .map_err(|_| report_startup_failure("parse_request", ""))?;
+    let req_val = parser.parse()
+        .map_err(|_| report_startup_failure("parse_request", ""))?;
+    let request_error = |error| {
+        if error == CONTEXT_LIMIT {
+            CONTEXT_LIMIT
+        } else {
+            report_startup_failure("validate_request", error)
+        }
+    };
     sky::model_request::validate(&req_val, &validated.draft.budgets, &policy.budgets)
-        .map_err(|e| if e == CONTEXT_LIMIT { CONTEXT_LIMIT } else { INVALID_INPUT })?;
+        .map_err(request_error)?;
 
     let inputs = match opts.route {
         sky::model_cli_args::Route::Config(_) => {
@@ -748,7 +764,7 @@ fn model_cli_prepare(
                 &validated.draft.budgets,
                 &policy.budgets,
             )
-            .map_err(|_| INVALID_INPUT)?
+            .map_err(|e| report_startup_failure("load_route_and_request", e))?
         }
         sky::model_cli_args::Route::Catalog { model, reasoning, .. } => {
             let cat_snap = sky::model_cli_input::read_public_input(&root, route_leaf, 16384)
@@ -777,13 +793,13 @@ fn model_cli_prepare(
     };
 
     let req_snap_fresh = sky::model_cli_input::read_public_input(&root, request_leaf, 131072)
-        .map_err(|_| INVALID_INPUT)?;
+        .map_err(|e| report_startup_failure("reread_request", e))?;
     if req_snap != req_snap_fresh {
-        return Err(INVALID_INPUT);
+        return Err(report_startup_failure("verify_request_snapshot", ""));
     }
 
     sky::model_request::validate(&inputs.request, &validated.draft.budgets, &policy.budgets)
-        .map_err(|e| if e == CONTEXT_LIMIT { CONTEXT_LIMIT } else { INVALID_INPUT })?;
+        .map_err(request_error)?;
 
     Ok((project_path.to_path_buf(), contract_text, policy, inputs))
 }// END SKY MODEL INPUT PREPARATION
@@ -1368,6 +1384,7 @@ fn model_cli_run(args: &[String]) -> i32 {
     let opts = match sky::model_cli_args::parse_native(args) {
         Ok(o) => o,
         Err(err) => {
+            sky::model_cli_runtime::report_startup_failure("parse_model_arguments", err);
             let outcome = sky::model_loop::Outcome {
                 messages: JsonValue::Null,
                 turns: Vec::new(),

@@ -364,6 +364,7 @@ impl Prepared {
 
         // 3. Sum unique copied bytes <= MAX_CAPTURE_TOTAL, per-file <= MAX_CAPTURE_PER_FILE
         let mut total_copied_bytes: usize = 0;
+        let copy_started = std::time::Instant::now();
         for (path, snap) in &to_copy {
             if snap.bytes.len() > MAX_CAPTURE_PER_FILE {
                 return Err(format!(
@@ -447,6 +448,7 @@ impl Prepared {
                 snap,
             )?;
         }
+        eprintln!("sky prepare_copy_ms {}", copy_started.elapsed().as_millis());
 
         prepared.rules = rules_map;
 
@@ -464,6 +466,7 @@ impl Prepared {
             .insert("policy.json".to_string(), policy_snap);
 
         // 7. Run self.verify(), then envelope::validate(workspace, sealed, policy), verify again; only then set self.ready=true.
+        let verify_started = std::time::Instant::now();
         prepared.verify()?;
         crate::envelope::validate(&prepared.workspace.path, sealed, policy)?;
         prepared.verify()?;
@@ -474,6 +477,7 @@ impl Prepared {
             &sorted_parents.iter().cloned().collect(),
         )?;
         prepared.verify()?;
+        eprintln!("sky prepare_verify_ms {}", verify_started.elapsed().as_millis());
 
         prepared.ready = true;
         Ok(prepared)

@@ -1,6 +1,8 @@
 // Sky by NEXCORE - Created by Teo
 // SPDX-License-Identifier: MPL-2.0
 
+use std::collections::HashMap;
+
 use crate::json::{self, JsonValue as J};
 
 const CONTRACT_COPY: &str = "[Content already present verbatim in contract requirements for this path.]";
@@ -187,6 +189,7 @@ fn contract_copies(messages: &J) -> Vec<(String, String, String)> {
 pub(crate) fn render(messages: &J) -> J {
     let copies = contract_copies(messages);
     let mut view = messages.clone();
+    let mut first_read = HashMap::new();
     #[cfg(feature = "study-task-dedup")]
     deduplicate_task(&mut view);
     let J::Array(items) = &mut view else {
@@ -231,10 +234,28 @@ pub(crate) fn render(messages: &J) -> J {
                         result.get("path").and_then(J::as_str) == Some(path.as_str()) &&
                         result.get("sha256").and_then(J::as_str) == Some(hash.as_str()) && text == view);
                     let mut header: Vec<_> = fields.into_iter().filter(|(key, _)| key != "text").collect();
-                    if duplicate {
+                    let body = if duplicate {
                         header.push(("same_as_contract_requirements".into(), J::Bool(true)));
-                    }
-                    format!("{}\n{}", json::stringify(&J::Object(header)), if duplicate { CONTRACT_COPY } else { text })
+                        CONTRACT_COPY.to_string()
+                    } else if let (Some(path), Some(hash)) =
+                        (result.get("path").and_then(J::as_str), result.get("sha256").and_then(J::as_str))
+                    {
+                        if hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                            let page = (path.to_owned(), hash.to_owned(), crate::sha256::digest(text.as_bytes()));
+                            if let Some(previous_id) = first_read.get(&page) {
+                                let reference = format!("[Same page as earlier code_read {previous_id:?}. See its text above.]");
+                                if reference.len() < text.len() { reference } else { text.to_string() }
+                            } else {
+                                first_read.insert(page, id.to_owned());
+                                text.to_string()
+                            }
+                        } else {
+                            text.to_string()
+                        }
+                    } else {
+                        text.to_string()
+                    };
+                    format!("{}\n{body}", json::stringify(&J::Object(header)))
                 } else {
                     json::stringify(&J::Object(fields))
                 };
@@ -461,6 +482,45 @@ mod tests {
             assert!(!content.ends_with(CONTRACT_COPY));
             assert!(content.ends_with(&crate::tool_text::read_view(actual.as_bytes(), None, None).unwrap().text));
         }
+    }
+
+    #[test]
+    fn repeated_pages_refer_to_the_first_literal_without_losing_cursor_or_other_reads() {
+        let page = "1: a line with enough content for a useful history reference\n".repeat(5);
+        let later_page = page.replace("1: ", "2: ");
+        let mut combined = Vec::new();
+        for (index, (path, hash, text)) in [
+            ("src.py", "a", page.as_str()),
+            ("src.py", "a", page.as_str()),
+            ("src.py", "b", page.as_str()),
+            ("src.py", "a", later_page.as_str()),
+            ("other.py", "a", page.as_str()),
+        ].into_iter().enumerate() {
+            let result = J::Object(vec![
+                ("ok".into(), J::Bool(true)),
+                ("path".into(), J::String(path.into())),
+                ("sha256".into(), J::String(hash.repeat(64))),
+                ("truncated".into(), J::Bool(true)),
+                ("next".into(), J::String("continuation".into())),
+                ("text".into(), J::String(text.into())),
+            ]);
+            let turn = messages("code_read", result);
+            for item in turn.as_array().unwrap().iter().skip(1) {
+                let unique = json::stringify(item).replace("read-1", &format!("read-{index}"));
+                combined.push(json::parse(&unique).unwrap());
+            }
+        }
+        let original = J::Array(combined);
+        let rendered = render(&original);
+        let content = |i: usize| rendered.as_array().unwrap()[i].get("content").unwrap().as_str().unwrap();
+        assert!(content(1).ends_with(&page));
+        assert!(content(3).contains("earlier code_read \"read-0\""));
+        assert!(content(3).contains("continuation"));
+        assert!(!content(3).contains(&page));
+        assert!(content(5).ends_with(&page));
+        assert!(content(7).ends_with(&later_page));
+        assert!(content(9).ends_with(&page));
+        assert!(original.as_array().unwrap()[3].get("content").unwrap().as_str().unwrap().contains("a line"));
     }
 
     #[test]

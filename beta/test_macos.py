@@ -37,6 +37,25 @@ class MacProfileTests(unittest.TestCase):
  def test_engine_config_schema_rejects_extra_authority(self):
   with self.assertRaises(ValueError):engine.validate({'schema':1,'kind':'podman','binary':'/usr/bin/podman','uri':'unix:///x','privileged':True})
 
+ def test_socket_diagnostics_preserve_private_socket_policy(self):
+  with tempfile.TemporaryDirectory() as temp:
+   path=Path(temp).resolve()/'engine.sock'
+   cli=Path('/usr/bin/docker')
+   config={'schema':1,'kind':'docker','binary':str(cli),'uri':'unix://'+str(path)}
+   real_resolve=Path.resolve
+   def fixture_resolve(item, *args, **kwargs):
+    return real_resolve(Path('/usr/bin/true') if item==cli else item, *args, **kwargs)
+   with patch.object(Path,'is_file',return_value=True),patch.object(Path,'resolve',fixture_resolve):
+    with self.assertRaisesRegex(ValueError,'socket is missing'):
+     engine.validate(config)
+    with socket.socket(socket.AF_UNIX) as local:
+     local.bind(str(path))
+     path.chmod(0o755)
+     with self.assertRaisesRegex(engine.SocketPolicyError,r'mode 0755'):
+      engine.validate(config)
+     path.chmod(0o700)
+     self.assertEqual(engine.validate(config),config)
+
 class MacAttestationTests(unittest.TestCase):
  def setUp(self):
   self.e=oci.OCIEnvironment.__new__(oci.OCIEnvironment);self.e.profile=make_profile(image(),'/owned');self.e.name='sky-v359-test';self.e.keepalive_argv=['-I','-B','-c','import time;time.sleep(60)'];self.e._save=lambda *a:None

@@ -41,6 +41,23 @@ def portable_runtime_entry(name, windows):
 
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 
+def posix_launcher(macos):
+    script = ('#!/bin/sh\nset -eu\n'
+              'here=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)\n')
+    if macos:
+        script += (
+            'python="$here/python/bin/python3"\n'
+            'printf "%s\\n" "Checking bundled Python: $python" >&2\n'
+            'if "$python" -I -B --version >/dev/null; then :; else\n'
+            '    status=$?\n'
+            '    printf "%s\\n" "Bundled Python could not start (exit $status): $python" >&2\n'
+            '    printf "%s\\n" "Check System Settings > Privacy & Security for a macOS block before retrying this verified package." >&2\n'
+            '    exit "$status"\n'
+            'fi\n'
+        )
+    return script + 'exec "$here/python/bin/python3" -I -B "$here/install.py" --onboard "$@"\n'
+
+
 def add_installer(package, platform, python_runtime):
     windows = platform.startswith('windows')
     interpreter = 'python.exe' if windows else 'bin/python3'
@@ -79,12 +96,7 @@ def add_installer(package, platform, python_runtime):
             b'if "%~1"=="" pause\r\nexit /b %SKY_RESULT%\r\n'
         )
     else:
-        launcher.write_text(
-            '#!/bin/sh\nset -eu\n'
-            'here=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)\n'
-            'exec "$here/python/bin/python3" -I -B "$here/install.py" --onboard "$@"\n',
-            encoding='utf-8',
-        )
+        launcher.write_text(posix_launcher(platform.startswith('macos')), encoding='utf-8')
         launcher.chmod(0o755)
 
 def build(binary,platform,out,profile='beta',python_runtime=None):

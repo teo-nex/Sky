@@ -45,11 +45,10 @@ def probe(command, seconds=8):
 
 
 def engine_ready():
+    if sys.platform == 'darwin':
+        return macos_engine_problem() is None
     try:
-        if sys.platform == 'darwin':
-            from macos_engine import CONFIG, command_prefix, discover, load_engine
-            command = command_prefix(load_engine() if CONFIG.exists() else discover())
-        elif sys.platform == 'win32':
+        if sys.platform == 'win32':
             from oci_windows import DAEMON, discover_docker
             command = [str(discover_docker()), '--host='+DAEMON]
         else:
@@ -61,14 +60,41 @@ def engine_ready():
         return False
 
 
+def macos_engine_problem():
+    from macos_engine import CONFIG, SocketPolicyError, command_prefix, discover, load_engine
+
+    try:
+        command = command_prefix(load_engine() if CONFIG.exists() else discover())
+        result = probe([*command, 'info', '--format', '{{.OSType}}'])
+        if result.returncode == 0 and result.stdout.strip() == b'linux':
+            return None
+        return 'The local engine socket exists, but the CLI did not report a ready Linux engine.'
+    except SocketPolicyError:
+        raise
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as error:
+        return str(error)
+
+
 def await_engine(seconds=180):
     started = time.monotonic()
-    while time.monotonic() - started < seconds:
-        if engine_ready():
+    next_update = started
+    detail = None
+    while (now := time.monotonic()) - started < seconds:
+        if sys.platform == 'darwin':
+            detail = macos_engine_problem()
+            ready = detail is None
+        else:
+            ready = engine_ready()
+        if ready:
             return
-        time.sleep(2)
+        if now >= next_update:
+            progress(f'Waiting for the local container engine ({int(now - started)}/{seconds}s). '
+                     'Finish any Docker Desktop prompts.')
+            next_update = now + 15
+        time.sleep(max(0, min(2, started + seconds - time.monotonic())))
     raise ValueError('The local Linux engine did not become ready in time. '
-                     'Open Docker Desktop, confirm its prompts, then rerun the same Sky installer.')
+                     'Open Docker Desktop, confirm its prompts, then rerun the same Sky installer.'
+                     + (f' Last engine check: {detail}' if detail else ''))
 
 
 def trusted_download(url, output, expected, *, max_bytes):
@@ -113,6 +139,9 @@ def trusted_download(url, output, expected, *, max_bytes):
 def run_step(argv, label, seconds=600):
     try:
         subprocess.run(argv, check=True, timeout=seconds)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f'{label} did not return within {seconds}s. '
+                         'Check the current step and rerun the same Sky installer.') from error
     except (OSError, subprocess.SubprocessError) as error:
         raise ValueError(f'{label} failed. Check the message above and rerun the same Sky installer.') from error
 
@@ -139,7 +168,8 @@ def macos(approved):
     else:
         if platform.machine().lower() not in {'arm64', 'aarch64'}:
             raise ValueError('This Sky installer supports Docker Desktop on Apple Silicon.')
-        confirm('Sky will install Docker Desktop in Applications. macOS may ask for an administrator password.',
+        confirm('Sky will install Docker Desktop in Applications. macOS may ask for an administrator password. '
+                'If you already use Podman, start your existing rootless machine and rerun instead.',
                 approved)
         with tempfile.TemporaryDirectory(prefix='sky-docker-') as temp:
             directory = Path(temp)
@@ -155,7 +185,7 @@ def macos(approved):
                 run_step(['/usr/bin/sudo', str(app/'Contents/MacOS/install')], 'Installing Docker Desktop')
             finally:
                 run_step(['/usr/bin/hdiutil', 'detach', str(mount)], 'Detaching Docker.dmg')
-    run_step(['/usr/bin/open', '-a', str(MAC_APP)], 'Opening Docker Desktop')
+    run_step(['/usr/bin/open', '-a', str(MAC_APP)], 'Opening Docker Desktop', seconds=15)
     await_engine()
 
 

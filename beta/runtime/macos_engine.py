@@ -4,6 +4,11 @@ from pathlib import Path
 
 CONFIG=Path(__file__).with_name('engine.json')
 
+
+class SocketPolicyError(ValueError):
+    pass
+
+
 def validate(e):
     if not isinstance(e,dict) or set(e)!={'schema','kind','binary','uri'} or e['schema']!=1 or e['kind'] not in ('podman','docker'):
         raise ValueError('Exact macOS engine configuration required')
@@ -15,13 +20,22 @@ def validate(e):
         if m.st_uid not in (0,os.geteuid()) or m.st_mode&0o002 or (m.st_mode&0o020 and not admin_group):
             raise ValueError('Engine CLI path is not operator/admin trusted')
     if not e['uri'].startswith('unix:///'):raise ValueError('Only an existing local Unix engine socket is supported')
-    sock=Path(e['uri'][7:]);m=sock.stat()
+    sock=Path(e['uri'][7:])
+    try:
+        m=sock.stat()
+    except FileNotFoundError as error:
+        raise ValueError(f'{e["kind"]} socket is missing or the engine is still starting: {sock}') from error
     if not stat.S_ISSOCK(m.st_mode) or m.st_uid!=os.geteuid() or m.st_mode&0o007:
-        raise ValueError('Engine socket must be private to this user/group')
+        raise SocketPolicyError(
+            f'{e["kind"]} endpoint {sock} (mode {stat.S_IMODE(m.st_mode):04o}) must be a Unix socket '
+            'owned by the current user with no access for others. Configure the engine to provide '
+            'a private socket, or start a compatible rootless Podman machine.'
+        )
     return e
 
 def discover():
     failures = []
+    socket_failures = []
     podman = shutil.which('podman')
     if podman:
         try:
@@ -34,6 +48,8 @@ def discover():
                 return validate({'schema': 1, 'kind': 'podman', 'binary': str(Path(podman).absolute()),
                                  'uri': 'unix://'+rows[0]['ConnectionInfo']['PodmanSocket']['Path']})
             failures.append('Select one running local Podman machine.')
+        except SocketPolicyError as error:
+            socket_failures.append(error)
         except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as error:
             failures.append(str(error))
     cli = Path('/Applications/Docker.app/Contents/Resources/bin/docker')
@@ -48,8 +64,12 @@ def discover():
                                                           env=env, stderr=subprocess.DEVNULL, timeout=8))
                 return validate({'schema': 1, 'kind': 'docker', 'binary': str(Path(docker).absolute()),
                                  'uri': rows[0]['Endpoints']['docker']['Host']})
+            except SocketPolicyError as error:
+                socket_failures.append(error)
             except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as error:
                 failures.append(str(error))
+    if socket_failures:
+        raise socket_failures[-1]
     detail = ' '+failures[-1] if failures else ''
     raise ValueError('A local Podman machine or Docker Desktop with a private engine socket is required.'+detail)
 

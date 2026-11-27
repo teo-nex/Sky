@@ -894,8 +894,10 @@ fn run_native_inner(
     let prepared_path = state.join("prepared");
     let session_path = state.join("session");
 
+    let startup_phase = Instant::now();
     let prepared = Prepared::open(project, sealed, policy, &prepared_path).map_err(|_| INVALID_INPUT)?;
     prepared.verify().map_err(|_| INVALID_INPUT)?;
+    eprintln!("sky prepare_total_ms {}", startup_phase.elapsed().as_millis());
 
     // Pin native source Root from actual Prepared.workspace(), never input project.
     let source_root = Root::open(prepared.workspace()).map_err(|_| INVALID_INPUT)?;
@@ -943,12 +945,14 @@ fn run_native_inner(
         // Tools::open_native borrows owner.supervisor, it does not own/move/rebuild it.
         // The inner scope MUST be an actual immediately invoked closure returning Result.
         let inner = (|| -> Result<(model_loop::Outcome, u64, bool), &'static str> {
+            let tools_phase = Instant::now();
             let mut tools = Tools::open_native(
                 prepared,
                 &session_path,
                 owner.supervisor,
                 profile,
             ).map_err(|_| INVALID_INPUT)?;
+            eprintln!("sky tools_open_ms {}", tools_phase.elapsed().as_millis());
 
             // Cancel file matches default: exclusive0600 initial0, exact pinned dev/inode, same15ms watcher, invalid/replaced file sets AtomicBool, CancelObserverGuard stops/joins.
             let cancel_initial = session_private

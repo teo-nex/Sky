@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::contract::{validate_filesystem, validate_path_syntax, Contract};
+use crate::contract::{check_file_parent_conflicts, validate_filesystem, validate_path_syntax, Contract};
 use crate::json::{parse_control as parse, JsonValue};
 
 pub const MAX_ID_LEN: usize = 48;
@@ -274,22 +274,6 @@ pub fn parse_budgets(val: &JsonValue) -> Result<Budgets, String> {
         seconds,
         context_chars,
     })
-}
-
-fn check_file_parent_conflicts(paths: &[String]) -> Result<(), String> {
-    for i in 0..paths.len() {
-        for j in 0..paths.len() {
-            if i != j {
-                let p1 = &paths[i];
-                let p2 = &paths[j];
-                let prefix = format!("{}/", p1);
-                if p2.starts_with(&prefix) {
-                    return Err(format!("file-parent conflict between '{}' and '{}'", p1, p2));
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 pub fn parse_draft(json_str: &str) -> Result<Draft, String> {

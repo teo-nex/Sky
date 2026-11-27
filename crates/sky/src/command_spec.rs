@@ -252,12 +252,30 @@ fn resolve_executable(
         }
     }
 
+    if argv0 == "python3" {
+        if let Ok(py_env) = std::env::var("SKY_NATIVE_PYTHON") {
+            let py_path = PathBuf::from(&py_env);
+            if let Ok(canonical) = std::fs::canonicalize(&py_path) {
+                if let Ok(meta) = std::fs::symlink_metadata(&canonical) {
+                    if meta.file_type().is_file() && (meta.mode() & 0o111) != 0 {
+                        return Ok((canonical, false));
+                    }
+                }
+            }
+        }
+    }
+
     for dir in FIXED_PATH_DIRS {
         let candidate = Path::new(dir).join(argv0);
         if std::fs::symlink_metadata(&candidate).is_ok() {
             if let Ok(canonical) = std::fs::canonicalize(&candidate) {
                 if let Ok(canon_meta) = std::fs::symlink_metadata(&canonical) {
-                    if canon_meta.file_type().is_file() && canon_meta.nlink() == 1 {
+                    let single_or_root_shim = canon_meta.nlink() == 1
+                        || (canon_meta.uid() == 0
+                            && (is_component_aware_under(&canonical, Path::new("/usr/bin"))
+                                || is_component_aware_under(&canonical, Path::new("/bin"))
+                                || is_component_aware_under(&canonical, Path::new("/sbin"))));
+                    if canon_meta.file_type().is_file() && single_or_root_shim {
                         #[cfg(unix)]
                         let is_exec = (canon_meta.mode() & 0o111) != 0;
                         #[cfg(not(unix))]
@@ -421,9 +439,31 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
         }
 
         let (executable, is_rust) = resolve_executable(&row.argv[0], rust_toolchain.as_ref())?;
+        if row.argv[0] == "python3" {
+            if let Some(py_root) = executable.parent().and_then(|p| p.parent()) {
+                let in_trusted = TRUSTED_READ_DIRS
+                    .iter()
+                    .any(|p| is_component_aware_under(py_root, Path::new(p)));
+                if !in_trusted {
+                    if let Ok(py_str) = validate_raw_path_string(py_root) {
+                        extra_read_dirs.push(py_str.to_string());
+                    }
+                }
+            }
+        }
 
+        let mut path_val = FIXED_PATH_STR.to_string();
+        if row.argv[0] == "python3" {
+            if let Some(py_bin) = executable.parent() {
+                if let Some(py_bin_str) = py_bin.to_str() {
+                    if !FIXED_PATH_DIRS.contains(&py_bin_str) {
+                        path_val = format!("{}:{}", py_bin_str, FIXED_PATH_STR);
+                    }
+                }
+            }
+        }
         let mut env: Vec<(String, String)> = Vec::new();
-        env.push(("PATH".to_string(), FIXED_PATH_STR.to_string()));
+        env.push(("PATH".to_string(), path_val));
         env.push(("HOME".to_string(), sc_str.to_string()));
         env.push(("TMPDIR".to_string(), sc_str.to_string()));
         env.push(("LANG".to_string(), "en_US.UTF-8".to_string()));

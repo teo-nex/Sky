@@ -576,6 +576,21 @@ pub fn run_with_feedback(
             limits.max_tool_calls.saturating_sub(total_tool_calls_used)
         };
 
+        let msg_count = match &committed {
+            JsonValue::Array(a) => a.len(),
+            _ => 0,
+        };
+        crate::live_log::emit(vec![
+            ("event".into(), JsonValue::String("turn_start".into())),
+            ("turn".into(), JsonValue::Number((turn_idx + 1).to_string())),
+            ("messages".into(), JsonValue::Number(msg_count.to_string())),
+        ]);
+        crate::live_log::update_status(vec![
+            ("phase".into(), JsonValue::String("model_thinking".into())),
+            ("turn".into(), JsonValue::Number((turn_idx + 1).to_string())),
+            ("messages".into(), JsonValue::Number(msg_count.to_string())),
+        ]);
+        let turn_started = Instant::now();
         let turn_outcome = one_turn::run_with_tool_limit(
             client,
             &committed,
@@ -584,6 +599,25 @@ pub fn run_with_feedback(
             cancel,
             remaining_tool_calls,
         );
+        let tool_names: Vec<JsonValue> = turn_outcome
+            .tool_calls
+            .iter()
+            .map(|c| JsonValue::String(c.name.clone()))
+            .collect();
+        crate::live_log::emit(vec![
+            ("event".into(), JsonValue::String("turn_done".into())),
+            ("turn".into(), JsonValue::Number((turn_idx + 1).to_string())),
+            ("elapsed_ms".into(), JsonValue::Number(turn_started.elapsed().as_millis().to_string())),
+            ("tool_calls".into(), JsonValue::Array(tool_names.clone())),
+            ("finish_reason".into(), turn_outcome.finish_reason.clone().map(JsonValue::String).unwrap_or(JsonValue::Null)),
+            ("error".into(), turn_outcome.error.clone().map(JsonValue::String).unwrap_or(JsonValue::Null)),
+        ]);
+        crate::live_log::update_status(vec![
+            ("phase".into(), JsonValue::String(if turn_outcome.error.is_some() { "turn_error" } else { "turn_done" }.into())),
+            ("turn".into(), JsonValue::Number((turn_idx + 1).to_string())),
+            ("last_tools".into(), JsonValue::Array(tool_names)),
+            ("error".into(), turn_outcome.error.clone().map(JsonValue::String).unwrap_or(JsonValue::Null)),
+        ]);
 
         // Only typed, fully received, known-usage rejections can reach this path.
         // JSON syntax and misplaced completion share the same finite correction budget.

@@ -12,9 +12,12 @@ class Tests(unittest.TestCase):
   (self.base/'sky.py').write_text(r"""import hashlib,json,time,sys
 from pathlib import Path
 cancel=Path(sys.argv[sys.argv.index('--cancel-file')+1])
-if '--task=media' in sys.argv:
+assert '--task-stdin' in sys.argv
+task=sys.stdin.buffer.read().decode('utf-8')
+(cancel.parent/'worker-task.sha256').write_text(hashlib.sha256(task.encode()).hexdigest())
+if task == 'media':
  assert '--exclude-media' in sys.argv
-if '--task=wait' in sys.argv:
+if task == 'wait':
  while not cancel.exists():time.sleep(.02)
  print(json.dumps({'ok':False,'error':'CANCELLED'}));sys.exit(1)
 run=Path(__file__).parent/'runs'/'run-fixture'
@@ -331,6 +334,32 @@ os._exit(41)
    self.assertEqual(tools[name]['properties']['task']['maxLength'],1000)
   self.assertEqual(set(tools['sky_run_plan']['properties']), {'request_id', 'steps'})
   self.assertFalse(tools['sky_run_plan']['additionalProperties'])
+ def test_utf8_task_survives_real_worker_process(self):
+  self.install();m=self.manager_open()
+  task='Исправь "разбор" 🛠\nОставь буквальный \\u0410 и \\n. '
+  m.submit({'request_id':'utf8','task':task})
+  m.threads[0].join(10)
+  self.assertEqual(m.status({'request_id':'utf8'})['state'],'SUCCEEDED')
+  digest=m.jobs['utf8']['folder']/'worker-task.sha256'
+  self.assertEqual(digest.read_text(),hashlib.sha256(task.encode()).hexdigest())
+ def test_utf8_task_reader_validates_bytes_and_character_count(self):
+  task='🛠'*1000
+  self.assertEqual(agent.read_task(io.BytesIO(task.encode())),task)
+  for raw in ('🛠'.encode()*1001,'я'.encode()*1001,b'a\x00',b'\xff',b'\n'):
+   with self.assertRaises(ValueError):
+    agent.read_task(io.BytesIO(raw))
+ def test_handoff_profile_is_local_and_narrows_mcp_tools(self):
+  self.args.codex_handoff_only=True
+  entry=self.install()['mcp']
+  import tomllib
+  config=tomllib.loads((self.project/'.codex/config.toml').read_text())
+  self.assertEqual(config['sandbox_mode'],'read-only')
+  self.assertEqual(config['web_search'],'disabled')
+  self.assertFalse(config['features']['shell_tool'])
+  self.assertFalse(config['features']['unified_exec'])
+  self.assertEqual(config['mcp_servers']['sky']['enabled_tools'],entry['enabled_tools'])
+  self.assertEqual({t['name'] for t in agent.tools(handoff_only=True)},agent.HANDOFF_TOOLS)
+  self.assertTrue(self.manager_open().policy['handoff_only'])
  def test_plan_uses_one_job_and_rejects_invalid_steps_without_spending_budget(self):
   self.args.max_jobs=1;self.install();m=self.manager_open()
   args={'request_id':'plan','steps':['Fix option parsing','Preserve current environment behavior']}

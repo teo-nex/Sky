@@ -420,7 +420,24 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
             }
         }
 
-        let (executable, is_rust) = resolve_executable(&row.argv[0], rust_toolchain.as_ref())?;
+        let (executable, is_rust) = if row.argv[0] == "python3" && crate::command::uses_macos_sandbox() {
+            // The installer verifies this exact bundled interpreter. Grant reads
+            // to its runtime only, outside the account/config directories.
+            let bin = std::env::current_exe().map_err(|_| INVALID_COMMAND.to_string())?;
+            let prefix = bin.parent().and_then(Path::parent).ok_or(INVALID_COMMAND)?;
+            let runtime = prefix.join("python");
+            let python = runtime.join("bin/python3");
+            let meta = std::fs::symlink_metadata(&python).map_err(|_| INVALID_COMMAND.to_string())?;
+            if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o111 == 0 {
+                return Err(INVALID_COMMAND.into());
+            }
+            let held = Root::open(&runtime)?;
+            extra_read_dirs.push(validate_raw_path_string(&runtime)?.to_string());
+            runtime_roots.push(held);
+            (python, false)
+        } else {
+            resolve_executable(&row.argv[0], rust_toolchain.as_ref())?
+        };
 
         let mut env: Vec<(String, String)> = Vec::new();
         env.push(("PATH".to_string(), FIXED_PATH_STR.to_string()));

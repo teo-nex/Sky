@@ -361,7 +361,21 @@ pub fn run_with_tool_limit(
     let wire_messages = crate::model_names::messages(&crate::model_wire::render(model_view.as_ref().unwrap_or(messages)));
     let wire_tools = crate::model_names::tools(&tools_arg);
     let mut rejected = None;
-    let mut turn = match client.complete_with_rejected_json(&wire_messages, &wire_tools, messages, effective_deadline, cancel, &mut rejected) {
+    let model_started = std::time::Instant::now();
+    let reply = client.complete_with_rejected_json(&wire_messages, &wire_tools, messages, effective_deadline, cancel, &mut rejected);
+    if crate::telemetry::enabled() {
+        let (status, usage) = match &reply {
+            Ok(turn) => ("received", turn.usage.as_ref()),
+            Err(_) if rejected.is_some() => ("rejected", rejected.as_ref().map(|record| &record.usage)),
+            Err(_) => ("error", None),
+        };
+        crate::telemetry::emit("model_response", &[
+            ("status", JsonValue::String(status.into())),
+            ("elapsed_ms", crate::telemetry::elapsed(model_started.elapsed())),
+            ("usage", crate::telemetry::usage(usage)),
+        ]);
+    }
+    let mut turn = match reply {
         Ok(t) => t,
         Err(err) => {
             if let Some(record) = rejected {
@@ -463,6 +477,9 @@ pub fn run_with_tool_limit(
         Ok(mut results) => {
             if let Err(e) = crate::search_read::extend(&mut turn, &mut results, tools, cancel, max_tool_calls) {
                 return Outcome { rejected_tool_turn: None, content: Some(turn.content), reasoning_content: turn.reasoning_content, finish_reason: Some(turn.finish_reason), usage: turn.usage, tool_calls: Vec::new(), tool_results: Vec::new(), error: Some(e.into()) };
+            }
+            for (call, result) in turn.tool_calls.iter().zip(&results) {
+                crate::telemetry::tool(call, result);
             }
             Outcome { rejected_tool_turn: None,
             content: Some(turn.content), reasoning_content: turn.reasoning_content,

@@ -11,6 +11,7 @@ pub mod artifact_capture;
 pub mod artifacts;
 pub mod backups;
 pub mod checks;
+mod telemetry;
 pub mod command;
 pub mod command_spec;
 pub mod contract;

@@ -261,6 +261,21 @@ fn check_model_route(path: &std::path::Path) -> i32 {
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    if args.len() == 2 && args[0] == "--check-macos-sandbox" {
+        if !sky::command::uses_macos_sandbox() {
+            eprintln!("Native macOS sandbox was not selected.");
+            std::process::exit(1);
+        }
+        match sky::command::probe_macos_sandbox(&PathBuf::from(&args[1])) {
+            Ok(()) => println!("sky::macos-seatbelt::v1"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.len() == 1 && args[0] == "--supports-parent-feedback" {
         #[cfg(feature = "study-parent-feedback")]
         println!("sky::parent-feedback::v1");

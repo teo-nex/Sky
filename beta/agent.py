@@ -35,6 +35,9 @@ SKY_RUN_INSTRUCTION = (
 )
 HANDOFF_INSTRUCTION = (
     'Submit the ordered plan with sky_run_plan and wait for its terminal result. '
+    'In Codex Code Mode, call tools.mcp__sky__sky_run_plan directly with await. '
+    f'Start that exec call with // @exec: {{"yield_time_ms": {SKY_RUN_TIMEOUT_SECONDS * 1000}}} '
+    'on its own first line. '
     'Report the status and candidate. If the job fails, report the failure without retrying.'
 )
 HANDOFF_TOOLS = frozenset(('sky_run_plan', 'sky_status', 'sky_result', 'sky_cancel'))
@@ -260,13 +263,15 @@ def init(sky, args):
     if args.codex:
         features = ['multi_agent', 'multi_agent_v2']
         top_level = ''
+        agent_config = ''
         if handoff_only:
-            features.extend(['shell_tool', 'unified_exec', 'apps', 'plugins', 'code_mode'])
-            if set(config) & {'web_search', 'sandbox_mode', 'approval_policy'}:
-                raise ValueError('Existing web search, sandbox or approval settings require a manual merge; unchanged')
+            features = ['multi_agent_v2', 'shell_tool', 'unified_exec', 'apps', 'plugins', 'code_mode']
+            if set(config) & {'web_search', 'sandbox_mode', 'approval_policy', 'agents'}:
+                raise ValueError('Existing Codex permissions or agent settings require a manual merge; unchanged')
             top_level = 'web_search = "disabled"\nsandbox_mode = "read-only"\napproval_policy = "never"\n\n'
+            agent_config = '[agents]\nenabled = false\n\n'
             entry['enabled_tools'] = sorted(HANDOFF_TOOLS)
-        block = ('\n\n# Sky project-local integration.\n[features]\n'
+        block = ('\n\n# Sky project-local integration.\n' + agent_config + '[features]\n'
                  + ''.join(f'{name} = false\n' for name in features) + '\n[mcp_servers.sky]\n')
         block += ''.join(key + ' = ' + json.dumps(value, ensure_ascii=False) + '\n' for key, value in entry.items())
         new_config = top_level.encode() + (original_config or b'') + block.encode()

@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Reproducible benchmark suite comparing Sky's Native Rust runtime vs Python/OCI wrapper.
+
+Measures:
+1. Doctor / sandbox probe cold latency (Rust `sky doctor --native` vs Python `sky.py doctor`)
+2. MCP stdio server cold startup + JSON-RPC roundtrip (`initialize` + `ping` + `tools/list` + `sky_policy`):
+   Rust `sky mcp serve` vs Python `sky.py serve`
+3. End-to-end 2-turn worker run + sandboxed check execution latency (deterministic local SSE mock)
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RUST_BIN = ROOT / "crates/sky/target/release/sky"
+PKG_DIR = Path("/tmp/sky-native-build/sky-0.1.0-beta.4-macos-arm64")
+
+
+def stats_ms(samples: list[float]) -> dict:
+    s = sorted(samples)
+    return {
+        "runs": len(s),
+        "min_ms": round(s[0], 2),
+        "median_ms": round(statistics.median(s), 2),
+        "p95_ms": round(s[int(len(s) * 0.95) if len(s) > 1 else 0], 2),
+        "max_ms": round(s[-1], 2),
+    }
+
+
+def bench_doctor(install_dir: Path, runs: int = 10) -> dict:
+    rust_times = []
+    for _ in range(runs):
+        t0 = time.perf_counter()
+        r = subprocess.run([str(RUST_BIN), "doctor", "--native"], capture_output=True, text=True, check=True)
+        rust_times.append((time.perf_counter() - t0) * 1000.0)
+        assert json.loads(r.stdout)["ok"] is True
+
+    py_times = []
+    for _ in range(runs):
+        t0 = time.perf_counter()
+        r = subprocess.run([sys.executable, "-I", "-B", str(install_dir / "sky.py"), "doctor"], capture_output=True, text=True, check=True)
+        py_times.append((time.perf_counter() - t0) * 1000.0)
+        assert json.loads(r.stdout)["ok"] is True
+
+    return {
+        "rust_native_doctor": stats_ms(rust_times),
+        "python_native_doctor": stats_ms(py_times),
+        "speedup_median_x": round(statistics.median(py_times) / statistics.median(rust_times), 2),
+    }
+
+
+def mcp_roundtrip(cmd: list[str]) -> float:
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "sky_policy", "arguments": {}}},
+    ]
+    payload = "".join(json.dumps(m) + "\n" for m in messages)
+    t0 = time.perf_counter()
+    proc = subprocess.run(cmd, input=payload, capture_output=True, text=True, timeout=15)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert proc.returncode == 0, f"MCP exited {proc.returncode}: {proc.stderr}"
+    lines = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
+    assert len(lines) == 4, f"Expected 4 JSON-RPC responses, got {len(lines)}"
+    assert all("result" in r for r in lines), f"Unexpected error: {lines}"
+    return elapsed_ms
+
+
+def bench_mcp(install_dir: Path, policy_path: Path, policy_sha: str, runs: int = 10) -> dict:
+    rust_cmd = [str(RUST_BIN), "mcp", "serve", "--policy", str(policy_path), "--policy-sha256", policy_sha]
+    py_cmd = [sys.executable, "-I", "-B", str(install_dir / "sky.py"), "serve", "--policy", str(policy_path), "--policy-sha256", policy_sha]
+    rust_times = [mcp_roundtrip(rust_cmd) for _ in range(runs)]
+    py_times = [mcp_roundtrip(py_cmd) for _ in range(runs)]
+    return {
+        "rust_mcp_roundtrip": stats_ms(rust_times),
+        "python_mcp_roundtrip": stats_ms(py_times),
+        "speedup_median_x": round(statistics.median(py_times) / statistics.median(rust_times), 2),
+    }
+
+
+def bench_e2e_native_run(install_dir: Path, proj_dir: Path, port: int, runs: int = 5) -> dict:
+    total_times = []
+    check_times = []
+    env = os.environ.copy()
+    env["SKY_API_KEY"] = "bench-key-123"
+    for _ in range(runs):
+        t0 = time.perf_counter()
+        r = subprocess.run(
+            [
+                sys.executable, "-I", "-B", str(install_dir / "sky.py"), "run",
+                "--project", str(proj_dir),
+                "--task", "Fix add() in calc.py",
+                "--write", "calc.py",
+                "--check", "python3 -B test_add.py",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        total_times.append((time.perf_counter() - t0) * 1000.0)
+        res = json.loads(r.stdout)
+        assert res["ok"] is True
+        log_text = (install_dir / "runs/latest.log").read_text(encoding="utf-8")
+        for line in log_text.splitlines():
+            ev = json.loads(line)
+            if ev.get("event") == "check_done":
+                check_times.append(float(ev["wall_ms"]))
+    return {
+        "e2e_2turn_wall": stats_ms(total_times),
+        "sandbox_check_wall": stats_ms(check_times),
+    }
+
+
+def main():
+    assert RUST_BIN.is_file(), f"Build release binary first: {RUST_BIN}"
+    assert PKG_DIR.is_dir(), f"Package directory missing: {PKG_DIR}"
+
+    turn_state = {"n": 0}
+
+    class MockSSE(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            req = json.loads(self.rfile.read(length))
+            tool_names = [t["function"]["name"] for t in req.get("tools", [])]
+            read_name = next(n for n in tool_names if "read" in n)
+            write_name = next(n for n in tool_names if "write" in n)
+            turn_state["n"] += 1
+            if turn_state["n"] % 2 == 1:
+                calls = [{"index": 0, "id": "call_r1", "type": "function",
+                          "function": {"name": read_name, "arguments": json.dumps({"path": "calc.py"})}}]
+            else:
+                calls = [{"index": 0, "id": "call_w1", "type": "function",
+                          "function": {"name": write_name, "arguments": json.dumps({
+                              "path": "calc.py", "content": "def add(a, b):\n    return a + b\n", "complete": True
+                          })}}]
+            frames = [
+                {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "", "tool_calls": calls}, "finish_reason": "tool_calls"}]},
+                {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 20}},
+            ]
+            body = b"".join(b"data: " + json.dumps(f).encode() + b"\n\n" for f in frames) + b"data: [DONE]\n\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = HTTPServer(("127.0.0.1", 0), MockSSE)
+    port = srv.server_port
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+
+    work = Path(tempfile.mkdtemp(prefix="sky-bench-", dir="/private/tmp"))
+    install_dir = work / "install"
+    proj_dir = work / "project"
+    try:
+        subprocess.run([sys.executable, "-I", "-B", str(PKG_DIR / "install.py"), "--prefix", str(install_dir)],
+                       capture_output=True, text=True, check=True)
+        subprocess.run([sys.executable, "-I", "-B", str(install_dir / "sky.py"), "setup",
+                        "--native-sandbox", "--model", "mock-model", "--base-url", f"http://127.0.0.1:{port}/v1"],
+                       capture_output=True, text=True, check=True)
+        proj_dir.mkdir()
+        (proj_dir / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+        (proj_dir / "test_add.py").write_text("from calc import add\nassert add(2, 3) == 5\n", encoding="utf-8")
+
+        init_res = subprocess.run(
+            [sys.executable, "-I", "-B", str(install_dir / "sky.py"), "agent-init",
+             "--project", str(proj_dir), "--write", "calc.py", "--check", "python3 -B test_add.py"],
+            capture_output=True, text=True, check=True,
+        )
+        policy_sha = json.loads(init_res.stdout)["policy_sha256"]
+        policy_path = proj_dir / ".sky-agent/policy.json"
+
+        report = {
+            "platform": f"{sys.platform}-{os.uname().machine}",
+            "rust_binary_bytes": RUST_BIN.stat().st_size,
+            "doctor": bench_doctor(install_dir, runs=10),
+            "mcp_stdio": bench_mcp(install_dir, policy_path, policy_sha, runs=10),
+            "e2e_native_run": bench_e2e_native_run(install_dir, proj_dir, port, runs=5),
+        }
+        print(json.dumps(report, indent=2))
+    finally:
+        srv.shutdown()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

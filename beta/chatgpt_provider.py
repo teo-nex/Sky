@@ -69,10 +69,37 @@ def make_request(payload, model, reasoning):
     return body
 
 
+TURN_DEADLINE_SECONDS = 420
+SOCKET_TIMEOUT_SECONDS = 300
+
+
+def _log_event(log_path, event, **fields):
+    record = {"ts": round(time.time(), 3), "event": event, **fields}
+    line = json.dumps(record, ensure_ascii=False) + "\n"
+    if log_path is not None:
+        try:
+            with open(log_path, "a", encoding="utf-8") as stream:
+                stream.write(line)
+                stream.flush()
+            return
+        except OSError:
+            pass
+    try:
+        import sys
+        sys.stderr.write(line)
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+
 def terminal_response(stream, deadline):
     total = 0
     pending = []
-    while time.monotonic() < deadline:
+    timed_out = False
+    while True:
+        if time.monotonic() >= deadline:
+            timed_out = True
+            break
         line = stream.readline(MAX_RESPONSE + 1)
         if not line:
             break
@@ -94,9 +121,12 @@ def terminal_response(stream, deadline):
         if kind in ("error", "response.failed", "response.incomplete", "response.cancelled"):
             error = response.get("error") or event.get("error") or event
             code = error.get("code")
-            status, message = ERROR_CODES.get(code, (502, "ChatGPT did not complete the model turn."))
+            detail = error.get("message") or ""
+            status, message = ERROR_CODES.get(code, (502, f"ChatGPT did not complete the model turn ({kind}: {code or detail[:200]})."))
             raise ProviderError(status, message)
-    raise ProviderError(502, "ChatGPT stream ended before a final response.")
+    if timed_out:
+        raise ProviderError(504, f"ChatGPT model turn exceeded {TURN_DEADLINE_SECONDS}s deadline.")
+    raise ProviderError(502, f"ChatGPT stream ended before a final response (EOF after {total} bytes).")
 
 
 def completion_wire(response, length, reasoning):
@@ -137,30 +167,57 @@ def completion_wire(response, length, reasoning):
     return output
 
 
-def request_turn(payload, model, token, reasoning):
+def request_turn(payload, model, token, reasoning, log_path=None, turn_num=None):
     data = json.dumps(make_request(payload, model, reasoning)).encode("utf-8")
     if len(data) > MAX_RESPONSE:
         raise ProviderError(400, "ChatGPT tool history exceeded the request limit.")
+    started = time.monotonic()
+    _log_event(log_path, "provider_request", turn=turn_num, model=model,
+               reasoning=payload.get("reasoning_effort"), payload_bytes=len(data))
     try:
-        deadline = time.monotonic() + 95
+        deadline = started + TURN_DEADLINE_SECONDS
         with open_request(API + "/responses", token=token, body=data,
-                          content_type="application/json", timeout=85) as stream:
+                          content_type="application/json", timeout=SOCKET_TIMEOUT_SECONDS) as stream:
             response, length = terminal_response(stream, deadline)
     except HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read(400).decode("utf-8", "replace").strip()
+        except Exception:
+            pass
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        _log_event(log_path, "provider_http_error", turn=turn_num, status=exc.code,
+                   elapsed_ms=elapsed_ms, body=body[:300])
         status = exc.code if exc.code in HTTP_ERRORS else 502
-        raise ProviderError(status, HTTP_ERRORS.get(status, "ChatGPT could not serve this request.")) from None
+        msg = HTTP_ERRORS.get(status, f"ChatGPT HTTP {exc.code}: {body[:200] or 'request failed'}")
+        raise ProviderError(status, msg) from None
     except TimeoutError as exc:
-        raise ProviderError(504, "Connection to OpenAI stalled before Sky received the final response.") from exc
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        _log_event(log_path, "provider_timeout", turn=turn_num, elapsed_ms=elapsed_ms)
+        raise ProviderError(504, f"Connection to OpenAI stalled after {elapsed_ms // 1000}s.") from exc
     except OpenAIConnectionError as exc:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        _log_event(log_path, "provider_conn_error", turn=turn_num, elapsed_ms=elapsed_ms, error=str(exc))
         raise ProviderError(503, str(exc)) from exc
+    except ProviderError as exc:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        _log_event(log_path, "provider_error", turn=turn_num, status=exc.status,
+                   elapsed_ms=elapsed_ms, error=str(exc))
+        raise
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
+    _log_event(log_path, "provider_response", turn=turn_num, elapsed_ms=elapsed_ms,
+               truncated=length, input_tokens=usage.get("input_tokens"),
+               output_tokens=usage.get("output_tokens"))
     return completion_wire(response, length, reasoning)
 
 
 class Bridge:
     """An ephemeral loopback listener for one already scoped native worker."""
-    def __init__(self, session, model):
+    def __init__(self, session, model, log_path=None):
         self.session = session
         self.model = model
+        self.log_path = log_path
         self.token = secrets.token_urlsafe(32)
         self.failure = None
         self.reasoning = {}
@@ -199,12 +256,15 @@ class Bridge:
                             token = bridge.session.access_token()
                         except (ValueError, OSError) as exc:
                             raise ProviderError(401, "ChatGPT session unavailable. Run chatgpt-login again.") from exc
-                        reply = request_turn(payload, bridge.model, token, bridge.reasoning)
+                        reply = request_turn(payload, bridge.model, token, bridge.reasoning,
+                                             log_path=bridge.log_path, turn_num=bridge.requests)
                     except ProviderError as exc:
                         bridge.failure = str(exc)
                         self.respond(exc.status, b"")
-                    except (KeyError, TypeError, ValueError, OSError):
-                        bridge.failure = "ChatGPT model request failed or the stream was interrupted."
+                    except (KeyError, TypeError, ValueError, OSError) as exc:
+                        _log_event(bridge.log_path, "provider_exception", turn=bridge.requests,
+                                   exc_type=type(exc).__name__, error=str(exc)[:300])
+                        bridge.failure = f"ChatGPT model request failed ({type(exc).__name__}: {exc})."
                         self.respond(502, b"")
                     else:
                         bridge.failure = None

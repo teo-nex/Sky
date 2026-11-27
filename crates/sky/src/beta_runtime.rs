@@ -30,7 +30,7 @@ impl Runtime {
 }
 const PINS:&[(&str,&str)]=&[
     ("check_output.py","66a202dccac3777cc2216f94ef0b416af18b649492b1f378fcab474fec2274df"),
-    ("check_runner.py","d4125a43062d9be1555445f2f8347be4b50083dbcf9872b1bb2099110d9dfba2"),
+    ("check_runner.py","be379c03e28d708c1e877f269e7486bb150d670c8e31fbe4ea6dc16a8256e063"),
     ("general_project.py","8cf47a6307736205b1cc9e5cfb5bd274db4ce80e723e0e9c8e4633efad76a93b"),
     ("helper_linux.py","0a16304c2f09d00bb3909a97df838459a15d41115208a70fbcda631b951ebb1e"),
     ("helper_windows.py","a20d60edb4abff0d5dc1beedacd3b91e27ca68729ab15c7a1df77eeb00f52195"),

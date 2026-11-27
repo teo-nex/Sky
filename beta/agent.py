@@ -34,12 +34,29 @@ SKY_RUN_INSTRUCTION = (
 )
 
 
+def _mcp_log(event, **fields):
+    try:
+        record = {'ts': round(time.time(), 3), 'event': event, **fields}
+        sys.stderr.write(json.dumps(record, ensure_ascii=False) + '\n')
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def mcp_entry(sky, policy_path, policy_sha, parent_feedback=False):
     configuration = sky.read(sky.BASE / 'config.json')
+    if configuration.get('sandbox') == 'native_macos' and not parent_feedback:
+        return {
+            'command': str(sky.core()),
+            'args': ['mcp', 'serve', '--policy', str(policy_path), '--policy-sha256', policy_sha],
+            'env_vars': [] if configuration.get('provider') == 'chatgpt' else [configuration['api_key_env']],
+            'startup_timeout_sec': 10,
+            'tool_timeout_sec': SKY_RUN_TIMEOUT_SECONDS,
+        }
     return {
         'command': str(Path(sys.executable).resolve()),
         'args': ['-I', '-B', str(sky.BASE / 'sky.py'), 'serve', '--policy', str(policy_path),
@@ -518,13 +535,16 @@ class Manager:
                 manifest = folder / 'SCOPED-INPUTS.json'
                 write(manifest, json_bytes(p['scoped_inputs']))
                 command.extend(['--scoped', '--scoped-input-manifest', str(manifest)])
+            _mcp_log('job_start', request_id=ident, folder=str(folder), live_log=str(self.sky.BASE / 'runs/latest.log'))
             with (folder / 'stdout.json').open('xb') as out, (folder / 'stderr.log').open('xb') as err:
                 proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=err, shell=False)
                 j['process'] = proc
                 rc = proc.wait()  # sky.run owns deadline, cooperative cancellation and cleanup.
             result = child_result(folder, rc, self.sky.read(self.sky.BASE / 'config.json')['api_key_env'])
             cancelled = (folder / 'CANCEL').exists()
-            final = {'state': 'SUCCEEDED' if rc == 0 and result.get('ok') is True else 'CANCELLED' if cancelled else 'FAILED',
+            state = 'SUCCEEDED' if rc == 0 and result.get('ok') is True else 'CANCELLED' if cancelled else 'FAILED'
+            _mcp_log('job_done', request_id=ident, state=state, exit_code=rc, error=result.get('error'))
+            final = {'state': state,
                      'exit_code': rc, 'result': result, 'finished_at': time.time(), 'retries': 0}
         except Exception as e:
             final = {'state': 'FAILED', 'error': type(e).__name__, 'finished_at': time.time(), 'retries': 0}
@@ -607,7 +627,9 @@ class Manager:
         else:
             state = 'AWAITING_REVIEW' if self.pending(j) is not None else 'RUNNING'
         value = {'request_id': j['request']['request_id'], 'state': state,
-                 'cancel_requested': (j['folder'] / 'CANCEL').exists(), 'retries': 0}
+                 'cancel_requested': (j['folder'] / 'CANCEL').exists(), 'retries': 0,
+                 'live_log': str(self.sky.BASE / 'runs/latest.log'),
+                 'job_stderr': str(j['folder'] / 'stderr.log')}
         if final is not None and state != 'SUCCEEDED':
             details = final.get('result', final)
             if 'error' in details:

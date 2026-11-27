@@ -151,6 +151,10 @@ def onboard(source, args):
                       'launcher_to_ready_seconds':round(ready-started, 3)}),flush=True)
     if args.project:
         agent=['agent-init','--project',args.project]
+        if args.scoped:
+            agent.append('--scoped')
+        for value in args.read:
+            agent.append('--read=' + value)
         for value in args.write:
             agent.extend(['--write',value])
         for value in args.check:
@@ -174,6 +178,8 @@ if __name__=='__main__':
     p.add_argument('--model',help='Choose a model available on your ChatGPT plan')
     p.add_argument('--project',help='Optional project directory for MCP configuration')
     p.add_argument('--write',action='append',default=[])
+    p.add_argument('--scoped', action='store_true', help='Snapshot only declared input files')
+    p.add_argument('--read', action='append', default=[], help='Additional exact input path (requires --scoped)')
     p.add_argument('--check',action='append',default=[])
     p.add_argument('--codex',action='store_true',help='Add project-local Codex MCP configuration')
     a=p.parse_args()
@@ -183,8 +189,10 @@ if __name__=='__main__':
         p.error('--install-engine requires full onboarding')
     if a.project and (not a.onboard or not a.check or a.install_only or a.login_only or a.guided):
         p.error('--project requires onboarding and at least one --check')
-    if not a.project and (a.codex or a.write or a.check):
-        p.error('--codex, --write and --check require --project')
+    if not a.project and (a.codex or a.write or a.check or a.scoped or a.read):
+        p.error('--codex, --write, --check, --scoped and --read require --project')
+    if a.read and not a.scoped:
+        p.error('--read requires --scoped')
     source=Path(__file__).resolve().parent
     try:
         if a.onboard:

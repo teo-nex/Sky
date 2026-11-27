@@ -9,7 +9,16 @@ def parse_command(text):
     if argv[0]=='python':argv[0]='python3'
     return argv
 
-def wrapper(argv):
+def wrapper(argv, *, native=False):
+    if native:
+        code="""import os,pathlib,shutil,subprocess,tempfile
+p=pathlib.Path(tempfile.mkdtemp(prefix='check-project-',dir=os.environ['TMPDIR']))
+shutil.copytree(os.getcwd(),p,dirs_exist_ok=True)
+r=subprocess.run(ARGV,cwd=p,stdin=subprocess.DEVNULL,shell=False)
+raise SystemExit(r.returncode)
+""".replace('ARGV',repr(argv))
+        if len(code)>3900:raise ValueError('Check wrapper exceeds sealed command size')
+        return ['python3','-I','-B','-c',code]
     # This string is sealed before the model runs. No shell and no host process.
     code="""import os,pathlib,shutil,subprocess,json
 p=pathlib.Path('/scratch/check-project');shutil.copytree('/work',p)

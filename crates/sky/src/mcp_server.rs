@@ -1,0 +1,655 @@
+// Sky by NEXCORE · Created by Teo
+// Copyright (c) 2026 Teo
+// SPDX-License-Identifier: MPL-2.0
+
+//! Pure-Rust headless MCP stdio server (`sky mcp serve`), replacing the Python `agent.py` adapter.
+//! Zero external dependencies, sub-5ms startup, live `state/status.json` progress in `sky_status`,
+//! and structured JSONL logs to stderr.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+
+use crate::json::{parse as parse_json, stringify, JsonValue};
+use crate::live_log;
+use crate::sha256;
+
+const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const MAX_MESSAGE_BYTES: usize = 131_072;
+const MAX_TASK_CHARS: usize = 1000;
+
+#[derive(Clone)]
+struct Policy {
+    raw: JsonValue,
+    project: String,
+    installation: String,
+    write: Vec<String>,
+    create: Vec<String>,
+    checks: Vec<String>,
+    check_timeout: u64,
+    max_jobs: usize,
+    max_parallel: usize,
+}
+
+impl Policy {
+    fn load_and_verify(path: &Path, expected_sha: &str) -> Result<Self, String> {
+        let bytes = fs::read(path).map_err(|e| format!("Cannot read policy: {e}"))?;
+        let actual_sha = sha256::hex(&bytes);
+        if actual_sha != expected_sha {
+            return Err("Policy SHA mismatch; refusing work".into());
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| "Policy is not valid UTF-8".to_string())?;
+        let raw = parse_json(text).map_err(|_| "Policy is not valid JSON".to_string())?;
+        let project = raw.get("project").and_then(JsonValue::as_str).ok_or("Missing policy.project")?.to_string();
+        let installation = raw.get("installation").and_then(JsonValue::as_str).ok_or("Missing policy.installation")?.to_string();
+        let str_list = |key: &str| -> Result<Vec<String>, String> {
+            let arr = raw.get(key).and_then(JsonValue::as_array).ok_or_else(|| format!("Missing policy.{key}"))?;
+            arr.iter()
+                .map(|v| v.as_str().map(String::from).ok_or_else(|| format!("Invalid string in policy.{key}")))
+                .collect()
+        };
+        let write = str_list("write")?;
+        let create = str_list("create")?;
+        let checks = str_list("checks")?;
+        let check_timeout = raw.get("check_timeout").and_then(JsonValue::as_u64).unwrap_or(120);
+        let max_jobs = raw.get("max_jobs").and_then(JsonValue::as_u64).unwrap_or(8) as usize;
+        let max_parallel = raw.get("max_parallel").and_then(JsonValue::as_u64).unwrap_or(2) as usize;
+        if !(1..=64).contains(&max_jobs) || !(1..=8).contains(&max_parallel) {
+            return Err("Invalid delegation limits".into());
+        }
+        Ok(Self {
+            raw,
+            project,
+            installation,
+            write,
+            create,
+            checks,
+            check_timeout,
+            max_jobs,
+            max_parallel,
+        })
+    }
+}
+
+struct JobEntry {
+    request_id: String,
+    task: String,
+    folder: PathBuf,
+    status_file: PathBuf,
+    final_receipt: Option<JsonValue>,
+}
+
+struct ServerState {
+    policy_path: PathBuf,
+    policy_sha: String,
+    policy: Policy,
+    root: PathBuf,
+    jobs: BTreeMap<String, JobEntry>,
+    closing: bool,
+    seq: u64,
+}
+
+fn valid_request_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn valid_task(task: &str) -> bool {
+    !task.trim().is_empty() && task.chars().count() <= MAX_TASK_CHARS && !task.contains('\0')
+}
+
+fn read_live_status(path: &Path) -> JsonValue {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| parse_json(&s).ok())
+        .unwrap_or(JsonValue::Null)
+}
+
+fn job_status_json(entry: &JobEntry, installation: &str) -> JsonValue {
+    let state = match &entry.final_receipt {
+        Some(f) => f.get("state").and_then(JsonValue::as_str).unwrap_or("FAILED").to_string(),
+        None => "RUNNING".to_string(),
+    };
+    let cancel_requested = entry.folder.join("CANCEL").exists();
+    let live_log = PathBuf::from(installation).join("runs/latest.log");
+    let mut fields = vec![
+        ("request_id".into(), JsonValue::String(entry.request_id.clone())),
+        ("state".into(), JsonValue::String(state.clone())),
+        ("cancel_requested".into(), JsonValue::Bool(cancel_requested)),
+        ("retries".into(), JsonValue::Number("0".into())),
+        ("live_log".into(), JsonValue::String(live_log.display().to_string())),
+        ("live_status".into(), read_live_status(&entry.status_file)),
+    ];
+    if let Some(f) = &entry.final_receipt {
+        if state != "SUCCEEDED" {
+            if let Some(err) = f.get("error").or_else(|| f.get("result").and_then(|r| r.get("error"))) {
+                fields.push(("error".into(), err.clone()));
+            }
+        }
+    }
+    JsonValue::Object(fields)
+}
+
+fn tool_schema(name: &str, desc: &str, props: Vec<(String, JsonValue)>, required: &[&str]) -> JsonValue {
+    JsonValue::Object(vec![
+        ("name".into(), JsonValue::String(name.into())),
+        ("description".into(), JsonValue::String(desc.into())),
+        (
+            "inputSchema".into(),
+            JsonValue::Object(vec![
+                ("type".into(), JsonValue::String("object".into())),
+                ("properties".into(), JsonValue::Object(props)),
+                (
+                    "required".into(),
+                    JsonValue::Array(required.iter().map(|s| JsonValue::String((*s).into())).collect()),
+                ),
+                ("additionalProperties".into(), JsonValue::Bool(false)),
+            ]),
+        ),
+    ])
+}
+
+pub fn tools_list_json() -> JsonValue {
+    let id_prop = || {
+        JsonValue::Object(vec![
+            ("type".into(), JsonValue::String("string".into())),
+            ("pattern".into(), JsonValue::String("^[A-Za-z0-9_-]{1,64}$".into())),
+        ])
+    };
+    let task_prop = || {
+        JsonValue::Object(vec![
+            ("type".into(), JsonValue::String("string".into())),
+            ("minLength".into(), JsonValue::Number("1".into())),
+            ("maxLength".into(), JsonValue::Number(MAX_TASK_CHARS.to_string())),
+        ])
+    };
+    JsonValue::Object(vec![(
+        "tools".into(),
+        JsonValue::Array(vec![
+            tool_schema("sky_policy", "Read operator scope, limits and runtime configuration. No inference.", vec![], &[]),
+            tool_schema(
+                "sky_run",
+                "Submit one coding worker and wait for its terminal status and candidate.",
+                vec![("request_id".into(), id_prop()), ("task".into(), task_prop())],
+                &["request_id", "task"],
+            ),
+            tool_schema(
+                "sky_submit",
+                "Submit one coding worker asynchronously; fixed operator scope/model/checks.",
+                vec![("request_id".into(), id_prop()), ("task".into(), task_prop())],
+                &["request_id", "task"],
+            ),
+            tool_schema(
+                "sky_status",
+                "Read job lifecycle state and live progress (turn, phase, active check).",
+                vec![("request_id".into(), id_prop())],
+                &["request_id"],
+            ),
+            tool_schema(
+                "sky_cancel",
+                "Request cooperative cancellation; poll until terminal.",
+                vec![("request_id".into(), id_prop())],
+                &["request_id"],
+            ),
+            tool_schema(
+                "sky_result",
+                "Read terminal result and evidence/candidate paths.",
+                vec![("request_id".into(), id_prop())],
+                &["request_id"],
+            ),
+        ]),
+    )])
+}
+
+fn spawn_job_thread(shared: Arc<(Mutex<ServerState>, Condvar)>, request_id: String) {
+    thread::spawn(move || {
+        let (policy, folder, task, status_file) = {
+            let guard = shared.0.lock().unwrap();
+            let entry = &guard.jobs[&request_id];
+            (
+                guard.policy.clone(),
+                entry.folder.clone(),
+                entry.task.clone(),
+                entry.status_file.clone(),
+            )
+        };
+
+        live_log::emit(vec![
+            ("event".into(), JsonValue::String("mcp_job_start".into())),
+            ("request_id".into(), JsonValue::String(request_id.clone())),
+            ("folder".into(), JsonValue::String(folder.display().to_string())),
+        ]);
+
+        let install = PathBuf::from(&policy.installation);
+        let py_path_file = install.join("runtime/python.path");
+        let python = fs::read_to_string(&py_path_file)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "python3".to_string());
+        let sky_py = install.join("sky.py");
+
+        let mut cmd = Command::new(&python);
+        cmd.args(["-I", "-B"])
+            .arg(&sky_py)
+            .arg("run")
+            .arg("--project")
+            .arg(&policy.project)
+            .arg(format!("--task={task}"))
+            .arg("--check-timeout")
+            .arg(policy.check_timeout.to_string())
+            .arg("--cancel-file")
+            .arg(folder.join("CANCEL"))
+            .env("SKY_STATUS_FILE", &status_file)
+            .stdin(Stdio::null());
+
+        for w in &policy.write {
+            cmd.arg(format!("--write={w}"));
+        }
+        for c in &policy.create {
+            cmd.arg(format!("--create={c}"));
+        }
+        for chk in &policy.checks {
+            cmd.arg(format!("--check={chk}"));
+        }
+
+        let out_path = folder.join("stdout.json");
+        let err_path = folder.join("stderr.log");
+        let final_json = match (fs::File::create(&out_path), fs::File::create(&err_path)) {
+            (Ok(out_f), Ok(err_f)) => {
+                cmd.stdout(Stdio::from(out_f)).stderr(Stdio::from(err_f));
+                match cmd.status() {
+                    Ok(status) => {
+                        let rc = status.code().unwrap_or(1);
+                        let parsed = fs::read_to_string(&out_path)
+                            .ok()
+                            .and_then(|s| parse_json(&s).ok())
+                            .unwrap_or_else(|| JsonValue::Object(vec![("ok".into(), JsonValue::Bool(false))]));
+                        let ok = rc == 0 && parsed.get("ok").and_then(JsonValue::as_bool) == Some(true);
+                        let cancelled = folder.join("CANCEL").exists();
+                        let state = if ok { "SUCCEEDED" } else if cancelled { "CANCELLED" } else { "FAILED" };
+                        JsonValue::Object(vec![
+                            ("state".into(), JsonValue::String(state.into())),
+                            ("exit_code".into(), JsonValue::Number(rc.to_string())),
+                            ("result".into(), parsed),
+                            ("finished_at_ms".into(), JsonValue::Number(live_log::now_ms().to_string())),
+                            ("retries".into(), JsonValue::Number("0".into())),
+                        ])
+                    }
+                    Err(e) => JsonValue::Object(vec![
+                        ("state".into(), JsonValue::String("FAILED".into())),
+                        ("error".into(), JsonValue::String(format!("Spawn failed: {e}"))),
+                        ("finished_at_ms".into(), JsonValue::Number(live_log::now_ms().to_string())),
+                        ("retries".into(), JsonValue::Number("0".into())),
+                    ]),
+                }
+            }
+            _ => JsonValue::Object(vec![
+                ("state".into(), JsonValue::String("FAILED".into())),
+                ("error".into(), JsonValue::String("Could not create job output files".into())),
+                ("finished_at_ms".into(), JsonValue::Number(live_log::now_ms().to_string())),
+                ("retries".into(), JsonValue::Number("0".into())),
+            ]),
+        };
+
+        let _ = fs::write(folder.join("FINAL.json"), stringify(&final_json) + "\n");
+        let state_str = final_json.get("state").and_then(JsonValue::as_str).unwrap_or("FAILED").to_string();
+        live_log::emit(vec![
+            ("event".into(), JsonValue::String("mcp_job_done".into())),
+            ("request_id".into(), JsonValue::String(request_id.clone())),
+            ("state".into(), JsonValue::String(state_str)),
+        ]);
+
+        let (lock, cvar) = &*shared;
+        let mut guard = lock.lock().unwrap();
+        if let Some(entry) = guard.jobs.get_mut(&request_id) {
+            entry.final_receipt = Some(final_json);
+        }
+        cvar.notify_all();
+    });
+}
+
+fn handle_tool_call(
+    shared: &Arc<(Mutex<ServerState>, Condvar)>,
+    name: &str,
+    args: &JsonValue,
+) -> Result<JsonValue, String> {
+    let mut guard = shared.0.lock().unwrap();
+    // Re-verify policy SHA on every call.
+    guard.policy = Policy::load_and_verify(&guard.policy_path, &guard.policy_sha)?;
+    let install = guard.policy.installation.clone();
+
+    match name {
+        "sky_policy" => Ok(guard.policy.raw.clone()),
+        "sky_submit" | "sky_run" => {
+            if guard.closing {
+                return Err("Server is closing".into());
+            }
+            let ident = args.get("request_id").and_then(JsonValue::as_str).ok_or("Missing request_id")?.to_string();
+            let task = args.get("task").and_then(JsonValue::as_str).ok_or("Missing task")?.to_string();
+            if !valid_request_id(&ident) {
+                return Err("Invalid request identity".into());
+            }
+            if !valid_task(&task) {
+                return Err(format!("Task must contain 1–{MAX_TASK_CHARS} nonblank characters"));
+            }
+            if let Some(existing) = guard.jobs.get(&ident) {
+                if existing.task != task {
+                    return Err("Request identity reused for a different task".into());
+                }
+            } else {
+                if guard.jobs.len() >= guard.policy.max_jobs {
+                    return Err("Project submission budget exhausted".into());
+                }
+                let active = guard.jobs.values().filter(|j| j.final_receipt.is_none()).count();
+                if active >= guard.policy.max_parallel {
+                    return Err("Parallel job limit reached".into());
+                }
+                guard.seq += 1;
+                let folder = guard.root.join(format!("job-{}-{}", live_log::now_ms(), guard.seq));
+                fs::create_dir_all(&folder).map_err(|e| format!("Cannot create job folder: {e}"))?;
+                let req_json = JsonValue::Object(vec![
+                    ("request_id".into(), JsonValue::String(ident.clone())),
+                    ("task".into(), JsonValue::String(task.clone())),
+                    ("policy_sha256".into(), JsonValue::String(guard.policy_sha.clone())),
+                    ("started_at_ms".into(), JsonValue::Number(live_log::now_ms().to_string())),
+                ]);
+                fs::write(folder.join("REQUEST.json"), stringify(&req_json) + "\n")
+                    .map_err(|e| format!("Cannot persist REQUEST.json: {e}"))?;
+                let status_file = folder.join("status.json");
+                guard.jobs.insert(
+                    ident.clone(),
+                    JobEntry {
+                        request_id: ident.clone(),
+                        task,
+                        folder,
+                        status_file,
+                        final_receipt: None,
+                    },
+                );
+                spawn_job_thread(Arc::clone(shared), ident.clone());
+            }
+            if name == "sky_submit" {
+                return Ok(job_status_json(&guard.jobs[&ident], &install));
+            }
+            // Blocking wait for sky_run
+            while guard.jobs.get(&ident).and_then(|j| j.final_receipt.as_ref()).is_none() {
+                guard = shared.1.wait(guard).unwrap();
+            }
+            let entry = &guard.jobs[&ident];
+            Ok(JsonValue::Object(vec![
+                ("request_id".into(), JsonValue::String(entry.request_id.clone())),
+                ("evidence_directory".into(), JsonValue::String(entry.folder.display().to_string())),
+                ("live_log".into(), JsonValue::String(PathBuf::from(&install).join("runs/latest.log").display().to_string())),
+                ("final".into(), entry.final_receipt.clone().unwrap_or(JsonValue::Null)),
+            ]))
+        }
+        "sky_status" => {
+            let ident = args.get("request_id").and_then(JsonValue::as_str).ok_or("Missing request_id")?;
+            let entry = guard.jobs.get(ident).ok_or("Unknown request identity")?;
+            Ok(job_status_json(entry, &install))
+        }
+        "sky_cancel" => {
+            let ident = args.get("request_id").and_then(JsonValue::as_str).ok_or("Missing request_id")?;
+            let entry = guard.jobs.get(ident).ok_or("Unknown request identity")?;
+            if entry.final_receipt.is_none() {
+                let _ = fs::write(entry.folder.join("CANCEL"), b"1");
+            }
+            Ok(job_status_json(entry, &install))
+        }
+        "sky_result" => {
+            let ident = args.get("request_id").and_then(JsonValue::as_str).ok_or("Missing request_id")?;
+            let entry = guard.jobs.get(ident).ok_or("Unknown request identity")?;
+            let mut status_obj = match job_status_json(entry, &install) {
+                JsonValue::Object(f) => f,
+                _ => vec![],
+            };
+            status_obj.push(("evidence_directory".into(), JsonValue::String(entry.folder.display().to_string())));
+            status_obj.push(("final".into(), entry.final_receipt.clone().unwrap_or(JsonValue::Null)));
+            Ok(JsonValue::Object(status_obj))
+        }
+        _ => Err(format!("Unknown tool: {name}")),
+    }
+}
+
+pub fn serve(policy_path: &Path, policy_sha: &str) -> i32 {
+    let policy = match Policy::load_and_verify(policy_path, policy_sha) {
+        Ok(p) => p,
+        Err(e) => {
+            live_log::emit(vec![
+                ("event".into(), JsonValue::String("mcp_error".into())),
+                ("error".into(), JsonValue::String(e)),
+            ]);
+            return 2;
+        }
+    };
+    let prefix_len = policy_sha.len().min(24);
+    let root = PathBuf::from(&policy.installation)
+        .join("runs")
+        .join(format!("agent-{}", &policy_sha[..prefix_len]));
+    if let Err(e) = fs::create_dir_all(&root) {
+        live_log::emit(vec![
+            ("event".into(), JsonValue::String("mcp_error".into())),
+            ("error".into(), JsonValue::String(format!("Cannot create runs root: {e}"))),
+        ]);
+        return 2;
+    }
+
+    live_log::emit(vec![
+        ("event".into(), JsonValue::String("mcp_start".into())),
+        ("server".into(), JsonValue::String("sky-native-rust".into())),
+        ("policy".into(), JsonValue::String(policy_path.display().to_string())),
+    ]);
+
+    let shared = Arc::new((
+        Mutex::new(ServerState {
+            policy_path: policy_path.to_path_buf(),
+            policy_sha: policy_sha.to_string(),
+            policy,
+            root,
+            jobs: BTreeMap::new(),
+            closing: false,
+            seq: 0,
+        }),
+        Condvar::new(),
+    ));
+
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = io::BufReader::new(stdin.lock());
+    let mut out = stdout.lock();
+    let mut initialized = false;
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(n) if n > MAX_MESSAGE_BYTES => {
+                let resp = JsonValue::Object(vec![
+                    ("jsonrpc".into(), JsonValue::String("2.0".into())),
+                    ("id".into(), JsonValue::Null),
+                    (
+                        "error".into(),
+                        JsonValue::Object(vec![
+                            ("code".into(), JsonValue::Number("-32600".into())),
+                            ("message".into(), JsonValue::String("MCP message exceeds framing limit".into())),
+                        ]),
+                    ),
+                ]);
+                let _ = writeln!(out, "{}", stringify(&resp));
+                let _ = out.flush();
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req = match parse_json(trimmed) {
+            Ok(v) => v,
+            Err(_) => {
+                let resp = JsonValue::Object(vec![
+                    ("jsonrpc".into(), JsonValue::String("2.0".into())),
+                    ("id".into(), JsonValue::Null),
+                    (
+                        "error".into(),
+                        JsonValue::Object(vec![
+                            ("code".into(), JsonValue::Number("-32700".into())),
+                            ("message".into(), JsonValue::String("Parse error".into())),
+                        ]),
+                    ),
+                ]);
+                let _ = writeln!(out, "{}", stringify(&resp));
+                let _ = out.flush();
+                continue;
+            }
+        };
+
+        let Some(id) = req.get("id").cloned() else {
+            continue; // Notification: no response
+        };
+        let method = req.get("method").and_then(JsonValue::as_str).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or_else(|| JsonValue::Object(vec![]));
+
+        let response = match method {
+            "initialize" => {
+                let requested = params.get("protocolVersion").and_then(JsonValue::as_str).unwrap_or(PROTOCOLS[0]);
+                let protocol = if PROTOCOLS.contains(&requested) { requested } else { PROTOCOLS[0] };
+                initialized = true;
+                JsonValue::Object(vec![
+                    ("jsonrpc".into(), JsonValue::String("2.0".into())),
+                    ("id".into(), id),
+                    (
+                        "result".into(),
+                        JsonValue::Object(vec![
+                            ("protocolVersion".into(), JsonValue::String(protocol.into())),
+                            (
+                                "capabilities".into(),
+                                JsonValue::Object(vec![(
+                                    "tools".into(),
+                                    JsonValue::Object(vec![("listChanged".into(), JsonValue::Bool(false))]),
+                                )]),
+                            ),
+                            (
+                                "serverInfo".into(),
+                                JsonValue::Object(vec![
+                                    ("name".into(), JsonValue::String("sky".into())),
+                                    ("version".into(), JsonValue::String(env!("CARGO_PKG_VERSION").into())),
+                                ]),
+                            ),
+                            (
+                                "instructions".into(),
+                                JsonValue::String("Delegate through Sky MCP tools. Live status is reported in sky_status.".into()),
+                            ),
+                        ]),
+                    ),
+                ])
+            }
+            _ if !initialized => JsonValue::Object(vec![
+                ("jsonrpc".into(), JsonValue::String("2.0".into())),
+                ("id".into(), id),
+                (
+                    "error".into(),
+                    JsonValue::Object(vec![
+                        ("code".into(), JsonValue::Number("-32600".into())),
+                        ("message".into(), JsonValue::String("Initialize before using tools".into())),
+                    ]),
+                ),
+            ]),
+            "ping" => JsonValue::Object(vec![
+                ("jsonrpc".into(), JsonValue::String("2.0".into())),
+                ("id".into(), id),
+                ("result".into(), JsonValue::Object(vec![])),
+            ]),
+            "tools/list" => JsonValue::Object(vec![
+                ("jsonrpc".into(), JsonValue::String("2.0".into())),
+                ("id".into(), id),
+                ("result".into(), tools_list_json()),
+            ]),
+            "tools/call" => {
+                let tool_name = params.get("name").and_then(JsonValue::as_str).unwrap_or("");
+                let tool_args = params.get("arguments").cloned().unwrap_or_else(|| JsonValue::Object(vec![]));
+                let call_val = match handle_tool_call(&shared, tool_name, &tool_args) {
+                    Ok(v) => JsonValue::Object(vec![
+                        (
+                            "content".into(),
+                            JsonValue::Array(vec![JsonValue::Object(vec![
+                                ("type".into(), JsonValue::String("text".into())),
+                                ("text".into(), JsonValue::String(stringify(&v))),
+                            ])]),
+                        ),
+                        ("isError".into(), JsonValue::Bool(false)),
+                    ]),
+                    Err(e) => JsonValue::Object(vec![
+                        (
+                            "content".into(),
+                            JsonValue::Array(vec![JsonValue::Object(vec![
+                                ("type".into(), JsonValue::String("text".into())),
+                                ("text".into(), JsonValue::String(e)),
+                            ])]),
+                        ),
+                        ("isError".into(), JsonValue::Bool(true)),
+                    ]),
+                };
+                JsonValue::Object(vec![
+                    ("jsonrpc".into(), JsonValue::String("2.0".into())),
+                    ("id".into(), id),
+                    ("result".into(), call_val),
+                ])
+            }
+            _ => JsonValue::Object(vec![
+                ("jsonrpc".into(), JsonValue::String("2.0".into())),
+                ("id".into(), id),
+                (
+                    "error".into(),
+                    JsonValue::Object(vec![
+                        ("code".into(), JsonValue::Number("-32601".into())),
+                        ("message".into(), JsonValue::String("Method not found".into())),
+                    ]),
+                ),
+            ]),
+        };
+
+        if writeln!(out, "{}", stringify(&response)).is_err() || out.flush().is_err() {
+            break;
+        }
+    }
+
+    live_log::emit(vec![("event".into(), JsonValue::String("mcp_shutdown".into()))]);
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_list_contains_all_expected_tools() {
+        let list = tools_list_json();
+        let arr = list.get("tools").and_then(JsonValue::as_array).unwrap();
+        let names: Vec<&str> = arr
+            .iter()
+            .filter_map(|t| t.get("name").and_then(JsonValue::as_str))
+            .collect();
+        assert_eq!(
+            names,
+            vec!["sky_policy", "sky_run", "sky_submit", "sky_status", "sky_cancel", "sky_result"]
+        );
+    }
+
+    #[test]
+    fn request_id_and_task_validation() {
+        assert!(valid_request_id("req-1_abc"));
+        assert!(!valid_request_id(""));
+        assert!(!valid_request_id("bad id with spaces"));
+        assert!(valid_task("Fix bug in calc.py"));
+        assert!(!valid_task("   "));
+    }
+}

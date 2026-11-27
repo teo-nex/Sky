@@ -280,6 +280,23 @@ fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>, String> {
         return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
     }
 
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("SKY_NATIVE_SANDBOX").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        if argv.len() > 64 {
+            return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
+        }
+        let bin = &argv[0];
+        if bin.is_empty() || bin.contains('/') || bin.contains('\\') || bin == "." || bin == ".." || bin.contains('\0') {
+            return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
+        }
+        for arg in argv {
+            if arg.is_empty() || arg.chars().count() > 4000 || arg.contains('\0') {
+                return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
+            }
+        }
+        return Ok(argv.to_vec());
+    }
+
     if argv[0] != "python3" {
         return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
     }
@@ -373,7 +390,51 @@ pub fn run_check_until(prepared: &Prepared, id: &str,
         extra_read: Vec::new(),
     };
 
+    let backend = if cfg!(target_os = "macos")
+        && std::env::var_os("SKY_NATIVE_SANDBOX").as_deref() == Some(std::ffi::OsStr::new("1"))
+    {
+        "native_macos_sandbox"
+    } else {
+        "oci"
+    };
+    crate::live_log::emit(vec![
+        ("event".into(), JsonValue::String("check_start".into())),
+        ("id".into(), JsonValue::String(id.to_string())),
+        ("backend".into(), JsonValue::String(backend.into())),
+        ("timeout_s".into(), JsonValue::Number(policy_row.timeout.to_string())),
+    ]);
+    crate::live_log::update_status(vec![
+        ("phase".into(), JsonValue::String("check_running".into())),
+        ("active_check".into(), JsonValue::String(id.to_string())),
+        ("backend".into(), JsonValue::String(backend.into())),
+    ]);
+
     let exec_res = command::execute_until(&execution_row, &command_paths, cancel, deadline);
+
+    match &exec_res {
+        Ok(receipt) => {
+            let exit_val = match receipt.exit_code {
+                Some(c) => JsonValue::Number(c.to_string()),
+                None => JsonValue::Null,
+            };
+            crate::live_log::emit(vec![
+                ("event".into(), JsonValue::String("check_done".into())),
+                ("id".into(), JsonValue::String(id.to_string())),
+                ("backend".into(), JsonValue::String(backend.into())),
+                ("exit_code".into(), exit_val),
+                ("timed_out".into(), JsonValue::Bool(receipt.timed_out)),
+                ("wall_ms".into(), JsonValue::Number(((receipt.wall_seconds * 1000.0) as u64).to_string())),
+            ]);
+        }
+        Err(err) => {
+            crate::live_log::emit(vec![
+                ("event".into(), JsonValue::String("check_error".into())),
+                ("id".into(), JsonValue::String(id.to_string())),
+                ("backend".into(), JsonValue::String(backend.into())),
+                ("error".into(), JsonValue::String(err.clone())),
+            ]);
+        }
+    }
 
     // prepared.verify and workspace_revision on success AND backend error
     let verify_res = prepared.verify();

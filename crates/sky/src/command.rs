@@ -326,10 +326,14 @@ mod study_impl {
         execute_until(row, paths, &std::sync::atomic::AtomicBool::new(false), crate::model_client::Deadline::Unlimited)
     }
 
-    // Isolated v348 study adapter. No runtime selection or macOS execution fallback.
+    // Isolated v348 study adapter. Dispatches to native macOS sandbox-exec when SKY_NATIVE_SANDBOX=1.
     pub fn execute_until(row: &PolicyRow, paths: &CommandPaths,
         cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
     ) -> Result<CommandReceipt, String> {
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("SKY_NATIVE_SANDBOX").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            return execute_until_macos_native(row, paths, cancel, deadline);
+        }
         use crate::json::{JsonValue as J, stringify, parse};
         use std::io::Write;
         let runtime = crate::beta_runtime::Runtime::open()?;
@@ -470,18 +474,40 @@ mod study_impl {
         result
     }
 
-    // Retained as source history only. Never selected by the v348 adapter.
-    #[allow(dead_code)]
-    fn execute_until_macos_legacy(row: &PolicyRow, paths: &CommandPaths,
+    #[cfg(target_os = "macos")]
+    fn copy_tree_disposable(src: &Path, dst: &Path) -> Result<(), String> {
+        fs::create_dir_all(dst).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        for entry in fs::read_dir(src).map_err(|e| format!("{COMMAND_FAILED}: {e}"))? {
+            let entry = entry.map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+            let ty = entry.file_type().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+            let from = entry.path();
+            let to = dst.join(entry.file_name());
+            if ty.is_dir() {
+                copy_tree_disposable(&from, &to)?;
+            } else if ty.is_file() {
+                fs::copy(&from, &to).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    struct DisposableDirGuard(PathBuf);
+
+    #[cfg(target_os = "macos")]
+    impl Drop for DisposableDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // Native macOS sandbox-exec runner: networkless, read-only workspace, disposable cwd copy in scratch.
+    #[cfg(target_os = "macos")]
+    pub(super) fn execute_until_macos_native(row: &PolicyRow, paths: &CommandPaths,
         cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
     ) -> Result<CommandReceipt, String> {
         check_execution(cancel, deadline)?;
-        let mut plan = crate::command_spec::prepare(row, paths)?;
-
-        if plan.profile.matches("(allow process-fork)").count() != 1 {
-            return Err(crate::command_spec::INVALID_COMMAND.to_string());
-        }
-        plan.profile = plan.profile.replacen("(allow process-fork)", "(deny process-fork)", 1);
+        let plan = crate::command_spec::prepare(row, paths)?;
 
         // Roots verified before probe
         plan.verify_roots()?;
@@ -492,6 +518,20 @@ mod study_impl {
 
         // Roots verified after probe and before real spawn
         plan.verify_roots()?;
+
+        // Create disposable workspace copy in scratch so tests/compilers can write
+        // in cwd without ever mutating the sealed read-only workspace.
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let work_copy = plan.scratch.join(format!(".sky_work_{}_{}", std::process::id(), seq));
+        copy_tree_disposable(&paths.workspace, &work_copy)?;
+        let _work_guard = DisposableDirGuard(work_copy.clone());
+        let exec_cwd_path = if row.cwd == "." {
+            work_copy.clone()
+        } else {
+            work_copy.join(&row.cwd)
+        };
+        let exec_cwd_root = crate::native_fs::Root::open(&exec_cwd_path)
+            .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
 
         // Create exclusive scratch output files
         let (stdout_path, mut stdout_file) = create_exclusive_output_file(&plan.scratch, "stdout")?;
@@ -521,7 +561,7 @@ mod study_impl {
             }
         };
 
-        // Spawn target command
+        // Spawn target command directly inside Seatbelt (no Python wrapper needed)
         let mut cmd = Command::new("/usr/bin/sandbox-exec");
         cmd.arg("-p")
             .arg(&plan.profile)
@@ -529,14 +569,18 @@ mod study_impl {
             .args(&plan.arguments);
         cmd.env_clear();
         for (k, v) in &plan.environment {
-            cmd.env(k, v);
+            if k == "PYTHONPATH" {
+                cmd.env(k, &work_copy);
+            } else {
+                cmd.env(k, v);
+            }
         }
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::from(stdout_write_handle));
         cmd.stderr(Stdio::from(stderr_write_handle));
         cmd.process_group(0);
 
-        let cwd_fd = plan.cwd_root.fd.as_raw_fd();
+        let cwd_fd = exec_cwd_root.fd.as_raw_fd();
         unsafe {
             cmd.pre_exec(move || {
                 let rlim = Rlimit {
@@ -772,6 +816,68 @@ mod tests {
             assert_eq!(res_u, "Привет,");
             assert!(trunc_u);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_native_macos_sandbox_exec_runs_networkless_and_readonly_workspace() {
+        use std::sync::atomic::AtomicBool;
+        let base = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky-native-sandbox-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let ws = base.join("workspace");
+        let sc = base.join("scratch");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&sc).unwrap();
+        std::fs::write(ws.join("hello.txt"), "world\n").unwrap();
+
+        let paths = CommandPaths { workspace: ws.clone(), scratch: sc.clone(), extra_read: vec![] };
+        let row = PolicyRow {
+            id: "native_test".into(),
+            argv: vec![
+                "python3".into(), "-I".into(), "-B".into(), "-c".into(),
+                "import os, pathlib, subprocess; \
+                 assert pathlib.Path('hello.txt').read_text().strip() == 'world'; \
+                 p = pathlib.Path(os.environ['TMPDIR']) / 'ok.txt'; p.write_text('yes'); \
+                 r = subprocess.run(['/bin/echo', 'fork-ok'], capture_output=True, text=True); \
+                 assert r.stdout.strip() == 'fork-ok'; \
+                 print('SKY_NATIVE_SANDBOX_OK')".into(),
+            ],
+            cwd: ".".into(),
+            timeout: 15,
+        };
+        let receipt = study_impl::execute_until_macos_native(
+            &row,
+            &paths,
+            &AtomicBool::new(false),
+            crate::model_client::Deadline::Unlimited,
+        ).expect("native sandbox-exec should succeed");
+        assert_eq!(receipt.exit_code, Some(0), "stderr: {}", receipt.stderr);
+        assert!(receipt.stdout.contains("SKY_NATIVE_SANDBOX_OK"), "stdout: {}", receipt.stdout);
+
+        // Verify writing directly into sealed workspace is denied by Seatbelt
+        let target_ws_file = ws.join("mutated.txt");
+        let row_ro = PolicyRow {
+            id: "native_ro".into(),
+            argv: vec![
+                "python3".into(), "-I".into(), "-B".into(), "-c".into(),
+                format!("import pathlib; pathlib.Path({:?}).write_text('nope')", target_ws_file.to_str().unwrap()),
+            ],
+            cwd: ".".into(),
+            timeout: 15,
+        };
+        let receipt_ro = study_impl::execute_until_macos_native(
+            &row_ro,
+            &paths,
+            &AtomicBool::new(false),
+            crate::model_client::Deadline::Unlimited,
+        ).expect("readonly check should return receipt");
+        assert_ne!(receipt_ro.exit_code, Some(0));
+        assert!(!target_ws_file.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

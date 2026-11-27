@@ -5,7 +5,7 @@ use crate::{json::JsonValue as J, patch_text::{self, ERR_INVALID_ARGUMENTS}};
 
 pub struct Batch<'a> {
     pub path: &'a str,
-    pub sha256: &'a str,
+    pub sha256: Option<&'a str>,
     pub edits: Vec<(&'a str, &'a str)>,
 }
 
@@ -31,15 +31,22 @@ fn exact(value: &J, keys: &[&str]) -> bool {
 }
 
 pub fn parse(args: &J) -> Result<Batch<'_>, &'static str> {
-    if !exact(args, &["action", "path", "sha256", "edits"])
+    let keys = ["action", "path", "edits", "sha256"];
+    let has_explicit_sha = args.get("sha256").is_some();
+    let required_keys = if has_explicit_sha { &keys[..] } else { &keys[..3] };
+    if !exact(args, required_keys)
         || args.get("action").and_then(J::as_str) != Some("batch_replace") {
         return Err(ERR_INVALID_ARGUMENTS);
     }
     let path = args.get("path").and_then(J::as_str).ok_or(ERR_INVALID_ARGUMENTS)?;
-    let hash = args.get("sha256").and_then(J::as_str).ok_or(ERR_INVALID_ARGUMENTS)?;
-    if path.is_empty() || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if path.is_empty() {
         return Err(ERR_INVALID_ARGUMENTS);
     }
+    let hash = args.get("sha256").map(|value| {
+        value.as_str()
+            .filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+            .ok_or(ERR_INVALID_ARGUMENTS)
+    }).transpose()?;
     let values = args.get("edits").and_then(J::as_array).ok_or(ERR_INVALID_ARGUMENTS)?;
     if !(1..=32).contains(&values.len()) { return Err(ERR_INVALID_ARGUMENTS); }
     let mut edits = Vec::new();
@@ -113,7 +120,7 @@ pub(crate) fn advertise(schema: &mut J) {
         for (key, value) in function {
             if key == "description" {
                 if let J::String(text) = value {
-                    text.push_str(" For replace/delete, optional sha256 must match the current read/write receipt; it does not replace the fresh-read requirement. Omit sha256 for create. batch_replace uses path, sha256 from the current read/write receipt and edits:[{old,new},...] (1..32). Edits apply sequentially in memory, each old must match exactly once at that step; ALL must succeed before one atomic write. Omit top-level old/new. Failure changes no bytes. This is one file only; selected checks still run separately or with complete:true.");
+                    text.push_str(" batch_replace uses path and edits:[{old,new},...] (1..32). Sky validates the current read/write receipt internally. Edits apply sequentially in memory, each old must match exactly once at that step; ALL must succeed before one atomic write. Omit top-level old/new. Failure changes no bytes. This is one file only; selected checks still run separately or with complete:true.");
                 }
             } else if key == "parameters" {
                 let J::Object(parameters) = value else { continue };
@@ -129,7 +136,6 @@ pub(crate) fn advertise(schema: &mut J) {
                             }
                         }
                     }
-                    properties.push(("sha256".into(), crate::json::parse(r#"{"type":"string","pattern":"^[0-9a-f]{64}$","description":"Current receipt SHA: required for batch_replace, optional extra precondition for replace/delete; omit for create."}"#).unwrap()));
                     properties.push(("edits".into(), crate::json::parse(r#"{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","additionalProperties":false,"properties":{"old":{"type":"string","minLength":1},"new":{"type":"string"}},"required":["old","new"]}}"#).unwrap()));
                 }
             }

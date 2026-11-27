@@ -14,7 +14,7 @@ pub const STALE_READ: &str = "STALE_READ";
 pub(crate) const WRITE_ARGUMENTS_MESSAGE: &str = "write requires exactly path (string) and content (string). Nothing was written; retry write with both fields before verification.";
 pub(crate) const EMPTY_WRITE_MESSAGE: &str = "Empty write would erase an existing nonempty file. Nothing changed; the read receipt remains valid. Supply the complete replacement content. For intentional removal, use edit with an explicit replace or delete action.";
 #[cfg(feature = "study-atomic-edits")]
-pub(crate) const EDIT_ARGUMENTS_MESSAGE: &str = "Single edit requires action (create/replace/delete), path and new; replace also needs old; delete needs new=\"\". Optional sha256 on replace/delete must match the current receipt; omit it for create. batch_replace requires action, path, sha256 and edits:[{old,new}], with no top-level old/new. Nothing changed; correct the arguments in this session.";
+pub(crate) const EDIT_ARGUMENTS_MESSAGE: &str = "Single edit requires action (create/replace/delete), path and new; replace also needs old; delete needs new=\"\". batch_replace requires action, path and edits:[{old,new}], with no top-level old/new. Omit sha256; Sky validates the current receipt itself. Nothing changed; correct the arguments in this session.";
 
 fn invalid_write_arguments(id: &str) -> JsonValue {
     let mut response = error_response(Some(id), INVALID_ARGUMENTS);
@@ -77,7 +77,7 @@ fn dispatch_batch(session: &mut Session, id: &str, args: &JsonValue) -> JsonValu
             return error_response(Some(id), INTEGRITY_ERROR);
         }
     };
-    if snapshot.sha256 != batch.sha256
+    if batch.sha256.is_some_and(|expected| expected != snapshot.sha256)
         || session.fresh_reads.get(batch.path) != Some(&snapshot.sha256)
     {
         return error_response(Some(id), STALE_READ);

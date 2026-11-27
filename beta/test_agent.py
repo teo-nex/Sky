@@ -348,6 +348,12 @@ os._exit(41)
   for raw in ('🛠'.encode()*1001,'я'.encode()*1001,b'a\x00',b'\xff',b'\n'):
    with self.assertRaises(ValueError):
     agent.read_task(io.BytesIO(raw))
+ def test_run_rejects_malformed_stdin_before_installation_checks(self):
+  cmd=[sys.executable,'-I','-B',str(HERE/'sky.py'),'run','--project',str(self.project),
+       '--check','python3 code.py','--task-stdin']
+  result=subprocess.run(cmd,input=b'\xff',capture_output=True,timeout=10)
+  self.assertEqual(result.returncode,2,result.stderr)
+  self.assertIn('valid UTF-8',json.loads(result.stderr)['error'])
  def test_handoff_profile_is_local_and_narrows_mcp_tools(self):
   self.args.codex_handoff_only=True
   entry=self.install()['mcp']

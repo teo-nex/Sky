@@ -696,15 +696,16 @@ def apply_candidate(project, candidate, run_dir, baseline, modes, writable, crea
             temporary.unlink(missing_ok=True)
 
 def run(a):
+    from agent import read_task, validate_scope, validate_task
+
     inline_task = a.task
     if getattr(a, 'task_stdin', False):
         if a.stdio:
             raise ValueError('--task-stdin conflicts with --stdio')
-        inline_task = agent.read_task(sys.stdin.buffer)
+        inline_task = read_task(sys.stdin.buffer)
     manifest=verify();config=read(BASE/'config.json');project=Path(a.project).resolve(strict=True)
     if project==BASE or project.is_relative_to(BASE) or BASE.is_relative_to(project):raise ValueError('Project and installation must be disjoint')
     require_run_space(BASE)
-    from agent import validate_scope, validate_task
     task_file=getattr(a,'task_file',None)
     pinned=json.loads(getattr(a, 'pinned_check_inputs', '{}'))
     if not isinstance(pinned,dict):

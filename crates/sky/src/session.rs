@@ -360,27 +360,11 @@ impl Session {
             Err(_) => return error_response(Some(id), INVALID_ARGUMENTS),
         };
 
-        for path in &matching_paths {
-            let snap_opt = match self.state.read(path) {
-                Ok(snap) => snap,
-                Err(_) => {
-                    self.gate.close();
-                    return error_response(Some(id), INTEGRITY_ERROR);
-                }
-            };
-
-            if let Some(snap) = snap_opt {
-                match builder.push(path, &snap.bytes) {
-                    Ok(is_truncated) => {
-                        if is_truncated {
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        continue;
-                    }
-                }
-            }
+        if self.state.scan_selected(&matching_paths, |path, bytes| {
+            matches!(builder.push(path, bytes), Ok(true))
+        }).is_err() {
+            self.gate.close();
+            return error_response(Some(id), INTEGRITY_ERROR);
         }
 
         let view = builder.finish();

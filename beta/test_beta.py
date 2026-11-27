@@ -214,6 +214,22 @@ class RepositoryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r'file-count limit exceeded: at least 2,049 selected files \(limit: 2,048\)'):
                 sky.selected(p)
 
+    def test_scoped_snapshot_skips_unrelated_oversized_files_and_tree(self):
+        with tempfile.TemporaryDirectory() as d:
+            project = Path(d).resolve()
+            readme = project / 'README.md'
+            readme.write_text('Keep this file')
+            with (project / 'large.bin').open('wb') as stream:
+                stream.truncate(5 * 1024**2)
+            (project / '.env').write_text('excluded fixture')
+            with patch.object(sky, 'project_file_names', side_effect=AssertionError('walked whole tree')):
+                self.assertEqual(sky.selected(project, ['README.md']), {'README.md': readme})
+                for name in ['.env', '../README.md', 'absent.txt', 'node_modules/package.json']:
+                    with self.subTest(name=name), self.assertRaises(ValueError):
+                        sky.selected(project, [name])
+                with self.assertRaisesRegex(ValueError, 'per-file limit'):
+                    sky.selected(project, ['large.bin'])
+
     def test_repository_per_file_boundary_reports_relative_path_and_size(self):
         with tempfile.TemporaryDirectory() as d:
             project = Path(d).resolve()

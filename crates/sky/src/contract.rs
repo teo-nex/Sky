@@ -201,6 +201,19 @@ pub(crate) fn validate_private_directory_path(path: &str) -> Result<(), String> 
     validate_path(path, false, true)
 }
 
+fn literal_next_route_segment(segment: &str) -> bool {
+    let parameter = if let Some(optional) = segment.strip_prefix("[[...").and_then(|s| s.strip_suffix("]]")) {
+        optional
+    } else if let Some(dynamic) = segment.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        dynamic.strip_prefix("...").unwrap_or(dynamic)
+    } else {
+        return false;
+    };
+    let mut bytes = parameter.bytes();
+    bytes.next().is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
 fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result<(), String> {
     if p.is_empty() {
         return Err("path cannot be empty".to_string());
@@ -229,18 +242,30 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
     if p.contains(':') {
         return Err(format!("path '{}' contains drive or colon character", p));
     }
-    if p.chars().any(|c| c == '*' || c == '?' || c == '[' || c == ']') {
+    if p.contains(['*', '?']) {
         return Err(format!("path '{}' contains glob characters", p));
     }
 
     let segments: Vec<&str> = p.split('/').collect();
     let num_segments = segments.len();
+    let next_app_parent = match segments.as_slice() {
+        ["app", ..] => Some(1),
+        ["src", "app", ..] => Some(2),
+        _ => None,
+    };
     for (idx, &seg) in segments.iter().enumerate() {
         if seg.is_empty() {
             return Err(format!("path '{}' contains empty component", p));
         }
         if seg == "." || seg == ".." {
             return Err(format!("path '{}' contains dot/traversal component", p));
+        }
+        if seg.contains(['[', ']'])
+            && (is_write || !next_app_parent.is_some_and(|parent| idx >= parent)
+                || (idx + 1 == num_segments && !_is_private_directory)
+                || !literal_next_route_segment(seg))
+        {
+            return Err(format!("path '{}' contains unsupported bracket syntax", p));
         }
         if seg.starts_with('.') && !matches!(seg, ".github" | ".cargo" | ".gitignore" | ".gitattributes" | ".editorconfig" | ".clippy.toml" | ".eslintrc.json" | ".eslintrc" | ".prettierrc" | ".prettierrc.json" | ".npmignore") {
             return Err(format!("path '{}' contains hidden component '{}'", p, seg));
@@ -275,7 +300,7 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
 
         let has_config = seg_lower.contains("config");
         let is_allowed_config = if has_config && is_terminal && seg.is_ascii() {
-            seg.rsplit('.').next().map_or(false, |ext| {
+            (!is_write && seg == ".editorconfig") || seg.rsplit('.').next().map_or(false, |ext| {
                 SOURCE_EXTS.iter().any(|&e| ext.eq_ignore_ascii_case(e)) || matches!(seg, "tsconfig.json" | "jsconfig.json")
                     // Read-only specifications follow the existing JSON input
                     // exception. This does not admit credential keywords,
@@ -630,6 +655,25 @@ mod tests {
         assert!(validate_path_syntax("src/main.rs", false).is_ok());
         assert!(validate_path_syntax("Cargo.toml", false).is_ok());
         assert!(validate_path_syntax("docs/api/v1/readme.txt", false).is_ok());
+    }
+
+    #[test]
+    fn next_route_segments_and_editorconfig_are_literal_read_inputs() {
+        for path in [
+            ".editorconfig", "web/.editorconfig", "app/[lang]/page.tsx",
+            "app/[[...slug]]/page.tsx", "src/app/docs/[...segments]/route.ts",
+        ] {
+            assert!(validate_path_syntax(path, false).is_ok(), "{path}");
+            assert!(validate_path_syntax(path, true).is_err(), "{path}");
+        }
+        assert!(validate_private_directory_path("app/[lang]").is_ok());
+        for path in [
+            ".editorconfig/auth.json", "app/[lang]/auth.json", "app/[secret]/page.tsx",
+            "app/[lang]/../page.tsx", "app/[lang]suffix/page.tsx", "app/[[lang]]/page.tsx",
+            "app/[lang]/page?.tsx", "app/[l*]/page.tsx", "app/[]/page.tsx", "docs/[lang]/page.tsx",
+        ] {
+            assert!(validate_path_syntax(path, false).is_err(), "{path}");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 SPDX-License-Identifier: MPL-2.0
 """
 from __future__ import annotations
-import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, time, uuid
+import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, tempfile, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
@@ -247,7 +247,33 @@ def doctor(a):
         out['model_calls'] = 0
     save(run/'RESULT.json',out);print(json.dumps(out))
     return 0 if out['ok'] else 1
-def selected(project):
+def project_file_names(project):
+    from general_project import canonical, excluded
+
+    for root, dirs, names in os.walk(project, topdown=True, followlinks=False):
+        dirs[:] = sorted(name for name in dirs if not excluded(name))
+        for name in dirs:
+            canonical(Path(root) / name)
+        for name in sorted(names):
+            if not excluded(name):
+                yield (Path(root) / name).relative_to(project).as_posix()
+
+
+def scoped_inputs(args, extra=()):
+    reads = getattr(args, 'read', ())
+    manifest = getattr(args, 'scoped_input_manifest', None)
+    if not getattr(args, 'scoped', False):
+        if reads or manifest:
+            raise ValueError('--read requires --scoped')
+        return None
+    if manifest:
+        reads = read(manifest)
+        if not isinstance(reads, list) or not all(isinstance(name, str) for name in reads):
+            raise ValueError('Invalid scoped input manifest')
+    return sorted(set(reads) | set(args.write) | set(extra))
+
+
+def selected(project, input_names=None):
     from general_project import MAX_FILE, MAX_FILES, MAX_TOTAL, canonical, excluded, relative
 
     canonical(project)
@@ -255,47 +281,43 @@ def selected(project):
     sizes = {}
     folded = set()
     total = 0
-    for root, dirs, names in os.walk(project, topdown=True, followlinks=False):
-        for name in list(dirs):
-            if excluded(name):
-                dirs.remove(name)
-                continue
-            canonical(Path(root) / name)
-        dirs.sort()
-        for name in sorted(names):
-            if excluded(name):
-                continue
-            path = canonical(Path(root) / name)
-            relative_name = relative(path.relative_to(project).as_posix())
-            metadata = path.lstat()
-            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-                raise ValueError('Only ordinary single-link project files are supported')
-            folded_name = relative_name.casefold()
-            if folded_name in folded:
-                raise ValueError('Case-colliding project paths')
-            size = metadata.st_size
-            if size > MAX_FILE:
-                raise ValueError(
-                    f'Repository snapshot per-file limit exceeded: {json.dumps(relative_name)} is '
-                    f'{size:,} bytes (limit: {MAX_FILE:,} bytes).'
-                )
-            count = len(files) + 1
-            if count > MAX_FILES:
-                raise ValueError(
-                    f'Repository snapshot file-count limit exceeded: at least {count:,} selected files '
-                    f'(limit: {MAX_FILES:,}).'
-                )
-            total += size
-            sizes[relative_name] = size
-            if total > MAX_TOTAL:
-                largest = sorted(sizes.items(), key=lambda item: (-item[1], item[0]))[:3]
-                details = ', '.join(f'{json.dumps(name)} ({size:,} bytes)' for name, size in largest)
-                raise ValueError(
-                    f'Repository snapshot total-size limit exceeded: at least {total:,} bytes '
-                    f'(limit: {MAX_TOTAL:,} bytes). Largest files counted so far: {details}.'
-                )
-            files[relative_name] = path
-            folded.add(folded_name)
+    for name in project_file_names(project) if input_names is None else input_names:
+        relative_name = relative(name)
+        if input_names is not None:
+            if any(excluded(part) for part in name.split('/')):
+                raise ValueError('Scoped input is excluded by project policy: ' + name)
+            if not (project / name).exists():
+                raise ValueError('Scoped input file is missing: ' + name)
+        path = canonical(project / name)
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise ValueError('Only ordinary single-link project files are supported')
+        folded_name = relative_name.casefold()
+        if folded_name in folded:
+            raise ValueError('Case-colliding project paths')
+        size = metadata.st_size
+        if size > MAX_FILE:
+            raise ValueError(
+                f'Repository snapshot per-file limit exceeded: {json.dumps(relative_name)} is '
+                f'{size:,} bytes (limit: {MAX_FILE:,} bytes).'
+            )
+        count = len(files) + 1
+        if count > MAX_FILES:
+            raise ValueError(
+                f'Repository snapshot file-count limit exceeded: at least {count:,} selected files '
+                f'(limit: {MAX_FILES:,}).'
+            )
+        total += size
+        sizes[relative_name] = size
+        if total > MAX_TOTAL:
+            largest = sorted(sizes.items(), key=lambda item: (-item[1], item[0]))[:3]
+            details = ', '.join(f'{json.dumps(name)} ({size:,} bytes)' for name, size in largest)
+            raise ValueError(
+                f'Repository snapshot total-size limit exceeded: at least {total:,} bytes '
+                f'(limit: {MAX_TOTAL:,} bytes). Largest files counted so far: {details}.'
+            )
+        files[relative_name] = path
+        folded.add(folded_name)
     if not files:
         raise ValueError('No selected project files')
     return files
@@ -335,6 +357,45 @@ VERIFY_CANDIDATE = (
     'It runs all declared checks. If a check fails, use its diagnostic to repair '
     'the candidate in this session and verify again.'
 )
+
+
+def contract_documents(files, writable, commands, timeout, requirement, goal):
+    from check_runner import wrapper
+
+    budget = {'model_calls': 32, 'tool_calls': 96, 'seconds': 600, 'context_chars': 192000}
+    checks = [{'id': 'acceptance' if len(commands) == 1 else 'check' + str(i + 1),
+               'argv': wrapper(command), 'cwd': '.', 'timeout': timeout} for i, command in enumerate(commands)]
+    check_ids = [check['id'] for check in checks]
+    command_ids = ['run_' + check for check in check_ids]
+    draft = {'schema_version': 2, 'task_id': 'beta-project', 'goal': goal, 'inputs': sorted(files),
+             'scope': {'write': writable}, 'commands': command_ids, 'checks': check_ids,
+             'context': {'summary': 'Read selected project files; do not preload source.'},
+             'budgets': budget, 'requirements': [{'text': requirement, 'source': 'user', 'checks': check_ids}]}
+    operator = {'read': sorted(files), 'write': writable, 'checks': checks,
+                'commands': [check | {'id': name} for check, name in zip(checks, command_ids)], 'budgets': budget}
+    return draft, operator
+
+
+def validate_scoped_contract(project, files, writable, commands, timeout, task):
+    draft, operator = contract_documents(files, writable, commands, timeout, task, task)
+    with tempfile.TemporaryDirectory(prefix='preflight-', dir=BASE/'runs') as directory:
+        folder = Path(directory)
+        save(folder/'draft.json', draft)
+        save(folder/'operator.json', operator)
+        try:
+            result = subprocess.run([str(core()), 'contract', 'draft-validate', '--project', str(project),
+                                     '--contract', str(folder/'draft.json'), '--operator', str(folder/'operator.json')],
+                                    capture_output=True, encoding='utf-8', timeout=30)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError('Scoped contract preflight did not finish in 30 seconds') from error
+    if result.returncode != 0:
+        try:
+            report = json.loads(result.stdout)
+        except ValueError:
+            report = {}
+        detail = report.get('message') or report.get('error') or f'core exited with status {result.returncode}'
+        raise ValueError(f'Scoped contract rejected during preflight: {detail}')
+
 
 def snapshot_file(source, target):
     shutil.copyfile(source,target)
@@ -423,7 +484,7 @@ def worker_usage(response, stderr):
             'known_tokens': {name: known[name] for name in wanted if counts[name]},
             'usage_counts': counts}
 
-def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates, verified_files):
+def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates, verified_files, *, input_names=None):
     from general_project import canonical
     originals=run_dir/'originals'
     originals.mkdir()
@@ -458,7 +519,7 @@ def apply_candidate(project, candidate, run_dir, baseline, modes, writable, crea
         save(run_dir/'APPLY-PLAN.json',{'source':str(project),'created':sorted(creates),'paths':{
             name:{'before_sha256':baseline.get(name),'before_mode':modes.get(name),
                   'candidate_sha256':sha} for name,_,_,_,sha in entries}})
-        current=selected(project)
+        current=selected(project, input_names)
         if set(current)!=baseline.keys() or any(
             digest(p)!=baseline[n] or stat.S_IMODE(p.stat().st_mode)!=modes[n]
             for n,p in current.items()
@@ -505,15 +566,17 @@ def run(a):
     if project==BASE or project.is_relative_to(BASE) or BASE.is_relative_to(project):raise ValueError('Project and installation must be disjoint')
     require_run_space(BASE)
     from agent import validate_scope, validate_task
-    files=selected(project)
-    writes,create_paths,commands=validate_scope(project,files,a.write,a.create,a.check)
+    task_file=getattr(a,'task_file',None)
+    pinned=json.loads(getattr(a, 'pinned_check_inputs', '{}'))
+    if not isinstance(pinned,dict):
+        raise ValueError('Invalid pinned acceptance inputs')
+    input_names=scoped_inputs(a, [*pinned, *([task_file] if task_file else [])])
+    files=selected(project, input_names)
+    writes,create_paths,commands=validate_scope(project,files,a.write,a.create,a.check,scoped=input_names is not None)
     writable=sorted(writes+create_paths)
     creates=set(create_paths)
-    task_file=getattr(a,'task_file',None)
     baseline={n:digest(p) for n,p in files.items()}
-    pinned=json.loads(getattr(a, 'pinned_check_inputs', '{}'))
-    if not isinstance(pinned,dict) or any(name in writable or baseline.get(name)!=expected
-                                          for name,expected in pinned.items()):
+    if any(name in writable or baseline.get(name)!=expected for name,expected in pinned.items()):
         raise ValueError('Pinned acceptance inputs changed before snapshot')
     modes={n:stat.S_IMODE(p.stat().st_mode) for n,p in files.items()} if a.apply else {}
     if task_file is not None:
@@ -522,24 +585,18 @@ def run(a):
     else:
         requirement=validate_task(a.task)
         goal = a.task + '\nRead selected files yourself. Only edit within the sealed writable scope. ' + VERIFY_CANDIDATE
-    from check_runner import wrapper
-    checks=[{'id':'acceptance' if len(commands)==1 else 'check'+str(i+1),'argv':wrapper(command),'cwd':'.','timeout':a.check_timeout} for i,command in enumerate(commands)]
-    check_ids=[c['id'] for c in checks]
+    draft, operator = contract_documents(files, writable, commands, a.check_timeout, requirement, goal)
+    check_ids = draft['checks']
     run=BASE/'runs'/('run-'+uuid.uuid4().hex);run.mkdir(mode=0o700);public=run/'project';public.mkdir()
     for n,p in files.items():
         d=public/n;d.parent.mkdir(parents=True,exist_ok=True);snapshot_file(p,d)
         if digest(d)!=baseline[n]:
             raise ValueError('Source file changed during snapshot: '+n)
-    budget={'model_calls':32,'tool_calls':96,'seconds':600,'context_chars':192000}
     if task_file is not None:
         if digest(public/task_file)!=baseline[task_file]:
             raise ValueError('Task file changed during snapshot')
         save(run/'TASK-INPUT.json',{'path':task_file,'sha256':baseline[task_file]})
-    draft={'schema_version':2,'task_id':'beta-project','goal':goal,'inputs':sorted(files),'scope':{'write':writable},'commands':['run_'+c for c in check_ids],
-           'checks':check_ids,'context':{'summary':'Read selected project files; do not preload source.'},'budgets':budget,
-           'requirements':[{'text':requirement,'source':'user','checks':check_ids}]}
-    operator={'read':sorted(files),'write':writable,'checks':checks,'commands':[c|{'id':'run_'+c['id']} for c in checks],'budgets':budget}
-    save(run/'SELECTION.json',{'source':str(project),'selected_files':baseline,'checks':commands,'dependency_source':'operator-pinned image; offline at runtime','build_workspace':'disposable /scratch/check-project','preload_sources':False})
+    save(run/'SELECTION.json',{'source':str(project),'selected_files':baseline,'snapshot_scope':'explicit' if input_names is not None else 'project','checks':commands,'dependency_source':'operator-pinned image; offline at runtime','build_workspace':'disposable /scratch/check-project','preload_sources':False})
     save(run/'draft.json',draft);save(run/'operator.json',operator)
     seal=subprocess.run([str(core()),'contract','seal','--project',str(public),'--contract',str(run/'draft.json'),'--operator',str(run/'operator.json')],capture_output=True,encoding='utf-8',timeout=30)
     (run/'seal.stdout').write_text(seal.stdout,encoding='utf-8');(run/'seal.stderr').write_text(seal.stderr,encoding='utf-8')
@@ -637,7 +694,7 @@ def run(a):
         apply_error=None
         if ok and a.apply:
             try:
-                apply_candidate(project,candidate,run,baseline,modes,writable,creates,receipt['files'])
+                apply_candidate(project,candidate,run,baseline,modes,writable,creates,receipt['files'],input_names=input_names)
                 applied=True
             except (ValueError,OSError,KeyboardInterrupt) as failure:
                 apply_error=str(failure)
@@ -689,6 +746,9 @@ def main():
     task.add_argument('--task',help='Short inline task')
     task.add_argument('--task-file',help='Selected read-only UTF-8 task file relative to --project (up to 16000 bytes)')
     r.add_argument('--cancel-file',help=argparse.SUPPRESS)
+    r.add_argument('--scoped', action='store_true', help='Snapshot only declared input files')
+    r.add_argument('--read', action='append', default=[], help='Additional exact input path (requires --scoped)')
+    r.add_argument('--scoped-input-manifest', help=argparse.SUPPRESS)
     r.add_argument('--pinned-check-inputs',default='{}',help=argparse.SUPPRESS)
     r.add_argument('--parent-feedback-control',help=argparse.SUPPRESS)
     u=sub.add_parser('uninstall');u.add_argument('--yes',action='store_true');u.add_argument('--purge',action='store_true')

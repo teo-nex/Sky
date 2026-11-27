@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Actual native CLI and loopback SSE; no model-provider calls or credentials."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -36,7 +35,6 @@ def main():
         source.mkdir(mode=0o700)
         original = 'OLD\r\n界🦀\r\n'.encode()
         (source / 'a.txt').write_bytes(original)
-        digest = hashlib.sha256(original).hexdigest()
         budget = dict(model_calls=8, tool_calls=16, seconds=90, context_chars=192000)
         draft = dict(schema_version=2, task_id='atomic-' + name, goal='Update OLD to GOOD in a.txt.',
                      inputs=['a.txt'], scope=dict(write=['a.txt']), checks=['qa'], commands=[],
@@ -74,7 +72,7 @@ def main():
                     if step == 0:
                         tool, arguments = 'read', dict(path='a.txt')
                     elif step == 1:
-                        tool, arguments = 'edit', dict(action='batch_replace', path='a.txt', sha256=digest,
+                        tool, arguments = 'edit', dict(action='batch_replace', path='a.txt',
                                                       edits=[dict(old=old, new=new) for old, new in edits])
                         if complete:
                             arguments['complete'] = True
@@ -93,7 +91,7 @@ def main():
                             assert hint.startswith(f'Batch edit {failed_index} rejected:') and reason in hint, hint
                             assert 'including earlier staged edits' in hint, hint
                             assert 'STAGED_PRIVATE' not in hint and 'BROKEN_PRIVATE' not in hint
-                            tool, arguments = 'edit', dict(action='batch_replace', path='a.txt', sha256=digest,
+                            tool, arguments = 'edit', dict(action='batch_replace', path='a.txt',
                                                           edits=[dict(old='OLD', new='GOOD')])
                     elif step == 3 and not args.feature_disabled:
                         assert candidate.read_bytes() == original.replace(b'OLD', b'GOOD')

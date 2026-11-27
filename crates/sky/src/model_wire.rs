@@ -183,9 +183,8 @@ fn contract_copies(messages: &J) -> Vec<(String, String, String)> {
 
 // Keep canonical, validated JSON history for checkpoints and receipts. Only the
 // outbound model view omits internal receipt metadata and avoids nesting file
-// text in another JSON string. Atomic edits need the current file SHA from a
-// validated read/write receipt, so that is actionable data rather than noise.
-// Runtime authority and freshness checks never come from this view.
+// text in another JSON string. Runtime authority and freshness checks never
+// come from this view.
 pub(crate) fn render(messages: &J) -> J {
     let copies = contract_copies(messages);
     let mut view = messages.clone();
@@ -220,13 +219,8 @@ pub(crate) fn render(messages: &J) -> J {
                     continue;
                 }
                 let Some(fields) = result.as_object() else { continue };
-                let needs_file_sha = cfg!(feature = "study-atomic-edits")
-                    && matches!(name.as_str(), "code_read" | "code_change" | "code_write")
-                    && result.get("sha256").and_then(J::as_str).is_some_and(|hash|
-                        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
                 let fields: Vec<_> = fields.iter()
-                    .filter(|(key, _)| !matches!(key.as_str(), "id" | "revision")
-                        && (key != "sha256" || needs_file_sha))
+                    .filter(|(key, _)| !matches!(key.as_str(), "id" | "revision" | "sha256"))
                     .cloned().collect();
                 let rendered = if name == "code_read" {
                     let Some(text) = result.get("text").and_then(J::as_str) else { continue };
@@ -299,7 +293,7 @@ mod tests {
 
     #[cfg(feature = "study-atomic-edits")]
     #[test]
-    fn model_visible_current_receipt_hash_can_drive_atomic_edits() {
+    fn batch_edits_do_not_require_copying_an_internal_receipt_hash() {
         let initial = b"alpha = 1\nbeta = 2\n";
         let initial_hash = crate::sha256::hex(initial);
         for name in ["code_read", "code_write", "code_change"] {
@@ -321,12 +315,12 @@ mod tests {
             let rendered = render(&original);
             let content = rendered.as_array().unwrap()[2].get("content").unwrap().as_str().unwrap();
             let header = json::parse(content.split('\n').next().unwrap()).unwrap();
-            let hash = header.get("sha256").and_then(J::as_str).expect("batch_replace requires a model-visible current receipt SHA");
-            assert_eq!(hash, initial_hash);
+            assert!(header.get("sha256").is_none());
             assert!(header.get("id").is_none());
             assert!(header.get("revision").is_none());
-            let args = json::parse(&format!(r#"{{"action":"batch_replace","path":"x.py","sha256":"{hash}","edits":[{{"old":"alpha = 1","new":"alpha = 3"}},{{"old":"beta = 2","new":"beta = 4"}}]}}"#)).unwrap();
+            let args = json::parse(r#"{"action":"batch_replace","path":"x.py","edits":[{"old":"alpha = 1","new":"alpha = 3"},{"old":"beta = 2","new":"beta = 4"}]}"#).unwrap();
             let batch = crate::atomic_edits::parse(&args).unwrap();
+            assert!(batch.sha256.is_none());
             assert_eq!(crate::atomic_edits::apply(initial, &batch).unwrap(), b"alpha = 3\nbeta = 4\n");
             assert_eq!(json::stringify(&original), before);
             assert!(json::stringify(&rendered).len() <= before.len());

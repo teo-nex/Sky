@@ -6,7 +6,7 @@ FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,
 PROFILES={'beta':FEATURES,'research':FEATURES+',study-public-inputs'}
 ROOT=Path(__file__).resolve().parent.parent
 NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
-VERSION='0.1.0-beta.3'
+VERSION='0.1.0-beta.4'
 INSTALLERS={
     'windows-x86_64':'Install Sky.cmd',
     'macos-arm64':'Install Sky.command',

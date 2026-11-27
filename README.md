@@ -4,7 +4,9 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**[Sky 0.1.0-beta.3](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3)** includes the guided installer for macOS Apple Silicon, Windows x64 and Linux x64. [Installation and first task](beta/CHATGPT-INSTALL.md).
+**[Sky 0.1.0-beta.4](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4)** includes the guided installer for macOS Apple Silicon, Windows x64 and Linux x64. [Installation and first task](beta/CHATGPT-INSTALL.md).
+
+For a focused task in a large repository, choose the scoped snapshot option in the installer or use `--scoped` with `run` or `agent-init`. [Snapshot limits and examples](beta/README.en.md#boundaries-and-evidence).
 
 Use the guided installer for ChatGPT sign-in or follow the local gateway instructions in [English](beta/README.en.md) or [Russian](beta/README.ru.md). Run `doctor --check-model` to check an already configured local gateway.
 

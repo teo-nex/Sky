@@ -692,6 +692,8 @@ pub fn run_with_feedback(
             limits.max_tool_calls.saturating_sub(total_tool_calls_used)
         };
 
+        let turn_started = Instant::now();
+        crate::telemetry::emit("turn_start", &[("turn", crate::telemetry::number(turn_idx + 1))]);
         let turn_outcome = one_turn::run_with_tool_limit(
             client,
             &committed,
@@ -700,6 +702,12 @@ pub fn run_with_feedback(
             cancel,
             remaining_tool_calls,
         );
+        crate::telemetry::emit("turn_done", &[
+            ("turn", crate::telemetry::number(turn_idx + 1)),
+            ("elapsed_ms", crate::telemetry::elapsed(turn_started.elapsed())),
+            ("ok", JsonValue::Bool(turn_outcome.error.is_none())),
+            ("tool_calls", crate::telemetry::number(turn_outcome.tool_calls.len())),
+        ]);
 
         // Only typed, fully received, known-usage rejections can reach this path.
         // JSON syntax and misplaced completion share the same finite correction budget.

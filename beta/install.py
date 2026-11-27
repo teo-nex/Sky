@@ -123,17 +123,27 @@ def onboard(source, args):
         print('Connecting your ChatGPT account…', file=sys.stderr, flush=True)
         subprocess.run([*command,'chatgpt-login'],check=True)
         return
+    config_file = prefix / 'config.json'
+    if config_file.exists():
+        native = json.loads(config_file.read_text()).get('check_backend') == 'macos-seatbelt'
+        if native and (args.container or args.install_engine):
+            raise ValueError('Use a fresh prefix to configure the container backend')
+    else:
+        native = sys.platform == 'darwin' and not (args.container or args.install_engine)
     setup_started = time.monotonic()
-    sys.path.insert(0, str(prefix/'runtime'))
-    sys.path.insert(0, str(prefix))
-    from engine_install import ensure
-    engine = ensure(args.install_engine)
+    if native:
+        engine = 'macos-seatbelt'
+    else:
+        sys.path.insert(0, str(prefix/'runtime'))
+        sys.path.insert(0, str(prefix))
+        from engine_install import ensure
+        engine = ensure(args.install_engine)
     print(json.dumps({'stage': 'engine_ready', 'engine': engine,
                       'engine_seconds': round(time.monotonic()-setup_started, 3)}), flush=True)
     setup_started = time.monotonic()
-    if not (prefix/'config.json').exists():
-        print('Configuring your ChatGPT account and worker image…', file=sys.stderr, flush=True)
-        setup=['setup','--chatgpt','--pull-image']
+    if not config_file.exists():
+        print('Configuring ChatGPT and the local check backend…', file=sys.stderr, flush=True)
+        setup=['setup','--chatgpt', '--native-sandbox' if native else '--pull-image']
         if args.model:
             setup.extend(['--model',args.model])
         subprocess.run([*command,*setup],check=True)
@@ -173,6 +183,7 @@ if __name__=='__main__':
     mode.add_argument('--install-only',action='store_true',help='Install and verify binaries without account or engine access')
     mode.add_argument('--login-only',action='store_true',help='Install and connect ChatGPT before setting up the container engine')
     mode.add_argument('--guided',action='store_true',help='Open the onboarding menu, also with redirected input')
+    p.add_argument('--container', action='store_true', help='Select container checks on macOS')
     p.add_argument('--install-engine', action='store_true',
                    help='Authorize official Docker installation and necessary OS setup if no engine is ready')
     p.add_argument('--model',help='Choose a model available on your ChatGPT plan')

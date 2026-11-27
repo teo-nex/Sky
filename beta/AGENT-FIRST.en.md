@@ -1,4 +1,4 @@
-# Sky Agent First 0.1.0-beta.4.5 — headless integration
+# Sky Agent First 0.1.0-beta.4.6 — headless integration
 
 On macOS Apple Silicon the native core uses an existing local Linux arm64 OCI VM. On Windows x86-64, checks run through Docker Desktop. On Linux x86-64, they use Docker.
 
@@ -24,6 +24,8 @@ Successful results carry a revision and the SHA-256 of `state/VERIFIED-CANDIDATE
 The terminal result summarizes worker usage as complete, partial, or unknown. Parent-client usage is recorded by the client.
 
 `agent-init` writes a bounded `.sky-agent/policy.json` and appends parent instructions to `AGENTS.md`, retaining exact originals for removal. `--codex` also adds `.codex/config.toml`: a stdio `sky` MCP server and both `features.multi_agent = false` and `features.multi_agent_v2 = false`. Existing `[features]` settings or an existing Sky server cause an explicit merge conflict before any write. Home/global configuration, PATH, auth and services are never edited. Trust/reload the project in the client, then call `sky_policy`; a file written or a successful doctor is not proof that the client loaded it. Client policies and command-line overrides may take precedence.
+
+For a dedicated planning project, add `--codex-handoff-only` to `agent-init --codex`. Codex gets a project-local read-only profile with shell tools disabled. Sky exposes `sky_run_plan`, `sky_status`, `sky_result` and `sky_cancel`. The operator defines the same limits and checks. Use a single plan for related steps. Managed client configuration and launch overrides can affect parent permissions.
 
 ### Project snapshot limits
 

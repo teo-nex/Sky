@@ -20,6 +20,41 @@ pub const OUTPUT_LIMIT: &str = "OUTPUT_LIMIT";
 pub const COMMAND_FAILED: &str = "COMMAND_FAILED";
 pub const UNSUPPORTED_PLATFORM: &str = "UNSUPPORTED_PLATFORM";
 
+pub fn uses_macos_sandbox() -> bool {
+    cfg!(target_os = "macos") && std::env::var_os("SKY_NATIVE_SANDBOX").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn probe_macos_sandbox(root: &std::path::Path) -> Result<(), String> {
+    let paths = crate::command_spec::CommandPaths {
+        workspace: root.join("workspace"),
+        scratch: root.join("scratch"),
+        extra_read: Vec::new(),
+    };
+    let row = crate::sealed::PolicyRow {
+        id: "doctor".into(),
+        argv: vec!["python3".into(), "-I".into(), "-B".into(), "-c".into(), String::from(
+            "from pathlib import Path\nimport os, socket\n"
+        ) + "assert Path('input').read_text() == 'sky'\n"
+          + "Path('input').write_text('disposable')\n"
+          + "for operation in (lambda: Path(os.environ['SKY_SEALED_WORKSPACE'], 'input').write_text('forbidden'), lambda: socket.socket().bind(('127.0.0.1', 0))):\n"
+          + " try: operation()\n"
+          + " except PermissionError: pass\n"
+          + " else: raise AssertionError('sandbox isolation failed')"],
+        cwd: ".".into(),
+        timeout: 15,
+    };
+    let result = study_impl::execute_until_macos_native(
+        &row, &paths, &std::sync::atomic::AtomicBool::new(false),
+        crate::model_client::Deadline::Unlimited,
+    )?;
+    if result.exit_code != Some(0) || result.timed_out || result.output_truncated {
+        return Err(format!("{SANDBOX_UNAVAILABLE}: {}", result.stderr));
+    }
+    Ok(())
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub fn execute_until(_row: &PolicyRow, _paths: &CommandPaths,
     _cancel: &std::sync::atomic::AtomicBool, _deadline: crate::model_client::Deadline,
@@ -326,10 +361,14 @@ mod study_impl {
         execute_until(row, paths, &std::sync::atomic::AtomicBool::new(false), crate::model_client::Deadline::Unlimited)
     }
 
-    // Isolated v348 study adapter. No runtime selection or macOS execution fallback.
+    // Select the operator-configured backend before creating any OCI state.
     pub fn execute_until(row: &PolicyRow, paths: &CommandPaths,
         cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
     ) -> Result<CommandReceipt, String> {
+        #[cfg(target_os = "macos")]
+        if super::uses_macos_sandbox() {
+            return execute_until_macos_native(row, paths, cancel, deadline);
+        }
         use crate::json::{JsonValue as J, stringify, parse};
         use std::io::Write;
         let runtime = crate::beta_runtime::Runtime::open()?;
@@ -470,9 +509,60 @@ mod study_impl {
         result
     }
 
-    // Retained as source history only. Never selected by the v348 adapter.
-    #[allow(dead_code)]
-    fn execute_until_macos_legacy(row: &PolicyRow, paths: &CommandPaths,
+    #[cfg(target_os = "macos")]
+    struct DisposableCheckTree(PathBuf);
+
+    #[cfg(target_os = "macos")]
+    impl Drop for DisposableCheckTree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn copy_check_tree(
+        root: &crate::native_fs::Root, source: &Path, destination: &Path, bytes: &mut usize,
+        entries: &mut usize, cancel: &std::sync::atomic::AtomicBool,
+        deadline: crate::model_client::Deadline,
+    ) -> Result<(), String> {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        for entry in fs::read_dir(root.path.join(source)).map_err(|_| COMMAND_FAILED)? {
+            check_execution(cancel, deadline)?;
+            let entry = entry.map_err(|_| COMMAND_FAILED)?;
+            let kind = entry.file_type().map_err(|_| COMMAND_FAILED)?;
+            let relative = source.join(entry.file_name());
+            let target = destination.join(&relative);
+            *entries += 1;
+            if *entries > 8192 {
+                return Err(COMMAND_FAILED.into());
+            }
+            if kind.is_dir() {
+                let held = crate::native_fs::Root::open(&root.path.join(&relative))?;
+                fs::DirBuilder::new().mode(0o700).create(target).map_err(|_| COMMAND_FAILED)?;
+                copy_check_tree(root, &relative, destination, bytes, entries, cancel, deadline)?;
+                held.verify_visible_root()?;
+            } else if kind.is_file() {
+                let name = relative.to_str().ok_or(COMMAND_FAILED)?;
+                let file = root.read(name, 4 * 1024 * 1024)?.ok_or(COMMAND_FAILED)?;
+                *bytes += file.bytes.len();
+                if *bytes > 32 * 1024 * 1024 {
+                    return Err(COMMAND_FAILED.into());
+                }
+                let mode = if file.mode & 0o111 == 0 { 0o600 } else { 0o700 };
+                let mut output = OpenOptions::new().write(true).create_new(true)
+                    .mode(mode).open(target).map_err(|_| COMMAND_FAILED)?;
+                output.write_all(&file.bytes).map_err(|_| COMMAND_FAILED)?;
+                output.set_permissions(fs::Permissions::from_mode(mode)).map_err(|_| COMMAND_FAILED)?;
+            } else {
+                return Err(COMMAND_FAILED.into());
+            }
+        }
+        root.verify_visible_root()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn execute_until_macos_native(row: &PolicyRow, paths: &CommandPaths,
         cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
     ) -> Result<CommandReceipt, String> {
         check_execution(cancel, deadline)?;
@@ -492,6 +582,16 @@ mod study_impl {
 
         // Roots verified after probe and before real spawn
         plan.verify_roots()?;
+
+        use std::os::unix::fs::DirBuilderExt;
+        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let copy_path = plan.scratch.join(format!(".check-{}-{sequence}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&copy_path).map_err(|_| COMMAND_FAILED)?;
+        let copy = DisposableCheckTree(copy_path);
+        let (mut bytes, mut entries) = (0, 0);
+        copy_check_tree(&plan.workspace_root, Path::new(""), &copy.0, &mut bytes, &mut entries, cancel, deadline)?;
+        let cwd = crate::native_fs::Root::open(&copy.0.join(&row.cwd).canonicalize()
+            .map_err(|_| COMMAND_FAILED)?)?;
 
         // Create exclusive scratch output files
         let (stdout_path, mut stdout_file) = create_exclusive_output_file(&plan.scratch, "stdout")?;
@@ -529,14 +629,15 @@ mod study_impl {
             .args(&plan.arguments);
         cmd.env_clear();
         for (k, v) in &plan.environment {
-            cmd.env(k, v);
+            cmd.env(k, if k == "PYTHONPATH" { copy.0.as_os_str() } else { v.as_ref() });
         }
+        cmd.env("SKY_SEALED_WORKSPACE", &paths.workspace);
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::from(stdout_write_handle));
         cmd.stderr(Stdio::from(stderr_write_handle));
         cmd.process_group(0);
 
-        let cwd_fd = plan.cwd_root.fd.as_raw_fd();
+        let cwd_fd = cwd.fd.as_raw_fd();
         unsafe {
             cmd.pre_exec(move || {
                 let rlim = Rlimit {
@@ -554,7 +655,8 @@ mod study_impl {
         }
 
         // Roots verified before spawn
-        if let Err(e) = plan.verify_roots().and_then(|_| check_execution(cancel, deadline)) {
+        if let Err(e) = plan.verify_roots().and_then(|_| cwd.verify_visible_root())
+            .and_then(|_| check_execution(cancel, deadline)) {
             let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
             let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
             return Err(e);

@@ -4,7 +4,7 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Sky 0.1.0-beta.4.5** is a local beta build for macOS Apple Silicon, Windows x64 and Linux x64. [Installation and first task](beta/CHATGPT-INSTALL.md).
+**Sky 0.1.0-beta.4.6** is a local beta build for macOS Apple Silicon, Windows x64 and Linux x64. [Installation and first task](beta/CHATGPT-INSTALL.md).
 
 For a focused task in a large repository, choose the scoped snapshot option in the installer or use `--scoped` with `run` or `agent-init`. [Snapshot limits and examples](beta/README.en.md#boundaries-and-evidence).
 

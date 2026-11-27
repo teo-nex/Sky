@@ -33,6 +33,11 @@ SKY_RUN_INSTRUCTION = (
     f'In Codex Code Mode start the call with // @exec: {{"yield_time_ms": {SKY_RUN_TIMEOUT_SECONDS * 1000}}} '
     'on its own first line. Keep the await in that call.'
 )
+HANDOFF_INSTRUCTION = (
+    'Submit the ordered plan with sky_run_plan and wait for its terminal result. '
+    'Report the status and candidate. If the job fails, report the failure without retrying.'
+)
+HANDOFF_TOOLS = frozenset(('sky_run_plan', 'sky_status', 'sky_result', 'sky_cancel'))
 
 
 def sha(path):
@@ -71,6 +76,18 @@ def validate_task(task):
             or '\x00' in task or any(0xd800 <= ord(c) <= 0xdfff for c in task)):
         raise ValueError(f'Task must contain 1–{MAX_TASK_CHARS} Unicode characters of nonblank text, without NUL')
     return task
+
+
+def read_task(stream):
+    limit = MAX_TASK_CHARS * 4
+    raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f'Task input exceeds {limit} UTF-8 bytes')
+    try:
+        task = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        raise ValueError('Task input must be valid UTF-8') from None
+    return validate_task(task)
 
 
 def plan_submission(args):
@@ -153,6 +170,9 @@ def init(sky, args):
     """Install only explicit project-local files; never edits home/global config."""
     sky.verify()
     parent_feedback = bool(getattr(args, 'parent_feedback', False))
+    handoff_only = bool(getattr(args, 'codex_handoff_only', False))
+    if handoff_only and (not args.codex or parent_feedback):
+        raise ValueError('--codex-handoff-only requires --codex and conflicts with --parent-feedback')
     if parent_feedback:
         sky.require_parent_feedback()
     project = Path(args.project).resolve(strict=True)
@@ -204,6 +224,8 @@ def init(sky, args):
               'native_subagents_disabled_in_project_config': bool(args.codex),
               'parent_bypass_prevention': False, 'nested_workers': False,
               'parent_feedback': parent_feedback}
+    if handoff_only:
+        policy['handoff_only'] = True
     if input_names is not None:
         policy['scoped_inputs'] = input_names
     if exclude_media:
@@ -217,6 +239,8 @@ def init(sky, args):
         'Use sky_policy if you need to inspect the configured scope. '
         'The asynchronous tools remain available for explicit lifecycle control. '
     )
+    if handoff_only:
+        workflow = HANDOFF_INSTRUCTION + ' '
     text = ('\n\n' + MARKER + '\n## Sky delegation\n'
             'These instructions govern the parent agent. Delegate additional coding agents only through the Sky MCP tools.\n'
             + workflow + 'Never launch native subagents, nested agent CLIs,\n'
@@ -234,10 +258,18 @@ def init(sky, args):
     entry = mcp_entry(sky, owned / 'policy.json', policy_sha, parent_feedback)
     new_config = None
     if args.codex:
-        block = ('\n\n# Sky project-local integration; disable both native multi-agent backends.\n'
-                 '[features]\nmulti_agent = false\nmulti_agent_v2 = false\n\n[mcp_servers.sky]\n')
+        features = ['multi_agent', 'multi_agent_v2']
+        top_level = ''
+        if handoff_only:
+            features.extend(['shell_tool', 'unified_exec', 'apps', 'plugins', 'code_mode'])
+            if set(config) & {'web_search', 'sandbox_mode', 'approval_policy'}:
+                raise ValueError('Existing web search, sandbox or approval settings require a manual merge; unchanged')
+            top_level = 'web_search = "disabled"\nsandbox_mode = "read-only"\napproval_policy = "never"\n\n'
+            entry['enabled_tools'] = sorted(HANDOFF_TOOLS)
+        block = ('\n\n# Sky project-local integration.\n[features]\n'
+                 + ''.join(f'{name} = false\n' for name in features) + '\n[mcp_servers.sky]\n')
         block += ''.join(key + ' = ' + json.dumps(value, ensure_ascii=False) + '\n' for key, value in entry.items())
-        new_config = (original_config or b'') + block.encode()
+        new_config = top_level.encode() + (original_config or b'') + block.encode()
         tomllib.loads(new_config.decode())
     # All conflict and scope checks precede project writes. Save exact originals.
     mkdir_private(owned)
@@ -309,7 +341,9 @@ def init(sky, args):
             codex.rmdir()
     return {'ok': True, 'project': str(project), 'policy_sha256': policy_sha,
             'headless': True, 'global_changes': False, 'parent_bypass_prevention': False, 'mcp': entry,
-            'next': 'Restart/reload the trusted project in the client, then call sky_policy. Client loading is not yet verified.'}
+            'next': ('Restart/reload the trusted project in Codex, then call sky_run_plan.'
+                     if handoff_only else
+                     'Restart/reload the trusted project in the client, then call sky_policy. Client loading is not yet verified.')}
 
 
 def doctor(sky, args):
@@ -518,7 +552,7 @@ class Manager:
         j = self.jobs[ident]
         p, folder = self.policy, j['folder']
         command = [sys.executable, '-I', '-B', str(self.sky.BASE / 'sky.py'), 'run',
-                   '--project', p['project'], '--task=' + j['request']['task'],
+                   '--project', p['project'], '--task-stdin',
                    '--check-timeout', str(p['check_timeout']), '--cancel-file', str(folder / 'CANCEL')]
         for key in ('write', 'create'):
             for name in p[key]:
@@ -537,9 +571,10 @@ class Manager:
                 write(manifest, json_bytes(p['scoped_inputs']))
                 command.extend(['--scoped', '--scoped-input-manifest', str(manifest)])
             with (folder / 'stdout.json').open('xb') as out, (folder / 'stderr.log').open('xb') as err:
-                proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=err, shell=False)
+                proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=out, stderr=err, shell=False)
                 j['process'] = proc
-                rc = proc.wait()  # sky.run owns deadline, cooperative cancellation and cleanup.
+                proc.communicate(j['request']['task'].encode('utf-8'))
+                rc = proc.returncode  # sky.run owns deadline, cooperative cancellation and cleanup.
             result = child_result(folder, rc, self.sky.read(self.sky.BASE / 'config.json')['api_key_env'])
             status = result.get('status')
             cancelled = status == 'CANCELLED' or (status is None and (folder / 'CANCEL').exists())
@@ -657,7 +692,7 @@ class Manager:
         self.lock.close()
 
 
-def tools(parent_feedback=False):
+def tools(parent_feedback=False, handoff_only=False):
     ident = {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{1,64}$'}
     submission = {'request_id': ident, 'task': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TASK_CHARS}}
     def tool(name, description, properties, required):
@@ -691,11 +726,12 @@ def tools(parent_feedback=False):
                            {'request_id': ident, 'steps': {'type': 'array', 'minItems': 1,
                              'maxItems': MAX_PLAN_STEPS, 'items': submission['task']}},
                            ['request_id', 'steps']))
-    return result
+    return [tool for tool in result if tool['name'] in HANDOFF_TOOLS] if handoff_only else result
 
 
 def serve(sky, args):
     manager = Manager(sky, args.policy, args.policy_sha256)
+    handoff_only = bool(manager.policy.get('handoff_only'))
     initialized = False
     stdout_mutex = threading.Lock()
 
@@ -738,6 +774,8 @@ def serve(sky, args):
                     protocol = requested if requested in PROTOCOLS else PROTOCOLS[0]
                     workflow = ('Read sky_policy.' if manager.policy.get('parent_feedback') else
                                 SKY_RUN_INSTRUCTION)
+                    if handoff_only:
+                        workflow = HANDOFF_INSTRUCTION
                     value = {'protocolVersion': protocol, 'capabilities': {'tools': {'listChanged': False}},
                              'serverInfo': {'name': 'sky', 'version': sky.VERSION},
                              'instructions': 'Delegate only through Sky. ' + workflow + ' No hidden retries. '
@@ -748,11 +786,13 @@ def serve(sky, args):
                 elif method == 'ping':
                     value = {}
                 elif method == 'tools/list':
-                    value = {'tools': tools(bool(manager.policy.get('parent_feedback')))}
+                    value = {'tools': tools(bool(manager.policy.get('parent_feedback')), handoff_only)}
                 elif method == 'tools/call':
                     try:
                         manager.check_policy(sky, manager.path, manager.expected)
                         name, arguments = params.get('name'), params.get('arguments', {})
+                        if handoff_only and name not in HANDOFF_TOOLS:
+                            raise ValueError('Tool is unavailable in the handoff-only profile')
                         if not isinstance(arguments, dict):
                             raise ValueError('Expected object tool arguments')
                         if name in ('sky_run', 'sky_run_plan'):
@@ -812,6 +852,8 @@ def parsers(sub):
     init_parser.add_argument('--max-parallel', type=int, choices=range(1, 9), default=2)
     init_parser.add_argument('--parent-feedback',action='store_true',help='Wait for parent review before accepting each verified candidate; continue the same worker for comments')
     init_parser.add_argument('--codex', action='store_true', help='Add project config; disables native subagent tools, not parent shell/network')
+    init_parser.add_argument('--codex-handoff-only', action='store_true',
+                             help='With --codex, use a read-only project profile for terminal plan delegation')
     for name in ('agent-doctor', 'agent-remove'):
         parser = sub.add_parser(name)
         parser.add_argument('--project', required=True)

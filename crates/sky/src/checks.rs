@@ -280,6 +280,10 @@ fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>, String> {
         return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
     }
 
+    if command::uses_macos_sandbox() {
+        return Ok(argv.to_vec());
+    }
+
     if argv[0] != "python3" {
         return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
     }
@@ -349,11 +353,12 @@ pub fn run_check_until(prepared: &Prepared, id: &str,
         return Err(CHECK_DENIED.to_string());
     }
 
-    let policy_row = prepared
+    let (ordinal, policy_row) = prepared
         .policy()
         .checks
         .iter()
-        .find(|row| row.id == id)
+        .enumerate()
+        .find(|(_, row)| row.id == id)
         .ok_or_else(|| CHECK_DENIED.to_string())?;
 
     let effective_argv = validate_and_normalize_argv(&policy_row.argv)?;
@@ -373,6 +378,9 @@ pub fn run_check_until(prepared: &Prepared, id: &str,
         extra_read: Vec::new(),
     };
 
+    let check_started = std::time::Instant::now();
+    let check = crate::telemetry::number(ordinal + 1);
+    crate::telemetry::emit("check_start", &[("check", check.clone())]);
     let exec_res = command::execute_until(&execution_row, &command_paths, cancel, deadline);
 
     // prepared.verify and workspace_revision on success AND backend error
@@ -384,6 +392,19 @@ pub fn run_check_until(prepared: &Prepared, id: &str,
             Ok(rev) => rev == &initial_rev,
             Err(_) => false,
         };
+    let command = exec_res.as_ref().ok();
+    crate::telemetry::emit("check_done", &[
+        ("check", check),
+        ("elapsed_ms", crate::telemetry::elapsed(check_started.elapsed())),
+        ("exit_code", command.and_then(|receipt| receipt.exit_code)
+            .map(crate::telemetry::number).unwrap_or(JsonValue::Null)),
+        ("timed_out", command.map(|receipt| JsonValue::Bool(receipt.timed_out))
+            .unwrap_or(JsonValue::Null)),
+        ("output_truncated", command.map(|receipt| JsonValue::Bool(receipt.output_truncated))
+            .unwrap_or(JsonValue::Null)),
+        ("integrity_ok", JsonValue::Bool(integrity_ok)),
+        ("backend_ok", JsonValue::Bool(exec_res.is_ok())),
+    ]);
 
     if !integrity_ok {
         return Err(CHECK_MUTATED_WORKSPACE.to_string());
@@ -401,7 +422,7 @@ pub fn run_check_until(prepared: &Prepared, id: &str,
         id: id.to_string(),
         effective_argv,
         revision: initial_rev,
-        capability: crate::checks::LOCAL_CHECK_CAPABILITY.to_string(),
+        capability: LOCAL_CHECK_CAPABILITY.to_string(),
         command: cmd_receipt,
         passed,
     })

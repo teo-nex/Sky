@@ -5,10 +5,10 @@ SPDX-License-Identifier: MPL-2.0
 from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, tempfile, time, uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-VERSION='0.1.0-beta.4.5'
+VERSION='0.1.0-beta.4.6'
 MIN_RUN_DISK_BYTES=5*1024**3
 WORKER_TIMEOUT_SECONDS = 630
 WORKER_CANCEL_GRACE_SECONDS = 25
@@ -27,6 +27,25 @@ IMAGE=('python@sha256:281d39ff02e3b389401586134ff9e6572954687822a58055ec07a60ded
        'python@sha256:47f36929d95852c8aa959380eeeea761ba7411ebe793d090da4cd518ac3af237')
 def save(path,value):
     write_new(Path(path), (json.dumps(value,ensure_ascii=False,indent=2)+'\n').encode('utf-8'))
+def run_event(trace, event, **fields):
+    row = {'schema': 1, 'ts_ms': time.time_ns() // 1_000_000, 'event': event, **fields}
+    try:
+        with trace.open('ab') as log:
+            log.write((json.dumps(row, separators=(',', ':')) + '\n').encode('utf-8'))
+    except OSError:
+        pass
+
+@contextmanager
+def run_phase(trace, phase, **fields):
+    start = time.monotonic_ns()
+    run_event(trace, phase + '_start', **fields)
+    ok = False
+    try:
+        yield
+        ok = True
+    finally:
+        run_event(trace, phase + '_done', ok=ok, elapsed_ms=(time.monotonic_ns() - start) // 1_000_000)
+
 def read(path):return json.loads(Path(path).read_text(encoding='utf-8'))
 def digest(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def require_run_space(prefix):
@@ -120,6 +139,20 @@ def prepare_setup(args, config, chatgpt, docker_options):
     }
 
 
+def probe_native_sandbox(root):
+    workspace = root / 'workspace'
+    mkdir_private(workspace)
+    mkdir_private(root / 'scratch')
+    write_new(workspace / 'input', b'sky')
+    result = subprocess.run(
+        [str(core()), '--check-macos-sandbox', str(root)],
+        capture_output=True, encoding='utf-8', timeout=35,
+        env=worker_environment('') | {'SKY_NATIVE_SANDBOX': '1'},
+    )
+    if result.returncode != 0 or result.stdout.strip() != 'sky::macos-seatbelt::v1':
+        raise ValueError('Native macOS sandbox self-test failed: ' + result.stderr.strip())
+
+
 def setup(a):
     verify()
     if (BASE/'config.json').exists():raise ValueError('Already configured; use a fresh installation to change the beta configuration.')
@@ -133,14 +166,27 @@ def setup(a):
     if not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1',a.base_url) or not 1<=int(a.base_url.split(':')[-1].split('/')[0])<=65535:raise ValueError('Use a local OpenAI-compatible HTTP gateway: http://127.0.0.1:PORT/v1')
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}',a.key_env):raise ValueError('Invalid API-key environment variable name')
     if not re.fullmatch(r'(?:sha256:[0-9a-f]{64}|[a-z0-9./:_-]+@sha256:[0-9a-f]{64})',a.image):raise ValueError('--image requires an exact image digest; mutable tags are forbidden')
-    docker_options={}
-    if sys.platform=='win32':
-        from oci_windows import DOCKER_PATH_FILE, discover_docker
-        docker_options['windows_executable']=discover_docker()
-    image,timing=prepare_setup(a,config,chatgpt,docker_options)
-    from platform import machine
-    architecture='arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'amd64'
-    if image['Architecture']!=architecture or image['Os']!='linux' or image['Config'].get('Volumes'):raise ValueError('Expected volume-free linux/'+architecture+' toolchain image')
+    native = getattr(a, 'native_sandbox', False)
+    docker_options = {}
+    if native:
+        if sys.platform != 'darwin':
+            raise ValueError('--native-sandbox is available on macOS only')
+        if a.pull_image or a.image != IMAGE:
+            raise ValueError('--native-sandbox cannot be combined with container image settings')
+        with tempfile.TemporaryDirectory(prefix='native-probe-', dir=BASE) as probe:
+            probe_native_sandbox(Path(probe).resolve())
+        config['check_backend'] = 'macos-seatbelt'
+        timing = {'engine_probe': 0, 'image_download': None,
+                  'account': configure_chatgpt(a, config) if chatgpt else None,
+                  'download_and_account_can_overlap': False}
+    else:
+        if sys.platform=='win32':
+            from oci_windows import DOCKER_PATH_FILE, discover_docker
+            docker_options['windows_executable']=discover_docker()
+        image,timing=prepare_setup(a,config,chatgpt,docker_options)
+        from platform import machine
+        architecture='arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'amd64'
+        if image['Architecture']!=architecture or image['Os']!='linux' or image['Config'].get('Volumes'):raise ValueError('Expected volume-free linux/'+architecture+' toolchain image')
     lock=exclusive_lock(BASE/'.setup-guard')
     runs=BASE/'runs'
     created_runs=False
@@ -156,13 +202,16 @@ def setup(a):
             if not runs.is_dir() or any(runs.iterdir()):
                 raise ValueError('Existing runs directory is not empty; preserve it and use a fresh installation')
         items=[]
-        if sys.platform=='darwin':
-            from image_profile_macos import make_profile
-            from macos_engine import CONFIG, discover, load_engine
-            items.append((BASE/'runtime/engine.json', load_engine() if CONFIG.exists() else discover()))
+        if native:
+            profile = {'mode': 'macos-seatbelt', 'image_id': None}
         else:
-            from image_profile import make_profile
-        profile=make_profile(image,runs)
+            if sys.platform=='darwin':
+                from image_profile_macos import make_profile
+                from macos_engine import CONFIG, discover, load_engine
+                items.append((BASE/'runtime/engine.json', load_engine() if CONFIG.exists() else discover()))
+            else:
+                from image_profile import make_profile
+            profile=make_profile(image,runs)
         items.extend([(BASE/'runtime/profile.json',profile),
                       (BASE/'runtime/python.path',str(Path(sys.executable).resolve())+'\n')])
         if docker_options:
@@ -189,12 +238,21 @@ def setup(a):
     finally:
         lock.close()
     print(json.dumps({'ok':True,'version':VERSION,'configured':True,'image':profile['image_id'],
-                      'credentials_saved':chatgpt,'setup_timing':timing,'model_route':'not_checked'}))
+                      'credentials_saved':chatgpt,'setup_timing':timing,'model_route':'not_checked',
+                      'check_backend':config.get('check_backend', 'oci')}))
 
 def check_model_route():
     try:
-        proc = subprocess.run([str(core()), '--check-model-route', str(BASE/'config.json')],
-                              capture_output=True, encoding='utf-8', timeout=55)
+        config_path = BASE/'config.json'
+        config = read(config_path)
+        with ExitStack() as cleanup:
+            if 'check_backend' in config:
+                config.pop('check_backend')
+                directory = cleanup.enter_context(tempfile.TemporaryDirectory(dir=BASE/'runs'))
+                config_path = Path(directory)/'config.json'
+                save(config_path, config)
+            proc = subprocess.run([str(core()), '--check-model-route', str(config_path)],
+                                  capture_output=True, encoding='utf-8', timeout=55)
         result = json.loads(proc.stdout)
         if proc.returncode == 0 and result.get('ok') is True:
             return 'ok', None
@@ -217,30 +275,37 @@ def doctor(a):
     chatgpt = config.get('provider') == 'chatgpt'
     if probe_model and chatgpt:
         raise ValueError('doctor --check-model checks a configured local gateway. Use the Sky sample task to check ChatGPT sign-in.')
-    from oci_environment import OCIEnvironment
-    run=BASE/'runs'/('doctor-'+uuid.uuid4().hex);run.mkdir(mode=0o700);project=run/'project';project.mkdir()
-    (project/'probe.py').write_text("print('SKY_OCI_OK')\n")
-    env=None
-    try:
-        env=OCIEnvironment(project,run/'oci',profile=BASE/'runtime/profile.json',readonly=True,root_seconds=60)
-        result=env.execute_argv(['python3','-I','-B','-c',"print('SKY_OCI_OK')"],timeout=30)
-        if result['returncode']!=0 or 'SKY_OCI_OK' not in result['output'] or not env.scope_valid:raise ValueError('OCI self-test failed')
-    except RuntimeError as error:
-        if sys.platform == 'darwin' and 'no_network_interface' in str(error):
-            raise ValueError('The engine failed the networkless worker check. On macOS, '
-                             'try a compatible rootless Podman machine with a fresh Sky prefix. '
-                             f'Engine details: {error}') from error
-        raise
-    finally:
-        if env:env.close()
+    native = config.get('check_backend') == 'macos-seatbelt'
+    run=BASE/'runs'/('doctor-'+uuid.uuid4().hex)
+    mkdir_private(run)
+    if native:
+        probe_native_sandbox(run)
+    else:
+        from oci_environment import OCIEnvironment
+        project=run/'project';project.mkdir()
+        (project/'probe.py').write_text("print('SKY_OCI_OK')\n")
+        env=None
+        try:
+            env=OCIEnvironment(project,run/'oci',profile=BASE/'runtime/profile.json',readonly=True,root_seconds=60)
+            result=env.execute_argv(['python3','-I','-B','-c',"print('SKY_OCI_OK')"],timeout=30)
+            if result['returncode']!=0 or 'SKY_OCI_OK' not in result['output'] or not env.scope_valid:raise ValueError('OCI self-test failed')
+        except RuntimeError as error:
+            if sys.platform == 'darwin' and 'no_network_interface' in str(error):
+                raise ValueError('The engine failed the networkless worker check. On macOS, '
+                                 'try a compatible rootless Podman machine with a fresh Sky prefix. '
+                                 f'Engine details: {error}') from error
+            raise
+        finally:
+            if env:env.close()
     free=shutil.disk_usage(BASE).free
     available = bool(os.environ.get(config['api_key_env']))
     if chatgpt:
         from chatgpt_auth import Session
         available = bool(Session(BASE).read().get('refresh_token'))
     out={'ok':True,'version':VERSION,'native_core':subprocess.check_output([str(core()),'--version'],encoding='utf-8').strip(),
-         'oci':'networkless Linux container','model':config['model'],'key_available':available,
-         'model_route':'not_checked','model_probe_attempts':0,'container_cleanup_verified':True,
+         'oci':None if native else 'networkless Linux container','model':config['model'],'key_available':available,
+         'check_backend':'macos-seatbelt' if native else 'oci',
+         'model_route':'not_checked','model_probe_attempts':0,'container_cleanup_verified':None if native else True,
          'run_disk_ready':free>=MIN_RUN_DISK_BYTES,'run_disk_free_bytes':free,'run_disk_min_bytes':MIN_RUN_DISK_BYTES}
     if probe_model:
         out['model_route'], code = check_model_route()
@@ -389,12 +454,12 @@ VERIFY_CANDIDATE = (
 )
 
 
-def contract_documents(files, writable, commands, timeout, requirement, goal):
+def contract_documents(files, writable, commands, timeout, requirement, goal, *, native=False):
     from check_runner import wrapper
 
     budget = {'model_calls': 32, 'tool_calls': 96, 'seconds': 600, 'context_chars': 192000}
     checks = [{'id': 'acceptance' if len(commands) == 1 else 'check' + str(i + 1),
-               'argv': wrapper(command), 'cwd': '.', 'timeout': timeout} for i, command in enumerate(commands)]
+               'argv': command if native else wrapper(command), 'cwd': '.', 'timeout': timeout} for i, command in enumerate(commands)]
     check_ids = [check['id'] for check in checks]
     command_ids = ['run_' + check for check in check_ids]
     draft = {'schema_version': 2, 'task_id': 'beta-project', 'goal': goal, 'inputs': sorted(files),
@@ -407,7 +472,9 @@ def contract_documents(files, writable, commands, timeout, requirement, goal):
 
 
 def validate_scoped_contract(project, files, writable, commands, timeout, task):
-    draft, operator = contract_documents(files, writable, commands, timeout, task, task)
+    config = read(BASE/'config.json')
+    draft, operator = contract_documents(files, writable, commands, timeout, task, task,
+                                         native=config.get('check_backend') == 'macos-seatbelt')
     with tempfile.TemporaryDirectory(prefix='preflight-', dir=BASE/'runs') as directory:
         folder = Path(directory)
         save(folder/'draft.json', draft)
@@ -629,6 +696,11 @@ def apply_candidate(project, candidate, run_dir, baseline, modes, writable, crea
             temporary.unlink(missing_ok=True)
 
 def run(a):
+    inline_task = a.task
+    if getattr(a, 'task_stdin', False):
+        if a.stdio:
+            raise ValueError('--task-stdin conflicts with --stdio')
+        inline_task = agent.read_task(sys.stdin.buffer)
     manifest=verify();config=read(BASE/'config.json');project=Path(a.project).resolve(strict=True)
     if project==BASE or project.is_relative_to(BASE) or BASE.is_relative_to(project):raise ValueError('Project and installation must be disjoint')
     require_run_space(BASE)
@@ -651,33 +723,42 @@ def run(a):
         goal=task_file_goal(task_file,project,baseline,writable)
         requirement=goal
     else:
-        requirement=validate_task(a.task)
-        goal = a.task + '\nRead selected files yourself. Only edit within the sealed writable scope. ' + VERIFY_CANDIDATE
-    draft, operator = contract_documents(files, writable, commands, a.check_timeout, requirement, goal)
+        requirement=validate_task(inline_task)
+        goal = requirement + '\nRead selected files yourself. Only edit within the sealed writable scope. ' + VERIFY_CANDIDATE
+    native = config.pop('check_backend', None) == 'macos-seatbelt'
+    if native and sys.platform != 'darwin':
+        raise ValueError('Configured macOS sandbox is unavailable on this host')
+    draft, operator = contract_documents(files, writable, commands, a.check_timeout, requirement, goal, native=native)
     check_ids = draft['checks']
     run=BASE/'runs'/('run-'+uuid.uuid4().hex);run.mkdir(mode=0o700);public=run/'project';public.mkdir()
-    for n,p in files.items():
-        d=public/n;d.parent.mkdir(parents=True,exist_ok=True);snapshot_file(p,d)
-        if digest(d)!=baseline[n]:
-            raise ValueError('Source file changed during snapshot: '+n)
+    trace = run/'events.jsonl'
+    write_new(trace, b'')
+    run_event(trace, 'run_start', check_backend='macos-seatbelt' if native else 'oci',
+              apply_requested=a.apply, checks=len(check_ids))
+    with run_phase(trace, 'snapshot', selected_files=len(files), writable_files=len(writable)):
+        for n,p in files.items():
+            d=public/n;d.parent.mkdir(parents=True,exist_ok=True);snapshot_file(p,d)
+            if digest(d)!=baseline[n]:
+                raise ValueError('Source file changed during snapshot: '+n)
     if task_file is not None:
         if digest(public/task_file)!=baseline[task_file]:
             raise ValueError('Task file changed during snapshot')
         save(run/'TASK-INPUT.json',{'path':task_file,'sha256':baseline[task_file]})
     snapshot_scope = 'explicit' if input_names is not None else 'project-without-media' if exclude_media else 'project'
-    save(run/'SELECTION.json',{'source':str(project),'selected_files':baseline,'snapshot_scope':snapshot_scope,'checks':commands,'dependency_source':'operator-pinned image; offline at runtime','build_workspace':'disposable /scratch/check-project','preload_sources':False})
+    save(run/'SELECTION.json',{'source':str(project),'selected_files':baseline,'snapshot_scope':snapshot_scope,'checks':commands,'dependency_source':'local macOS toolchain' if native else 'operator-pinned image; offline at runtime','build_workspace':'disposable macOS scratch' if native else 'disposable /scratch/check-project','preload_sources':False})
     save(run/'draft.json',draft);save(run/'operator.json',operator)
-    seal=subprocess.run([str(core()),'contract','seal','--project',str(public),'--contract',str(run/'draft.json'),'--operator',str(run/'operator.json')],capture_output=True,encoding='utf-8',timeout=30)
-    (run/'seal.stdout').write_text(seal.stdout,encoding='utf-8');(run/'seal.stderr').write_text(seal.stderr,encoding='utf-8')
-    try:
-        value=json.loads(seal.stdout)
-    except ValueError:
-        value={}
-    if seal.returncode or not value.get('ok'):
-        reason=value.get('message') or value.get('error') or value.get('code')
-        detail=': '+reason if isinstance(reason,str) else ''
-        raise ValueError('Contract seal failed'+detail+'; see '+str(run/'seal.stdout'))
-    save(run/'task.contract',value['contract'])
+    with run_phase(trace, 'seal'):
+        seal=subprocess.run([str(core()),'contract','seal','--project',str(public),'--contract',str(run/'draft.json'),'--operator',str(run/'operator.json')],capture_output=True,encoding='utf-8',timeout=30)
+        (run/'seal.stdout').write_text(seal.stdout,encoding='utf-8');(run/'seal.stderr').write_text(seal.stderr,encoding='utf-8')
+        try:
+            value=json.loads(seal.stdout)
+        except ValueError:
+            value={}
+        if seal.returncode or not value.get('ok'):
+            reason=value.get('message') or value.get('error') or value.get('code')
+            detail=': '+reason if isinstance(reason,str) else ''
+            raise ValueError('Contract seal failed'+detail+'; see '+str(run/'seal.stdout'))
+        save(run/'task.contract',value['contract'])
     request={'messages':[{'role':'user','content':goal}],'limits':{'max_turns':32,'max_tool_calls':96,'max_context_bytes':192000},'timeout_ms':600000,'cancelled':False}
     if getattr(a,'parent_feedback_control',None):
         require_parent_feedback()
@@ -689,7 +770,9 @@ def run(a):
     bridge = provider = None
     chatgpt = config.pop('provider', None) == 'chatgpt'
     cancel_file = Path(a.cancel_file) if getattr(a, 'cancel_file', None) else None
-    ephemeral = {}
+    ephemeral = {'SKY_RUN_EVENTS': str(trace)}
+    if native:
+        ephemeral['SKY_NATIVE_SANDBOX'] = '1'
     if chatgpt and a.stdio:
         raise ValueError('The ChatGPT sign-in installation uses its own local model transport.')
     with ExitStack() as cleanup:
@@ -771,6 +854,7 @@ def run(a):
                 'candidate':str(candidate) if ok else None,'artifacts':str(run),
                 'seconds':time.monotonic()-started,'error':apply_error or error,'model':config['model'],
                 'model_provider':'chatgpt_plan' if chatgpt else 'gateway',
+                'check_backend':'macos-seatbelt' if native else 'oci','telemetry_file':'events.jsonl',
                 'source_changed_without_apply':False,'usage':worker_usage(response,run/'stderr.log')}
         if ok:
             changed=sum(receipt['files'].get(name)!=baseline.get(name) for name in writable)
@@ -786,6 +870,9 @@ def run(a):
             result.setdefault('status', 'DONE' if result['ok'] else 'FAILED')
             result['task_input_sha256'] = baseline[task_file]
         save(run/'RESULT.json',result)
+        run_event(trace, 'run_done', status=status or ('DONE' if result['ok'] else 'FAILED'),
+                  submitted=ok, applied=applied, ok=result['ok'], usage=result['usage'],
+                  elapsed_ms=round(result['seconds'] * 1_000))
         if bridge:bridge.emit({'type':'result','result':result})
         else:print(json.dumps(result))
         if interruption is not None:
@@ -813,6 +900,7 @@ def main():
     p=argparse.ArgumentParser(description='Sky closed beta — bounded repository work. Installer includes Python and can set up a local container engine.');p.add_argument('--version',action='version',version=VERSION)
     sub=p.add_subparsers(dest='command',required=True)
     s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model');s.add_argument('--chatgpt',action='store_true',help='Use your ChatGPT plan without an external model gateway');s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
+    s.add_argument('--native-sandbox', action='store_true', help='Use native macOS checks without a container engine')
     s.add_argument('--reasoning-effort',choices=REASONING_EFFORTS,default='high',help='Fixed model reasoning effort for this fresh installation; default: high. Must be supported by the selected provider/model.')
     d=sub.add_parser('doctor')
     d.add_argument('--check-model',action='store_true',
@@ -823,6 +911,7 @@ def main():
     r=sub.add_parser('run');r.add_argument('--project',required=True);r.add_argument('--write',action='append',default=[]);r.add_argument('--create',action='append',default=[]);r.add_argument('--check',action='append',required=True);r.add_argument('--check-timeout',type=int,choices=range(1,121),default=120,metavar='1..120');r.add_argument('--apply',action='store_true');r.add_argument('--stdio',action='store_true',help='Use framed SSH stdio relay; gateway key stays on the parent')
     task=r.add_mutually_exclusive_group(required=True)
     task.add_argument('--task',help='Short inline task')
+    task.add_argument('--task-stdin',action='store_true',help='Read a short UTF-8 task from standard input')
     task.add_argument('--task-file',help='Selected read-only UTF-8 task file relative to --project (up to 16000 bytes)')
     r.add_argument('--cancel-file',help=argparse.SUPPRESS)
     agent.snapshot_options(r)

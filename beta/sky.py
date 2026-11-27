@@ -237,7 +237,12 @@ def doctor(a):
         out['model_calls'] = 0
     save(run/'RESULT.json',out);print(json.dumps(out))
     return 0 if out['ok'] else 1
-def selected(project):
+MEDIA_EXTENSIONS = frozenset({
+    '.webp', '.png', '.jpg', '.jpeg', '.gif', '.ico', '.avif',
+    '.mp4', '.mov', '.webm', '.woff', '.woff2', '.ttf', '.eot',
+})
+
+def selected(project, exclude_media=False):
     from general_project import relative,excluded,canonical,MAX_FILES,MAX_FILE,MAX_TOTAL
     canonical(project);files={};total=0;folded=set()
     for root,dirs,names in os.walk(project,topdown=True,followlinks=False):
@@ -248,6 +253,7 @@ def selected(project):
         dirs.sort()
         for name in sorted(names):
             if excluded(name):continue
+            if exclude_media and Path(name).suffix.lower() in MEDIA_EXTENSIONS:continue
             p=Path(root)/name;canonical(p);n=relative(p.relative_to(project).as_posix())
             if not p.is_file() or p.stat().st_nlink!=1:raise ValueError('Only ordinary single-link project files are supported')
             if n.casefold() in folded:raise ValueError('Case-colliding project paths')
@@ -461,7 +467,8 @@ def run(a):
     if project==BASE or project.is_relative_to(BASE) or BASE.is_relative_to(project):raise ValueError('Project and installation must be disjoint')
     require_run_space(BASE)
     from agent import validate_scope, validate_task
-    files=selected(project)
+    exclude_media = getattr(a, 'exclude_media', False) or os.environ.get('SKY_EXCLUDE_MEDIA') == '1'
+    files=selected(project, exclude_media=exclude_media)
     writes,create_paths,commands=validate_scope(project,files,a.write,a.create,a.check)
     writable=sorted(writes+create_paths)
     creates=set(create_paths)
@@ -640,7 +647,7 @@ def main():
     login = sub.add_parser('chatgpt-login', help='Open official browser sign-in for this installation')
     login.add_argument('--new-account', action='store_true', help='Register a different account after signing out')
     sub.add_parser('chatgpt-logout', help='Clear this installation’s ChatGPT session')
-    r=sub.add_parser('run');r.add_argument('--project',required=True);r.add_argument('--write',action='append',default=[]);r.add_argument('--create',action='append',default=[]);r.add_argument('--check',action='append',required=True);r.add_argument('--check-timeout',type=int,choices=range(1,121),default=120,metavar='1..120');r.add_argument('--apply',action='store_true');r.add_argument('--stdio',action='store_true',help='Use framed SSH stdio relay; gateway key stays on the parent')
+    r=sub.add_parser('run');r.add_argument('--project',required=True);r.add_argument('--write',action='append',default=[]);r.add_argument('--create',action='append',default=[]);r.add_argument('--check',action='append',required=True);r.add_argument('--check-timeout',type=int,choices=range(1,121),default=120,metavar='1..120');r.add_argument('--apply',action='store_true');r.add_argument('--exclude-media',action='store_true',help='Skip binary image/video/font files when sealing the snapshot');r.add_argument('--stdio',action='store_true',help='Use framed SSH stdio relay; gateway key stays on the parent')
     task=r.add_mutually_exclusive_group(required=True)
     task.add_argument('--task',help='Short inline task')
     task.add_argument('--task-file',help='Selected read-only UTF-8 task file relative to --project (up to 16000 bytes)')

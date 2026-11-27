@@ -149,9 +149,14 @@ class ChatGPTTests(unittest.TestCase):
         with self.assertRaisesRegex(provider.ProviderError, "plan usage limit") as limited:
             provider.terminal_response(io.BytesIO(nested), time.monotonic() + 2)
         self.assertEqual(limited.exception.status, 429)
-        with self.assertRaisesRegex(provider.ProviderError, "before a final response"):
+        self.assertEqual(limited.exception.code, "PROVIDER_RATE_LIMIT")
+        with self.assertRaisesRegex(provider.ProviderError, "before a final response") as interrupted:
             provider.terminal_response(io.BytesIO(b'data: {"type":"response.output_text.delta"}\n\n'),
                                        time.monotonic() + 2)
+        self.assertEqual(interrupted.exception.code, "PROVIDER_STREAM_INCOMPLETE")
+        with self.assertRaises(provider.ProviderError) as timed_out:
+            provider.terminal_response(io.BytesIO(), time.monotonic() - 1)
+        self.assertEqual(timed_out.exception.code, "PROVIDER_TIMEOUT")
 
     def test_bridge_requires_ephemeral_token(self):
         bridge = provider.Bridge(None, "test")

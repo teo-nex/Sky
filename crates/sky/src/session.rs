@@ -9,7 +9,7 @@ use crate::file_state::State;
 use crate::json::JsonValue;
 use crate::sealed::Policy;
 use crate::tool_protocol::{error_response, ok_response, Gate};
-use crate::tool_text::{read_page, ReadCursor, ReadView, SearchBuilder};
+use crate::tool_text::{read_page_with_limit, MAX_CHAR_CAP, ReadCursor, ReadView, SearchBuilder};
 
 pub const INTEGRITY_ERROR: &str = "INTEGRITY_ERROR";
 pub const TOOL_UNAVAILABLE: &str = "TOOL_UNAVAILABLE";
@@ -166,6 +166,10 @@ impl Session {
     }
 
     pub fn dispatch(&mut self, line: &str) -> JsonValue {
+        self.dispatch_with_read_limit(line, MAX_CHAR_CAP)
+    }
+
+    pub(crate) fn dispatch_with_read_limit(&mut self, line: &str, read_limit: usize) -> JsonValue {
         let req = match self.gate.enter(line) {
             Ok(r) => r,
             Err(resp) => return resp,
@@ -185,7 +189,7 @@ impl Session {
 
         match req.tool.as_str() {
             "code_task" => self.dispatch_code_task(&req.id, &req.arguments),
-            "code_read" => self.dispatch_code_read(&req.id, &req.arguments),
+            "code_read" => self.dispatch_code_read(&req.id, &req.arguments, read_limit),
             "code_search" => self.dispatch_code_search(&req.id, &req.arguments),
             "code_change" => crate::session_change::dispatch(self, &req.id, &req.arguments),
             "code_write" => crate::session_change::dispatch_write(self, &req.id, &req.arguments),
@@ -199,7 +203,7 @@ impl Session {
         }
     }
 
-    fn dispatch_code_read(&mut self, id: &str, args: &JsonValue) -> JsonValue {
+    fn dispatch_code_read(&mut self, id: &str, args: &JsonValue, read_limit: usize) -> JsonValue {
         let (path_str, start_opt, end_opt, cursor) = match self.parse_read_args(args) {
             Ok(parsed) => parsed,
             Err((opt_p, err_code)) => {
@@ -210,7 +214,7 @@ impl Session {
             }
         };
 
-        let result = self.execute_code_read(&path_str, start_opt, end_opt, cursor.as_deref());
+        let result = self.execute_code_read(&path_str, start_opt, end_opt, cursor.as_deref(), read_limit);
         match result {
             Ok((view, full_sha, rev)) => {
                 self.fresh_reads.insert(path_str.clone(), full_sha.clone());
@@ -315,6 +319,7 @@ impl Session {
         start: Option<u64>,
         end: Option<u64>,
         cursor: Option<&str>,
+        read_limit: usize,
     ) -> Result<(ReadView, String, String), ReadFailure> {
         if !self.state.selected().iter().any(|p| p == path) {
             return Err(ReadFailure::UserError(DENIED));
@@ -332,7 +337,7 @@ impl Session {
             None => return Err(ReadFailure::UserError(FILE_NOT_FOUND)),
         };
 
-        let view = match read_page(&snap.bytes, start, end, cursor) {
+        let view = match read_page_with_limit(&snap.bytes, start, end, cursor, read_limit) {
             Ok(v) => v,
             Err(e) if e == "STALE_READ" => return Err(ReadFailure::UserError("STALE_READ")),
             Err(_) => return Err(ReadFailure::UserError(INVALID_ARGUMENTS)),

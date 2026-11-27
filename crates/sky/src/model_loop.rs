@@ -9,6 +9,7 @@ use crate::{
     one_turn,
     worker_tools::Tools,
 };
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -149,10 +150,129 @@ fn canonical_string_len(value: &JsonValue, budget: usize) -> Result<usize, &'sta
     escaped_str_len(&serialized, budget)
 }
 
+const REPEATED_READ_PREFIX: &str = "Same file page as earlier code_read ";
+
+#[derive(Eq, Hash, PartialEq)]
+struct ReadPage {
+    path: String,
+    range: [Option<String>; 3],
+    sha256: String,
+    truncated: bool,
+    next: Option<String>,
+    text: String,
+}
+
+impl ReadPage {
+    fn from_result(args: &JsonValue, result: &JsonValue) -> Option<Self> {
+        if result.get("ok")?.as_bool() != Some(true) {
+            return None;
+        }
+        let text = result.get("text")?.as_str()?;
+        if text.starts_with(REPEATED_READ_PREFIX) {
+            return None;
+        }
+        Some(Self {
+            path: result.get("path")?.as_str()?.into(),
+            range: ["start", "end", "cursor"].map(|key| args.get(key).map(json::stringify)),
+            sha256: result.get("sha256")?.as_str()?.into(),
+            truncated: result.get("truncated")?.as_bool()?,
+            next: result.get("next").and_then(JsonValue::as_str).map(str::to_owned),
+            text: text.into(),
+        })
+    }
+}
+
+fn previous_read_pages(history: &JsonValue) -> HashMap<ReadPage, String> {
+    let mut pages = HashMap::new();
+    let mut reads = HashMap::new();
+    for message in history.as_array().into_iter().flatten() {
+        match message.get("role").and_then(JsonValue::as_str) {
+            Some("assistant") => {
+                reads.clear();
+                let calls = message.get("tool_calls").and_then(JsonValue::as_array);
+                for call in calls.into_iter().flatten() {
+                    let Some(id) = call.get("id").and_then(JsonValue::as_str) else { continue };
+                    let Some(function) = call.get("function") else { continue };
+                    if function.get("name").and_then(JsonValue::as_str) == Some("code_read") {
+                        if let Some(args) = function.get("arguments").and_then(JsonValue::as_str) {
+                            reads.insert(id, args);
+                        }
+                    }
+                }
+            }
+            Some("tool") => {
+                let Some(id) = message.get("tool_call_id").and_then(JsonValue::as_str) else { continue };
+                let Some(args) = reads.remove(id).and_then(|raw| json::parse(raw).ok()) else { continue };
+                let Some(content) = message.get("content").and_then(JsonValue::as_str) else { continue };
+                let Ok(result) = json::parse(content) else { continue };
+                if let Some(page) = ReadPage::from_result(&args, &result) {
+                    pages.entry(page).or_insert_with(|| id.to_owned());
+                }
+            }
+            _ => reads.clear(),
+        }
+    }
+    pages
+}
+
+fn project_history_results(
+    committed: &JsonValue,
+    turn: &one_turn::Outcome,
+    public_checks: &[String],
+    budget: usize,
+) -> Result<Vec<JsonValue>, &'static str> {
+    let mut pages = if turn.tool_calls.iter().any(|call| call.name == "code_read") {
+        previous_read_pages(committed)
+    } else {
+        HashMap::new()
+    };
+    turn.tool_results.iter().enumerate().map(|(index, raw)| {
+        let call = turn.tool_calls.get(index).ok_or(CONTEXT_LIMIT)?;
+        let mut result = crate::model_tool_result::project(call, raw, public_checks, budget)?;
+        if call.name == "code_read" {
+            if let Some(page) = ReadPage::from_result(&call.arguments, &result) {
+                if let Some(id) = pages.get(&page) {
+                    let id = json::stringify(&JsonValue::String(id.clone()));
+                    let reference = format!("{REPEATED_READ_PREFIX}{id}. Use that result for the page text.");
+                    if escaped_str_len(&reference, budget)? < escaped_str_len(&page.text, budget)? {
+                        if let JsonValue::Object(fields) = &mut result {
+                            if let Some((_, value)) = fields.iter_mut().find(|(key, _)| key == "text") {
+                                *value = JsonValue::String(reference);
+                            }
+                        }
+                    }
+                } else {
+                    pages.insert(page, call.id.clone());
+                }
+            }
+        }
+        Ok(result)
+    }).collect()
+}
+
+fn report_history_limit(history: &JsonValue, limit: usize) {
+    if let Ok(history_bytes) = canonical_json_len(history, 0, limit) {
+        eprintln!(
+            "{{\"event\":\"context_limit\",\"stage\":\"append_tool_history\",\"limit_bytes\":{limit},\"history_bytes\":{history_bytes}}}"
+        );
+    }
+}
+
+#[cfg(test)]
 fn history_pair_len(
     committed: &JsonValue,
     turn: &one_turn::Outcome,
     public_checks: &[String],
+    budget: usize,
+) -> Result<usize, &'static str> {
+    let results = project_history_results(committed, turn, public_checks, budget)?;
+    projected_pair_len(committed, turn, &results, budget)
+}
+
+fn projected_pair_len(
+    committed: &JsonValue,
+    turn: &one_turn::Outcome,
+    results: &[JsonValue],
     budget: usize,
 ) -> Result<usize, &'static str> {
     let mut total: usize = canonical_json_len(committed, 0, budget)?;
@@ -210,15 +330,11 @@ fn history_pair_len(
     }
 
     // Tool messages:
-    for (i, res) in turn.tool_results.iter().enumerate() {
+    for (i, projected) in results.iter().enumerate() {
         total = total.checked_add(1).ok_or(CONTEXT_LIMIT)?; // separator comma
         let call = turn.tool_calls.get(i).ok_or(CONTEXT_LIMIT)?;
         let id_len = escaped_str_len(&call.id, budget)?;
-        // Count the same validated public result appended below. A successful
-        // check's full audit receipt is retained in turn.tool_results, but its
-        // command/authority metadata is not part of the committed model history.
-        let projected = crate::model_tool_result::project(call, res, public_checks, budget)?;
-        let res_esc = canonical_string_len(&projected, budget)?;
+        let res_esc = canonical_string_len(projected, budget)?;
 
         // Base tool message empty strings: 46 bytes (with 2 empty strings = 2+2 = 4 bytes)
         let tool_len = 46usize
@@ -944,16 +1060,25 @@ pub fn run_with_feedback(
             };
         }
 
-        // Bound the exact projected pair before cloning the whole history.
-        if let Err(e) = history_pair_len(&committed, &turn_outcome,
-            &tools.prepared().authority().draft.checks, limits.max_context_bytes) {
-            turns_record.push(turn_outcome);
-            return Outcome {
-                messages: if e == PROTOCOL_ERROR { JsonValue::Array(Vec::new()) } else { committed },
-                turns: turns_record,
-                error: Some(e.to_string()),
-            };
-        }
+        // Budget and append the same projections. Keep the raw turn for audit.
+        let results = match project_history_results(&committed, &turn_outcome, &tools.prepared().authority().draft.checks, limits.max_context_bytes)
+            .and_then(|results| {
+                projected_pair_len(&committed, &turn_outcome, &results, limits.max_context_bytes)?;
+                Ok(results)
+            }) {
+            Ok(results) => results,
+            Err(e) => {
+                if e == CONTEXT_LIMIT {
+                    report_history_limit(&committed, limits.max_context_bytes);
+                }
+                turns_record.push(turn_outcome);
+                return Outcome {
+                    messages: if e == PROTOCOL_ERROR { JsonValue::Array(Vec::new()) } else { committed },
+                    turns: turns_record,
+                    error: Some(e.to_string()),
+                };
+            }
+        };
 
         // Build assistant message and tool messages
         let mut tool_calls_arr = Vec::with_capacity(turn_outcome.tool_calls.len());
@@ -989,28 +1114,7 @@ pub fn run_with_feedback(
         }
 
         let mut tool_msgs = Vec::with_capacity(turn_outcome.tool_results.len());
-        for (call, res) in turn_outcome.tool_calls.iter().zip(turn_outcome.tool_results.iter()) {
-            let projected = match crate::model_tool_result::project(
-                call,
-                res,
-                &tools.prepared().authority().draft.checks,
-                limits.max_context_bytes,
-            ) {
-                Ok(p) => p,
-                Err(e) => {
-                    turns_record.push(turn_outcome);
-                    let return_msgs = if e == PROTOCOL_ERROR {
-                        JsonValue::Array(Vec::new())
-                    } else {
-                        committed
-                    };
-                    return Outcome {
-                        messages: return_msgs,
-                        turns: turns_record,
-                        error: Some(e.to_string()),
-                    };
-                }
-            };
+        for (call, projected) in turn_outcome.tool_calls.iter().zip(results) {
             let res_canonical = json::stringify(&projected);
             let tool_msg = JsonValue::Object(vec![
                 ("role".to_string(), JsonValue::String("tool".to_string())),
@@ -1496,17 +1600,26 @@ pub fn run_resume(
             };
         }
 
-        // Bound the exact projected pair before cloning the whole history.
-        if let Err(e) = history_pair_len(&committed, &turn_outcome,
-            &session.tools().prepared().authority().draft.checks, max_context_bytes) {
-            session.close();
-            turns_record.push(turn_outcome);
-            return Outcome {
-                messages: if e == PROTOCOL_ERROR { JsonValue::Array(Vec::new()) } else { committed },
-                turns: turns_record,
-                error: Some(e.to_string()),
-            };
-        }
+        // Budget and append the same projections. Keep the raw turn for audit.
+        let results = match project_history_results(&committed, &turn_outcome, &session.tools().prepared().authority().draft.checks, max_context_bytes)
+            .and_then(|results| {
+                projected_pair_len(&committed, &turn_outcome, &results, max_context_bytes)?;
+                Ok(results)
+            }) {
+            Ok(results) => results,
+            Err(e) => {
+                session.close();
+                if e == CONTEXT_LIMIT {
+                    report_history_limit(&committed, max_context_bytes);
+                }
+                turns_record.push(turn_outcome);
+                return Outcome {
+                    messages: if e == PROTOCOL_ERROR { JsonValue::Array(Vec::new()) } else { committed },
+                    turns: turns_record,
+                    error: Some(e.to_string()),
+                };
+            }
+        };
 
         // Build assistant message and tool messages
         let mut tool_calls_arr = Vec::with_capacity(turn_outcome.tool_calls.len());
@@ -1542,29 +1655,7 @@ pub fn run_resume(
         }
 
         let mut tool_msgs = Vec::with_capacity(turn_outcome.tool_results.len());
-        for (call, res) in turn_outcome.tool_calls.iter().zip(turn_outcome.tool_results.iter()) {
-            let projected = match crate::model_tool_result::project(
-                call,
-                res,
-                &session.tools().prepared().authority().draft.checks,
-                max_context_bytes,
-            ) {
-                Ok(p) => p,
-                Err(e) => {
-                    session.close();
-                    turns_record.push(turn_outcome);
-                    let return_msgs = if e == PROTOCOL_ERROR {
-                        JsonValue::Array(Vec::new())
-                    } else {
-                        committed
-                    };
-                    return Outcome {
-                        messages: return_msgs,
-                        turns: turns_record,
-                        error: Some(e.to_string()),
-                    };
-                }
-            };
+        for (call, projected) in turn_outcome.tool_calls.iter().zip(results) {
             let res_canonical = json::stringify(&projected);
             let tool_msg = JsonValue::Object(vec![
                 ("role".to_string(), JsonValue::String("tool".to_string())),
@@ -1755,13 +1846,56 @@ mod exact_context_budget_tests {
             assistant.push(("reasoning_content".into(),JsonValue::String(reasoning.clone())));
         }
         items.push(JsonValue::Object(assistant));
-        for (call, raw) in turn.tool_calls.iter().zip(&turn.tool_results) {
-            let result = crate::model_tool_result::project(call, raw, checks, 192000).unwrap();
+        let results = project_history_results(committed, turn, checks, 192000).unwrap();
+        for (call, result) in turn.tool_calls.iter().zip(results) {
             items.push(JsonValue::Object(vec![("role".into(),JsonValue::String("tool".into())),
                 ("tool_call_id".into(),JsonValue::String(call.id.clone())),
                 ("content".into(),JsonValue::String(json::stringify(&result)))]));
         }
         JsonValue::Array(items)
+    }
+
+    fn read_turn(id: &str, start: u64, file_sha: &str) -> one_turn::Outcome {
+        let text = format!("{start}: {}", "x".repeat(1000));
+        let arguments = json::parse(&format!(r#"{{"path":"src.txt","start":{start}}}"#)).unwrap();
+        let result = json::parse(&format!(
+            r#"{{"id":"{id}","ok":true,"path":"src.txt","sha256":"{file_sha}","truncated":false,"revision":"{}","text":"{text}"}}"#,
+            "b".repeat(64),
+        )).unwrap();
+        one_turn::Outcome {
+            content: None, reasoning_content: None, rejected_tool_turn: None,
+            finish_reason: Some("tool_calls".into()), usage: None, error: None,
+            tool_calls: vec![crate::stream_turn::ToolCall { index: 0, id: id.into(), name: "code_read".into(), arguments }],
+            tool_results: vec![result],
+        }
+    }
+
+    #[test]
+    fn only_repeated_read_pages_reference_the_first_literal_and_keep_audit_receipts() {
+        let sha = "a".repeat(64);
+        let first = read_turn("one", 1, &sha);
+        let history = candidate(&JsonValue::Array(vec![]), &first, &[]);
+        let mut repeat = read_turn("two", 1, &sha);
+        let same = read_turn("three", 1, &sha);
+        repeat.tool_calls.extend(same.tool_calls);
+        repeat.tool_results.extend(same.tool_results);
+        let results = project_history_results(&history, &repeat, &[], 192000).unwrap();
+        for (public, raw) in results.iter().zip(&repeat.tool_results) {
+            assert!(public.get("text").unwrap().as_str().unwrap().starts_with("Same file page as earlier code_read \"one\"."));
+            assert!(raw.get("text").unwrap().as_str().unwrap().len() > 1000);
+            assert_eq!(public.get("sha256"), raw.get("sha256"));
+        }
+        let compact = candidate(&history, &repeat, &[]);
+        assert_eq!(history_pair_len(&history, &repeat, &[], 192000), Ok(json::stringify(&compact).len()));
+        let changed = read_turn("four", 1, &"c".repeat(64));
+        let later_range = read_turn("five", 2, &sha);
+        for turn in [&changed, &later_range] {
+            let result = project_history_results(&compact, turn, &[], 192000).unwrap();
+            assert_eq!(result[0].get("text"), turn.tool_results[0].get("text"));
+        }
+        let same_batch = project_history_results(&JsonValue::Array(vec![]), &repeat, &[], 192000).unwrap();
+        assert_eq!(same_batch[0].get("text"), repeat.tool_results[0].get("text"));
+        assert!(same_batch[1].get("text").unwrap().as_str().unwrap().contains("\"two\""));
     }
 
     #[test]

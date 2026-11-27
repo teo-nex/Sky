@@ -162,7 +162,8 @@ def init(sky, args):
 
     check_input_names = sorted(set(getattr(args, 'check_input', ())))
     input_names = sky.scoped_inputs(args, check_input_names)
-    files = sky.selected(project, input_names)
+    exclude_media = getattr(args, 'exclude_media', False)
+    files = sky.selected(project, input_names, exclude_media=exclude_media)
     writes, creates, commands = validate_scope(project, files, args.write, args.create, args.check,
                                                scoped=input_names is not None)
     if input_names is None and 'AGENTS.md' not in files and len(files) + len(creates) >= MAX_FILES:
@@ -205,6 +206,8 @@ def init(sky, args):
               'parent_feedback': parent_feedback}
     if input_names is not None:
         policy['scoped_inputs'] = input_names
+    if exclude_media:
+        policy['exclude_media'] = True
     policy_data = json_bytes(policy)
     policy_sha = hashlib.sha256(policy_data).hexdigest()
     workflow = (
@@ -370,6 +373,8 @@ class Manager:
             raise ValueError(f'Policy must declare 1–{MAX_WRITABLE_PATHS} writable paths')
         if not 1 <= len(p['checks']) <= MAX_CHECKS or not 1 <= p['check_timeout'] <= 120:
             raise ValueError(f'Policy must declare 1–{MAX_CHECKS} checks and a timeout of 1–120 seconds')
+        if 'exclude_media' in p and (p['exclude_media'] is not True or 'scoped_inputs' in p):
+            raise ValueError('Invalid media exclusion policy')
         if 'scoped_inputs' in p:
             paths = p['scoped_inputs']
             if (not isinstance(paths, list) or not all(isinstance(name, str) for name in paths)
@@ -443,7 +448,7 @@ class Manager:
             self.sky.require_run_space(self.sky.BASE)
             project = Path(self.policy['project'])
             input_names = self.policy.get('scoped_inputs')
-            files = self.sky.selected(project, input_names)
+            files = self.sky.selected(project, input_names, exclude_media=self.policy.get('exclude_media', False))
             writes, creates, commands = validate_scope(project, files, self.policy['write'], self.policy['create'],
                                                        self.policy['checks'], scoped=input_names is not None)
             check_inputs = self.policy.get('check_inputs', {})
@@ -505,7 +510,7 @@ class Manager:
         details = final.get('result', final)
         value['usage'] = details.get('usage', {'state': 'unknown'})
         names = (('candidate', 'candidate_revision', 'candidate_receipt_sha256', 'changed_file_count')
-                 if final['state'] == 'SUCCEEDED' else ('status', 'error', 'next_step', 'timed_out_checks'))
+                 if final['state'] == 'SUCCEEDED' else ('status', 'error', 'error_code', 'next_step', 'timed_out_checks'))
         value.update((name, details[name]) for name in names if name in details)
         return value
 
@@ -524,6 +529,8 @@ class Manager:
             command.append('--pinned-check-inputs=' + json.dumps(p['check_inputs']))
         if p.get('parent_feedback'):
             command.extend(['--parent-feedback-control', str(folder)])
+        if p.get('exclude_media'):
+            command.append('--exclude-media')
         try:
             if 'scoped_inputs' in p:
                 manifest = folder / 'SCOPED-INPUTS.json'
@@ -622,7 +629,7 @@ class Manager:
                  'cancel_requested': (j['folder'] / 'CANCEL').exists(), 'retries': 0}
         if final is not None and state != 'SUCCEEDED':
             details = final.get('result', final)
-            value.update((name, details[name]) for name in ('status', 'error', 'timed_out_checks')
+            value.update((name, details[name]) for name in ('status', 'error', 'error_code', 'timed_out_checks')
                          if name in details)
         return value
 
@@ -784,12 +791,18 @@ def serve(sky, args):
         signal.signal(signal.SIGTERM, previous)
 
 
+def snapshot_options(parser):
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--scoped', action='store_true', help='Snapshot only declared input files')
+    modes.add_argument('--exclude-media', action='store_true', help='Omit files with common image, audio and video extensions')
+
+
 def parsers(sub):
     init_parser = sub.add_parser('agent-init', help='Install project-local parent instructions and optional Codex MCP settings')
     init_parser.add_argument('--project', required=True)
     init_parser.add_argument('--write', action='append', default=[])
     init_parser.add_argument('--create', action='append', default=[])
-    init_parser.add_argument('--scoped', action='store_true', help='Snapshot only declared input files')
+    snapshot_options(init_parser)
     init_parser.add_argument('--read', action='append', default=[], help='Additional exact input path (requires --scoped)')
     init_parser.add_argument('--check', action='append', required=True)
     init_parser.add_argument('--check-input', action='append', default=[],

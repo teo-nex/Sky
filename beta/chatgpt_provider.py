@@ -26,11 +26,21 @@ HTTP_ERRORS = {
     429: "ChatGPT plan usage limit reached. See chatgpt.com/settings/usage.",
 }
 
+FAILURE_CODES = {
+    400: "PROVIDER_REQUEST_REJECTED",
+    401: "PROVIDER_AUTH_REQUIRED",
+    403: "PROVIDER_ACCESS_DENIED",
+    429: "PROVIDER_RATE_LIMIT",
+    503: "PROVIDER_UNAVAILABLE",
+    504: "PROVIDER_TIMEOUT",
+}
+
 
 class ProviderError(ValueError):
-    def __init__(self, status, message):
+    def __init__(self, status, message, code=None):
         super().__init__(message)
         self.status = status
+        self.code = code or FAILURE_CODES.get(status, "PROVIDER_REQUEST_FAILED")
 
 
 def make_request(payload, model, reasoning):
@@ -96,7 +106,9 @@ def terminal_response(stream, deadline):
             code = error.get("code")
             status, message = ERROR_CODES.get(code, (502, "ChatGPT did not complete the model turn."))
             raise ProviderError(status, message)
-    raise ProviderError(502, "ChatGPT stream ended before a final response.")
+    if time.monotonic() >= deadline:
+        raise ProviderError(504, "ChatGPT stream timed out before the final response.")
+    raise ProviderError(502, "ChatGPT stream ended before a final response.", "PROVIDER_STREAM_INCOMPLETE")
 
 
 def completion_wire(response, length, reasoning):
@@ -201,10 +213,10 @@ class Bridge:
                             raise ProviderError(401, "ChatGPT session unavailable. Run chatgpt-login again.") from exc
                         reply = request_turn(payload, bridge.model, token, bridge.reasoning)
                     except ProviderError as exc:
-                        bridge.failure = str(exc)
+                        bridge.failure = exc
                         self.respond(exc.status, b"")
                     except (KeyError, TypeError, ValueError, OSError):
-                        bridge.failure = "ChatGPT model request failed or the stream was interrupted."
+                        bridge.failure = ProviderError(502, "ChatGPT returned an invalid model response.")
                         self.respond(502, b"")
                     else:
                         bridge.failure = None

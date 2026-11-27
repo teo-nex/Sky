@@ -12,6 +12,8 @@ class Tests(unittest.TestCase):
   (self.base/'sky.py').write_text(r"""import hashlib,json,time,sys
 from pathlib import Path
 cancel=Path(sys.argv[sys.argv.index('--cancel-file')+1])
+if '--task=media' in sys.argv:
+ assert '--exclude-media' in sys.argv
 if '--task=wait' in sys.argv:
  while not cancel.exists():time.sleep(.02)
  print(json.dumps({'ok':False,'error':'CANCELLED'}));sys.exit(1)
@@ -61,6 +63,18 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   folder=manager.jobs['scoped']['folder']
   self.assertEqual(sky.read(folder/'SCOPED-INPUTS.json'),['acceptance.py','code.py'])
   self.assertEqual(manager.result({'request_id':'scoped'})['state'],'SUCCEEDED')
+ def test_media_exclusion_preserves_policy_between_preflight_and_worker(self):
+  image=self.project/'large.PNG'
+  with image.open('wb') as stream:stream.truncate(5*1024**2)
+  with self.assertRaisesRegex(ValueError,'per-file limit'):
+   self.install()
+  self.args.exclude_media=True
+  self.install()
+  manager=self.manager_open()
+  self.assertTrue(manager.policy['exclude_media'])
+  manager.submit({'request_id':'media','task':'media'})
+  manager.threads[0].join(timeout=10)
+  self.assertEqual(manager.result({'request_id':'media'})['state'],'SUCCEEDED')
  def test_roundtrip_exact_existing_files(self):
   (self.project/'AGENTS.md').write_bytes(b'Original\r\n');(self.project/'.codex').mkdir();(self.project/'.codex/config.toml').write_bytes(b'model = "example"\n')
   self.install();agent.doctor(self.stub,self.args);agent.remove(self.stub,self.args)

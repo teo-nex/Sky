@@ -100,6 +100,16 @@ class BetaTests(unittest.TestCase):
                     self.assertEqual(receipt['model_error'], 'MODEL_PROVIDER_UNAVAILABLE')
                     self.assertIn('token-file reference', receipt['model_hint'])
 
+    def test_doctor_after_incomplete_setup_points_to_installer(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sky, 'BASE', Path(tmp).resolve()), \
+                patch.object(sky, 'verify'), patch.object(sky.sys, 'argv', ['sky', 'doctor']):
+            error = io.StringIO()
+            with contextlib.redirect_stderr(error):
+                self.assertEqual(sky.main(), 2)
+        result = json.loads(error.getvalue())
+        self.assertIn('Sky setup is incomplete', result['error'])
+        self.assertIn('rerun the same installer', result['next_step'])
+
     def test_source_is_not_completion(self):self.assertFalse(sky.verified({'turns':[]}));self.assertFalse(sky.verified({'error':'MODEL_HTTP_401'}))
     def test_error_cannot_be_success(self):self.assertFalse(sky.verified({'error':'x','turns':[{'tool_calls':[{'name':'code_verify','arguments':{'complete':True}}],'tool_results':[{'ok':True,'checks':[{'passed':True}]}]}]}))
     def test_scope_hides_credentials(self):

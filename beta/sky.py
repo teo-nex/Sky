@@ -201,7 +201,11 @@ def check_model_route():
     return 'failed', 'MODEL_PROBE_FAILED'
 
 def doctor(a):
-    verify();config=read(BASE/'config.json')
+    verify()
+    try:
+        config = read(BASE/'config.json')
+    except FileNotFoundError as error:
+        raise ValueError('Sky setup is incomplete. Re-run the same installer or finish sky setup before sky doctor.') from error
     probe_model = getattr(a, 'check_model', False)
     chatgpt = config.get('provider') == 'chatgpt'
     if probe_model and chatgpt:
@@ -214,6 +218,12 @@ def doctor(a):
         env=OCIEnvironment(project,run/'oci',profile=BASE/'runtime/profile.json',readonly=True,root_seconds=60)
         result=env.execute_argv(['python3','-I','-B','-c',"print('SKY_OCI_OK')"],timeout=30)
         if result['returncode']!=0 or 'SKY_OCI_OK' not in result['output'] or not env.scope_valid:raise ValueError('OCI self-test failed')
+    except RuntimeError as error:
+        if sys.platform == 'darwin' and 'no_network_interface' in str(error):
+            raise ValueError('The engine failed the networkless worker check. On macOS, '
+                             'try a compatible rootless Podman machine with a fresh Sky prefix. '
+                             f'Engine details: {error}') from error
+        raise
     finally:
         if env:env.close()
     free=shutil.disk_usage(BASE).free
@@ -709,5 +719,9 @@ def main():
             return 0
         return {'setup':setup,'doctor':doctor,'run':run,'uninstall':uninstall}[a.command](a) or 0
     except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as e:
-        print(json.dumps({'ok':False,'error':str(e),'next_step':'Run doctor; include run RESULT.json/stderr.log in a private bug report. Never attach keys.'}),file=sys.stderr);return 2
+        next_step = ('Resolve the reported failure and rerun the same installer or setup step.'
+                     if a.command in ('setup', 'doctor')
+                     else 'Run doctor; include run RESULT.json/stderr.log in a private bug report. Never attach keys.')
+        print(json.dumps({'ok':False,'error':str(e),'next_step':next_step}),file=sys.stderr)
+        return 2
 if __name__=='__main__':sys.exit(main())

@@ -1,12 +1,14 @@
 """Regressions for first-run dependency selection and resumption."""
 import hashlib
 import io
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import build_package
 import engine_install as engine
 
 
@@ -21,6 +23,38 @@ class EngineInstallTests(unittest.TestCase):
             with patch.object(engine.sys, 'platform', 'darwin'):
                 self.assertEqual(engine.ensure(False), 'existing')
         install.assert_not_called()
+
+    @unittest.skipIf(os.name == 'nt', 'requires a POSIX launcher')
+    def test_macos_launcher_reports_the_bundled_binary_that_failed(self):
+        with tempfile.TemporaryDirectory(prefix='sky package ') as temp:
+            root = Path(temp)
+            interpreter = root/'python/bin/python3'
+            interpreter.parent.mkdir(parents=True)
+            interpreter.write_text('#!/bin/sh\nexit 137\n')
+            interpreter.chmod(0o700)
+            launcher = root/'Install Sky.command'
+            launcher.write_text(build_package.posix_launcher(macos=True))
+            result = subprocess.run(['/bin/sh', str(launcher), '--install-only'],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 137)
+            self.assertIn(f'Bundled Python could not start (exit 137): {interpreter.resolve()}', result.stderr)
+
+    def test_macos_wait_reports_the_last_engine_check(self):
+        with patch.object(engine.sys, 'platform', 'darwin'), \
+                patch.object(engine, 'macos_engine_problem', return_value='Docker socket is missing'), \
+                patch.object(engine.time, 'monotonic', side_effect=[0, 0, 1, 2]), \
+                patch.object(engine.time, 'sleep'), patch.object(engine, 'progress') as progress:
+            with self.assertRaisesRegex(ValueError, 'Last engine check: Docker socket is missing'):
+                engine.await_engine(seconds=2)
+        progress.assert_called_once()
+
+    def test_macos_open_has_short_timeout(self):
+        with patch.object(engine, 'MAC_APP') as app, patch.object(engine, 'run_step') as run, \
+                patch.object(engine, 'await_engine') as wait:
+            app.exists.return_value = True
+            engine.macos(False)
+        run.assert_called_once_with(['/usr/bin/open', '-a', str(app)], 'Opening Docker Desktop', seconds=15)
+        wait.assert_called_once()
 
     def test_stops_if_prepared_engine_never_answers(self):
         with patch.object(engine, 'engine_ready', return_value=False), patch.object(engine, 'windows') as install:

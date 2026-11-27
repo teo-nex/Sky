@@ -36,7 +36,7 @@ const PINS:&[(&str,&str)]=&[
     ("helper_windows.py","a20d60edb4abff0d5dc1beedacd3b91e27ca68729ab15c7a1df77eeb00f52195"),
     ("image_profile.py","3316c668aa69ac5b0111bcd2be83b44312adf6d57df566c7e513682c913eacbd"),
     ("image_profile_macos.py","a8985489821fda4a51619f451cb85b565e80011a5d82d5bcac45ab6aafde6a9e"),
-    ("macos_engine.py","9f3c191e0437016f4ed4422c3d69daa91df0b46eeb74bcb04c26738397d5a689"),
+    ("macos_engine.py","138ae226b8fb2e9011152ee9379bb29e43d93f168de314e13e83fffc4a7fad0b"),
     ("oci_environment.py","e3920acb1237bc7812a795ce479f7289147e1b21daf27898aaa398f52b0e8a13"),
     ("oci_linux.py","a7b646f629d9bd80f0ccd14da42b5ac54f6d94f2c52d12bd77a43429fb931bbd"),
     ("oci_macos.py","2afb4155c4fb8c2c9dbbd8dda6c147f07408937fc03e26799e60931e500e4947"),

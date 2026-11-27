@@ -25,6 +25,12 @@ The terminal result summarizes worker usage as complete, partial, or unknown. Pa
 
 `agent-init` writes a bounded `.sky-agent/policy.json` and appends parent instructions to `AGENTS.md`, retaining exact originals for removal. `--codex` also adds `.codex/config.toml`: a stdio `sky` MCP server and both `features.multi_agent = false` and `features.multi_agent_v2 = false`. Existing `[features]` settings or an existing Sky server cause an explicit merge conflict before any write. Home/global configuration, PATH, auth and services are never edited. Trust/reload the project in the client, then call `sky_policy`; a file written or a successful doctor is not proof that the client loaded it. Client policies and command-line overrides may take precedence.
 
+### Project snapshot limits
+
+Sky selects up to **2,048 files**, **4 MiB per file** and **32 MiB total** from `--project`. These caps include selected read-only files, such as assets and test fixtures. `--write` and `--create` set the writable scope. Leave room for any new files and the instructions that `agent-init` adds to `AGENTS.md`.
+
+If file selection exceeds a cap, Sky reports the limit and the measured count or size before registering a job. For the total-size limit, it lists the three largest files it counted before stopping. If a monorepo exceeds the limits, you can select a smaller project directory that contains all files and dependencies needed by the task and its checks.
+
 ## MCP tools
 
 | Tool | Operation |

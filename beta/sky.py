@@ -273,8 +273,6 @@ def doctor(a):
         raise ValueError('Sky setup is incomplete. Re-run the same installer or finish sky setup before sky doctor.') from error
     probe_model = getattr(a, 'check_model', False)
     chatgpt = config.get('provider') == 'chatgpt'
-    if probe_model and chatgpt:
-        raise ValueError('doctor --check-model checks a configured local gateway. Use the Sky sample task to check ChatGPT sign-in.')
     native = config.get('check_backend') == 'macos-seatbelt'
     run=BASE/'runs'/('doctor-'+uuid.uuid4().hex)
     mkdir_private(run)
@@ -298,16 +296,32 @@ def doctor(a):
         finally:
             if env:env.close()
     free=shutil.disk_usage(BASE).free
-    available = bool(os.environ.get(config['api_key_env']))
-    if chatgpt:
-        from chatgpt_auth import Session
-        available = bool(Session(BASE).read().get('refresh_token'))
-    out={'ok':True,'version':VERSION,'native_core':subprocess.check_output([str(core()),'--version'],encoding='utf-8').strip(),
-         'oci':None if native else 'networkless Linux container','model':config['model'],'key_available':available,
+    out={'ok':free>=MIN_RUN_DISK_BYTES,'version':VERSION,'native_core':subprocess.check_output([str(core()),'--version'],encoding='utf-8').strip(),
+         'oci':None if native else 'networkless Linux container','model':config['model'],
+         'key_available':bool(os.environ.get(config['api_key_env'])) if not chatgpt else False,
          'check_backend':'macos-seatbelt' if native else 'oci',
          'model_route':'not_checked','model_probe_attempts':0,'container_cleanup_verified':None if native else True,
          'run_disk_ready':free>=MIN_RUN_DISK_BYTES,'run_disk_free_bytes':free,'run_disk_min_bytes':MIN_RUN_DISK_BYTES}
-    if probe_model:
+    if not out['run_disk_ready']:
+        out['disk_hint'] = f'Free up at least {MIN_RUN_DISK_BYTES / 1024**3:g} GiB on the drive containing Sky.'
+    if chatgpt:
+        from chatgpt_auth import Session
+
+        out['model_calls'] = 0
+        try:
+            models = Session(BASE).models()
+        except (ValueError, OSError, KeyError) as error:
+            out.update(ok=False, model_route='failed', model_error='CHATGPT_CATALOG_UNAVAILABLE',
+                       model_hint=str(error) + ' Check your network and run chatgpt-login if the session has expired.')
+        else:
+            out['key_available'] = True
+            if config['model'] in models:
+                out['model_route'] = 'catalog_verified'
+            else:
+                out.update(ok=False, model_route='failed', model_error='CHATGPT_MODEL_UNLISTED',
+                           model_hint='The configured model is absent from your ChatGPT catalog. '
+                                      'Use a fresh installer prefix with --model set to an available model.')
+    elif probe_model:
         out['model_route'], code = check_model_route()
         out['model_probe_attempts'] = 1
         if code:
@@ -318,7 +332,45 @@ def doctor(a):
     else:
         out['model_calls'] = 0
     save(run/'RESULT.json',out);print(json.dumps(out))
+    for key in ('disk_hint', 'model_hint'):
+        if key in out:
+            print(out[key], file=sys.stderr)
+    if out['ok'] and chatgpt:
+        print('Sky is ready. Isolation passed and the selected model is listed for this ChatGPT session. '
+              'No task or model completion was run.', file=sys.stderr)
     return 0 if out['ok'] else 1
+
+
+def work(a):
+    from general_project import canonical
+
+    requested = Path(a.workspace).expanduser().absolute() if a.workspace else Path.home() / 'Sky'
+    project = canonical(requested.parent.resolve(strict=True) / requested.name, existing=False)
+    if project == Path.home().resolve() or project.is_relative_to(BASE) or BASE.is_relative_to(project):
+        raise ValueError('Choose a dedicated Sky workspace outside the installation directory')
+    inputs = canonical(project / 'Inputs', existing=False)
+    task = canonical(project / 'TASK.md', existing=False)
+    if a.prepare:
+        project.mkdir(mode=0o700, exist_ok=True)
+        inputs.mkdir(mode=0o700, exist_ok=True)
+        print(json.dumps({'workspace': str(project), 'inputs': str(inputs), 'task': str(task)}))
+        return 0
+    if not inputs.is_dir() or not task.is_file():
+        raise ValueError(f'Save your task as UTF-8 in {task}. Run work --prepare to create the workspace.')
+    report = 'Result-' + uuid.uuid4().hex[:12] + '.md'
+    check = 'from pathlib import Path; text=Path(' + repr(report) + ').read_text(encoding="utf-8"); assert text.strip() and chr(0) not in text'
+    args = argparse.Namespace(
+        project=str(project), task=None, task_file='TASK.md',
+        scoped=True, read=['Inputs/' + name for name in project_file_names(inputs)],
+        write=[], create=[report], check=[shlex.join(['python3', '-I', '-B', '-c', check])],
+        check_timeout=30, apply=True, stdio=False, workspace_report=report,
+    )
+    code = run(args)
+    if code == 0:
+        print(f'Report saved to {project / report}', file=sys.stderr)
+    return code
+
+
 MEDIA_SUFFIXES = frozenset({
     '.aac', '.avif', '.bmp', '.flac', '.gif', '.ico', '.jpeg', '.jpg', '.m4a', '.m4v',
     '.mkv', '.mov', '.mp3', '.mp4', '.ogg', '.ogv', '.png', '.tif', '.tiff', '.wav',
@@ -722,6 +774,8 @@ def run(a):
     modes={n:stat.S_IMODE(p.stat().st_mode) for n,p in files.items()} if a.apply else {}
     if task_file is not None:
         goal=task_file_goal(task_file,project,baseline,writable)
+        if getattr(a, 'workspace_report', None):
+            goal += f' Deliver the answer as one UTF-8 Markdown file at {a.workspace_report}.'
         requirement=goal
     else:
         requirement=validate_task(inline_task)
@@ -906,6 +960,9 @@ def main():
     d=sub.add_parser('doctor')
     d.add_argument('--check-model',action='store_true',
                    help='also send one bounded streaming completion to the configured local gateway (may use quota)')
+    w = sub.add_parser('work', help='Run TASK.md with files from Inputs and save a Markdown report')
+    w.add_argument('--workspace', help='Folder containing TASK.md and Inputs (default: ~/Sky)')
+    w.add_argument('--prepare', action='store_true', help='Create the workspace and Inputs folder without running a task')
     login = sub.add_parser('chatgpt-login', help='Open official browser sign-in for this installation')
     login.add_argument('--new-account', action='store_true', help='Register a different account after signing out')
     sub.add_parser('chatgpt-logout', help='Clear this installation’s ChatGPT session')
@@ -945,7 +1002,7 @@ def main():
             value=handler(sys.modules[__name__],a)
             if value is not None:print(json.dumps(value,ensure_ascii=True))
             return 0
-        return {'setup':setup,'doctor':doctor,'run':run,'uninstall':uninstall}[a.command](a) or 0
+        return {'setup':setup,'doctor':doctor,'work':work,'run':run,'uninstall':uninstall}[a.command](a) or 0
     except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as e:
         next_step = ('Resolve the reported failure and rerun the same installer or setup step.'
                      if a.command in ('setup', 'doctor')

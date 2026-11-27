@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Install a verified beta package into a new owned directory and optionally prepare the local engine."""
-import argparse,hashlib,json,os,platform,shutil,subprocess,sys,time,uuid
+import argparse,hashlib,json,os,platform,shlex,shutil,subprocess,sys,time,uuid
 from pathlib import Path
 
 def interpreter(prefix):
@@ -152,13 +152,24 @@ def onboard(source, args):
         if config.get('provider')!='chatgpt' or (args.model and args.model!=config.get('model')):
             raise ValueError('This installation already uses another provider or model. Choose a new --prefix.')
     doctor_started = time.monotonic()
-    print('Checking worker isolation and container cleanup…', file=sys.stderr, flush=True)
+    print('Checking worker isolation, available disk space and ChatGPT access…', file=sys.stderr, flush=True)
     subprocess.run([*command,'doctor'],check=True)
-    ready = time.monotonic()
+    doctor_finished = time.monotonic()
+    if not (args.project or args.guided):
+        workspace = Path.home() / 'Sky'
+        subprocess.run([*command, 'work', '--prepare'], check=True)
+        if os.name == 'nt':
+            work_command = '& ' + ' '.join("'" + token.replace("'", "''") + "'" for token in [*command, 'work'])
+            shell = 'PowerShell'
+        else:
+            work_command = shlex.join([*command, 'work'])
+            shell = 'a terminal'
+        print(f'Workspace: {workspace}\nWrite your task in TASK.md and put any input files in Inputs.\n'
+              f'To run it, paste this in {shell}:\n{work_command}', file=sys.stderr, flush=True)
     print(json.dumps({'stage':'worker_ready', 'version':manifest['version'],
                       'setup_seconds':round(doctor_started-setup_started, 3),
-                      'doctor_seconds':round(ready-doctor_started, 3),
-                      'launcher_to_ready_seconds':round(ready-started, 3)}),flush=True)
+                      'doctor_seconds':round(doctor_finished-doctor_started, 3),
+                      'launcher_to_ready_seconds':round(time.monotonic()-started, 3)}),flush=True)
     if args.project:
         agent=['agent-init','--project',args.project]
         if args.scoped:
@@ -172,7 +183,7 @@ def onboard(source, args):
         if args.codex:
             agent.append('--codex')
         subprocess.run([*command,*agent],check=True)
-    elif args.guided or sys.stdin.isatty():
+    elif args.guided:
         subprocess.run([*command,'onboard'],check=True)
 
 if __name__=='__main__':

@@ -408,21 +408,7 @@ pub fn parse_contract(json_str: &str) -> Result<Contract, String> {
             all_selected.push(w.clone());
         }
     }
-    for i in 0..all_selected.len() {
-        for j in 0..all_selected.len() {
-            if i != j {
-                let p1 = &all_selected[i];
-                let p2 = &all_selected[j];
-                let prefix = format!("{}/", p1);
-                if p2.starts_with(&prefix) {
-                    return Err(format!(
-                        "file-parent conflict between '{}' and '{}'",
-                        p1, p2
-                    ));
-                }
-            }
-        }
-    }
+    check_file_parent_conflicts(&all_selected)?;
 
     Ok(Contract {
         schema_version: 1,
@@ -495,6 +481,37 @@ pub fn validate_operator_caps(contract: &Contract, operator: &OperatorCaps) -> R
     }
 
     Ok(())
+}
+
+pub(crate) fn check_file_parent_conflicts(paths: &[String]) -> Result<(), String> {
+    let mut indices = std::collections::HashMap::with_capacity(paths.len());
+    for (index, path) in paths.iter().enumerate() {
+        indices.entry(path.as_str()).or_insert(index);
+    }
+    let mut first = None;
+    for (child, path) in paths.iter().enumerate() {
+        for (offset, _) in path.match_indices('/') {
+            if let Some(&parent) = indices.get(&path[..offset]) {
+                let pair = (parent, child);
+                first = Some(first.map_or(pair, |previous| std::cmp::min(previous, pair)));
+            }
+        }
+    }
+    if let Some((parent, child)) = first {
+        return Err(format!("file-parent conflict between '{}' and '{}'", paths[parent], paths[child]));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn file_parent_conflicts_preserve_path_boundaries_and_input_order() {
+    let paths = |items: &[&str]| items.iter().map(|path| path.to_string()).collect::<Vec<_>>();
+    assert!(check_file_parent_conflicts(&paths(&["a", "a-b/c", "ab/c"])).is_ok());
+    assert_eq!(
+        check_file_parent_conflicts(&paths(&["z", "a/leaf", "a", "z/deep/first", "z/second"])),
+        Err("file-parent conflict between 'z' and 'z/deep/first'".into()),
+    );
 }
 
 pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<(), String> {

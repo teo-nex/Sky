@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Actual native CLI and loopback SSE; no model-provider calls or credentials."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path

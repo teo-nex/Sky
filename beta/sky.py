@@ -238,22 +238,56 @@ def doctor(a):
     save(run/'RESULT.json',out);print(json.dumps(out))
     return 0 if out['ok'] else 1
 def selected(project):
-    from general_project import relative,excluded,canonical,MAX_FILES,MAX_FILE,MAX_TOTAL
-    canonical(project);files={};total=0;folded=set()
-    for root,dirs,names in os.walk(project,topdown=True,followlinks=False):
+    from general_project import MAX_FILE, MAX_FILES, MAX_TOTAL, canonical, excluded, relative
+
+    canonical(project)
+    files = {}
+    sizes = {}
+    folded = set()
+    total = 0
+    for root, dirs, names in os.walk(project, topdown=True, followlinks=False):
         for name in list(dirs):
-            p=Path(root)/name
-            if excluded(name):dirs.remove(name);continue
-            canonical(p)
+            if excluded(name):
+                dirs.remove(name)
+                continue
+            canonical(Path(root) / name)
         dirs.sort()
         for name in sorted(names):
-            if excluded(name):continue
-            p=Path(root)/name;canonical(p);n=relative(p.relative_to(project).as_posix())
-            if not p.is_file() or p.stat().st_nlink!=1:raise ValueError('Only ordinary single-link project files are supported')
-            if n.casefold() in folded:raise ValueError('Case-colliding project paths')
-            folded.add(n.casefold());total+=p.stat().st_size;files[n]=p
-            if len(files)>MAX_FILES or total>MAX_TOTAL or p.stat().st_size>MAX_FILE:raise ValueError('Repository limit: 2048 files, 4 MiB/file, 32 MiB total')
-    if not files:raise ValueError('No selected project files')
+            if excluded(name):
+                continue
+            path = canonical(Path(root) / name)
+            relative_name = relative(path.relative_to(project).as_posix())
+            metadata = path.lstat()
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                raise ValueError('Only ordinary single-link project files are supported')
+            folded_name = relative_name.casefold()
+            if folded_name in folded:
+                raise ValueError('Case-colliding project paths')
+            size = metadata.st_size
+            if size > MAX_FILE:
+                raise ValueError(
+                    f'Repository snapshot per-file limit exceeded: {json.dumps(relative_name)} is '
+                    f'{size:,} bytes (limit: {MAX_FILE:,} bytes).'
+                )
+            count = len(files) + 1
+            if count > MAX_FILES:
+                raise ValueError(
+                    f'Repository snapshot file-count limit exceeded: at least {count:,} selected files '
+                    f'(limit: {MAX_FILES:,}).'
+                )
+            total += size
+            sizes[relative_name] = size
+            if total > MAX_TOTAL:
+                largest = sorted(sizes.items(), key=lambda item: (-item[1], item[0]))[:3]
+                details = ', '.join(f'{json.dumps(name)} ({size:,} bytes)' for name, size in largest)
+                raise ValueError(
+                    f'Repository snapshot total-size limit exceeded: at least {total:,} bytes '
+                    f'(limit: {MAX_TOTAL:,} bytes). Largest files counted so far: {details}.'
+                )
+            files[relative_name] = path
+            folded.add(folded_name)
+    if not files:
+        raise ValueError('No selected project files')
     return files
 
 def verified(response,check_ids=None):

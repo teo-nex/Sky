@@ -1,0 +1,222 @@
+"""Per-run ephemeral loopback bridge for custom OpenAI-compatible HTTPS providers
+(e.g. OpenCode Go / DeepSeek, OpenRouter, Together, custom gateways).
+
+Keeps real API keys out of the sky-core worker process environment while
+streaming Chat Completions SSE and emitting structured live_log JSONL events.
+"""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
+import json
+import re
+import secrets
+import ssl
+import sys
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+MAX_REQUEST = 512_000
+TURN_DEADLINE_SECONDS = 420
+SOCKET_TIMEOUT_SECONDS = 300
+
+PRESETS = {
+    "opencode-go": {
+        "base_url": "https://opencode.ai/zen/go/v1",
+        "default_model": "deepseek-v4.1-flash",
+        "default_key_env": "OPENCODE_API_KEY",
+    },
+}
+
+
+def validate_upstream_url(url: str) -> str:
+    if not isinstance(url, str):
+        raise ValueError("Upstream base URL must be a string")
+    cleaned = url.strip().rstrip("/")
+    if not re.fullmatch(r"https?://[A-Za-z0-9._-]+(?::[1-9][0-9]{0,4})?(?:/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-]*)?", cleaned):
+        raise ValueError("Invalid upstream base URL: expected https://host/.../v1 or http://127.0.0.1:PORT/v1")
+    if cleaned.startswith("http://") and not re.match(r"^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/|$)", cleaned):
+        raise ValueError("Plain HTTP upstream is only allowed for localhost/127.0.0.1; use https:// for remote providers")
+    return cleaned
+
+
+def _log_event(log_path, event, **fields):
+    record = {"ts_ms": int(time.time() * 1000), "event": event, **fields}
+    line = json.dumps(record, ensure_ascii=False) + "\n"
+    if log_path is not None:
+        try:
+            with open(log_path, "a", encoding="utf-8") as stream:
+                stream.write(line)
+                stream.flush()
+            return
+        except OSError:
+            pass
+    try:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+
+class Bridge:
+    """Ephemeral 127.0.0.1 HTTP-to-HTTPS streaming bridge for one Sky worker run."""
+
+    def __init__(self, upstream_url: str, api_key: str, model: str, *, log_path=None, strip_reasoning_effort: bool = False):
+        self.upstream_url = validate_upstream_url(upstream_url)
+        self.api_key = api_key
+        self.model = model
+        self.log_path = log_path
+        self.strip_reasoning_effort = strip_reasoning_effort
+        self.token = secrets.token_urlsafe(32)
+        self.failure = None
+        self.requests = 0
+        self.lock = threading.Lock()
+        self._ssl_ctx = ssl.create_default_context()
+
+    @contextmanager
+    def listen(self):
+        bridge = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def setup(self):
+                super().setup()
+                self.connection.settimeout(10)
+
+            def do_POST(self):
+                supplied = self.headers.get("Authorization", "")
+                if self.path != "/v1/chat/completions" or not hmac.compare_digest(
+                    supplied.encode("latin1"), ("Bearer " + bridge.token).encode("ascii")
+                ):
+                    self._respond_error(403, b"")
+                    return
+
+                with bridge.lock:
+                    bridge.requests += 1
+                    turn_num = bridge.requests
+                    if turn_num > 32:
+                        self._respond_error(429, b"")
+                        return
+
+                    started = time.monotonic()
+                    try:
+                        size = self.headers.get("Content-Length", "")
+                        if not re.fullmatch(r"[0-9]{1,6}", size) or not 0 < int(size) <= MAX_REQUEST:
+                            raise ValueError("Invalid Sky model request size")
+                        payload = json.loads(self.rfile.read(int(size)))
+                        if payload.get("model") != bridge.model:
+                            raise ValueError("Worker requested an unexpected model")
+                        if bridge.strip_reasoning_effort or payload.get("reasoning_effort") == "none":
+                            payload.pop("reasoning_effort", None)
+                        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                    except (ValueError, KeyError, TypeError) as exc:
+                        bridge.failure = str(exc)
+                        self._respond_error(400, b"")
+                        return
+
+                    _log_event(
+                        bridge.log_path,
+                        "provider_request",
+                        turn=turn_num,
+                        model=bridge.model,
+                        upstream=bridge.upstream_url,
+                        payload_bytes=len(body),
+                    )
+                    endpoint = bridge.upstream_url + "/chat/completions"
+                    req = Request(
+                        endpoint,
+                        data=body,
+                        method="POST",
+                        headers={
+                            "Authorization": "Bearer " + bridge.api_key,
+                            "Content-Type": "application/json",
+                            "Accept": "text/event-stream",
+                            "User-Agent": "sky-native/0.1.0-beta.4",
+                        },
+                    )
+                    try:
+                        ctx = bridge._ssl_ctx if endpoint.startswith("https://") else None
+                        with urlopen(req, timeout=SOCKET_TIMEOUT_SECONDS, context=ctx) as resp:
+                            status = resp.status
+                            chunks = []
+                            deadline = started + TURN_DEADLINE_SECONDS
+                            while True:
+                                if time.monotonic() >= deadline:
+                                    raise TimeoutError(f"Upstream turn exceeded {TURN_DEADLINE_SECONDS}s deadline")
+                                chunk = resp.read(16384)
+                                if not chunk:
+                                    break
+                                chunks.append(chunk)
+                            content = b"".join(chunks)
+                            elapsed_ms = int((time.monotonic() - started) * 1000)
+                            _log_event(
+                                bridge.log_path,
+                                "provider_response",
+                                turn=turn_num,
+                                status=status,
+                                elapsed_ms=elapsed_ms,
+                                bytes=len(content),
+                            )
+                            bridge.failure = None
+                            self.send_response(200)
+                            self.send_header("Content-Type", "text/event-stream")
+                            self.send_header("Content-Length", str(len(content)))
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.wfile.write(content)
+                    except HTTPError as exc:
+                        err_body = ""
+                        try:
+                            err_body = exc.read(400).decode("utf-8", "replace").strip()
+                        except Exception:
+                            pass
+                        elapsed_ms = int((time.monotonic() - started) * 1000)
+                        _log_event(
+                            bridge.log_path,
+                            "provider_http_error",
+                            turn=turn_num,
+                            status=exc.code,
+                            elapsed_ms=elapsed_ms,
+                            body=err_body[:300],
+                        )
+                        bridge.failure = f"Provider HTTP {exc.code}: {err_body[:200] or exc.reason}"
+                        self._respond_error(exc.code if exc.code in (400, 401, 403, 429) else 502, b"")
+                    except TimeoutError as exc:
+                        elapsed_ms = int((time.monotonic() - started) * 1000)
+                        _log_event(bridge.log_path, "provider_timeout", turn=turn_num, elapsed_ms=elapsed_ms)
+                        bridge.failure = str(exc)
+                        self._respond_error(504, b"")
+                    except (URLError, OSError) as exc:
+                        elapsed_ms = int((time.monotonic() - started) * 1000)
+                        _log_event(
+                            bridge.log_path,
+                            "provider_conn_error",
+                            turn=turn_num,
+                            elapsed_ms=elapsed_ms,
+                            error=str(exc)[:300],
+                        )
+                        bridge.failure = f"Provider connection error: {exc}"
+                        self._respond_error(503, b"")
+
+            def _respond_error(self, status, content):
+                self.send_response(status)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    self.wfile.write(content)
+                except OSError:
+                    pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            thread.start()
+            try:
+                yield f"http://127.0.0.1:{server.server_port}/v1"
+            finally:
+                server.shutdown()
+                thread.join()

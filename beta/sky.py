@@ -120,13 +120,32 @@ def setup(a):
         from install import require_windows_acl_volume
         require_windows_acl_volume(BASE)
     chatgpt = getattr(a, 'chatgpt', False)
+    provider_name = getattr(a, 'provider', None)
     native_sandbox = getattr(a, 'native_sandbox', False)
     if native_sandbox and sys.platform != 'darwin':
         raise ValueError('--native-sandbox is supported on macOS only.')
+    if chatgpt and provider_name:
+        raise ValueError('Use either --chatgpt or --provider, not both.')
+    from custom_provider import PRESETS, validate_upstream_url
+    if provider_name in PRESETS:
+        preset = PRESETS[provider_name]
+        if not a.model:
+            a.model = preset['default_model']
+        if a.base_url == 'http://127.0.0.1:20128/v1':
+            a.base_url = preset['base_url']
+        if a.key_env == 'SKY_API_KEY':
+            a.key_env = preset['default_key_env']
     if not chatgpt and not a.model:
-        raise ValueError('Use setup --chatgpt or specify a gateway model with --model.')
+        raise ValueError('Use setup --chatgpt, --provider opencode-go, or specify a model with --model.')
     config=model_config(a)
-    if not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1',a.base_url) or not 1<=int(a.base_url.split(':')[-1].split('/')[0])<=65535:raise ValueError('Use a local OpenAI-compatible HTTP gateway: http://127.0.0.1:PORT/v1')
+    is_remote_https = a.base_url.startswith('https://')
+    if provider_name or is_remote_https:
+        upstream = validate_upstream_url(a.base_url)
+        config['provider'] = provider_name or 'custom'
+        config['upstream_url'] = upstream
+        config['base_url'] = 'http://127.0.0.1:20128/v1'
+    elif not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1',a.base_url) or not 1<=int(a.base_url.split(':')[-1].split('/')[0])<=65535:
+        raise ValueError('Use a local OpenAI-compatible HTTP gateway (http://127.0.0.1:PORT/v1) or a custom https:// provider URL')
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}',a.key_env):raise ValueError('Invalid API-key environment variable name')
     if native_sandbox:
         account_seconds = configure_chatgpt(a, config) if chatgpt else None
@@ -198,10 +217,13 @@ def setup(a):
     print(json.dumps({'ok':True,'version':VERSION,'configured':True,'image':profile['image_id'],
                       'credentials_saved':chatgpt,'setup_timing':timing,'model_route':'not_checked'}))
 
-def check_model_route():
+def check_model_route(config_path=None, env_override=None):
     try:
-        proc = subprocess.run([str(core()), '--check-model-route', str(BASE/'config.json')],
-                              capture_output=True, encoding='utf-8', timeout=55)
+        env = os.environ.copy()
+        if env_override:
+            env.update(env_override)
+        proc = subprocess.run([str(core()), '--check-model-route', str(config_path or (BASE/'config.json'))],
+                              capture_output=True, encoding='utf-8', timeout=55, env=env)
         result = json.loads(proc.stdout)
         if proc.returncode == 0 and result.get('ok') is True:
             return 'ok', None
@@ -258,7 +280,27 @@ def doctor(a):
          'model_route':'not_checked','model_probe_attempts':0,'container_cleanup_verified':True,
          'run_disk_ready':free>=MIN_RUN_DISK_BYTES,'run_disk_free_bytes':free,'run_disk_min_bytes':MIN_RUN_DISK_BYTES}
     if probe_model:
-        out['model_route'], code = check_model_route()
+        upstream_url = config.get('upstream_url')
+        if upstream_url:
+            api_key = os.environ.get(config['api_key_env'])
+            if not api_key:
+                out['model_route'], code = 'failed', 'MISSING_CREDENTIAL'
+            else:
+                from custom_provider import Bridge as CustomBridge
+                probe_cfg = dict(config)
+                probe_cfg.pop('provider', None)
+                probe_cfg.pop('upstream_url', None)
+                probe_cfg.pop('sandbox', None)
+                bridge = CustomBridge(upstream_url, api_key, probe_cfg['model'], log_path=run/'stderr.log')
+                with bridge.listen() as endpoint:
+                    probe_cfg['base_url'] = endpoint
+                    probe_cfg['api_key_env'] = 'SKY_EPHEMERAL_KEY'
+                    save(run/'probe-config.json', probe_cfg)
+                    out['model_route'], code = check_model_route(run/'probe-config.json', {'SKY_EPHEMERAL_KEY': bridge.token})
+                if code and bridge.failure:
+                    out['model_detail'] = bridge.failure
+        else:
+            out['model_route'], code = check_model_route()
         out['model_probe_attempts'] = 1
         if code:
             out.update(ok=False, model_error=code)
@@ -641,10 +683,13 @@ def run(a):
         save(control/'PARENT-CHANNEL.json',{'state':str(run/'state'),'run':str(run),'schema':1})
     save(run/'request.json',request)
     bridge = provider = None
-    chatgpt = config.pop('provider', None) == 'chatgpt'
+    provider_kind = config.pop('provider', None)
+    upstream_url = config.pop('upstream_url', None)
+    chatgpt = provider_kind == 'chatgpt'
+    custom_remote = bool(upstream_url)
     ephemeral = {'SKY_NATIVE_SANDBOX': '1', 'SKY_NATIVE_PYTHON': str(Path(sys.executable).resolve())} if native_sandbox else {}
-    if chatgpt and a.stdio:
-        raise ValueError('The ChatGPT sign-in installation uses its own local model transport.')
+    if (chatgpt or custom_remote) and a.stdio:
+        raise ValueError('This provider installation uses its own local model transport.')
     if native_sandbox:
         latest_link = BASE / 'runs' / 'latest.log'
         try:
@@ -665,6 +710,15 @@ def run(a):
             from chatgpt_auth import Session
             from chatgpt_provider import Bridge
             provider = Bridge(Session(BASE), config['model'], log_path=run/'stderr.log')
+            config['base_url'] = cleanup.enter_context(provider.listen())
+            config['api_key_env'] = 'SKY_EPHEMERAL_KEY'
+            ephemeral[config['api_key_env']] = provider.token
+        elif custom_remote:
+            api_key = os.environ.get(config['api_key_env'])
+            if not api_key:
+                raise ValueError('Missing '+config['api_key_env']+' in environment; provider credentials are never saved by Sky')
+            from custom_provider import Bridge as CustomBridge
+            provider = CustomBridge(upstream_url, api_key, config['model'], log_path=run/'stderr.log')
             config['base_url'] = cleanup.enter_context(provider.listen())
             config['api_key_env'] = 'SKY_EPHEMERAL_KEY'
             ephemeral[config['api_key_env']] = provider.token
@@ -764,7 +818,7 @@ def uninstall(a):
 def main():
     p=argparse.ArgumentParser(description='Sky closed beta — bounded repository work. Installer includes Python and can set up a local container engine.');p.add_argument('--version',action='version',version=VERSION)
     sub=p.add_subparsers(dest='command',required=True)
-    s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model');s.add_argument('--chatgpt',action='store_true',help='Use your ChatGPT plan without an external model gateway');s.add_argument('--native-sandbox',action='store_true',help='macOS only: use native sandbox-exec instead of Docker/Podman');s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
+    s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model');s.add_argument('--chatgpt',action='store_true',help='Use your ChatGPT plan without an external model gateway');s.add_argument('--provider',choices=['custom','opencode-go'],help='Use a custom HTTPS OpenAI-compatible provider or built-in preset (e.g. opencode-go)');s.add_argument('--native-sandbox',action='store_true',help='macOS only: use native sandbox-exec instead of Docker/Podman');s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
     s.add_argument('--reasoning-effort',choices=REASONING_EFFORTS,default='high',help='Fixed model reasoning effort for this fresh installation; default: high. Must be supported by the selected provider/model.')
     d=sub.add_parser('doctor')
     d.add_argument('--check-model',action='store_true',

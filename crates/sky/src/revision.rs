@@ -269,7 +269,6 @@ fn collect_snapshot_once(
     (
         BTreeMap<String, Option<String>>,
         Vec<ProjectRule>,
-        BTreeMap<String, Option<Vec<u8>>>,
         Vec<(String, Vec<u8>)>,
     ),
     String,
@@ -277,6 +276,7 @@ fn collect_snapshot_once(
     // 1. Check case aliases among all selected paths (union of inputs and write_scope)
     let mut selected_paths = HashSet::new();
     let mut case_check = HashSet::new();
+    let mut inputs_set = HashSet::with_capacity(draft.inputs.len());
     for inp in &draft.inputs {
         let lower = security_name_fold(inp);
         if !case_check.insert(lower) {
@@ -285,6 +285,7 @@ fn collect_snapshot_once(
                 inp
             ));
         }
+        inputs_set.insert(inp.as_str());
         selected_paths.insert(inp.clone());
     }
     for wr in &draft.write_scope {
@@ -303,13 +304,8 @@ fn collect_snapshot_once(
     let mut union_paths: Vec<String> = selected_paths.into_iter().collect();
     union_paths.sort();
 
-    // 2. Read baseline files
-    let mut baseline = BTreeMap::new();
-    let mut baseline_bytes = BTreeMap::new();
-    let mut seen_inodes: BTreeMap<(u64, u64), String> = BTreeMap::new();
-    let mut total_selected_bytes: u64 = 0;
-
-    for path_str in &union_paths {
+    // 2. Read baseline files (parallelized on Unix for large repositories)
+    let read_one = |path_str: &String| -> Result<(String, Option<(String, u64, FileMetaInfo)>), String> {
         let full_path = project.join(path_str);
         match fs::symlink_metadata(&full_path) {
             Ok(sym_meta) => {
@@ -329,9 +325,97 @@ fn collect_snapshot_once(
                     path_str,
                     MAX_SNAPSHOT_FILE_BYTES,
                 )?;
+                let len = bytes.len() as u64;
+                let hash_hex = sha256::hex(&bytes);
+                Ok((path_str.clone(), Some((hash_hex, len, meta_info))))
+            }
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    if inputs_set.contains(path_str.as_str()) {
+                        return Err(format!(
+                            "input file '{}' is absent (inputs cannot be null)",
+                            path_str
+                        ));
+                    }
+                    Ok((path_str.clone(), None))
+                } else {
+                    Err(format!(
+                        "error checking selected path '{}': {e}",
+                        path_str
+                    ))
+                }
+            }
+        }
+    };
 
+    let mut scanned: Vec<(String, Option<(String, u64, FileMetaInfo)>)> =
+        Vec::with_capacity(union_paths.len());
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let use_parallel = union_paths.len() >= 16;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let use_parallel = false;
+
+    if use_parallel {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 8);
+        let chunk_size = union_paths.len().div_ceil(workers);
+        let chunk_results: Result<Vec<Vec<(String, Option<(String, u64, FileMetaInfo)>)>>, String> =
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for chunk in union_paths.chunks(chunk_size) {
+                    let read_one = &read_one;
+                    handles.push(scope.spawn(move || {
+                        let mut out = Vec::with_capacity(chunk.len());
+                        for path_str in chunk {
+                            out.push(read_one(path_str)?);
+                        }
+                        Ok::<_, String>(out)
+                    }));
+                }
+                let mut all = Vec::with_capacity(handles.len());
+                let mut first_err: Option<String> = None;
+                for handle in handles {
+                    match handle.join() {
+                        Ok(Ok(part)) => all.push(part),
+                        Ok(Err(e)) => {
+                            if first_err.is_none() {
+                                first_err = Some(e);
+                            }
+                        }
+                        Err(_) => {
+                            if first_err.is_none() {
+                                first_err = Some("snapshot worker panicked".to_string());
+                            }
+                        }
+                    }
+                }
+                if let Some(e) = first_err {
+                    Err(e)
+                } else {
+                    Ok(all)
+                }
+            });
+        for part in chunk_results? {
+            scanned.extend(part);
+        }
+    } else {
+        for path_str in &union_paths {
+            scanned.push(read_one(path_str)?);
+        }
+    }
+
+    let mut baseline = BTreeMap::new();
+    let mut seen_inodes: BTreeMap<(u64, u64), String> = BTreeMap::new();
+    let mut total_selected_bytes: u64 = 0;
+
+    for (path_str, entry) in scanned {
+        match entry {
+            Some((hash_hex, len, meta_info)) => {
                 if let Some(other_path) = seen_inodes.get(&(meta_info.dev, meta_info.ino)) {
-                    if other_path != path_str {
+                    if other_path != &path_str {
                         return Err(format!(
                             "duplicate inode detected between '{}' and '{}' (hardlinks denied)",
                             other_path, path_str
@@ -342,7 +426,7 @@ fn collect_snapshot_once(
                 }
 
                 total_selected_bytes = total_selected_bytes
-                    .checked_add(bytes.len() as u64)
+                    .checked_add(len)
                     .ok_or_else(|| "total selected bytes overflow".to_string())?;
                 if total_selected_bytes > MAX_SNAPSHOT_TOTAL_BYTES {
                     return Err(format!(
@@ -351,26 +435,10 @@ fn collect_snapshot_once(
                     ));
                 }
 
-                let hash_hex = sha256::hex(&bytes);
-                baseline.insert(path_str.clone(), Some(hash_hex));
-                baseline_bytes.insert(path_str.clone(), Some(bytes));
+                baseline.insert(path_str, Some(hash_hex));
             }
-            Err(e) => {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    if draft.inputs.contains(path_str) {
-                        return Err(format!(
-                            "input file '{}' is absent (inputs cannot be null)",
-                            path_str
-                        ));
-                    }
-                    baseline.insert(path_str.clone(), None);
-                    baseline_bytes.insert(path_str.clone(), None);
-                } else {
-                    return Err(format!(
-                        "error checking selected path '{}': {e}",
-                        path_str
-                    ));
-                }
+            None => {
+                baseline.insert(path_str, None);
             }
         }
     }
@@ -477,7 +545,7 @@ fn collect_snapshot_once(
         rule_raw_bytes.push((rule_rel.clone(), bytes));
     }
 
-    Ok((baseline, project_rules, baseline_bytes, rule_raw_bytes))
+    Ok((baseline, project_rules, rule_raw_bytes))
 }
 
 pub fn snapshot(project: &Path, draft: &Draft) -> Result<Snapshot, String> {
@@ -485,7 +553,7 @@ pub fn snapshot(project: &Path, draft: &Draft) -> Result<Snapshot, String> {
     let root_desc = SecureRootDescriptor::open(project)?;
 
     // 2. First pass read (validates case aliases, file existence, sizes, caps, inodes, rules)
-    let (baseline1, rules1, bytes1, rule_bytes1) = collect_snapshot_once(project, draft, &root_desc)?;
+    let (baseline1, rules1, rule_bytes1) = collect_snapshot_once(project, draft, &root_desc)?;
 
     // 3. Validate draft filesystem via accepted helper
     validate_draft_filesystem(project, draft)?;
@@ -494,13 +562,13 @@ pub fn snapshot(project: &Path, draft: &Draft) -> Result<Snapshot, String> {
     root_desc.verify_current(project)?;
 
     // 4. Second pass rereading whole snapshot to prevent concurrent modification
-    let (baseline2, rules2, bytes2, rule_bytes2) = collect_snapshot_once(project, draft, &root_desc)?;
+    let (baseline2, rules2, rule_bytes2) = collect_snapshot_once(project, draft, &root_desc)?;
 
     // Verify root descriptor identity after pass 2
     root_desc.verify_current(project)?;
 
     // 5. Compare baseline and rules
-    if baseline1 != baseline2 || bytes1 != bytes2 {
+    if baseline1 != baseline2 {
         return Err("baseline content changed during snapshot collection".to_string());
     }
 

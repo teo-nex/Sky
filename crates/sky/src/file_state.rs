@@ -4,6 +4,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::os::unix::fs::MetadataExt;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::envelope::{validate, Validated};
 use crate::json::{stringify, JsonValue};
@@ -16,6 +20,78 @@ use crate::sha256;
 pub const MAX_CAPTURE_PER_FILE: usize = 4_194_304; // 4 MiB
 pub const MAX_CAPTURE_TOTAL: usize = 33_554_432;   // 32 MiB
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerifiedStat {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
+    mode: u32,
+    verified_at_sec: i64,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn current_unix_sec() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn verified_stat_from_meta(meta: &std::fs::Metadata, verified_at_sec: i64) -> Option<VerifiedStat> {
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() || meta.nlink() != 1 {
+        return None;
+    }
+    Some(VerifiedStat {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        len: meta.len(),
+        mtime: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+        ctime: meta.ctime(),
+        ctime_nsec: meta.ctime_nsec(),
+        mode: meta.mode(),
+        verified_at_sec,
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn meta_matches_racy_clean(meta: &std::fs::Metadata, cached: &VerifiedStat) -> bool {
+    meta.file_type().is_file()
+        && !meta.file_type().is_symlink()
+        && meta.nlink() == 1
+        && meta.dev() == cached.dev
+        && meta.ino() == cached.ino
+        && meta.len() == cached.len
+        && meta.mtime() == cached.mtime
+        && meta.mtime_nsec() == cached.mtime_nsec
+        && meta.ctime() == cached.ctime
+        && meta.ctime_nsec() == cached.ctime_nsec
+        && meta.mode() == cached.mode
+        && meta.ctime() < cached.verified_at_sec.saturating_sub(1)
+        && meta.mtime() < cached.verified_at_sec.saturating_sub(1)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn collect_unique_ancestors(paths: &[String]) -> Vec<String> {
+    let mut dirs = std::collections::BTreeSet::new();
+    for path in paths {
+        let mut rest = path.as_str();
+        while let Some((parent, _)) = rest.rsplit_once('/') {
+            if !dirs.insert(parent.to_string()) {
+                break;
+            }
+            rest = parent;
+        }
+    }
+    dirs.into_iter().collect()
+}
+
 #[derive(Debug)]
 pub struct State {
     pub(crate) source: Root,
@@ -26,6 +102,12 @@ pub struct State {
     pub(crate) hashes: BTreeMap<String, Option<String>>,
     pub(crate) revision: String,
     pub(crate) poisoned: bool,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    stat_cache: BTreeMap<String, Option<VerifiedStat>>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    rule_stat_cache: BTreeMap<String, VerifiedStat>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    cached_ancestors: Vec<String>,
 }
 
 impl State {
@@ -37,7 +119,14 @@ impl State {
     ) -> Result<State, String> {
         // 1. Open validates the sealed envelope and exact operator policy BEFORE creating private state.
         let validated = validate(project, sealed, policy)?;
+        Self::open_validated(validated, project, private)
+    }
 
+    pub(crate) fn open_validated(
+        validated: Validated,
+        project: &Path,
+        private: &Path,
+    ) -> Result<State, String> {
         // 2. Open held source Root and verify it.
         let source = Root::open(project)?;
         source.verify_visible_root()?;
@@ -52,15 +141,73 @@ impl State {
         }
         let selected_paths: Vec<String> = selected_set.into_iter().collect();
 
-        // Root.read(path, 4194304): each present raw snapshot must exactly match sealed baseline SHA,
-        // absent outputs remain None; total original bytes <= 33554432.
+        // Root.read(path, MAX_CAPTURE_PER_FILE): each present raw snapshot must exactly match sealed baseline SHA,
+        // absent outputs remain None; total original bytes <= MAX_CAPTURE_TOTAL.
+        let mut captured: Vec<(String, Option<FileSnapshot>)> = Vec::with_capacity(selected_paths.len());
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let use_parallel = selected_paths.len() >= 16;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let use_parallel = false;
+
+        if use_parallel {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(1, 8);
+            let chunk_size = selected_paths.len().div_ceil(workers);
+            let src = &source;
+            let parts: Result<Vec<Vec<(String, Option<FileSnapshot>)>>, String> =
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::new();
+                    for chunk in selected_paths.chunks(chunk_size) {
+                        handles.push(scope.spawn(move || {
+                            let mut out = Vec::with_capacity(chunk.len());
+                            for path in chunk {
+                                let snap_opt = src.read(path, MAX_CAPTURE_PER_FILE)?;
+                                out.push((path.clone(), snap_opt));
+                            }
+                            Ok::<_, String>(out)
+                        }));
+                    }
+                    let mut all = Vec::with_capacity(handles.len());
+                    let mut first_err: Option<String> = None;
+                    for handle in handles {
+                        match handle.join() {
+                            Ok(Ok(part)) => all.push(part),
+                            Ok(Err(e)) => {
+                                if first_err.is_none() {
+                                    first_err = Some(e);
+                                }
+                            }
+                            Err(_) => {
+                                if first_err.is_none() {
+                                    first_err = Some("state capture worker panicked".to_string());
+                                }
+                            }
+                        }
+                    }
+                    if let Some(e) = first_err {
+                        Err(e)
+                    } else {
+                        Ok(all)
+                    }
+                });
+            for part in parts? {
+                captured.extend(part);
+            }
+        } else {
+            for path in &selected_paths {
+                let snap_opt = source.read(path, MAX_CAPTURE_PER_FILE)?;
+                captured.push((path.clone(), snap_opt));
+            }
+        }
+
         let mut originals = BTreeMap::new();
         let mut hashes = BTreeMap::new();
         let mut total_bytes: usize = 0;
 
-        for path in &selected_paths {
-            let snap_opt = source.read(path, MAX_CAPTURE_PER_FILE)?;
-            let expected_baseline = validated.snapshot.baseline.get(path);
+        for (path, snap_opt) in captured {
+            let expected_baseline = validated.snapshot.baseline.get(&path);
 
             match &snap_opt {
                 Some(snap) => {
@@ -110,7 +257,7 @@ impl State {
                 }
             }
 
-            originals.insert(path.clone(), snap_opt);
+            originals.insert(path, snap_opt);
         }
 
         // 4. After capture, verify source, take SECOND revision::snapshot(project, &validated.draft),
@@ -143,7 +290,10 @@ impl State {
             &validated.operator_sha256,
         );
 
-        Ok(State {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let cached_ancestors = collect_unique_ancestors(&selected_paths);
+
+        let mut state = State {
             source,
             private: private_root,
             validated,
@@ -152,7 +302,17 @@ impl State {
             hashes,
             revision: rev,
             poisoned: false,
-        })
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            stat_cache: BTreeMap::new(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            rule_stat_cache: BTreeMap::new(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            cached_ancestors,
+        };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        state.populate_stat_cache();
+
+        Ok(state)
     }
 
     pub fn selected(&self) -> &[String] {
@@ -196,7 +356,165 @@ impl State {
         }
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn populate_stat_cache(&mut self) {
+        let now_sec = current_unix_sec();
+        let mut next_cache = BTreeMap::new();
+        for path in &self.selected {
+            match self.hashes.get(path) {
+                Some(Some(_)) => {
+                    let full = self.source.path.join(path);
+                    if let Ok(meta) = std::fs::symlink_metadata(&full) {
+                        if let Some(st) = verified_stat_from_meta(&meta, now_sec) {
+                            next_cache.insert(path.clone(), Some(st));
+                        }
+                    }
+                }
+                Some(None) => {
+                    next_cache.insert(path.clone(), None);
+                }
+                None => {}
+            }
+        }
+        let mut next_rules = BTreeMap::new();
+        for rule in &self.validated.snapshot.project_rules {
+            let full = self.source.path.join(&rule.source);
+            if let Ok(meta) = std::fs::symlink_metadata(&full) {
+                if let Some(st) = verified_stat_from_meta(&meta, now_sec) {
+                    next_rules.insert(rule.source.clone(), st);
+                }
+            }
+        }
+        self.stat_cache = next_cache;
+        self.rule_stat_cache = next_rules;
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn is_path_racy_clean(&self, path: &str) -> bool {
+        let Some(Some(cached)) = self.stat_cache.get(path) else {
+            return false;
+        };
+        let full = self.source.path.join(path);
+        match std::fs::symlink_metadata(&full) {
+            Ok(meta) => meta_matches_racy_clean(&meta, cached),
+            Err(_) => false,
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn try_fast_refresh(&self) -> Result<bool, String> {
+        if self.stat_cache.len() != self.selected.len()
+            || self.rule_stat_cache.len() != self.validated.snapshot.project_rules.len()
+        {
+            return Ok(false);
+        }
+
+        // 1. Verify source and private visible roots before stat checks.
+        self.source.verify_visible_root()?;
+        self.private.verify_visible_root()?;
+
+        // 2. Verify operator policy SHA has not drifted.
+        let policy_val = self.validated.policy.to_json_value();
+        let policy_json = stringify(&policy_val);
+        let current_operator_sha = sha256::hex(policy_json.as_bytes());
+        if current_operator_sha != self.validated.operator_sha256 {
+            return Err("operator policy drifted: SHA mismatch".to_string());
+        }
+
+        // 3. Verify all unique ancestor directories (no symlinks) and check for unexpected AGENTS.md.
+        let expected_rules: std::collections::HashSet<&str> = self
+            .validated
+            .snapshot
+            .project_rules
+            .iter()
+            .map(|r| r.source.as_str())
+            .collect();
+
+        match std::fs::symlink_metadata(self.source.path.join("AGENTS.md")) {
+            Ok(_) if !expected_rules.contains("AGENTS.md") => return Ok(false),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Ok(false),
+            _ => {}
+        }
+
+        for dir in &self.cached_ancestors {
+            let full_dir = self.source.path.join(dir);
+            match std::fs::symlink_metadata(&full_dir) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        return Ok(false);
+                    }
+                    let rule_rel = format!("{dir}/AGENTS.md");
+                    if !expected_rules.contains(rule_rel.as_str()) {
+                        match std::fs::symlink_metadata(self.source.path.join(&rule_rel)) {
+                            Ok(_) => return Ok(false),
+                            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Ok(false),
+                            Err(_) => {}
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Ok(false),
+            }
+        }
+
+        // 4. Verify every selected file matches its racy-clean cached stat with unique inodes.
+        let mut seen_inodes = std::collections::HashSet::with_capacity(
+            self.selected.len() + self.validated.snapshot.project_rules.len(),
+        );
+        for path in &self.selected {
+            let Some(cached_opt) = self.stat_cache.get(path) else {
+                return Ok(false);
+            };
+            let full = self.source.path.join(path);
+            match cached_opt {
+                Some(cached) => {
+                    let Ok(meta) = std::fs::symlink_metadata(&full) else {
+                        return Ok(false);
+                    };
+                    if !meta_matches_racy_clean(&meta, cached) {
+                        return Ok(false);
+                    }
+                    if !seen_inodes.insert((meta.dev(), meta.ino())) {
+                        return Ok(false);
+                    }
+                }
+                None => match std::fs::symlink_metadata(&full) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => return Ok(false),
+                },
+            }
+        }
+
+        // 5. Verify every applicable rule file matches its racy-clean cached stat.
+        for rule in &self.validated.snapshot.project_rules {
+            let Some(cached) = self.rule_stat_cache.get(&rule.source) else {
+                return Ok(false);
+            };
+            let full = self.source.path.join(&rule.source);
+            let Ok(meta) = std::fs::symlink_metadata(&full) else {
+                return Ok(false);
+            };
+            if !meta_matches_racy_clean(&meta, cached) {
+                return Ok(false);
+            }
+            if !self.stat_cache.contains_key(&rule.source) && !seen_inodes.insert((meta.dev(), meta.ino())) {
+                return Ok(false);
+            }
+        }
+
+        // 6. Verify source and private visible roots again after stat checks.
+        self.source.verify_visible_root()?;
+        self.private.verify_visible_root()?;
+
+        Ok(true)
+    }
+
     fn internal_refresh(&mut self) -> Result<(), String> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if self.try_fast_refresh()? {
+            return Ok(());
+        }
+
         // 1. First verify source AND private visible roots.
         self.source.verify_visible_root()?;
         self.private.verify_visible_root()?;
@@ -293,6 +611,8 @@ impl State {
 
         self.hashes = snap.baseline;
         self.revision = new_revision;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.populate_stat_cache();
 
         Ok(())
     }
@@ -308,6 +628,17 @@ impl State {
             for path in paths {
                 let expected = self.hashes.get(path)
                     .ok_or_else(|| format!("path '{path}' not in selected paths"))?;
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                if !self.can_write(path) && self.is_path_racy_clean(path) {
+                    if let Some(Some(orig)) = self.originals.get(path) {
+                        if expected.as_deref() == Some(orig.sha256.as_str()) {
+                            if stop(path, &orig.bytes) {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                }
                 let snapshot = self.source.read(path, MAX_CAPTURE_PER_FILE)?;
                 if snapshot.as_ref().map(|s| &s.sha256) != expected.as_ref() {
                     return Err(format!("path '{path}' changed during search"));

@@ -545,20 +545,26 @@ pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<()
         ));
     }
 
-    let mut all_paths = Vec::new();
+    let inputs_set: std::collections::HashSet<&str> =
+        contract.inputs.iter().map(String::as_str).collect();
+    let mut all_paths = Vec::with_capacity(contract.inputs.len() + contract.write_scope.len());
     all_paths.extend(contract.inputs.iter());
     for w in &contract.write_scope {
-        if !all_paths.contains(&w) {
+        if !inputs_set.contains(w.as_str()) {
             all_paths.push(w);
         }
     }
 
     // Component-wise traversal for symlink detection and directory ancestry
+    let mut verified_dirs = std::collections::HashSet::<std::path::PathBuf>::new();
     for path_str in &all_paths {
         let mut curr = project_dir.to_path_buf();
         let segments: Vec<&str> = path_str.split('/').collect();
         for (i, seg) in segments.iter().enumerate() {
             curr.push(seg);
+            if i < segments.len() - 1 && verified_dirs.contains(&curr) {
+                continue;
+            }
             match fs::symlink_metadata(&curr) {
                 Ok(meta) => {
                     if meta.file_type().is_symlink() {
@@ -574,6 +580,7 @@ pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<()
                                 path_str, seg
                             ));
                         }
+                        verified_dirs.insert(curr.clone());
                     }
                 }
                 Err(_) => {
@@ -622,7 +629,7 @@ pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<()
                 if !meta.file_type().is_file() {
                     return Err(format!("write path '{}' exists but is not a regular file", wr));
                 }
-                if !contract.inputs.contains(wr) {
+                if !inputs_set.contains(wr.as_str()) {
                     return Err(format!(
                         "existing writable file '{}' must also be declared in inputs",
                         wr

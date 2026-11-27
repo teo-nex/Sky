@@ -151,7 +151,7 @@ impl Session {
         let seconds = validated.draft.budgets.seconds;
 
         let gate = Gate::from_budgets(tool_limit, seconds)?;
-        let state = State::open(project, sealed, policy, private)?;
+        let state = State::open_validated(validated, project, private)?;
 
         Ok(Session {
             state,

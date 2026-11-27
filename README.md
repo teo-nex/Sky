@@ -6,9 +6,11 @@ Sky is an experimental execution layer for AI coding agents. A parent delegates 
 
 **Sky 0.1.0-beta.4.6** is a local beta build for macOS Apple Silicon, Windows x64 and Linux x64. [Installation and first task](beta/CHATGPT-INSTALL.md).
 
-For a focused task in a large repository, choose the scoped snapshot option in the installer or use `--scoped` with `run` or `agent-init`. [Snapshot limits and examples](beta/README.en.md#boundaries-and-evidence).
+Sign in with ChatGPT and wait for `doctor` to confirm readiness. For a standalone report, put a task in `~/Sky/TASK.md` and supporting files in `~/Sky/Inputs`, then use the printed `work` command.
 
-Use the guided installer for ChatGPT sign-in or follow the local gateway instructions in [English](beta/README.en.md) or [Russian](beta/README.ru.md). Run `doctor --check-model` to check an already configured local gateway.
+Use `--guided` to configure MCP for a repository. For a focused change in a large repository, choose the scoped snapshot option or use `--scoped` with `run` or `agent-init`. [Snapshot limits and examples](beta/README.en.md#boundaries-and-evidence).
+
+For a local gateway, follow the manual guide in [English](beta/README.en.md) or [Russian](beta/README.ru.md). Run `doctor --check-model` to check an already configured gateway.
 
 The beta supports bounded repositories with explicit writable paths and operator-defined checks for Go, Rust, Node/JavaScript and Python. Checks run in a disposable copy using a pinned image. Windows uses Docker Desktop in Linux mode. macOS supports a local Podman machine or Docker Desktop. Token savings measured for [RC2 Study 2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) apply to that release and its study tasks.
 

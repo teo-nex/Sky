@@ -8,6 +8,83 @@ def load(name,path):
     spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 sky=load('beta_sky',HERE/'sky.py');installer=load('beta_installer',HERE/'install.py')
 class BetaTests(unittest.TestCase):
+    def test_chatgpt_doctor_requires_catalog_model_and_disk_space(self):
+        from chatgpt_auth import Session
+
+        for catalog, free, model_route, error in [
+            (['worker'], sky.MIN_RUN_DISK_BYTES, 'catalog_verified', None),
+            (['another-model'], sky.MIN_RUN_DISK_BYTES, 'failed', 'CHATGPT_MODEL_UNLISTED'),
+            (OSError('fixture network failure'), sky.MIN_RUN_DISK_BYTES, 'failed', 'CHATGPT_CATALOG_UNAVAILABLE'),
+            (['worker'], 1, 'catalog_verified', None),
+        ]:
+            with self.subTest(catalog=catalog, free=free), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                (base / 'runs').mkdir()
+                sky.save(base / 'config.json', {'model': 'worker', 'provider': 'chatgpt',
+                                               'check_backend': 'macos-seatbelt'})
+                output = io.StringIO()
+                with patch.object(sky, 'BASE', base), patch.object(sky, 'verify'), \
+                     patch.object(sky, 'probe_native_sandbox'), \
+                     patch.object(sky.shutil, 'disk_usage', return_value=SimpleNamespace(free=free)), \
+                     patch.object(sky.subprocess, 'check_output', return_value='Sky test'), \
+                     patch.object(sky, 'check_model_route') as completion, \
+                     patch.object(Session, 'models', return_value=catalog,
+                                  side_effect=catalog if isinstance(catalog, Exception) else None), \
+                     contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                    rc = sky.doctor(SimpleNamespace(check_model=True))
+                completion.assert_not_called()
+                receipt = json.loads(output.getvalue())
+                self.assertEqual(receipt, sky.read(next((base / 'runs').glob('*/RESULT.json'))))
+                self.assertEqual(receipt['model_route'], model_route)
+                self.assertEqual(receipt.get('model_error'), error)
+                self.assertEqual(receipt['model_calls'], 0)
+                self.assertEqual(rc, int(error is not None or free < sky.MIN_RUN_DISK_BYTES))
+
+    def test_default_onboarding_prepares_workspace_without_guided_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            prefix = root / 'installation'
+            prefix.mkdir()
+            source = root / 'archive'
+            source.mkdir()
+            manifest = {'version': sky.VERSION, 'files': {}}
+            for folder in (prefix, source):
+                sky.save(folder / 'MANIFEST.json', manifest)
+            sky.save(prefix / 'INSTALL.json', {'prefix': str(prefix), 'owned': True})
+            sky.save(prefix / 'config.json', {'provider': 'chatgpt', 'check_backend': 'macos-seatbelt'})
+            python = installer.interpreter(prefix)
+            python.parent.mkdir(parents=True)
+            python.touch()
+            args = SimpleNamespace(prefix=str(prefix), install_only=False, login_only=False, container=False,
+                                   install_engine=False, model=None, project=None, guided=False)
+            with patch.object(installer, 'verify_launch'), patch.object(installer.sys.stdin, 'isatty', return_value=True), \
+                 patch.object(installer.subprocess, 'run') as command, \
+                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                installer.onboard(source, args)
+            self.assertEqual([call.args[0][4:] for call in command.call_args_list],
+                             [['doctor'], ['work', '--prepare']])
+
+    def test_work_selects_explicit_inputs_and_one_new_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / 'workspace'
+            args = SimpleNamespace(workspace=str(root), prepare=True)
+            with contextlib.redirect_stdout(io.StringIO()):
+                sky.work(args)
+                (root / 'Inputs' / 'values.csv').write_text('item,value\na,2\n', encoding='utf-8')
+                (root / 'TASK.md').write_text('Summarize the values.', encoding='utf-8')
+                (root / 'Result-previous.md').write_text('previous', encoding='utf-8')
+                sky.work(args)
+            with patch.object(sky, 'run', return_value=0) as run, contextlib.redirect_stderr(io.StringIO()):
+                sky.work(SimpleNamespace(workspace=str(root), prepare=False))
+            job = run.call_args.args[0]
+            self.assertEqual(job.read, ['Inputs/values.csv'])
+            self.assertEqual(job.task_file, 'TASK.md')
+            self.assertEqual(job.write, [])
+            self.assertEqual(job.create, [job.workspace_report])
+            self.assertRegex(job.workspace_report, r'^Result-[0-9a-f]{12}\.md$')
+            self.assertTrue(job.apply and job.scoped)
+            self.assertEqual((root / 'Result-previous.md').read_text(), 'previous')
+
     @unittest.skipUnless(os.environ.get('SKY_TEST_INSTALLED_PREFIX'), 'requires the installed package')
     def test_installed_native_gateway_probe(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

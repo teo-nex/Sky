@@ -24,11 +24,12 @@ PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 MARKER = '<!-- SKY AGENT POLICY v1 -->'
 MAX_MESSAGE = 131072
 MAX_TASK_CHARS = 1000
+MAX_PLAN_STEPS = 8
 MAX_WRITABLE_PATHS = 64
 MAX_CHECKS = 16
 SKY_RUN_TIMEOUT_SECONDS = 720
 SKY_RUN_INSTRUCTION = (
-    'Call sky_run once and await its terminal result. '
+    'For one task call sky_run once. For related fixes use sky_run_plan once. Await the terminal result. '
     f'In Codex Code Mode start the call with // @exec: {{"yield_time_ms": {SKY_RUN_TIMEOUT_SECONDS * 1000}}} '
     'on its own first line. Keep the await in that call.'
 )
@@ -70,6 +71,16 @@ def validate_task(task):
             or '\x00' in task or any(0xd800 <= ord(c) <= 0xdfff for c in task)):
         raise ValueError(f'Task must contain 1–{MAX_TASK_CHARS} Unicode characters of nonblank text, without NUL')
     return task
+
+
+def plan_submission(args):
+    if set(args) != {'request_id', 'steps'}:
+        raise ValueError('Only request_id and steps are accepted; scope/model/checks cannot be overridden')
+    steps = args['steps']
+    if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_PLAN_STEPS:
+        raise ValueError(f'Plan must contain 1–{MAX_PLAN_STEPS} ordered steps')
+    task = '\n'.join(f'{index}. {validate_task(step).strip()}' for index, step in enumerate(steps, 1))
+    return {'request_id': args['request_id'], 'task': validate_task(task)}
 
 
 def validate_scope(project, files, write_paths, create_paths, checks, *, scoped=False):
@@ -663,6 +674,15 @@ def tools(parent_feedback=False):
                            'Use this single call for routine delegation; request_id is idempotent. '
                            'The candidate is never applied automatically.',
                            submission, ['request_id', 'task']))
+        result.append(tool('sky_run_plan',
+                           'Delegate a related set of fixes in one call and wait for one verified candidate. '
+                           'Provide ordered steps on the same project. A single worker follows them in one workspace '
+                           'with the configured scope and checks. Combined steps including numbering must fit '
+                           '1000 characters. Use this for related fixes and stop after the terminal result. '
+                           'The candidate is never applied automatically.',
+                           {'request_id': ident, 'steps': {'type': 'array', 'minItems': 1,
+                             'maxItems': MAX_PLAN_STEPS, 'items': submission['task']}},
+                           ['request_id', 'steps']))
     return result
 
 
@@ -727,8 +747,9 @@ def serve(sky, args):
                         name, arguments = params.get('name'), params.get('arguments', {})
                         if not isinstance(arguments, dict):
                             raise ValueError('Expected object tool arguments')
-                        if name == 'sky_run':
-                            manager.submit_and_notify(arguments, lambda result, ident=ident: complete(ident, result))
+                        if name in ('sky_run', 'sky_run_plan'):
+                            submission = plan_submission(arguments) if name == 'sky_run_plan' else arguments
+                            manager.submit_and_notify(submission, lambda result, ident=ident: complete(ident, result))
                             continue
                         if name == 'sky_policy' and not arguments:
                             result = manager.policy

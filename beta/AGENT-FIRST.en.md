@@ -1,4 +1,4 @@
-# Sky Agent First 0.1.0-beta.4 — headless integration
+# Sky Agent First 0.1.0-beta.4.1 — headless integration
 
 On macOS Apple Silicon the native core uses an existing local Linux arm64 OCI VM. On Windows x86-64, checks run through Docker Desktop. On Linux x86-64, they use Docker.
 
@@ -37,6 +37,7 @@ If file selection exceeds a cap, Sky reports the limit and the measured count or
 | --- | --- |
 | `sky_policy` | Inspect the operator-fixed model/configuration hashes, writable scope, checks and limits. |
 | `sky_run` | Submit once and receive the terminal state, candidate and evidence location when the worker finishes. The candidate is never applied automatically. Available unless parent feedback is enabled. |
+| `sky_run_plan` | Submit up to eight ordered steps as one job for a single worker. The steps and numbering must fit 1,000 characters. Scope and checks come from project policy. Review and apply the verified candidate through the ordinary workflow. |
 | `sky_submit` | Submit `{request_id, task}`; no authority overrides. |
 | `sky_status` | Poll RUNNING, SUCCEEDED, FAILED or CANCELLED. |
 | `sky_cancel` | Request cooperative cancellation; poll to a terminal receipt. |

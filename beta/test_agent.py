@@ -295,10 +295,27 @@ os._exit(41)
  def test_tools_feedback_is_explicit_opt_in(self):
   self.assertIn('sky_run',{t['name'] for t in agent.tools()})
   self.assertNotIn('sky_run',{t['name'] for t in agent.tools(True)})
+  self.assertNotIn('sky_run_plan',{t['name'] for t in agent.tools(True)})
   self.assertEqual(len(agent.tools(True)),7)
  def test_tools_expose_no_authority_overrides(self):
-  tools={t['name']:t['inputSchema'] for t in agent.tools()};self.assertEqual(len(tools),6)
+  tools={t['name']:t['inputSchema'] for t in agent.tools()};self.assertEqual(len(tools),7)
   for name in ('sky_submit','sky_run'):
    self.assertEqual(set(tools[name]['properties']),{'request_id','task'});self.assertFalse(tools[name]['additionalProperties'])
    self.assertEqual(tools[name]['properties']['task']['maxLength'],1000)
+  self.assertEqual(set(tools['sky_run_plan']['properties']), {'request_id', 'steps'})
+  self.assertFalse(tools['sky_run_plan']['additionalProperties'])
+ def test_plan_uses_one_job_and_rejects_invalid_steps_without_spending_budget(self):
+  self.args.max_jobs=1;self.install();m=self.manager_open()
+  args={'request_id':'plan','steps':['Fix option parsing','Preserve current environment behavior']}
+  for bad in (args|{'steps':[]}, args|{'steps':['a'*500]*2}, args|{'steps':['valid',42]}, args|{'write':['x.py']}):
+   with self.assertRaises(ValueError):
+    agent.plan_submission(bad)
+  self.assertEqual(len(m.jobs),0)
+  submission=agent.plan_submission(args)
+  self.assertEqual(submission['task'],'1. Fix option parsing\n2. Preserve current environment behavior')
+  result=m.submit(submission)
+  self.assertEqual(m.submit(submission)['request_id'],result['request_id'])
+  self.assertEqual(len(m.jobs),1)
+  with self.assertRaises(ValueError):
+   m.submit(agent.plan_submission(args|{'steps':['Different instructions']}))
 if __name__=='__main__':unittest.main()

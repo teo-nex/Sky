@@ -374,11 +374,7 @@ mod tests {
             assert_eq!(actual, text);
             assert_eq!(json::parse(header).unwrap().get("ok"), Some(&J::Bool(true)));
             let header = json::parse(header).unwrap();
-            if cfg!(feature = "study-atomic-edits") {
-                assert_eq!(header.get("sha256").and_then(J::as_str), Some("a".repeat(64).as_str()));
-            } else {
-                assert!(header.get("sha256").is_none());
-            }
+            assert!(header.get("sha256").is_none());
             assert!(header.get("id").is_none());
             assert_eq!(json::stringify(&original), before);
             assert!(json::stringify(&rendered).len() <= before.len());

@@ -1,4 +1,4 @@
-# Sky Agent First 0.1.0-beta.3 — headless integration
+# Sky Agent First 0.1.0-beta.4 — headless integration
 
 On macOS Apple Silicon the native core uses an existing local Linux arm64 OCI VM. On Windows x86-64, checks run through Docker Desktop. On Linux x86-64, they use Docker.
 

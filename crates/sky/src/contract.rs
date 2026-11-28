@@ -293,17 +293,21 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
         // Arbitrary password-bearing paths and data remain forbidden.
         let is_password_validation_source = !is_write && is_terminal
             && seg.is_ascii() && seg.eq_ignore_ascii_case("password_validation.py");
-        // A read-only source filename can legitimately contain a word such as
-        // password/token/secret (a reset form component, a tokenizer wrapper).
-        // Writes stay forbidden, and non-source/data files keep the lexical
-        // secret-file policy.
-        let is_readonly_source = !is_write && is_terminal && seg.is_ascii()
-            && seg_lower.rsplit_once('.').map_or(false, |(_, ext)| SOURCE_EXTS.contains(&ext));
+        // A read-only React password component is ordinary UI source, not a
+        // credential file. Keep the exception narrow: PascalCase component,
+        // tsx/jsx, read-only. Writes and lowercase/data secret-looking names
+        // retain the lexical policy (token.py, secrets.ts, tokenizer-password.ts).
+        let is_component_password_source = !is_write && is_terminal && seg.is_ascii()
+            && seg_lower.rsplit_once('.').map_or(false, |(stem, ext)| {
+                matches!(ext, "tsx" | "jsx")
+                    && stem.as_bytes().first().is_some_and(|c| c.is_ascii_uppercase())
+                    && stem.contains("password")
+            });
         let is_forbidden_keyword = (seg_lower.contains("secret")
             || seg_lower.contains("credential")
             || (seg_lower.contains("password") && !is_password_validation_source)
             || (seg_lower.contains("token") && !is_lexical_source))
-            && !is_readonly_source;
+            && !is_component_password_source;
 
         let has_config = seg_lower.contains("config");
         let is_allowed_config = if has_config && is_terminal && seg.is_ascii() {
@@ -704,15 +708,15 @@ mod tests {
     fn read_only_source_names_with_secret_words_are_inputs() {
         for path in [
             "app/src/components/admin/AdminResetPasswordForm.tsx",
-            "src/secrets.ts",
-            "src/token-store.ts",
-            "src/credential-helper.py",
+            "app/src/components/admin/AdminResetPasswordView.tsx",
+            "app/src/components/admin/StepUpPasswordField.tsx",
         ] {
             assert!(validate_path_syntax(path, false).is_ok(), "{path}");
             assert!(validate_path_syntax(path, true).is_err(), "{path}");
         }
-        assert!(validate_path_syntax("secrets.json", false).is_err());
-        assert!(validate_path_syntax("password.txt", false).is_err());
+        for path in ["secrets.ts", "src/token-store.ts", "src/credential-helper.py", "tokenizer-password.ts", "password.txt", "secrets.json"] {
+            assert!(validate_path_syntax(path, false).is_err(), "{path}");
+        }
     }
 
     #[test]

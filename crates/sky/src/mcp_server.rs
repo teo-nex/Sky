@@ -7,6 +7,7 @@
 //! and structured JSONL logs to stderr.
 
 use std::collections::BTreeMap;
+use std::borrow::Cow;
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -214,8 +215,39 @@ fn read_live_status(path: &Path) -> JsonValue {
         .unwrap_or(JsonValue::Null)
 }
 
+fn delivered_final<'a>(entry: &'a JobEntry, installation: &str) -> Option<Cow<'a, JsonValue>> {
+    let record = entry.final_receipt.as_ref()?;
+    if record.get("state").and_then(JsonValue::as_str) != Some("SUCCEEDED") {
+        return Some(Cow::Borrowed(record));
+    }
+    if record.get("result").is_some_and(|r| {
+        crate::candidate_delivery::verify_delivery(Path::new(installation), r).is_ok()
+    }) {
+        return Some(Cow::Borrowed(record));
+    }
+    let mut failure = vec![
+        ("ok".into(), JsonValue::Bool(false)),
+        ("error".into(), JsonValue::String("CANDIDATE_INVALIDATED: verified candidate changed or is missing".into())),
+    ];
+    if let Some(result) = record.get("result") {
+        for key in ["usage", "run_id", "worker_telemetry"] {
+            if let Some(value) = result.get(key) {
+                failure.push((key.into(), value.clone()));
+            }
+        }
+    }
+    Some(Cow::Owned(JsonValue::Object(vec![
+        ("state".into(), JsonValue::String("FAILED".into())),
+        ("result".into(), JsonValue::Object(failure)),
+    ])))
+}
+
 fn job_status_json(entry: &JobEntry, installation: &str) -> JsonValue {
-    let state = match &entry.final_receipt {
+    status_fields(entry, installation, delivered_final(entry, installation).as_deref())
+}
+
+fn status_fields(entry: &JobEntry, installation: &str, delivery: Option<&JsonValue>) -> JsonValue {
+    let state = match delivery {
         Some(f) => f.get("state").and_then(JsonValue::as_str).unwrap_or("FAILED").to_string(),
         None => "RUNNING".to_string(),
     };
@@ -229,7 +261,7 @@ fn job_status_json(entry: &JobEntry, installation: &str) -> JsonValue {
         ("live_log".into(), JsonValue::String(live_log.display().to_string())),
         ("live_status".into(), read_live_status(&entry.status_file)),
     ];
-    if let Some(f) = &entry.final_receipt {
+    if let Some(f) = delivery {
         if state != "SUCCEEDED" {
             if let Some(err) = f.get("error").or_else(|| f.get("result").and_then(|r| r.get("error"))) {
                 fields.push(("error".into(), err.clone()));
@@ -479,7 +511,7 @@ fn handle_tool_call(
                 ("request_id".into(), JsonValue::String(entry.request_id.clone())),
                 ("evidence_directory".into(), JsonValue::String(entry.folder.display().to_string())),
                 ("live_log".into(), JsonValue::String(PathBuf::from(&install).join("runs/latest.log").display().to_string())),
-                ("final".into(), entry.final_receipt.clone().unwrap_or(JsonValue::Null)),
+                ("final".into(), delivered_final(entry, &install).map(Cow::into_owned).unwrap_or(JsonValue::Null)),
             ]))
         }
         "sky_status" => {
@@ -498,12 +530,13 @@ fn handle_tool_call(
         "sky_result" => {
             let ident = args.get("request_id").and_then(JsonValue::as_str).ok_or("Missing request_id")?;
             let entry = guard.jobs.get(ident).ok_or("Unknown request identity")?;
-            let mut status_obj = match job_status_json(entry, &install) {
+            let delivery = delivered_final(entry, &install);
+            let mut status_obj = match status_fields(entry, &install, delivery.as_deref()) {
                 JsonValue::Object(f) => f,
                 _ => vec![],
             };
             status_obj.push(("evidence_directory".into(), JsonValue::String(entry.folder.display().to_string())));
-            status_obj.push(("final".into(), entry.final_receipt.clone().unwrap_or(JsonValue::Null)));
+            status_obj.push(("final".into(), delivery.map(Cow::into_owned).unwrap_or(JsonValue::Null)));
             Ok(JsonValue::Object(status_obj))
         }
         _ => Err(format!("Unknown tool: {name}")),

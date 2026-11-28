@@ -10,6 +10,7 @@ pub mod approval_apply;
 pub mod artifact_capture;
 pub mod artifacts;
 pub mod backups;
+pub mod candidate_delivery;
 pub mod checks;
 mod telemetry;
 pub mod command;

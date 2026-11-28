@@ -474,7 +474,17 @@ fn validate_verified(
     if !candidate.is_dir() {
         return Err("Candidate workspace missing".into());
     }
-    let snaps = receipt::validate_candidate(&candidate, &receipt, selection, writable, creates)?;
+    for name in receipt.files.keys() {
+        if !selection.files.contains_key(name) && !creates.contains(name) {
+            return Err(format!("Candidate contains a file outside the sealed scope: {name}"));
+        }
+    }
+    let snaps = receipt.capture(&candidate, writable)?;
+    for name in writable {
+        if !snaps.contains_key(name) {
+            return Err(format!("Candidate is missing writable file: {name}"));
+        }
+    }
     Ok((receipt, snaps))
 }
 

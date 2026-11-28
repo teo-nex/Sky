@@ -14,9 +14,7 @@ use std::path::{Path, PathBuf};
 
 use sky::native_fs::{FileSnapshot, Root};
 
-pub const MAX_FILE: u64 = 4 * 1024 * 1024;
-pub const MAX_TOTAL: u64 = 32 * 1024 * 1024;
-pub const MAX_FILES: usize = 2048;
+pub use sky::candidate_delivery::{MAX_FILE, MAX_FILES, MAX_TOTAL};
 pub const MAX_WRITABLE: usize = 64;
 pub const MAX_CHECKS: usize = 16;
 pub const MAX_TASK_CHARS: usize = 1000;

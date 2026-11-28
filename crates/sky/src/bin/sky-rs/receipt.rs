@@ -12,18 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+pub use sky::candidate_delivery::{load, Receipt};
 use sky::json::JsonValue;
 use sky::native_fs::{FileSnapshot, Root};
 
-use super::selection::{Selection, MAX_FILE, MAX_FILES, MAX_TOTAL};
+use super::selection::{Selection, MAX_FILE};
 use super::util::{n, obj, s, save_json, strings};
-
-pub struct Receipt {
-    pub revision: String,
-    pub files: BTreeMap<String, String>,
-    pub directories: BTreeSet<String>,
-    pub sha256: String,
-}
 
 enum Written {
     Created { name: String, sha: String },
@@ -36,161 +30,6 @@ impl Written {
             Self::Created { name, .. } | Self::Replaced { name, .. } => name.clone(),
         }
     }
-}
-
-pub fn load(state: &Path) -> Result<Receipt, String> {
-    let path = state.join("VERIFIED-CANDIDATE.json");
-    let meta = fs::symlink_metadata(&path).map_err(|_| "Verified candidate receipt missing".to_string())?;
-    if !meta.is_file() || meta.len() > 1_048_576 {
-        return Err("Invalid candidate receipt".into());
-    }
-    let bytes = fs::read(&path).map_err(|e| format!("cannot read candidate receipt: {e}"))?;
-    let sha256 = sky::sha256::hex(&bytes);
-    let value = sky::json::parse_control(
-        std::str::from_utf8(&bytes).map_err(|_| "Invalid candidate receipt")?,
-    )
-    .map_err(|_| "Invalid candidate receipt")?;
-    let revision = value
-        .get("revision")
-        .and_then(JsonValue::as_str)
-        .ok_or("Invalid candidate receipt revision")?
-        .to_string();
-    let files_obj = value
-        .get("files")
-        .and_then(JsonValue::as_object)
-        .ok_or("Invalid candidate receipt files")?;
-    let mut files = BTreeMap::new();
-    for (name, hash) in files_obj {
-        files.insert(
-            name.clone(),
-            hash.as_str().ok_or("Invalid candidate receipt file digest")?.to_string(),
-        );
-    }
-    let directories = value
-        .get("directories")
-        .and_then(JsonValue::as_array)
-        .ok_or("Invalid candidate receipt directories")?
-        .iter()
-        .map(|v| v.as_str().map(str::to_string).ok_or("Invalid candidate directory"))
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    Ok(Receipt { revision, files, directories, sha256 })
-}
-
-/// Walks the candidate and returns snapshots for the writable paths only.
-pub fn validate_candidate(
-    candidate: &Path,
-    receipt: &Receipt,
-    selection: &Selection,
-    writable: &[String],
-    creates: &[String],
-) -> Result<BTreeMap<String, FileSnapshot>, String> {
-    let root = Root::open(candidate)?;
-    let mut seen_files = BTreeSet::new();
-    let mut seen_dirs = BTreeSet::new();
-    let mut total: u64 = 0;
-    let mut writable_snaps = BTreeMap::new();
-    walk(
-        candidate,
-        "",
-        0,
-        &root,
-        receipt,
-        selection,
-        writable,
-        &mut seen_files,
-        &mut seen_dirs,
-        &mut total,
-        &mut writable_snaps,
-    )?;
-    if seen_files.len() > MAX_FILES {
-        return Err("Candidate file-count limit exceeded".into());
-    }
-    if seen_files != receipt.files.keys().cloned().collect() {
-        return Err("Candidate files or directories are missing".into());
-    }
-    if seen_dirs != receipt.directories {
-        return Err("Candidate directories differ from verified revision".into());
-    }
-    for name in creates {
-        if !writable_snaps.contains_key(name) {
-            return Err(format!("Candidate is missing created file: {name}"));
-        }
-    }
-    Ok(writable_snaps)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn walk(
-    project: &Path,
-    relative: &str,
-    depth: usize,
-    root: &Root,
-    receipt: &Receipt,
-    selection: &Selection,
-    writable: &[String],
-    seen_files: &mut BTreeSet<String>,
-    seen_dirs: &mut BTreeSet<String>,
-    total: &mut u64,
-    writable_snaps: &mut BTreeMap<String, FileSnapshot>,
-) -> Result<(), String> {
-    if depth > 64 {
-        return Err("Candidate nesting exceeds 64 levels".into());
-    }
-    let dir = if relative.is_empty() { project.to_path_buf() } else { project.join(relative) };
-    for entry in fs::read_dir(&dir).map_err(|e| format!("cannot list candidate: {e}"))? {
-        let entry = entry.map_err(|e| format!("cannot list candidate: {e}"))?;
-        let name = entry.file_name()
-            .into_string()
-            .map_err(|_| "Candidate contains a non-UTF-8 path".to_string())?;
-        let child_rel = if relative.is_empty() { name.clone() } else { format!("{relative}/{name}") };
-        let meta = fs::symlink_metadata(dir.join(&name))
-            .map_err(|e| format!("cannot inspect candidate '{child_rel}': {e}"))?;
-        if meta.file_type().is_symlink() {
-            return Err(format!("Candidate contains a symlink: {child_rel}"));
-        }
-        if meta.is_dir() {
-            if !receipt.directories.contains(&child_rel) {
-                return Err(format!("Candidate contains an unverified directory: {child_rel}"));
-            }
-            seen_dirs.insert(child_rel.clone());
-            walk(
-                project, &child_rel, depth + 1, root, receipt, selection, writable,
-                seen_files, seen_dirs, total, writable_snaps,
-            )?;
-        } else if meta.is_file() {
-            if seen_files.len() >= MAX_FILES {
-                return Err("Candidate file-count limit exceeded".into());
-            }
-            if !seen_files.insert(child_rel.clone()) {
-                return Err(format!("Candidate duplicate path: {child_rel}"));
-            }
-            let expected = receipt
-                .files
-                .get(&child_rel)
-                .ok_or_else(|| format!("Candidate file is not in the verified receipt: {child_rel}"))?;
-            let snapshot = root
-                .read(&child_rel, MAX_FILE as usize)?
-                .ok_or_else(|| format!("Candidate file disappeared: {child_rel}"))?;
-            if &snapshot.sha256 != expected {
-                return Err(format!("Candidate differs from verified revision: {child_rel}"));
-            }
-            *total = total.saturating_add(snapshot.bytes.len() as u64);
-            if *total > MAX_TOTAL {
-                return Err("Candidate total-size limit exceeded".into());
-            }
-            if let Some(baseline) = selection.files.get(&child_rel) {
-                if !writable.contains(&child_rel) && snapshot.sha256 != baseline.sha256 {
-                    return Err(format!("Candidate changed a read-only input: {child_rel}"));
-                }
-            }
-            if writable.contains(&child_rel) {
-                writable_snaps.insert(child_rel, snapshot);
-            }
-        } else {
-            return Err(format!("Candidate contains a non-regular file: {child_rel}"));
-        }
-    }
-    Ok(())
 }
 
 fn plan_document(

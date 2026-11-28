@@ -34,15 +34,19 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let engine = engine::resolve(opts.one("engine"), engine::installed(&base).as_deref())?;
 
     let task_file = opts.one("task-file");
-    let task = opts.one("task");
+    let mut task_stdin = String::new();
+    let task = if opts.flag("task-stdin") {
+        use std::io::Read;
+        if opts.one("task").is_some() || opts.flag("stdio") { return Err("Conflicting task input modes".into()); }
+        std::io::stdin().take(4001).read_to_string(&mut task_stdin).map_err(|_|"Invalid UTF-8 task")?;
+        if task_stdin.len()>4000 { return Err("Task exceeds byte limit".into()); }
+        Some(task_stdin.trim())
+    } else { opts.one("task") };
     if task.is_some() == task_file.is_some() {
         return Err("Use exactly one of --task or --task-file".into());
     }
-    if opts.flag("stdio") {
-        return Err("--stdio framed relay is not ported yet".into());
-    }
-    if opts.one("parent-feedback-control").is_some() {
-        return Err("--parent-feedback-control requires the Python launcher".into());
+    if opts.flag("stdio") && (config.chatgpt || config.base_url.starts_with("https://")) {
+        return Err("Provider installations use their own authenticated transport".into());
     }
 
     let writes = opts.all("write");
@@ -64,14 +68,14 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let scoped = opts.flag("scoped");
     let reads = opts.all("read");
     let input_names = scoped_names(opts, &reads, &writes, task_file, &pinned, scoped)?;
-    let selection = selection::select(&project, input_names.as_deref())?;
+    let selection = selection::select_with(&project, input_names.as_deref(),opts.flag("exclude-media"),&opts.all("include-build-file"))?;
     let scope = selection::validate_scope(&project, &selection, &writes, &creates, scoped)?;
 
     let commands: Vec<Vec<String>> = checks
         .iter()
         .map(|check| selection::parse_command(check))
         .collect::<Result<_, _>>()?;
-    if engine != Engine::NativeMacos {
+    if engine == Engine::Host {
         for argv in &commands {
             host_check_supported(argv)?;
         }
@@ -79,7 +83,8 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
 
     let (goal, requirement) = match task_file {
         Some(name) => {
-            let goal = contract::task_file_goal(name, &selection, &scope.writable)?;
+            let mut goal = contract::task_file_goal(name, &selection, &scope.writable)?;
+            if let Some(report) = opts.one("workspace-report") { goal.push_str(&format!(" Deliver the answer as UTF-8 Markdown at {report}.")); }
             (goal.clone(), goal)
         }
         None => {
@@ -136,8 +141,24 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     save_json(&run.join("operator.json"), &docs.policy.to_json_value())?;
     let sealed = contract::seal(&public, &docs)?;
     util::write_new(&run.join("task.contract"), sealed.as_bytes(), 0o600)?;
-    save_json(&run.join("request.json"), &contract::request(&goal))?;
-    let (worker_config, bridge) = config.worker_route()?;
+    let mut request = contract::request(&goal);
+    if let Some(control) = opts.one("parent-feedback-control") {
+        if !cfg!(feature="study-parent-feedback") { return Err("Build sky-rs with study-parent-feedback".into()); }
+        let folder = Path::new(control);
+        let held = sky::native_fs::Root::open(folder)?;
+        if !folder.starts_with(base.join("runs")) { return Err("Invalid parent feedback directory".into()); }
+        let channel = obj(vec![("schema",n(1)),("run",s(run.display().to_string())),("state",s(run.join("state").display().to_string()))]);
+        held.create("PARENT-CHANNEL.json",sky::json::stringify(&channel).as_bytes(),0o600)?;
+        util::set_field(&mut request,"parent_feedback",JsonValue::Bool(true));
+    }
+    save_json(&run.join("request.json"), &request)?;
+    let (worker_config, bridge) = if opts.flag("stdio") {
+        let bridge = super::provider::Bridge::relay(run.join("relay"),&config.model)?;
+        let mut worker = config.clone();
+        worker.base_url = bridge.url.clone();
+        worker.api_key_env = "SKY_WORKER_ROUTE_TOKEN".into();
+        (worker,Some(bridge))
+    } else { config.worker_route(&base)? };
     util::write_new(&run.join("config.json"), worker_config.text().as_bytes(), 0o600)?;
 
     let cancel_path = opts.one("cancel-file").map(PathBuf::from)
@@ -217,7 +238,8 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         ("seconds", JsonValue::Number(format!("{seconds:.3}"))),
         ("error", opt_s(apply_error.as_deref().or(error.as_deref()))),
         ("model", s(config.model.clone())),
-        ("model_provider", s("gateway")),
+        ("model_provider", s(if config.chatgpt { "chatgpt" } else if config.base_url.starts_with("https://") { "custom" } else { "gateway" })),
+        ("run_id", s(run.file_name().unwrap_or_default().to_string_lossy())),
         ("source_changed_without_apply", JsonValue::Bool(false)),
         ("usage", worker_usage(&response)),
     ]);
@@ -236,7 +258,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         util::set_field(&mut result, "task_input_sha256", s(baselines[name].clone()));
     }
     save_json(&run.join("RESULT.json"), &result)?;
-    println!("{}", sky::json::stringify(&result));
+    if opts.flag("stdio") {
+        println!("{}",sky::json::stringify(&obj(vec![("v",n(1)),("type",s("result")),("result",result.clone())])));
+    } else { println!("{}", sky::json::stringify(&result)); }
     let code = if result.get("ok") == Some(&JsonValue::Bool(true)) { 0 } else { 1 };
     Ok((result, code))
 }
@@ -289,6 +313,7 @@ fn scoped_names(
 }
 
 pub(super) fn host_check_supported(argv: &[String]) -> Result<(), String> {
+    if sky::builtin_check::supported(argv) { return Ok(()); }
     if argv.first().map(String::as_str) != Some("python3") {
         return Err(
             "Host checks currently support python3 -I [-B] -c ...; use --engine native on macOS \
@@ -390,6 +415,9 @@ fn spawn_worker(
     }
     if engine == Engine::Host {
         command.env("SKY_HOST_CHECKS", "1");
+    }
+    if matches!(engine, Engine::Docker | Engine::Podman) {
+        command.env("SKY_STANDALONE_OCI", base.join("runtime/engine.json"));
     }
     if matches!(engine, Engine::NativeMacos | Engine::Host) {
         if let Ok(text) = fs::read_to_string(base.join("runtime/python.path")) {

@@ -1,6 +1,7 @@
 //! One authenticated loopback route per worker. Only this process holds the upstream key.
 
 use std::net::{Ipv4Addr, TcpListener};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use reqwest::{Client, Url, header};
@@ -40,12 +41,23 @@ pub struct Bridge {
 }
 
 impl Bridge {
+    pub fn relay(root:PathBuf,model:&str) -> Result<Self,String> {
+        Self::listen(None,None,Some(super::relay::Relay::new(root)?),model,Duration::from_secs(600))
+    }
+    pub fn chatgpt(base: PathBuf, model: &str, seconds: u64) -> Result<Self, String> {
+        Self::listen(None, Some(base), None, model, Duration::from_secs(seconds))
+    }
+
     pub fn start(base: &str, model: &str, key_env: &str) -> Result<Self, String> {
         let upstream = endpoint(base)?;
         let secret = std::env::var(key_env).map_err(|_| "Missing provider credential")?;
         if secret.is_empty() || secret.len() > 4096 || !secret.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("Invalid provider credential".into());
         }
+        Self::listen(Some((upstream,secret)), None, None, model, TURN_TIMEOUT)
+    }
+
+    fn listen(remote: Option<(Url,String)>, session: Option<PathBuf>, relay:Option<super::relay::Relay>, model: &str, budget: Duration) -> Result<Self, String> {
         let mut bytes = [0; 32];
         getrandom::getrandom(&mut bytes).map_err(|_| "Cannot generate bridge credential")?;
         let token = sky::sha256::hex(&bytes);
@@ -59,13 +71,14 @@ impl Bridge {
         let client = Client::builder()
             .https_only(true).no_proxy().redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(10))
-            .timeout(TURN_TIMEOUT).build().map_err(|_| "Cannot initialise TLS client")?;
+            .timeout(budget).build().map_err(|_| "Cannot initialise TLS client")?;
         let listener = {
             let _entered = runtime.enter();
             tokio::net::TcpListener::from_std(listener).map_err(|_| "Cannot start worker route")?
         };
         runtime.spawn(async move {
             let mut turns = 0;
+            let mut conversation = super::responses::Conversation::default();
             while let Ok((mut socket, _)) = listener.accept().await {
                 let request = timeout(LOCAL_TIMEOUT, read_request(&mut socket, &bearer, &model)).await;
                 let body = match request {
@@ -77,7 +90,28 @@ impl Bridge {
                 turns += 1;
                 // Once streaming starts, a failure must leave the message incomplete.
                 // Never turn a truncated response into a successful zero-sized final chunk.
-                let _ = timeout(TURN_TIMEOUT, forward(&client, &upstream, &secret, body, &mut socket)).await;
+                if let Some((upstream,secret)) = &remote {
+                    let _ = timeout(budget, forward(&client, upstream, secret, body, &mut socket)).await;
+                } else {
+                    let result = async {
+                        if let Some(base) = &session {
+                            conversation.turn(&client,base,&body).await.map(|v|(200,v))
+                        } else if let Some(relay) = &relay {
+                            relay.request(body).await
+                        } else { Err(500) }
+                    };
+                    match timeout(budget,result).await {
+                        Ok(Ok((status,wire))) => {
+                            let header = format!("HTTP/1.1 {status} Response\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",wire.len());
+                            let _ = timeout(LOCAL_TIMEOUT, async {
+                                socket.write_all(header.as_bytes()).await?;
+                                socket.write_all(&wire).await
+                            }).await;
+                        }
+                        Ok(Err(code)) => reject(&mut socket,code).await,
+                        Err(_) => reject(&mut socket,504).await,
+                    }
+                }
             }
         });
         Ok(Self { url: format!("http://127.0.0.1:{port}/v1"), token, _runtime: runtime })

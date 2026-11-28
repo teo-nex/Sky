@@ -361,10 +361,17 @@ mod study_impl {
         execute_until(row, paths, &std::sync::atomic::AtomicBool::new(false), crate::model_client::Deadline::Unlimited)
     }
 
-    // Select the operator-configured backend before creating any OCI state.
+        // Select the operator-configured backend before creating any OCI state.
     pub fn execute_until(row: &PolicyRow, paths: &CommandPaths,
         cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
     ) -> Result<CommandReceipt, String> {
+        if crate::builtin_check::supported(&row.argv) {
+            check_execution(cancel,deadline)?;
+            return crate::builtin_check::run(&row.argv,paths);
+        }
+        if std::env::var_os("SKY_STANDALONE_OCI").is_some() {
+            return crate::container_engine::execute(row, paths, cancel, deadline);
+        }
         #[cfg(target_os = "macos")]
         if super::uses_macos_sandbox() {
             return execute_until_macos_native(row, paths, cancel, deadline);

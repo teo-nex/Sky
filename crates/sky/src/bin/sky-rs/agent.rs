@@ -55,7 +55,8 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         .cloned()
         .collect();
     let names: Vec<_> = names.into_iter().collect();
-    let selected = selection::select(&project, scoped.then_some(names.as_slice()))?;
+    let build = opts.all("include-build-file");
+    let selected = selection::select_with(&project, scoped.then_some(names.as_slice()),opts.flag("exclude-media"),&build)?;
     let scope = selection::validate_scope(&project, &selected, &writes, &creates, scoped)?;
     let mut check_inputs = Vec::new();
     for name in pinned.into_iter().collect::<BTreeSet<_>>() {
@@ -95,7 +96,22 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     if scoped {
         util::set_field(&mut policy, "scoped_inputs", strings(&names));
     }
+    if opts.flag("exclude-media") { util::set_field(&mut policy,"exclude_media",JsonValue::Bool(true)); }
+    if !build.is_empty() { util::set_field(&mut policy,"include_build_files",strings(&build)); }
+    if opts.flag("parent-feedback") {
+        if !cfg!(feature="study-parent-feedback") { return Err("Build sky-rs with study-parent-feedback".into()); }
+        util::set_field(&mut policy,"parent_feedback",JsonValue::Bool(true));
+    }
+    if opts.flag("codex-handoff-only") {
+        if !opts.flag("codex") || opts.flag("parent-feedback") { return Err("Handoff requires --codex without parent feedback".into()); }
+        util::set_field(&mut policy,"handoff_only",JsonValue::Bool(true));
+    }
+    if let Some(session) = opts.one("session-identity") { util::set_field(&mut policy,"session",s(session)); }
     for &(key, file) in NATIVE_PINS {
+        if file=="runtime/python.path" && !base.join(file).try_exists().map_err(|e|e.to_string())? {
+            util::set_field(&mut policy,key,s("absent"));
+            continue;
+        }
         let text = sky::contract::read_control_file(&base.join(file))?;
         util::set_field(&mut policy, key, s(sky::sha256::hex(text.as_bytes())));
     }
@@ -109,7 +125,7 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     verify_standalone(&path, &sha, exe.clone())?;
-    registration(&path, &sha, &exe, &config.api_key_env)
+    registration(&path, &sha, &exe, if config.chatgpt {""} else {&config.api_key_env})
 }
 
 pub(super) fn registration(path: &Path, sha: &str, exe: &Path, key_env: &str) -> Result<JsonValue, String> {
@@ -134,7 +150,8 @@ pub(super) fn registration(path: &Path, sha: &str, exe: &Path, key_env: &str) ->
                     s(exe.to_str().ok_or("Non-Unicode executable path")?),
                 ),
                 ("args", JsonValue::Array(args.into_iter().map(s).collect())),
-                ("env_vars", JsonValue::Array(vec![s(key_env)])),
+                ("env_vars", JsonValue::Array(if key_env.is_empty() {vec![]} else {vec![s(key_env)]})),
+                ("startup_timeout_sec", n(20)),("tool_timeout_sec", n(720)),
             ]),
         ),
     ]))

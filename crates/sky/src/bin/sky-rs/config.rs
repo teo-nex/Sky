@@ -19,6 +19,8 @@ use super::{Opts, VERSION};
 
 #[derive(Debug, Clone)]
 pub struct ConfigFile {
+    pub chatgpt: bool,
+    turn_seconds: u64,
     pub base_url: String,
     pub model: String,
     pub api_key_env: String,
@@ -36,12 +38,17 @@ impl ConfigFile {
         sky::model_client::Config::parse(&worker.text()).map(|_| ())
     }
 
-    pub fn worker_route(&self) -> Result<(Self, Option<Bridge>), String> {
-        if !self.base_url.starts_with("https://") {
+    pub fn worker_route(&self, base: &Path) -> Result<(Self, Option<Bridge>), String> {
+        if !self.chatgpt && !self.base_url.starts_with("https://") {
             return Ok((self.clone(), None));
         }
-        let bridge = Bridge::start(&self.base_url, &self.model, &self.api_key_env)?;
+        let bridge = if self.chatgpt {
+            Bridge::chatgpt(base.to_owned(), &self.model, self.turn_seconds)?
+        } else {
+            Bridge::start(&self.base_url, &self.model, &self.api_key_env)?
+        };
         let mut worker = self.clone();
+        worker.chatgpt = false;
         worker.base_url = bridge.url.clone();
         worker.api_key_env = "SKY_WORKER_ROUTE_TOKEN".into();
         Ok((worker, Some(bridge)))
@@ -82,6 +89,7 @@ pub fn parse_text(text: &str) -> Result<ConfigFile, String> {
     let installed_url = util::require_str(&raw, "base_url")?;
     let base_url = match (raw.get("provider"), raw.get("upstream_url")) {
         (None, None) => installed_url,
+        (Some(kind), None) if kind.as_str() == Some("chatgpt") => "http://127.0.0.1:1/v1".into(),
         (Some(kind), Some(url)) if matches!(kind.as_str(), Some("custom" | "opencode-go")) => {
             let url = url.as_str().ok_or("Invalid upstream URL")?;
             provider::endpoint(url)?;
@@ -95,6 +103,8 @@ pub fn parse_text(text: &str) -> Result<ConfigFile, String> {
     // The core config parser is the single validator for routes, key names,
     // model names, token limits and reasoning effort.
     let config = ConfigFile {
+        chatgpt: raw.get("provider").and_then(JsonValue::as_str) == Some("chatgpt"),
+        turn_seconds: turn_budget(raw.get("model_turn_seconds").map(|v| v.as_u64().unwrap_or(0)))?,
         base_url,
         model: util::require_str(&raw, "model")?,
         api_key_env: util::require_str(&raw, "api_key_env")?,
@@ -112,13 +122,15 @@ pub fn parse_text(text: &str) -> Result<ConfigFile, String> {
     Ok(config)
 }
 
+fn turn_budget(seconds: Option<u64>) -> Result<u64,String> {
+    let seconds = seconds.unwrap_or(300);
+    if !(30..=900).contains(&seconds) { return Err("--model-turn-seconds must be in 30..900".into()); }
+    Ok(seconds)
+}
+
 fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
-    if opts.flag("chatgpt") {
-        return Err(
-            "The ChatGPT-plan provider is not ported yet. Use a local OpenAI-compatible gateway \
-             with --base-url http://127.0.0.1:PORT/v1 and --model."
-                .into(),
-        );
+    if opts.flag("chatgpt") && ["provider","base-url","key-env"].iter().any(|k| opts.one(k).is_some()) {
+        return Err("ChatGPT uses its own fixed issuer and route".into());
     }
     let preset = match opts.one("provider") {
         Some("opencode-go") => true,
@@ -138,11 +150,14 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
     let model = opts
         .one("model")
         .or(preset.then_some("deepseek-v4.1-flash"))
+        .or(opts.flag("chatgpt").then_some("gpt-6.2-sol"))
         .ok_or("Use setup --model to select a provider model.")?
         .to_string();
     let api_key_env = opts.one("key-env").unwrap_or(if preset { "OPENCODE_API_KEY" } else { "SKY_API_KEY" }).to_string();
     let reasoning_effort = opts.one("reasoning-effort").unwrap_or("high").to_string();
     let config = ConfigFile {
+        chatgpt: opts.flag("chatgpt"),
+        turn_seconds: turn_budget(opts.one("model-turn-seconds").map(|s| s.parse().unwrap_or(0)))?,
         base_url,
         model,
         api_key_env,
@@ -154,13 +169,17 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
 }
 
 pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
-    if opts.flag("pull-image") {
-        return Err("Container image provisioning is not ported yet; this draft runs host/native checks.".into());
+    let requested = opts.one("engine");
+    let container = requested.filter(|s| matches!(*s,"podman"|"docker"));
+    if requested.is_some_and(|s| !matches!(s,"podman"|"docker"|"native"|"native_macos"|"host")) {
+        return Err("Unknown setup engine".into());
     }
-    if opts.one("image").is_some() {
-        return Err("Container image profiles are not ported yet; omit --image for host/native checks.".into());
+    if container.is_some() && opts.flag("native-sandbox") { return Err("Choose one execution engine".into()); }
+    if container.is_none() && (opts.flag("pull-image") || opts.one("image").is_some() || opts.one("engine-endpoint").is_some()) {
+        return Err("Specify --engine docker or podman for an OCI installation".into());
     }
-    let native = opts.flag("native-sandbox") || cfg!(target_os = "macos");
+    let native = opts.flag("native-sandbox") || matches!(requested,Some("native"|"native_macos"))
+        || requested.is_none() && cfg!(target_os = "macos");
     if native && !cfg!(target_os = "macos") {
         return Err("--native-sandbox is supported on macOS only.".into());
     }
@@ -172,16 +191,31 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     util::ensure_dir(base, 0o700)?;
     util::ensure_dir(&base.join("runtime"), 0o700)?;
 
-    let engine_name = if native { "native_macos" } else { "host" };
-    let engine_doc = obj(vec![
+    let engine_name = container.unwrap_or(if native { "native_macos" } else { "host" });
+    let engine_doc = if let Some(kind) = container {
+        let binary = engine::find_executable(if cfg!(windows) { if kind=="docker" {"docker.exe"} else {"podman.exe"} } else {kind})
+            .ok_or("Container CLI not installed")?.canonicalize().map_err(|e| e.to_string())?;
+        let endpoint = opts.one("engine-endpoint").or_else(|| {
+            if kind=="docker" && cfg!(windows) {Some("npipe:////./pipe/dockerDesktopLinuxEngine")}
+            else if kind=="docker" && cfg!(target_os="linux") {Some("unix:///var/run/docker.sock")} else {None}
+        }).ok_or("Specify --engine-endpoint unix:///absolute/path/to/local/socket")?;
+        let profile = sky::container_engine::provision(kind,&binary,endpoint,
+            opts.one("image").ok_or("Container setup requires --image repository@sha256:digest")?,opts.flag("pull-image"))?;
+        util::parse_json(&profile.to_string())?
+    } else { obj(vec![
         ("engine", s(engine_name)),
         ("sandbox", s(if native { "seatbelt" } else { "none" })),
         ("container_profile", s("not_ported")),
         ("container_required", JsonValue::Bool(false)),
         ("docker_required", JsonValue::Bool(false)),
-    ]);
+    ]) };
     util::save_json(&base.join("runtime/engine.json"), &engine_doc)?;
-    util::save_json(&config_path, &config.to_json_value())?;
+    let mut stored = config.to_json_value();
+    if config.chatgpt {
+        util::set_field(&mut stored,"provider",s("chatgpt"));
+        util::set_field(&mut stored,"model_turn_seconds",n(config.turn_seconds));
+    }
+    util::save_json(&config_path, &stored)?;
 
     let python = opts
         .one("python")
@@ -199,8 +233,8 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         ("model", s(config.model)),
         ("model_route", s("not_checked")),
         ("engine", s(engine_name)),
-        ("container_profile", s("not_ported")),
-        ("docker_required", JsonValue::Bool(false)),
+        ("container_profile", opt_s(container)),
+        ("docker_required", JsonValue::Bool(container == Some("docker"))),
         ("credentials_saved", JsonValue::Bool(false)),
     ]))
 }
@@ -216,8 +250,8 @@ fn disk_free_bytes(base: &Path) -> Option<u64> {
     kb.checked_mul(1024)
 }
 
-fn probe_model(config: &ConfigFile) -> Result<(), String> {
-    let (worker, bridge) = config.worker_route()?;
+fn probe_model(base: &Path, config: &ConfigFile) -> Result<(), String> {
+    let (worker, bridge) = config.worker_route(base)?;
     let cfg = sky::model_client::Config::parse(&worker.text())?;
     let client = match &bridge {
         Some(b) => sky::model_client::Client::with_credential(cfg, b.token.clone())?,
@@ -241,7 +275,9 @@ pub fn doctor(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let config = load(base)?;
     let availability = engine::detect();
     let installed = engine::installed(base);
-    let key_available = std::env::var_os(&config.api_key_env).is_some();
+    let key_available = if config.chatgpt {
+        crate::oauth_store::Session::open(base)?.load()?["refresh_token"].is_string()
+    } else { std::env::var_os(&config.api_key_env).is_some() };
     let free = disk_free_bytes(base);
     let mut out = obj(vec![
         ("ok", JsonValue::Bool(true)),
@@ -271,7 +307,7 @@ pub fn doctor(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     ]);
     let mut ok = free.is_some_and(|bytes| bytes >= 5 * 1024 * 1024 * 1024);
     if opts.flag("check-model") {
-        match probe_model(&config) {
+        match probe_model(base, &config) {
             Ok(()) => util::set_field(&mut out, "model_route", s("ok")),
             Err(error) => {
                 ok = false;
@@ -294,11 +330,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_chatgpt_with_an_explicit_not_ported_error() {
+    fn chatgpt_uses_fixed_route_without_gateway_key() {
         let mut opts = Opts::default();
         opts.flags.insert("chatgpt".into());
-        let error = create_config(&opts).unwrap_err();
-        assert!(error.contains("not ported yet"));
+        assert!(create_config(&opts).unwrap().chatgpt);
     }
 
     #[test]

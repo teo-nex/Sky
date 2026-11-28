@@ -11,15 +11,26 @@
 #![forbid(unsafe_code)]
 
 mod agent;
+mod benchmark;
+mod bootstrap;
 mod config;
 mod contract;
 mod engine;
 mod guided;
+mod install;
+mod image;
+mod work;
+mod oauth;
+mod oauth_store;
+mod responses;
+mod registration;
+mod project_config;
+mod session_mcp;
+mod relay;
 mod provider;
 mod receipt;
 mod runner;
 mod selection;
-mod stubs;
 mod util;
 mod worker;
 
@@ -52,13 +63,15 @@ impl Opts {
 
 const BOOL_OPTIONS: &[&str] = &[
     "apply", "chatgpt", "check-model", "native-sandbox", "new-account", "pull-image", "purge",
-    "scoped", "standalone", "stdio", "yes", "allow-model-calls",
+    "scoped", "standalone", "stdio", "yes", "allow-model-calls", "follow", "prepare", "task-stdin",
+    "exclude-media","parent-feedback","codex","codex-handoff-only","session-projects","project-local","install-engine","allow-unlocked","legacy-peer-deps",
 ];
 const VALUE_OPTIONS: &[&str] = &[
-    "base", "base-url", "cancel-file", "check", "check-timeout", "create", "engine", "image",
-    "key-env", "model", "parent-feedback-control", "pinned-check-inputs", "policy",
+    "base", "base-url", "cancel-file", "check", "check-timeout", "create", "engine", "engine-endpoint", "image",
+    "key-env", "model", "parent-feedback-control", "pinned-check-inputs", "policy","workspace","prefix","include-build-file",
+    "against","codex-home","codex-bin","output","tag",
     "policy-sha256", "project", "provider", "python", "read", "reasoning-effort", "run",
-    "scoped-input-manifest", "task", "task-file", "write", "check-input", "max-jobs", "max-parallel",
+    "scoped-input-manifest", "task", "task-file", "write", "check-input", "max-jobs", "max-parallel", "model-turn-seconds",
 ];
 
 fn parse(raw: &[String]) -> Result<(String, Opts), String> {
@@ -82,6 +95,11 @@ fn parse(raw: &[String]) -> Result<(String, Opts), String> {
             continue;
         }
         let Some(name) = arg.strip_prefix("--") else {
+            if command=="watch" && opts.one("run").is_none() {
+                opts.values.insert("run".into(),vec![arg.clone()]);
+                index += 1;
+                continue;
+            }
             return Err(format!("unexpected positional argument '{arg}'"));
         };
         let (name, inline) = match name.split_once('=') {
@@ -145,10 +163,15 @@ fn print_json(value: &sky::json::JsonValue) {
 }
 
 fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
+    if command=="prepare-engine"{return bootstrap::run(opts);}
     if command == "__model-worker" {
         return Ok(worker::run(opts));
     }
     if command == "serve" {
+        if opts.flag("session-projects") {
+            if opts.one("policy").is_some() || opts.one("policy-sha256").is_some(){return Err("Choose fixed policy or session projects".into());}
+            return session_mcp::serve(&base_path(opts)?);
+        }
         let policy = opts
             .one("policy")
             .ok_or("serve requires --policy <path> --policy-sha256 <sha>")?;
@@ -161,26 +184,42 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         }
         return Ok(sky::mcp_server::serve(Path::new(policy), sha));
     }
-    if command == "benchmark" {
-        return stubs::not_ported(command, "The live Codex comparison remains in beta/benchmark.py.").map(|_| 0);
-    }
-    if matches!(command, "chatgpt-login" | "chatgpt-logout") {
-        return stubs::not_ported(
-            command,
-            "A Rust ChatGPT OAuth/SSE bridge is out of scope for this draft; use a local gateway.",
-        )
-        .map(|_| 0);
-    }
-    if command == "uninstall" {
-        return stubs::not_ported(
-            "uninstall",
-            "Removal is intentionally not automated by this draft; keep using the Python launcher.",
-        )
-        .map(|_| 0);
+    if command == "install" {
+        print_json(&install::install(Path::new(opts.one("prefix").ok_or("Supply --prefix /new/installation")?))?);
+        return Ok(0);
     }
 
     let base = base_path(opts)?;
     match command {
+        "prepare-image"=>image::prepare(&base,opts),
+        "benchmark"=>benchmark::run(&base,opts),
+        "agent-config" => { println!("{}",registration::configure(&base,opts)?); Ok(0) }
+        "uninstall" => {
+            print_json(&install::uninstall(&base,opts)?);
+            Ok(0)
+        }
+        "work" => work::run(&base,opts),
+        "watch" => {
+            let runs = base.join("runs");
+            let target = match opts.one("run") {
+                Some(id) if id.starts_with("run-") && id.bytes().all(|b|b==b'-'||b.is_ascii_alphanumeric()) => runs.join(id),
+                Some(_) => return Err("Invalid run ID".into()),
+                None => std::fs::read_dir(&runs).map_err(|e|e.to_string())?.filter_map(Result::ok)
+                    .filter(|e|e.file_name().to_string_lossy().starts_with("run-") && e.file_type().is_ok_and(|t|t.is_dir()))
+                    .max_by_key(|e|e.metadata().and_then(|m|m.modified()).ok()).ok_or("No recorded runs")?.path(),
+            };
+            Ok(sky::live_log::run_watch(&target,!opts.flag("follow")))
+        }
+        "chatgpt-login" => {
+            oauth::runtime()?.block_on(oauth::login(&base,opts.flag("new-account")))?;
+            print_json(&util::obj(vec![("ok",sky::json::JsonValue::Bool(true))]));
+            Ok(0)
+        }
+        "chatgpt-logout" => {
+            let confirmed = oauth::runtime()?.block_on(oauth::logout(&base))?;
+            print_json(&util::obj(vec![("ok",sky::json::JsonValue::Bool(true)),("remote_revocation_confirmed",sky::json::JsonValue::Bool(confirmed))]));
+            Ok(0)
+        }
         "onboard" => {
             print_json(&guided::onboard(&base, opts)?);
             Ok(0)
@@ -195,14 +234,24 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             Ok(if report.get("ok").and_then(sky::json::JsonValue::as_bool) == Some(true) { 0 } else { 1 })
         }
         "agent-remove" => {
+            if let Some(project)=opts.one("project"){
+                print_json(&project_config::inspect(&base,project,true)?);
+                return Ok(0);
+            }
             print_json(&agent::remove(&base, opts)?);
             Ok(0)
         }
         "agent-init" => {
-            print_json(&agent::init(&base, opts)?);
+            let reg=agent::init(&base,opts)?;
+            if opts.flag("codex")||opts.flag("project-local"){project_config::attach(&base,opts,&reg)?;}
+            print_json(&reg);
             Ok(0)
         }
         "agent-doctor" => {
+            if let Some(project)=opts.one("project"){
+                print_json(&project_config::inspect(&base,project,false)?);
+                return Ok(0);
+            }
             print_json(&agent::doctor(opts)?);
             Ok(0)
         }

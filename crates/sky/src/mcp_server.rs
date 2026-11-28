@@ -21,6 +21,8 @@ use crate::sha256;
 
 #[path = "mcp_jobs.rs"]
 mod jobs;
+#[path = "mcp_review.rs"]
+mod review;
 
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_MESSAGE_BYTES: usize = 131_072;
@@ -125,12 +127,14 @@ impl Policy {
         let engine = match launcher {
             Launcher::Package => "",
             Launcher::Standalone(_) => match raw.get("engine").and_then(JsonValue::as_str) {
-                Some(engine @ ("host" | "native_macos")) => engine,
+                Some(engine @ ("host" | "native_macos" | "docker" | "podman")) => engine,
                 _ => return Err("Standalone policy requires an explicit supported engine".into()),
             },
         };
         for &(key, file) in pins {
             let expected = raw.get(key).and_then(JsonValue::as_str).ok_or_else(|| format!("Missing policy.{key}"))?;
+            if file=="runtime/python.path" && expected=="absent" && matches!(launcher,Launcher::Standalone(_))
+                && !Path::new(&installation).join(file).try_exists().map_err(|e|e.to_string())? { continue; }
             let content = crate::contract::read_control_file(&Path::new(&installation).join(file))
                 .map_err(|e| format!("Cannot verify {file}: {e}"))?;
             if expected != sha256::hex(content.as_bytes()) {
@@ -138,7 +142,7 @@ impl Policy {
             }
         }
         for key in ["parent_feedback", "handoff_only"] {
-            if raw.get(key).and_then(JsonValue::as_bool) == Some(true) {
+            if matches!(launcher,Launcher::Package) && raw.get(key).and_then(JsonValue::as_bool) == Some(true) {
                 return Err(format!("{key} policies require the Python MCP adapter"));
             }
         }
@@ -249,6 +253,7 @@ fn job_status_json(entry: &JobEntry, installation: &str) -> JsonValue {
 fn status_fields(entry: &JobEntry, installation: &str, delivery: Option<&JsonValue>) -> JsonValue {
     let state = match delivery {
         Some(f) => f.get("state").and_then(JsonValue::as_str).unwrap_or("FAILED").to_string(),
+        None if review::awaiting(&entry.folder,installation) => "AWAITING_REVIEW".into(),
         None => "RUNNING".to_string(),
     };
     let cancel_requested = entry.folder.join("CANCEL").exists();
@@ -342,6 +347,29 @@ pub fn tools_list_json() -> JsonValue {
     )])
 }
 
+fn policy_tools(policy:&Policy)->JsonValue {
+    let mut doc:serde_json::Value = serde_json::from_str(&stringify(&tools_list_json())).expect("static tools");
+    let tools=doc["tools"].as_array_mut().expect("tool list");
+    let feedback=policy.raw.get("parent_feedback").and_then(JsonValue::as_bool)==Some(true);
+    let id=serde_json::json!({"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"});
+    let mut tool=|name:&str,desc:&str,props:serde_json::Value,required:&[&str]| tools.push(serde_json::json!({
+        "name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}}));
+    if feedback {
+        tool("sky_review","Read the pending verified candidate for parent review.",serde_json::json!({"request_id":id}),&["request_id"]);
+        tool("sky_feedback","Reply to an exact review round.",serde_json::json!({"request_id":id,"round":{"type":"integer"},
+            "request_sha256":{"type":"string"},"decision":{"enum":["accept","revise","reject"]},"feedback":{"type":"string"}}),
+            &["request_id","round","request_sha256","decision","feedback"]);
+    } else {
+        tool("sky_run_plan","Delegate up to eight ordered steps to one worker.",serde_json::json!({"request_id":id,
+            "steps":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":8}}),&["request_id","steps"]);
+    }
+    if feedback { tools.retain(|t|t["name"]!="sky_run"); }
+    if policy.raw.get("handoff_only").and_then(JsonValue::as_bool)==Some(true) {
+        tools.retain(|t|matches!(t["name"].as_str(),Some("sky_run_plan"|"sky_status"|"sky_result"|"sky_cancel")));
+    }
+    parse_json(&doc.to_string()).expect("valid tool schemas")
+}
+
 fn spawn_job_thread(shared: Arc<(Mutex<ServerState>, Condvar)>, request_id: String) {
     thread::spawn(move || {
         let (policy, mut cmd, folder, task, status_file) = {
@@ -382,6 +410,9 @@ fn spawn_job_thread(shared: Arc<(Mutex<ServerState>, Condvar)>, request_id: Stri
             cmd.arg(format!("--check={chk}"));
         }
         cmd.args(&policy.scope_args);
+        if policy.raw.get("parent_feedback").and_then(JsonValue::as_bool)==Some(true) {
+            cmd.arg("--parent-feedback-control").arg(&folder);
+        }
 
         let out_path = folder.join("stdout.json");
         let err_path = folder.join("stderr.log");
@@ -448,15 +479,36 @@ fn handle_tool_call(
     // Re-verify policy SHA on every call.
     guard.policy = Policy::load_and_verify(&guard.policy_path, &guard.policy_sha, &guard.launcher)?;
     let install = guard.policy.installation.clone();
+    let handoff=guard.policy.raw.get("handoff_only").and_then(JsonValue::as_bool)==Some(true);
+    let feedback=guard.policy.raw.get("parent_feedback").and_then(JsonValue::as_bool)==Some(true);
+    if handoff && !matches!(name,"sky_run_plan"|"sky_status"|"sky_result"|"sky_cancel") {
+        return Err("Tool unavailable in the handoff-only profile".into());
+    }
+    if feedback && matches!(name,"sky_run"|"sky_run_plan") { return Err("Use sky_submit for parent review".into()); }
 
     match name {
+        "sky_review"|"sky_feedback" if feedback => {
+            let id=args.get("request_id").and_then(JsonValue::as_str).ok_or("Missing request ID")?;
+            let job=guard.jobs.get(id).ok_or("Unknown request identity")?;
+            if job.final_receipt.is_some() { return Err("Job is already terminal".into()); }
+            review::respond(&job.folder,&install,name,args)
+        }
         "sky_policy" => Ok(guard.policy.raw.clone()),
-        "sky_submit" | "sky_run" => {
+        "sky_submit" | "sky_run" | "sky_run_plan" => {
             if guard.closing {
                 return Err("Server is closing".into());
             }
             let ident = args.get("request_id").and_then(JsonValue::as_str).ok_or("Missing request_id")?.to_string();
-            let task = args.get("task").and_then(JsonValue::as_str).ok_or("Missing task")?.to_string();
+            if args.as_object().is_none_or(|m|m.len()!=2) {return Err("Unexpected submission fields".into());}
+            let task = if name=="sky_run_plan" {
+                let steps=args.get("steps").and_then(JsonValue::as_array).filter(|a|(1..=8).contains(&a.len())).ok_or("Invalid plan")?;
+                let mut lines=Vec::new();
+                for (i,step) in steps.iter().enumerate() {
+                    let text=step.as_str().filter(|s|valid_task(s)).ok_or("Invalid plan step")?;
+                    lines.push(format!("{}. {}",i+1,text.trim()));
+                }
+                lines.join("\n")
+            } else {args.get("task").and_then(JsonValue::as_str).ok_or("Missing task")?.to_string()};
             if !valid_request_id(&ident) {
                 return Err("Invalid request identity".into());
             }
@@ -719,7 +771,7 @@ fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
             "tools/list" => JsonValue::Object(vec![
                 ("jsonrpc".into(), JsonValue::String("2.0".into())),
                 ("id".into(), id),
-                ("result".into(), tools_list_json()),
+                ("result".into(), policy_tools(&shared.0.lock().unwrap().policy)),
             ]),
             "tools/call" => {
                 let tool_name = params.get("name").and_then(JsonValue::as_str).unwrap_or("");

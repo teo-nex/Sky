@@ -18,7 +18,7 @@ fn rpc(id: u64, method: &str, params: JsonValue) -> String {
 
 /// Only runs the current executable; the MCP configuration is output for
 /// clients, not an executable path to trust on input.
-fn call(registration: &JsonValue, tool: &str, arguments: JsonValue) -> Result<JsonValue, String> {
+pub(super) fn call(registration: &JsonValue, tool: &str, arguments: JsonValue) -> Result<JsonValue, String> {
     let policy = util::require_str(registration, "policy")?;
     let sha = util::require_str(registration, "policy_sha256")?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -75,9 +75,11 @@ pub fn connect(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     Ok(registration)
 }
 
-const SAMPLE: &str = "VALUE = 1\n";
-const TASK: &str = "Change VALUE in sample.py from 1 to 7. Use exactly the line VALUE = 7 followed by a newline.";
-const CHECK: &str = r#"python3 -I -B -c "from pathlib import Path; assert Path('sample.py').read_bytes() == b'VALUE = 7\n'""#;
+pub(super) const SAMPLE: &str = "VALUE = 1\n";
+pub(super) const TASK: &str = "Change VALUE in sample.py from 1 to 7. Use exactly the line VALUE = 7 followed by a newline.";
+pub(super) fn check() -> String {
+    format!("sky-file-check sha256 sample.py {}",sky::sha256::hex(b"VALUE = 7\n"))
+}
 
 pub fn demo(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     if !opts.flag("allow-model-calls") {
@@ -95,7 +97,7 @@ pub fn demo(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     scope.flags.insert("scoped".into());
     for (key, value) in [
         ("engine", engine.name()), ("project", project.to_str().ok_or("Non-Unicode project path")?),
-        ("write", "sample.py"), ("check", CHECK), ("max-jobs", "1"), ("max-parallel", "1"),
+        ("write", "sample.py"), ("check", &check()), ("max-jobs", "1"), ("max-parallel", "1"),
     ] {
         scope.values.insert(key.into(), vec![value.into()]);
     }

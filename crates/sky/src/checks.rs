@@ -276,11 +276,12 @@ fn current_snapshot(prepared: &Prepared) -> Result<revision::Snapshot, String> {
 }
 
 fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>, String> {
+    if crate::builtin_check::supported(argv) { return Ok(argv.to_vec()); }
     if argv.is_empty() {
         return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
     }
 
-    if command::uses_macos_sandbox() {
+    if command::uses_macos_sandbox() || std::env::var_os("SKY_STANDALONE_OCI").is_some() {
         if argv.len() > 64 {
             return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
         }

@@ -54,10 +54,9 @@ pub fn resolve(requested: Option<&str>, installed: Option<&str>) -> Result<Engin
         Engine::NativeMacos if !cfg!(target_os = "macos") => {
             Err("native macOS sandbox is only available on macOS".into())
         }
-        Engine::Podman | Engine::Docker => Err(format!(
-            "{} engine execution is not ported yet; this draft runs checks on the host",
-            engine.name()
-        )),
+        Engine::Podman | Engine::Docker if installed != Some(engine.name()) => {
+            Err(format!("Configure a pinned {} image and local endpoint with setup first", engine.name()))
+        }
         _ => Ok(engine),
     }
 }
@@ -124,8 +123,9 @@ mod tests {
 
     #[test]
     fn container_engines_fail_explicitly() {
-        assert!(resolve(Some("podman"), None).unwrap_err().contains("not ported"));
-        assert!(resolve(Some("docker"), None).unwrap_err().contains("not ported"));
+        assert!(resolve(Some("podman"), None).is_err());
+        assert!(resolve(Some("docker"), None).is_err());
+        assert_eq!(resolve(None,Some("docker")).unwrap(),Engine::Docker);
     }
 
     #[test]

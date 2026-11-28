@@ -307,6 +307,44 @@ class RepositoryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'per-file limit'):
                     sky.selected(project, ['large.bin'])
 
+    def test_build_input_is_exact_read_only_and_still_subject_to_path_policy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory).resolve()
+            (project / 'code.py').write_text('VALUE = 1\n')
+            (project / 'build').mkdir()
+            (project / 'build/spec.txt').write_text('VALUE = 2\n')
+            (project / 'build/other.txt').write_text('unselected\n')
+            (project / 'build/private').mkdir()
+            (project / 'build/private/spec.txt').write_text('dummy\n')
+            self.assertEqual(set(sky.selected(project)), {'code.py'})
+            selected = sky.selected(project, include_build=['build/spec.txt'])
+            self.assertEqual(set(selected), {'code.py', 'build/spec.txt'})
+            self.assertEqual(sky.selected(project, ['build/spec.txt', 'code.py']), selected)
+            for name in ('build/private/spec.txt', 'build/../code.py', 'code.py'):
+                with self.subTest(path=name), self.assertRaises(ValueError):
+                    sky.selected(project, include_build=[name])
+            from agent import validate_scope
+            with self.assertRaisesRegex(ValueError, 'read-only'):
+                validate_scope(project, selected, ['build/spec.txt'], [], ['python3 code.py'])
+
+    def test_worker_telemetry_separates_wire_bytes_from_usage_and_filters_diagnostics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stderr = Path(directory) / 'stderr.log'
+            events = [
+                {'event': 'reasoning_route', 'request_bytes': 170},
+                {'event': 'reasoning_route', 'request_bytes': 240},
+                {'event': 'reasoning_route'},
+                {'event': 'model_protocol_failure', 'stage': 'stream_finish', 'reason': 'MISSING_DONE'},
+                {'event': 'model_protocol_failure', 'stage': 'stream_finish', 'reason': 'private raw detail'},
+            ]
+            stderr.write_text(''.join(json.dumps(event) + '\n' for event in events), encoding='utf-8')
+            attempts, telemetry = sky.worker_observations(stderr, 'PROTOCOL_ERROR')
+            self.assertEqual(attempts, 3)
+            self.assertEqual(telemetry, {'measured_requests': 2, 'request_bytes': 410, 'peak_request_bytes': 240,
+                                        'diagnostic': {'stage': 'stream_finish', 'reason': 'MISSING_DONE'}})
+            self.assertNotIn('diagnostic', sky.worker_observations(stderr, 'CANCELLED')[1])
+            self.assertEqual(sky.worker_usage({}, stderr, attempts=attempts)['state'], 'unknown')
+
     def test_repository_per_file_boundary_reports_relative_path_and_size(self):
         with tempfile.TemporaryDirectory() as d:
             project = Path(d).resolve()

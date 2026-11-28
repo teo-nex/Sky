@@ -106,6 +106,10 @@ pub fn tool_schema() -> JsonValue {
           "path": {
             "type": "string",
             "default": "."
+          },
+          "paths_only": {
+            "type": "boolean",
+            "description": "Match a literal substring of granted paths instead of file contents."
           }
         },
         "required": ["query"]

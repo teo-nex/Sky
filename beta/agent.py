@@ -184,6 +184,10 @@ def plan_submission(args):
     return {'request_id': args['request_id'], 'task': validate_task(task)}
 
 
+def under_build(name):
+    return any(part.casefold() == 'build' for part in name.split('/')[:-1])
+
+
 def validate_scope(project, files, write_paths, create_paths, checks, *, scoped=False):
     from check_runner import parse_command, wrapper
     from general_project import MAX_FILES, canonical, relative
@@ -192,6 +196,8 @@ def validate_scope(project, files, write_paths, create_paths, checks, *, scoped=
     creates = sorted({relative(path) for path in create_paths})
     if not 1 <= len(writes) + len(creates) <= MAX_WRITABLE_PATHS or set(writes) & set(creates):
         raise ValueError(f'Declare 1–{MAX_WRITABLE_PATHS} distinct writable paths across --write and --create')
+    if any(under_build(name) for name in writes + creates):
+        raise ValueError('Explicitly selected build files are read-only')
     if any(path not in files for path in writes):
         raise ValueError('Writable paths must already exist and be selected')
     occupied = {path.casefold() for path in files}
@@ -265,9 +271,10 @@ def init(sky, args):
     from general_project import MAX_FILE, MAX_FILES, MAX_TOTAL, relative
 
     check_input_names = sorted(set(getattr(args, 'check_input', ())))
-    input_names = sky.scoped_inputs(args, check_input_names)
+    include_build = sorted(set(getattr(args, 'include_build_file', ())))
+    input_names = sky.scoped_inputs(args, [*check_input_names, *include_build])
     exclude_media = getattr(args, 'exclude_media', False)
-    files = sky.selected(project, input_names, exclude_media=exclude_media)
+    files = sky.selected(project, input_names, exclude_media=exclude_media, include_build=include_build)
     writes, creates, commands = validate_scope(project, files, args.write, args.create, args.check,
                                                scoped=input_names is not None)
     if input_names is None and 'AGENTS.md' not in files and len(files) + len(creates) >= MAX_FILES:
@@ -280,9 +287,8 @@ def init(sky, args):
         check_inputs[name] = sha(files[name])
     if any(x == 'AGENTS.md' or x.startswith(('.sky-agent/', '.codex/')) for x in writes + creates):
         raise ValueError('The agent integration policy is not a worker-editable input')
-    if input_names is not None:
-        sky.validate_scoped_contract(project, files, sorted(writes + creates), commands, args.check_timeout,
-                                     'Validate the operator input scope.')
+    sky.validate_contract(project, files, sorted(writes + creates), commands, args.check_timeout,
+                          'Validate the operator input scope.')
     owned = project / '.sky-agent'
     if owned.exists() or owned.is_symlink():
         raise ValueError('Agent integration already exists; inspect agent-doctor')
@@ -314,10 +320,12 @@ def init(sky, args):
         policy['scoped_inputs'] = input_names
     if exclude_media:
         policy['exclude_media'] = True
+    if include_build:
+        policy['include_build_files'] = include_build
     policy_data = json_bytes(policy)
     policy_sha = hashlib.sha256(policy_data).hexdigest()
     workflow = (
-        'Use sky_submit, sky_status, sky_review, sky_feedback and sky_result. '
+        'Use sky_submit, sky_status, sky_review, sky_feedback and sky_result with summary_only=true. '
         if policy['parent_feedback'] else
         SKY_RUN_INSTRUCTION + ' '
         'Use sky_policy if you need to inspect the configured scope. '
@@ -500,6 +508,9 @@ class Manager:
             if (not isinstance(paths, list) or not all(isinstance(name, str) for name in paths)
                     or not set(p['write']).union(p.get('check_inputs', {})).issubset(paths)):
                 raise ValueError('Invalid scoped input policy')
+        build_files = p.get('include_build_files', [])
+        if not isinstance(build_files, list) or not all(isinstance(name, str) for name in build_files):
+            raise ValueError('Invalid exact build input policy')
         return p
 
     def __init__(self, sky, path=None, expected=None):
@@ -592,7 +603,8 @@ class Manager:
             policy = request_scope(self.sky, args) if dynamic else self.policy
             project = Path(policy['project'])
             input_names = policy.get('scoped_inputs')
-            files = self.sky.selected(project, input_names, exclude_media=policy.get('exclude_media', False))
+            files = self.sky.selected(project, input_names, exclude_media=policy.get('exclude_media', False),
+                                      include_build=policy.get('include_build_files', ()))
             writes, creates, commands = validate_scope(project, files, policy['write'], policy['create'],
                                                        policy['checks'], scoped=input_names is not None)
             check_inputs = ({name: sha(files[name]) for name in set(args.get('check_inputs', []))}
@@ -601,9 +613,8 @@ class Manager:
                 policy.update(write=writes, create=creates, check_inputs=check_inputs)
             if any(name not in files or sha(files[name]) != digest for name, digest in check_inputs.items()):
                 raise ValueError('Pinned acceptance inputs have changed; review the project configuration')
-            if input_names is not None:
-                self.sky.validate_scoped_contract(project, files, sorted(writes + creates), commands,
-                                                  policy['check_timeout'], task)
+            self.sky.validate_contract(project, files, sorted(writes + creates), commands,
+                                       policy['check_timeout'], task)
             if dynamic:
                 self.root.mkdir(mode=0o700, exist_ok=True)
             folder = self.root / ('job-' + uuid.uuid4().hex)
@@ -649,8 +660,8 @@ class Manager:
                 raise ValueError('Invalid delivery revision')
         except (ValueError, OSError, TypeError, KeyError):
             failure = {'ok': False, 'error': 'CANDIDATE_INVALIDATED: verified candidate changed or is missing'}
-            if 'usage' in result:
-                failure['usage'] = result['usage']
+            failure.update((name, result[name]) for name in ('usage', 'run_id', 'worker_telemetry')
+                           if name in result)
             return final | {'state': 'FAILED', 'result': failure}
         return final
 
@@ -660,9 +671,10 @@ class Manager:
                  'evidence_directory': str(job['folder'])}
         details = final.get('result', final)
         value['usage'] = details.get('usage', {'state': 'unknown'})
-        names = (('candidate', 'candidate_revision', 'candidate_receipt_sha256', 'changed_file_count')
+        names = (('candidate', 'candidate_revision', 'candidate_receipt_sha256', 'changed_file_count', 'checks')
                  if final['state'] == 'SUCCEEDED' else ('status', 'error', 'error_code', 'next_step', 'timed_out_checks'))
-        value.update((name, details[name]) for name in names if name in details)
+        value.update((name, details[name]) for name in (*names, 'run_id', 'worker_telemetry') if name in details)
+        value['summary_json_bytes'] = len(json.dumps(value, ensure_ascii=True, separators=(',', ':')).encode())
         return value
 
     def execute(self, ident):
@@ -682,6 +694,8 @@ class Manager:
             command.extend(['--parent-feedback-control', str(folder)])
         if p.get('exclude_media'):
             command.append('--exclude-media')
+        for name in p.get('include_build_files', ()):
+            command.append('--include-build-file=' + name)
         try:
             if 'scoped_inputs' in p:
                 manifest = folder / 'SCOPED-INPUTS.json'
@@ -790,8 +804,13 @@ class Manager:
         return self.job_status(j, self.delivered_final(j.get('final')))
 
     def result(self, args):
-        j = self.job(args)
-        final = self.delivered_final(j.get('final'))
+        if not isinstance(args.get('summary_only', False), bool):
+            raise ValueError('summary_only must be a boolean')
+        j = self.job({key: value for key, value in args.items() if key != 'summary_only'})
+        final = j.get('final')
+        if args.get('summary_only') and final is not None:
+            return self.terminal_result(j, final)
+        final = self.delivered_final(final)
         return self.job_status(j, final) | {'evidence_directory': str(j['folder']), 'final': final}
 
     def cancel(self, args):
@@ -818,8 +837,9 @@ def tools(parent_feedback=False, handoff_only=False, session_projects=False):
             'type': 'object', 'properties': properties, 'required': required, 'additionalProperties': False}}
     lifecycle = [tool('sky_' + name, description, {'request_id': ident}, ['request_id']) for name, description in [
                 ('status', 'Read job lifecycle state; RUNNING is not a successful solution.'),
-                ('cancel', 'Request cooperative cancellation; poll until terminal, retain all evidence.'),
-                ('result', 'Read terminal result and evidence/candidate paths. Does not apply changes or hide failures.')]]
+                ('cancel', 'Request cooperative cancellation; poll until terminal, retain all evidence.')]]
+    lifecycle.append(tool('sky_result', 'Read terminal result and evidence paths. Use summary_only for compact status.',
+                          {'request_id': ident, 'summary_only': {'type': 'boolean'}}, ['request_id']))
     if session_projects:
         paths = {'type': 'array', 'items': {'type': 'string'}}
         scope = {**submission, 'project': {'type': 'string', 'description': 'Absolute path of the active project'},
@@ -986,6 +1006,8 @@ def parsers(sub):
     init_parser.add_argument('--create', action='append', default=[])
     snapshot_options(init_parser)
     init_parser.add_argument('--read', action='append', default=[], help='Additional exact input path (requires --scoped)')
+    init_parser.add_argument('--include-build-file', action='append', default=[],
+                             help='Include an exact read-only file under build/')
     init_parser.add_argument('--check', action='append', required=True)
     init_parser.add_argument('--check-input', action='append', default=[],
                              help='Pin an existing read-only acceptance file for every delegated job')

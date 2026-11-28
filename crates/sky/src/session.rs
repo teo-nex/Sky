@@ -350,7 +350,7 @@ impl Session {
     }
 
     fn dispatch_code_search(&mut self, id: &str, args: &JsonValue) -> JsonValue {
-        let (query, search_scope) = match self.parse_search_args(args) {
+        let (query, search_scope, paths_only) = match self.parse_search_args(args) {
             Ok(parsed) => parsed,
             Err(err_code) => return error_response(Some(id), err_code),
         };
@@ -359,6 +359,24 @@ impl Session {
             Ok(paths) => paths,
             Err(err_code) => return error_response(Some(id), err_code),
         };
+
+        if paths_only {
+            let mut text = String::new();
+            let mut truncated = false;
+            for path in matching_paths.iter().filter(|path| path.contains(&query)) {
+                if text.len() + path.len() + 1 > 12_000 {
+                    truncated = true;
+                    break;
+                }
+                text.push_str(path);
+                text.push('\n');
+            }
+            return ok_response(id, vec![
+                ("text".into(), JsonValue::String(text)),
+                ("truncated".into(), JsonValue::Bool(truncated)),
+                ("revision".into(), JsonValue::String(self.state.revision().to_string())),
+            ]);
+        }
 
         let mut builder = match SearchBuilder::new(&query) {
             Ok(b) => b,
@@ -384,7 +402,7 @@ impl Session {
         ok_response(id, fields)
     }
 
-    fn parse_search_args(&self, args: &JsonValue) -> Result<(String, String), &'static str> {
+    fn parse_search_args(&self, args: &JsonValue) -> Result<(String, String, bool), &'static str> {
         let map = match args.as_object() {
             Some(m) => m,
             None => return Err(INVALID_ARGUMENTS),
@@ -392,6 +410,7 @@ impl Session {
 
         let mut query_val: Option<String> = None;
         let mut path_val: Option<String> = None;
+        let mut paths_only = false;
 
         for (k, v) in map {
             match k.as_str() {
@@ -413,6 +432,7 @@ impl Session {
                         None => return Err(INVALID_ARGUMENTS),
                     }
                 }
+                "paths_only" => paths_only = v.as_bool().ok_or(INVALID_ARGUMENTS)?,
                 _ => return Err(INVALID_ARGUMENTS),
             }
         }
@@ -423,7 +443,7 @@ impl Session {
         };
 
         let p = path_val.unwrap_or_else(|| ".".to_string());
-        Ok((q, p))
+        Ok((q, p, paths_only))
     }
 
     fn dispatch_code_task(&mut self, id: &str, args: &JsonValue) -> JsonValue {

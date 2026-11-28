@@ -46,6 +46,59 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
  def manager_open(self):
   self.manager=agent.Manager(self.stub,self.policy,agent.sha(self.policy));return self.manager
 
+ def test_single_registration_preserves_existing_codex_settings(self):
+  home=self.root/'codex-home'
+  home.mkdir()
+  config=home/'config.toml'
+  original=b'model = "example"\n\n[features]\nmulti_agent_v2 = true\n'
+  config.write_bytes(original)
+  with patch.dict(os.environ,{'CODEX_HOME':str(home)}):
+   args=argparse.Namespace(codex=True)
+   result=agent.registration(self.stub,args)
+   updated=config.read_bytes()
+   self.assertTrue(updated.startswith(original))
+   parsed=agent.tomllib.loads(updated.decode())
+   self.assertTrue(parsed['features']['multi_agent_v2'])
+   self.assertEqual(parsed['mcp_servers']['sky'],result['mcp'])
+   self.assertEqual(result['mcp']['args'][-1],'--session-projects')
+   self.assertEqual(agent.registration(self.stub,args),result)
+   self.assertEqual(config.read_bytes(),updated)
+   config.write_bytes(original+b'\n[mcp_servers.sky]\ncommand = "existing"\n')
+   existing=config.read_bytes()
+   with self.assertRaisesRegex(ValueError,'already has a Sky server'):
+    agent.registration(self.stub,args)
+   self.assertEqual(config.read_bytes(),existing)
+
+ def test_session_delegation_accepts_two_unregistered_projects_and_rejects_scope_drift(self):
+  self.manager=agent.Manager(self.stub)
+  other=self.root/'other'
+  other.mkdir()
+  (other/'code.py').write_bytes(b'print(2)\n')
+  for project in (self.project,other):
+   (project/'acceptance.py').write_bytes(b'assert True\n')
+  with patch.object(self.manager,'execute') as execute:
+   for project in (self.project,other):
+    request={'project':str(project),'request_id':project.name,'task':'Use the active project.',
+             'write':['code.py'],'checks':['python3 acceptance.py'],'check_inputs':['acceptance.py']}
+    state=self.manager.submit(request)
+    self.manager.threads[-1].join(timeout=10)
+    job=self.manager.jobs[project.name]
+    job['final']={'state':'FAILED'}
+    self.assertEqual(state['state'],'RUNNING')
+    self.assertEqual(job['policy']['project'],str(project))
+    self.assertEqual(job['policy']['scoped_inputs'],['acceptance.py','code.py'])
+    self.assertEqual(job['policy']['check_inputs']['acceptance.py'],agent.sha(project/'acceptance.py'))
+    self.assertEqual(self.manager.submit(request)['state'],'FAILED')
+    with self.assertRaisesRegex(ValueError,'identity reused'):
+     self.manager.submit(request | {'project':str(self.root)})
+    self.assertEqual(sorted(path.name for path in project.iterdir()),['acceptance.py','code.py'])
+   self.assertEqual(execute.call_count,2)
+  with self.assertRaisesRegex(ValueError,'absolute path'):
+   self.manager.submit(request | {'project':'relative','request_id':'invalid'})
+  with self.assertRaisesRegex(ValueError,'agent instructions'):
+   self.manager.submit(request | {'write':['AGENTS.md'],'request_id':'invalid'})
+  self.assertNotIn('invalid',self.manager.jobs)
+
  def test_scoped_job_uses_pinned_inputs_before_spending_a_slot(self):
   (self.project/'acceptance.py').write_text('assert True\n')
   self.args.scoped=True

@@ -7,13 +7,21 @@
 1. Распакуйте архив целиком. Запустите **Install Sky.command** на Mac, **Install Sky.cmd** на Windows или **./install-sky.sh** в Linux.
 2. На Mac Sky использует встроенную песочницу macOS. На Windows и Linux установщик проверяет контейнерный движок и при необходимости предлагает установить Docker. Python входит в пакет.
 3. В открывшейся странице OpenAI войдите в ChatGPT и подтвердите подключение. В контейнерном режиме Sky может параллельно скачивать закреплённый образ воркера. Если рекомендуемой модели нет в каталоге, установщик предложит выбрать доступную. Sky использует [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source).
-4. Дождитесь сообщения **Sky is ready**. `doctor` проверяет целостность, запуск песочницы, свободное место и наличие выбранной модели в каталоге вашей сессии. Он не запускает заданий и не расходует токены модели. Установщик подготовит папку **Sky** в домашнем каталоге и напечатает команду для первой задачи.
+4. Дождитесь сообщения **Sky is ready**. `doctor` проверяет целостность, запуск песочницы, свободное место и наличие выбранной модели в каталоге вашей сессии. Он не запускает заданий и не расходует токены модели. Установщик напечатает команду для однократного подключения Sky к агенту.
 
 Установщик работает в каталоге текущего пользователя. Повторный запуск сверяет файлы и продолжает работу с этой же установкой. Для установки без авторизации и проверки песочницы передайте установщику **--install-only**, для отдельного входа через браузер — **--login-only**.
 
-## Работа из папки Sky
+## Работа в любом открытом проекте
 
-Сохраните задачу в `~/Sky/TASK.md` в UTF-8. Для анализа документов, данных или кода скопируйте нужные материалы в `~/Sky/Inputs`. Если материалов нет, оставьте папку пустой. Выполните напечатанную установщиком команду `work`. Для другой папки выполните `work --prepare --workspace ПУТЬ`, затем `work --workspace ПУТЬ`.
+Для Codex один раз выполните напечатанную команду `agent-config --codex`. Можно сразу запустить установщик с `--codex`. Для другого MCP-клиента выполните `agent-config` и добавьте указанную stdio-команду в общие настройки клиента. Откройте новую сессию и свой обычный проект.
+
+Для одного задания скажите **«Сделай это через Sky в текущем проекте»**. Для постоянного режима скопируйте поле `prompt` из `agent-config` в общие инструкции агента. Агент передаёт абсолютный путь активного проекта, конкретные файлы и команды проверки в `sky_delegate`. Sky работает с изолированной копией выбранных файлов и возвращает проверенный кандидат. Исходный проект остаётся на месте, изменения применяются после отдельного решения пользователя. Если Sky недоступен, инструкция просит сообщить об этом и спросить перед переключением режима.
+
+Общая инструкция действует на уровне поведения агента. Исполнение воркера ограничено контрактом Sky. Для жёстко заданной области на один репозиторий доступен отдельный режим MCP ниже.
+
+## Опциональная папка для разового отчёта
+
+Выполните `work --prepare`. Сохраните задачу в `~/Sky/TASK.md` в UTF-8, при необходимости скопируйте материалы в `~/Sky/Inputs`, затем выполните `work`. Для другой папки укажите `--workspace ПУТЬ` обеим командам.
 
 Один воркер читает описание и допустимые файлы из **Inputs**. При успехе появляется **Result-….md**. Sky проверяет, что отчёт непустой, открывается как UTF-8 и получен из проверенной ревизии кандидата. Критерии полноты и точности сформулируйте в задаче и проверьте по отчёту. **Inputs**, **TASK.md** и предыдущие отчёты остаются на месте. Подключение клиента, репозитория и настройка команд проверки для этого режима не требуются.
 
@@ -27,7 +35,7 @@
 
 ## Время до готовности
 
-Критерий выпуска на каждой поддерживаемой ОС — до 15 минут от начала загрузки до успешного `doctor` и подготовки папки Sky. В этот замер входят распаковка, системные запросы, восстановление после перезапуска и реальный вход. Поле `launcher_to_ready_seconds` измеряет один запуск установщика. Полное время замеряйте от начала скачивания.
+Критерий выпуска на каждой поддерживаемой ОС — до 15 минут от начала загрузки до успешного `doctor`. В этот замер входят распаковка, системные запросы, восстановление после перезапуска и реальный вход. Поле `launcher_to_ready_seconds` измеряет один запуск установщика. Полное время замеряйте от начала скачивания.
 
 ## Подключение MCP к репозиторию
 
@@ -57,6 +65,6 @@ sky benchmark --against codex --codex-home ПУТЬ --model МОДЕЛЬ --allow
 
 ## English quick start
 
-Extract the entire archive and run the installer for your platform. Apple Silicon uses the macOS sandbox by default. Windows and Linux reuse a compatible container engine or offer to install Docker where supported. Confirm system prompts and rerun the installer after a requested restart. Sign in to ChatGPT in your browser and wait for **Sky is ready**. Put a UTF-8 **TASK.md** and any **Inputs** in the **Sky** folder in your home directory, then run the printed **work** command. Sky saves a checked Markdown report. To configure a code repository for MCP delegation, use the optional **--guided** installer mode.
+Extract the archive and run the installer. Apple Silicon uses the macOS sandbox by default. Windows and Linux reuse a compatible engine or offer Docker setup where supported. Sign in to ChatGPT and wait for **Sky is ready**. Run the printed **agent-config --codex** command once, or use **agent-config** to get the stdio settings for another MCP client. Reopen your agent, open any project and ask it to use Sky. To set an ongoing preference, put the generated prompt in the agent’s global instructions.
 
 The package bundles [Astral standalone CPython 3.12.16](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110) and its accompanying licenses. The Windows package includes the interpreter for Sky. GUI libraries and Python development tools stay outside the installer.

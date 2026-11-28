@@ -8,6 +8,24 @@ def load(name,path):
     spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 sky=load('beta_sky',HERE/'sky.py');installer=load('beta_installer',HERE/'install.py')
 class BetaTests(unittest.TestCase):
+    def test_watch_reads_latest_and_explicit_run_without_inference(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sky, 'BASE', Path(tmp).resolve()):
+            root = sky.BASE / 'runs'
+            old = root / ('run-' + 'a' * 32)
+            latest = root / ('run-' + 'b' * 32)
+            for folder, turn in ((old, 1), (latest, 2)):
+                folder.mkdir(parents=True)
+                (folder / 'events.jsonl').touch()
+                sky.run_event(folder / 'events.jsonl', 'turn_start', turn=turn)
+            os.utime(old, (1, 1))
+            sky.run_event(latest / 'events.jsonl', 'run_done', status='DONE')
+            for run_id, follow, turns in ((None, True, [2, None]), (old.name, False, [1])):
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(sky.watch(SimpleNamespace(run_id=run_id, follow=follow)), 0)
+                self.assertEqual([json.loads(row).get('turn') for row in output.getvalue().splitlines()], turns)
+            with self.assertRaisesRegex(ValueError, 'run_id'):
+                sky.watch(SimpleNamespace(run_id='../outside', follow=False))
+
     def test_chatgpt_doctor_requires_catalog_model_and_disk_space(self):
         from chatgpt_auth import Session
 

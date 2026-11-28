@@ -45,6 +45,11 @@ class ProviderError(ValueError):
         self.code = code or FAILURE_CODES.get(status, "PROVIDER_REQUEST_FAILED")
 
 
+def validate_turn_seconds(turn_seconds):
+    if type(turn_seconds) is not int or not 30 <= turn_seconds <= MAX_TURN_SECONDS:
+        raise ValueError(f"Model turn budget must be an integer between 30 and {MAX_TURN_SECONDS} seconds.")
+
+
 def make_request(payload, model, reasoning):
     if payload["model"] != model:
         raise ValueError("Worker requested an unexpected model.")
@@ -154,8 +159,7 @@ def completion_wire(response, length, reasoning):
 
 
 def request_turn(payload, model, token, reasoning, turn_seconds=DEFAULT_TURN_SECONDS):
-    if type(turn_seconds) is not int or not 30 <= turn_seconds <= MAX_TURN_SECONDS:
-        raise ValueError(f"Model turn budget must be an integer between 30 and {MAX_TURN_SECONDS} seconds.")
+    validate_turn_seconds(turn_seconds)
     data = json.dumps(make_request(payload, model, reasoning)).encode("utf-8")
     if len(data) > MAX_RESPONSE:
         raise ProviderError(400, "ChatGPT tool history exceeded the request limit.")
@@ -177,8 +181,7 @@ def request_turn(payload, model, token, reasoning, turn_seconds=DEFAULT_TURN_SEC
 class Bridge:
     """An ephemeral loopback listener for one already scoped native worker."""
     def __init__(self, session, model, turn_seconds=DEFAULT_TURN_SECONDS):
-        if type(turn_seconds) is not int or not 30 <= turn_seconds <= MAX_TURN_SECONDS:
-            raise ValueError(f"Model turn budget must be an integer between 30 and {MAX_TURN_SECONDS} seconds.")
+        validate_turn_seconds(turn_seconds)
         self.session = session
         self.model = model
         self.turn_seconds = turn_seconds

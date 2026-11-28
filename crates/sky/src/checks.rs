@@ -335,6 +335,8 @@ fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>, String> {
     Ok(normalized)
 }
 
+pub const CHECK_BACKEND_FAILED: &str = "CHECK_BACKEND_FAILED";
+
 pub fn run_check(prepared: &Prepared, id: &str) -> Result<CheckReceipt, String> {
     run_check_until(prepared, id, &std::sync::atomic::AtomicBool::new(false), crate::model_client::Deadline::Unlimited)
 }
@@ -410,7 +412,10 @@ pub fn run_check_until(prepared: &Prepared, id: &str,
         return Err(CHECK_MUTATED_WORKSPACE.to_string());
     }
 
-    let cmd_receipt = exec_res?;
+    let cmd_receipt = exec_res.map_err(|err| match err.as_str() {
+        "CANCELLED" | "BUDGET_EXHAUSTED" | "DEADLINE_EXCEEDED" => err,
+        _ => CHECK_BACKEND_FAILED.to_string(),
+    })?;
 
     let passed = cmd_receipt.exit_code == Some(0)
         && !cmd_receipt.timed_out

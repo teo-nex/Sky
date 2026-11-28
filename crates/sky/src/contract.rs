@@ -303,11 +303,11 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
                     && stem.as_bytes().first().is_some_and(|c| c.is_ascii_uppercase())
                     && stem.contains("Password")
             });
-        let is_forbidden_keyword = (seg_lower.contains("secret")
+        let is_forbidden_keyword = seg_lower.contains("secret")
             || seg_lower.contains("credential")
-            || (seg_lower.contains("password") && !is_password_validation_source)
-            || (seg_lower.contains("token") && !is_lexical_source))
-            && !is_component_password_source;
+            || (seg_lower.contains("password")
+                && !is_password_validation_source && !is_component_password_source)
+            || (seg_lower.contains("token") && !is_lexical_source);
 
         let has_config = seg_lower.contains("config");
         let is_allowed_config = if has_config && is_terminal && seg.is_ascii() {
@@ -710,11 +710,17 @@ mod tests {
             "app/src/components/admin/AdminResetPasswordForm.tsx",
             "app/src/components/admin/AdminResetPasswordView.tsx",
             "app/src/components/admin/StepUpPasswordField.tsx",
+            "app/src/components/admin/ResetPasswordForm.jsx",
         ] {
             assert!(validate_path_syntax(path, false).is_ok(), "{path}");
             assert!(validate_path_syntax(path, true).is_err(), "{path}");
         }
-        for path in ["secrets.ts", "src/token-store.ts", "src/credential-helper.py", "tokenizer-password.ts", "password.txt", "secrets.json"] {
+        for path in [
+            "secrets.ts", "src/token-store.ts", "src/credential-helper.py",
+            "tokenizer-password.ts", "password.txt", "secrets.json", "passwordForm.tsx",
+            "src/SecretPasswordForm.tsx", "src/CredentialPasswordForm.jsx",
+            "src/TokenPasswordForm.tsx", "src/PasswordComponents/Form.tsx",
+        ] {
             assert!(validate_path_syntax(path, false).is_err(), "{path}");
         }
     }

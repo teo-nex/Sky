@@ -83,11 +83,18 @@ def docker(*args, windows_executable=None):
 def model_config(a):
     effort=getattr(a,'reasoning_effort','high')
     if effort not in REASONING_EFFORTS:raise ValueError('Invalid reasoning effort')
-    turn_seconds=getattr(a,'model_turn_seconds',300)
-    if type(turn_seconds) is not int or not 30<=turn_seconds<=900:raise ValueError('Model turn budget must be between 30 and 900 seconds')
-    return {'base_url':a.base_url,'model':a.model,'api_key_env':a.key_env,'max_output_tokens':12000,'reasoning_effort':effort,
-            'model_turn_seconds':turn_seconds,
-            'economy':{'selective_inputs':True,'prefill_sources':False,'prefill_references':False}}
+    config = {'base_url':a.base_url,'model':a.model,'api_key_env':a.key_env,'max_output_tokens':12000,'reasoning_effort':effort,
+              'economy':{'selective_inputs':True,'prefill_sources':False,'prefill_references':False}}
+    turn_seconds = getattr(a, 'model_turn_seconds', None)
+    if getattr(a, 'chatgpt', False):
+        from chatgpt_provider import DEFAULT_TURN_SECONDS, validate_turn_seconds
+        turn_seconds = DEFAULT_TURN_SECONDS if turn_seconds is None else turn_seconds
+        validate_turn_seconds(turn_seconds)
+        config['model_turn_seconds'] = turn_seconds
+    elif turn_seconds is not None:
+        raise ValueError('--model-turn-seconds requires --chatgpt')
+    return config
+
 
 
 def pull_toolchain(image, docker_options):
@@ -874,6 +881,7 @@ def run(a):
     save(run/'request.json',request)
     bridge = provider = None
     chatgpt = config.pop('provider', None) == 'chatgpt'
+    turn_seconds = config.pop('model_turn_seconds', None)
     cancel_file = Path(a.cancel_file) if getattr(a, 'cancel_file', None) else None
     ephemeral = {'SKY_RUN_EVENTS': str(trace)}
     if native:
@@ -890,8 +898,9 @@ def run(a):
             ephemeral[config['api_key_env']] = bridge.token
         elif chatgpt:
             from chatgpt_auth import Session
-            from chatgpt_provider import Bridge
-            provider = Bridge(Session(BASE), config['model'], config.get('model_turn_seconds', 300))
+            from chatgpt_provider import Bridge, DEFAULT_TURN_SECONDS
+            provider = Bridge(Session(BASE), config['model'],
+                              DEFAULT_TURN_SECONDS if turn_seconds is None else turn_seconds)
             config['base_url'] = cleanup.enter_context(provider.listen())
             config['api_key_env'] = 'SKY_EPHEMERAL_KEY'
             ephemeral[config['api_key_env']] = provider.token
@@ -918,7 +927,12 @@ def run(a):
         status = TERMINAL_FAILURE_STATUS.get(error)
         checks_exceeded = []
         error_code = None
-        if not ok and status is None and provider is not None and provider.failure:
+        if not ok and error == 'TOOL_FAILED':
+            turns = response.get('turns') or []
+            if turns and any(item.get('code') == 'CHECK_BACKEND_FAILED'
+                             for item in turns[-1].get('tool_results', [])):
+                error_code = 'CHECK_BACKEND_FAILED'
+        if not ok and status is None and error_code is None and provider is not None and provider.failure:
             error_code = provider.failure.code
             error = str(provider.failure)
         receipt_sha=None
@@ -974,6 +988,8 @@ def run(a):
             result['status'] = status
         if error_code is not None:
             result['error_code'] = error_code
+        if error_code == 'CHECK_BACKEND_FAILED':
+            result['next_step'] = 'Run sky doctor and inspect check_start/check_done in the run events.'
         if task_file is not None:
             result.setdefault('status', 'DONE' if result['ok'] else 'FAILED')
             result['task_input_sha256'] = baseline[task_file]
@@ -986,6 +1002,47 @@ def run(a):
         if interruption is not None:
             return 2
         return 0 if result['ok'] else 1
+def watch(a):
+    from general_project import canonical
+
+    root = canonical(BASE / 'runs')
+    run_id = re.compile(r'run-[0-9a-f]{32}')
+    if a.run_id is not None:
+        if not run_id.fullmatch(a.run_id):
+            raise ValueError('Use the run_id from your Sky result.')
+        directory = root / a.run_id
+    else:
+        candidates = [folder for folder in root.iterdir() if run_id.fullmatch(folder.name)
+                      and not folder.is_symlink() and folder.is_dir()
+                      and (folder / 'events.jsonl').is_file()]
+        directory = max(candidates, key=lambda folder: folder.stat().st_mtime_ns, default=None)
+        if directory is None:
+            raise ValueError('No runs with recorded events yet.')
+    trace = canonical(directory / 'events.jsonl')
+    metadata = trace.stat()
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        raise ValueError('Expected a regular Sky events file.')
+    try:
+        with trace.open('r', encoding='utf-8') as log:
+            while True:
+                offset = log.tell()
+                line = log.readline(8193)
+                if len(line) > 8192:
+                    raise ValueError('Sky event exceeds the log line limit.')
+                if line.endswith('\n'):
+                    row = json.loads(line)
+                    print(json.dumps(row, ensure_ascii=True, separators=(',', ':')), flush=True)
+                    if row.get('event') == 'run_done':
+                        return 0
+                    continue
+                if not a.follow or (directory / 'RESULT.json').is_file():
+                    return 0
+                log.seek(offset)
+                time.sleep(0.25)
+    except KeyboardInterrupt:
+        return 130
+
+
 def uninstall(a):
     if not a.yes:raise ValueError('Use uninstall --yes [--purge] after saving any run artifacts')
     if os.name=='nt' and Path(sys.executable).resolve().is_relative_to(BASE):
@@ -1010,13 +1067,16 @@ def main():
     s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model');s.add_argument('--chatgpt',action='store_true',help='Use your ChatGPT plan without an external model gateway');s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
     s.add_argument('--native-sandbox', action='store_true', help='Use native macOS checks without a container engine')
     s.add_argument('--reasoning-effort',choices=REASONING_EFFORTS,default='high',help='Fixed model reasoning effort for this fresh installation; default: high. Must be supported by the selected provider/model.')
-    s.add_argument('--model-turn-seconds',type=int,default=300,metavar='30..900',help='Per-turn ChatGPT stream budget in seconds; default: 300. Raise it for long reasoning turns.')
+    s.add_argument('--model-turn-seconds',type=int,metavar='30..900',help='ChatGPT stream budget per turn (default: 300 seconds), subject to the overall run limit.')
     d=sub.add_parser('doctor')
     d.add_argument('--check-model',action='store_true',
                    help='also send one bounded streaming completion to the configured local gateway (may use quota)')
     w = sub.add_parser('work', help='Run TASK.md with files from Inputs and save a Markdown report')
     w.add_argument('--workspace', help='Folder containing TASK.md and Inputs (default: ~/Sky)')
     w.add_argument('--prepare', action='store_true', help='Create the workspace and Inputs folder without running a task')
+    events = sub.add_parser('watch', help='Read structured events for a Sky run')
+    events.add_argument('run_id', nargs='?', help='Run ID from the result (default: the latest recorded run)')
+    events.add_argument('--follow', action='store_true', help='Continue showing new events until the run finishes')
     login = sub.add_parser('chatgpt-login', help='Open official browser sign-in for this installation')
     login.add_argument('--new-account', action='store_true', help='Register a different account after signing out')
     sub.add_parser('chatgpt-logout', help='Clear this installation’s ChatGPT session')
@@ -1058,7 +1118,7 @@ def main():
             value=handler(sys.modules[__name__],a)
             if value is not None:print(json.dumps(value,ensure_ascii=True))
             return 0
-        return {'setup':setup,'doctor':doctor,'work':work,'run':run,'uninstall':uninstall}[a.command](a) or 0
+        return {'setup':setup,'doctor':doctor,'work':work,'run':run,'watch':watch,'uninstall':uninstall}[a.command](a) or 0
     except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as e:
         next_step = ('Resolve the reported failure and rerun the same installer or setup step.'
                      if a.command in ('setup', 'doctor')

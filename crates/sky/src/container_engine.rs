@@ -4,7 +4,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::command::{CommandPaths, CommandReceipt};
@@ -12,8 +12,29 @@ use crate::model_client::Deadline;
 use crate::sealed::PolicyRow;
 
 const OUT_LIMIT: usize = 16 * 1024 * 1024;
+const MIB: i64 = 1024 * 1024;
+const MEMORY_BYTES: i64 = 2048 * MIB;
+const TMPFS_WORK: &str = "/work:rw,nosuid,nodev,size=512m,mode=1777";
+const TMPFS_WORK_OPTS: &[&str] = &["mode=1777", "nodev", "nosuid", "rw", "size=512m"];
+const CONTAINER_USER: &str = "65534:65534";
+const CONTAINER_UID: u64 = 65534;
+const CONTAINER_GID: u64 = 65534;
+const PROBE_BEGIN: &str = "SKY-PROBE-v1-BEGIN";
+const PROBE_END: &str = "SKY-PROBE-v1-END";
+// Slack beyond the in-container timeout for the outer capture backstop,
+// mirroring the Python transport's `seconds + 10` exec budget.
+const OUTER_SLACK: Duration = Duration::from_secs(10);
+// Duration margin for the timestamp-based timeout classification. The inner
+// timeout fires exactly at `inner` seconds after container start, so a run
+// lasting at least `inner - margin` was cut off by it; a check exiting 124 on
+// its own before that point is not a timeout.
+const TIMEOUT_MARGIN: f64 = 0.05;
+
 const CHECK: &str = r#"set -eu
 umask 077
+printf '%s\n' 'SKY-PROBE-v1-BEGIN'
+cat /proc/self/status
+printf '%s\n' 'SKY-PROBE-v1-END'
 mkdir -p /work/project /work/home /work/tmp /work/cargo
 cd /work/project
 tar -xf -
@@ -22,6 +43,22 @@ if test -f /opt/sky/node-deps/project.sha256 && sha256sum -c /opt/sky/node-deps/
     ln -s /opt/sky/node-deps/project/node_modules node_modules
 fi
 exec "$@" </dev/null"#;
+
+// Pinned container environment. PATH resolution inside the container must
+// never depend on workspace content or mutable image defaults, so the exact
+// list is passed at create time and attested exactly after inspection.
+const CONTAINER_ENV: &[(&str, &str)] = &[
+    ("PATH", "/usr/local/go/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin"),
+    ("HOME", "/work/home"),
+    ("TMPDIR", "/work/tmp"),
+    ("LANG", "C.UTF-8"),
+    ("CARGO_NET_OFFLINE", "true"),
+    ("CARGO_HOME", "/work/cargo"),
+    ("GOMODCACHE", "/opt/sky/go-mod"),
+    ("GOCACHE", "/work/home/go-cache"),
+    ("GOPROXY", "off"),
+    ("GOTOOLCHAIN", "local"),
+];
 
 fn hash(s: &str) -> bool {
     s.len() == 64
@@ -75,6 +112,59 @@ fn index<'a>(
     index: usize,
 ) -> Option<&'a crate::json::JsonValue> {
     value.as_array().and_then(|items| items.get(index))
+}
+
+/// Python-style falsiness for inspect values: missing, null, false, zero,
+/// empty array and empty object all count as absent.
+fn absent(value: Option<&crate::json::JsonValue>) -> bool {
+    use crate::json::JsonValue as J;
+    match value {
+        None | Some(J::Null) => true,
+        Some(J::Bool(b)) => !*b,
+        Some(J::Number(n)) => n.parse::<f64>() == Ok(0.0),
+        Some(J::Array(items)) => items.is_empty(),
+        Some(J::Object(entries)) => entries.is_empty(),
+        Some(J::String(_)) => false,
+    }
+}
+
+fn str_array(value: Option<&crate::json::JsonValue>) -> Option<Vec<String>> {
+    value?
+        .as_array()?
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn expected_image_architecture() -> &'static str {
+    // Native-architecture images only, mirroring the Python setup contract:
+    // arm64 on Apple silicon/arm64 hosts, amd64 on x86_64.
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    }
+}
+
+fn validate_image_shape(image: Option<&crate::json::JsonValue>) -> Result<Vec<String>, String> {
+    if field(image, "Os").and_then(|v| v.as_str()) != Some("linux") {
+        return Err("Expected a Linux toolchain image".into());
+    }
+    if field(image, "Architecture").and_then(|v| v.as_str()) != Some(expected_image_architecture())
+    {
+        return Err("Container image architecture does not match this host".into());
+    }
+    if !absent(field(field(image, "Config"), "Volumes")) {
+        return Err("Expected a Linux image without implicit volumes".into());
+    }
+    let env = str_array(field(field(image, "Config"), "Env")).unwrap_or_default();
+    if env
+        .iter()
+        .any(|row| !row.contains('=') || row.contains('\0'))
+    {
+        return Err("Invalid image environment".into());
+    }
+    Ok(env)
 }
 
 pub struct Engine {
@@ -163,13 +253,20 @@ struct Output {
     err: Vec<u8>,
 }
 
+enum Capture {
+    Exited(Output),
+    // The capture deadline was reached or cancellation was requested. The
+    // bounded partial output collected so far is preserved, never discarded.
+    Expired { out: Vec<u8>, err: Vec<u8> },
+}
+
 fn capture(
     mut cmd: Command,
     args: &[String],
     input: Vec<u8>,
     end: Instant,
     cancel: &AtomicBool,
-) -> Result<Output, String> {
+) -> Result<Capture, String> {
     if Instant::now() >= end {
         return Err("ROW_TIMEOUT".into());
     }
@@ -201,17 +298,12 @@ fn capture(
             .try_wait()
             .map_err(|_| "Cannot wait for OCI process")?
         {
-            break s;
+            break Some(s);
         }
         if cancel.load(Ordering::Relaxed) || Instant::now() >= end {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(if cancel.load(Ordering::Relaxed) {
-                "CANCELLED"
-            } else {
-                "ROW_TIMEOUT"
-            }
-            .into());
+            break None;
         }
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -223,13 +315,41 @@ fn capture(
         .join()
         .map_err(|_| "OCI reader stopped")?
         .map_err(|_| "Cannot read OCI stderr")?;
+    let writer_failed = match writer.join() {
+        Ok(result) => result.is_err(),
+        Err(_) => true,
+    };
+    let Some(status) = status else {
+        return Ok(Capture::Expired { out, err });
+    };
     if out.len() + err.len() > OUT_LIMIT {
         return Err("OUTPUT_LIMIT".into());
     }
-    if writer.join().map_err(|_| "OCI writer stopped")?.is_err() && status.success() {
+    if writer_failed && status.success() {
         return Err("Incomplete OCI input".into());
     }
-    Ok(Output { status, out, err })
+    Ok(Capture::Exited(Output { status, out, err }))
+}
+
+/// Capture for engine operations whose partial output is irrelevant on
+/// deadline expiry; the caller classifies ROW_TIMEOUT versus budget
+/// exhaustion from its own deadline knowledge.
+fn run_capture(
+    cmd: Command,
+    args: &[String],
+    input: Vec<u8>,
+    end: Instant,
+    cancel: &AtomicBool,
+) -> Result<Output, String> {
+    match capture(cmd, args, input, end, cancel)? {
+        Capture::Exited(output) => Ok(output),
+        Capture::Expired { .. } => Err(if cancel.load(Ordering::Relaxed) {
+            "CANCELLED"
+        } else {
+            "ROW_TIMEOUT"
+        }
+        .into()),
+    }
 }
 
 fn args(a: &[&str]) -> Vec<String> {
@@ -253,7 +373,7 @@ pub fn provision(
             crate::json::JsonValue::String(
                 binary
                     .to_str()
-                    .expect("path contains invalid UTF-8 characters")
+                    .ok_or("OCI engine binary path is not valid UTF-8")?
                     .into(),
             ),
         ),
@@ -267,7 +387,7 @@ pub fn provision(
         if !image.contains('@') {
             return Err("Pull requires an immutable repository digest".into());
         }
-        if !capture(
+        if !run_capture(
             engine.command(),
             &args(&["pull", image]),
             vec![],
@@ -280,7 +400,7 @@ pub fn provision(
             return Err("Image pull failed".into());
         }
     }
-    let inspected = capture(
+    let inspected = run_capture(
         engine.command(),
         &args(&["image", "inspect", image]),
         vec![],
@@ -294,13 +414,7 @@ pub fn provision(
     let rows: crate::json::JsonValue =
         crate::json::parse_control(text).map_err(|_| "Invalid image inspection")?;
     let img = index(&rows, 0);
-    if field(img, "Os").and_then(|v| v.as_str()) != Some("linux")
-        || field(field(img, "Config"), "Volumes")
-            .and_then(|v| v.as_object())
-            .is_some_and(|v| !v.is_empty())
-    {
-        return Err("Expected a Linux image without implicit volumes".into());
-    }
+    validate_image_shape(img)?;
     let id = field(img, "Id")
         .and_then(|v| v.as_str())
         .ok_or("Missing image ID")?;
@@ -315,6 +429,534 @@ pub fn provision(
     Ok(doc)
 }
 
+fn hex_int(text: &str) -> Option<u64> {
+    u64::from_str_radix(text.trim(), 16).ok()
+}
+
+/// Parse the runtime probe emitted by the pinned check shell before it execs
+/// the check argv. The probe reflects the exact process boundary the check
+/// inherits (no_new_privs, seccomp and capabilities survive exec), and it is
+/// the first output in the stream, so check output cannot forge or precede it.
+fn strip_probe(out: &[u8]) -> Option<(Vec<(String, String)>, &[u8])> {
+    let begin = format!("{PROBE_BEGIN}\n");
+    let rest = out.strip_prefix(begin.as_bytes())?;
+    let end_marker = format!("{PROBE_END}\n");
+    let pos = rest
+        .windows(end_marker.len())
+        .position(|w| w == end_marker.as_bytes())?;
+    let body = &rest[..pos];
+    let after = &rest[pos + end_marker.len()..];
+    let mut rows = Vec::new();
+    for line in body.split(|&b| b == b'\n') {
+        let Ok(line) = std::str::from_utf8(line) else {
+            return None;
+        };
+        if line.is_empty() {
+            continue;
+        }
+        let (key, value) = line.split_once(':')?;
+        rows.push((key.trim().to_string(), value.trim().to_string()));
+    }
+    Some((rows, after))
+}
+
+fn probe_boundary_valid(rows: &[(String, String)]) -> bool {
+    let lookup = |key: &str| {
+        rows.iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    };
+    let ids_valid = |key: &str, expected: u64| {
+        lookup(key).is_some_and(|line| {
+            let columns: Vec<&str> = line.split_whitespace().collect();
+            !columns.is_empty() && columns.iter().all(|c| c.parse::<u64>() == Ok(expected))
+        })
+    };
+    let groups_valid = lookup("Groups").is_some_and(|line| {
+        line.split_whitespace()
+            .all(|g| g.parse::<u64>() == Ok(CONTAINER_GID))
+    });
+    ids_valid("Uid", CONTAINER_UID)
+        && ids_valid("Gid", CONTAINER_GID)
+        && groups_valid
+        && lookup("CapEff").and_then(hex_int) == Some(0)
+        && lookup("CapBnd").and_then(hex_int) == Some(0)
+        && lookup("NoNewPrivs") == Some("1")
+        && lookup("Seccomp") == Some("2")
+}
+
+// days-from-civil (Howard Hinnant) for RFC3339 timestamp arithmetic.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn parse_rfc3339_seconds(text: &str) -> Option<f64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 {
+        return None;
+    }
+    let digits = |start: usize, len: usize| -> Option<i64> {
+        let slice = bytes.get(start..start + len)?;
+        if slice.iter().all(|b| b.is_ascii_digit()) {
+            std::str::from_utf8(slice).ok()?.parse().ok()
+        } else {
+            None
+        }
+    };
+    let year = digits(0, 4)?;
+    if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') || bytes.get(10) != Some(&b'T')
+    {
+        return None;
+    }
+    let month = digits(5, 2)?;
+    let day = digits(8, 2)?;
+    let hour = digits(11, 2)?;
+    if bytes.get(13) != Some(&b':') || bytes.get(16) != Some(&b':') {
+        return None;
+    }
+    let minute = digits(14, 2)?;
+    let second = digits(17, 2)?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let mut pos = 19;
+    let mut nanos: f64 = 0.0;
+    if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+        let start = pos;
+        let mut scale = 0.1f64;
+        while let Some(b) = bytes.get(pos) {
+            if !b.is_ascii_digit() {
+                break;
+            }
+            if pos - start < 9 {
+                nanos += f64::from(b - b'0') * scale;
+                scale /= 10.0;
+            }
+            pos += 1;
+        }
+        if pos == start {
+            return None;
+        }
+    }
+    let offset = match bytes.get(pos) {
+        Some(b'Z') => 0i64,
+        Some(sign @ (b'+' | b'-')) => {
+            let oh = digits(pos + 1, 2)?;
+            if bytes.get(pos + 3) != Some(&b':') {
+                return None;
+            }
+            let om = digits(pos + 4, 2)?;
+            let total = oh * 3600 + om * 60;
+            if *sign == b'+' {
+                total
+            } else {
+                -total
+            }
+        }
+        _ => return None,
+    };
+    let days = days_from_civil(year, month, day);
+    Some((days * 86400 + hour * 3600 + minute * 60 + second - offset) as f64 + nanos)
+}
+
+fn exact_env_matches(
+    actual: Option<&crate::json::JsonValue>,
+    image_env: &[String],
+    podman: bool,
+) -> bool {
+    let Some(actual) = actual.and_then(|v| v.as_array()) else {
+        return false;
+    };
+    let mut expected: Vec<(String, String)> = Vec::new();
+    let merge = |row: &str, expected: &mut Vec<(String, String)>| {
+        if let Some((key, value)) = row.split_once('=') {
+            if let Some((_, slot)) = expected.iter_mut().find(|(name, _)| name == key) {
+                *slot = value.to_string();
+            } else {
+                expected.push((key.to_string(), value.to_string()));
+            }
+        }
+    };
+    for row in image_env {
+        merge(row, &mut expected);
+    }
+    for (key, value) in CONTAINER_ENV {
+        merge(&format!("{key}={value}"), &mut expected);
+    }
+    if podman {
+        merge("container=podman", &mut expected);
+    }
+    let mut observed: Vec<(String, String)> = Vec::new();
+    for row in actual {
+        let Some(row) = row.as_str() else {
+            return false;
+        };
+        let Some((key, value)) = row.split_once('=') else {
+            return false;
+        };
+        if observed.iter().any(|(name, _)| name == key) {
+            return false;
+        }
+        observed.push((key.to_string(), value.to_string()));
+    }
+    observed.len() == expected.len()
+        && observed
+            .iter()
+            .all(|(key, value)| expected.iter().any(|(k, v)| k == key && v == value))
+}
+
+fn exact_tmpfs_matches(
+    tmpfs: Option<&crate::json::JsonValue>,
+    extra_allowed_opt: Option<&str>,
+) -> bool {
+    let Some(entries) = tmpfs.and_then(|v| v.as_object()) else {
+        return false;
+    };
+    if entries.len() != 1 {
+        return false;
+    }
+    let Some((path, value)) = entries.first() else {
+        return false;
+    };
+    if path != "/work" {
+        return false;
+    }
+    let Some(options) = value.as_str() else {
+        return false;
+    };
+    let mut expected: Vec<&str> = TMPFS_WORK_OPTS.to_vec();
+    if let Some(extra) = extra_allowed_opt {
+        expected.push(extra);
+        expected.sort_unstable();
+    }
+    let mut observed: Vec<&str> = options.split(',').collect();
+    observed.sort_unstable();
+    observed == expected
+}
+
+fn create_argv(
+    kind: &str,
+    name: &str,
+    owner: &str,
+    arch: &str,
+    id: &str,
+    inner_seconds: f64,
+    row_argv: &[String],
+) -> (Vec<String>, Vec<String>) {
+    let mut create = args(&[
+        "create",
+        "-i",
+        "--name",
+        name,
+        "--label",
+        &format!("sky.owner={owner}"),
+        "--pull=never",
+        &format!("--platform=linux/{arch}"),
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        &format!("--user={CONTAINER_USER}"),
+        "--ipc=private",
+        "--cgroupns=private",
+        "--pids-limit=128",
+        "--memory=2147483648",
+        "--memory-swap=2147483648",
+        "--cpu-period=100000",
+        "--cpu-quota=200000",
+        "--restart=no",
+        "--log-driver=none",
+        "--no-healthcheck",
+        "--workdir=/work",
+    ]);
+    if kind == "podman" {
+        // Remote Podman injects the engine host's proxy variables into
+        // containers unless explicitly disabled; credential-free checks must
+        // never receive them (oci_macos.py --http-proxy=false). Podman also
+        // accepts no Docker-style --runtime flag here.
+        create.extend(args(&[
+            "--read-only-tmpfs=false",
+            "--http-proxy=false",
+            "--systemd=false",
+            "--sdnotify=ignore",
+        ]));
+    }
+    let tmpfs = if kind == "podman" {
+        format!("{TMPFS_WORK},notmpcopyup")
+    } else {
+        TMPFS_WORK.to_string()
+    };
+    create.extend(args(&["--tmpfs", &tmpfs]));
+    for (key, value) in CONTAINER_ENV {
+        create.push(format!("--env={key}={value}"));
+    }
+    create.push("--entrypoint=/usr/bin/timeout".into());
+    create.push(id.into());
+    let mut command = args(&[
+        "--kill-after=2",
+        &format!("{inner_seconds}"),
+        "/bin/sh",
+        "-c",
+        CHECK,
+        "sky-check",
+    ]);
+    command.extend(row_argv.iter().cloned());
+    create.extend(command.iter().cloned());
+    (create, command)
+}
+
+fn attest_container(
+    kind: &str,
+    spec: Option<&crate::json::JsonValue>,
+    cid: &str,
+    id: &str,
+    name: &str,
+    owner: &str,
+    expected_cmd: &[String],
+    image_env: &[String],
+) -> Result<(), String> {
+    let podman = kind == "podman";
+    let config = field(spec, "Config");
+    let host = field(spec, "HostConfig");
+    let mut failed: Vec<&str> = Vec::new();
+    let mut check = |name: &'static str, ok: bool| {
+        if !ok {
+            failed.push(name);
+        }
+    };
+
+    let observed_name = field(spec, "Name").and_then(|v| v.as_str());
+    let name_matches = if podman {
+        observed_name == Some(name)
+    } else {
+        observed_name == Some(format!("/{name}").as_str())
+    };
+    check(
+        "owned_container_identity",
+        name_matches && field(spec, "Id").and_then(|v| v.as_str()) == Some(cid),
+    );
+    let observed_image = field(spec, "Image").and_then(|v| v.as_str()).unwrap_or("");
+    check(
+        "image_id",
+        if podman {
+            format!("sha256:{}", observed_image.trim_start_matches("sha256:")) == id
+        } else {
+            observed_image == id
+        },
+    );
+    check(
+        "image_reference",
+        field(config, "Image").and_then(|v| v.as_str()) == Some(id),
+    );
+    check(
+        "nonroot_uid_gid",
+        field(config, "User").and_then(|v| v.as_str()) == Some(CONTAINER_USER),
+    );
+    check(
+        "entrypoint",
+        str_array(field(config, "Entrypoint")) == Some(vec!["/usr/bin/timeout".to_string()]),
+    );
+    check(
+        "command",
+        str_array(field(config, "Cmd")).as_deref() == Some(expected_cmd),
+    );
+    check(
+        "cwd",
+        field(config, "WorkingDir").and_then(|v| v.as_str()) == Some("/work"),
+    );
+    check(
+        "network_none",
+        field(host, "NetworkMode").and_then(|v| v.as_str()) == Some("none"),
+    );
+    check(
+        "readonly_rootfs",
+        field(host, "ReadonlyRootfs").and_then(|v| v.as_bool()) == Some(true),
+    );
+    let capdrop_exact = str_array(field(host, "CapDrop")).is_some_and(|drops| {
+        drops.len() == 1 && drops.iter().all(|c| c.eq_ignore_ascii_case("ALL"))
+    });
+    check(
+        "capabilities_dropped",
+        capdrop_exact && absent(field(host, "CapAdd")),
+    );
+    let security = str_array(field(host, "SecurityOpt")).unwrap_or_default();
+    check(
+        "no_new_privileges",
+        security.len() == 1 && matches!(security[0].as_str(), "no-new-privileges" | "no-new-privileges:true"),
+    );
+    check(
+        "not_privileged",
+        field(host, "Privileged").and_then(|v| v.as_bool()) == Some(false),
+    );
+    if podman {
+        check(
+            "crun_runtime",
+            field(spec, "OCIRuntime").and_then(|v| v.as_str()) == Some("crun"),
+        );
+    } else {
+        check(
+            "runc_runtime",
+            field(host, "Runtime").and_then(|v| v.as_str()) == Some("runc"),
+        );
+    }
+    let namespaces = if podman {
+        ["PidMode", "IpcMode", "UTSMode", "CgroupMode"]
+            .iter()
+            .all(|key| field(host, key).and_then(|v| v.as_str()) == Some("private"))
+    } else {
+        field(host, "PidMode").and_then(|v| v.as_str()).unwrap_or("").is_empty()
+            && field(host, "IpcMode").and_then(|v| v.as_str()) == Some("private")
+            && field(host, "UTSMode").and_then(|v| v.as_str()).unwrap_or("").is_empty()
+            && field(host, "CgroupnsMode").and_then(|v| v.as_str()) == Some("private")
+    };
+    check("private_namespaces", namespaces);
+    check(
+        "no_user_namespace_override",
+        field(host, "UsernsMode").and_then(|v| v.as_str()).unwrap_or("").is_empty(),
+    );
+    check(
+        "pids_limit",
+        field(host, "PidsLimit").and_then(|v| v.as_i64()) == Some(128),
+    );
+    check(
+        "memory_limit",
+        field(host, "Memory").and_then(|v| v.as_i64()) == Some(MEMORY_BYTES)
+            && field(host, "MemorySwap").and_then(|v| v.as_i64()) == Some(MEMORY_BYTES),
+    );
+    let cpu_exact = field(host, "CpuPeriod").and_then(|v| v.as_i64()) == Some(100000)
+        && field(host, "CpuQuota").and_then(|v| v.as_i64()) == Some(200000)
+        && if podman {
+            field(host, "NanoCpus").and_then(|v| v.as_i64()) == Some(2_000_000_000)
+        } else {
+            absent(field(host, "NanoCpus"))
+        };
+    check("cpu_limit", cpu_exact);
+    check(
+        "no_extra_devices",
+        absent(field(host, "Devices"))
+            && absent(field(host, "DeviceRequests"))
+            && absent(field(host, "DeviceCgroupRules")),
+    );
+    let mut network_keys: Vec<&str> = vec![
+        "GroupAdd",
+        "ExtraHosts",
+        "PortBindings",
+        "PublishAllPorts",
+        "Links",
+        "Sysctls",
+    ];
+    if podman {
+        network_keys.extend(["Dns", "DnsOptions", "DnsSearch"]);
+    }
+    check(
+        "no_extra_network_or_groups",
+        network_keys.iter().all(|key| absent(field(host, key))),
+    );
+    check(
+        "no_user_mounts",
+        absent(field(host, "Binds"))
+            && absent(field(host, "Mounts"))
+            && absent(field(host, "VolumesFrom"))
+            && absent(field(config, "Volumes"))
+            && (!podman || absent(field(spec, "Mounts"))),
+    );
+    if podman {
+        check(
+            "exact_tmpfs_policy",
+            exact_tmpfs_matches(field(host, "Tmpfs"), Some("rprivate")),
+        );
+    } else {
+        let mounts_ok = field(spec, "Mounts")
+            .and_then(|v| v.as_array())
+            .is_some_and(|mounts| {
+                mounts.iter().all(|m| {
+                    m.get("Type").and_then(|v| v.as_str()) == Some("tmpfs")
+                        && m.get("Destination").and_then(|v| v.as_str()) == Some("/work")
+                        && absent(m.get("Source"))
+                }) && {
+                    let mut destinations: Vec<&str> = mounts
+                        .iter()
+                        .filter_map(|m| m.get("Destination").and_then(|v| v.as_str()))
+                        .collect();
+                    destinations.sort_unstable();
+                    destinations.dedup();
+                    destinations.len() == mounts.len()
+                }
+            });
+        check("only_known_tmpfs_mounts", mounts_ok);
+        check(
+            "exact_tmpfs_policy",
+            exact_tmpfs_matches(field(host, "Tmpfs"), None),
+        );
+    }
+    check(
+        "exact_pinned_environment",
+        exact_env_matches(field(config, "Env"), image_env, podman),
+    );
+    let restart = field(host, "RestartPolicy");
+    check(
+        "no_restart",
+        matches!(
+            field(restart, "Name").and_then(|v| v.as_str()),
+            Some("no" | "")
+        ) && absent(field(restart, "MaximumRetryCount")),
+    );
+    check(
+        "no_container_logging",
+        field(field(host, "LogConfig"), "Type").and_then(|v| v.as_str()) == Some("none"),
+    );
+    check(
+        "no_healthcheck",
+        str_array(field(field(config, "Healthcheck"), "Test")) == Some(vec!["NONE".to_string()]),
+    );
+    check(
+        "owner_label",
+        field(field(config, "Labels"), "sky.owner").and_then(|v| v.as_str()) == Some(owner),
+    );
+
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "OCI isolation attestation failed: {}",
+            failed.join(",")
+        ))
+    }
+}
+
+static CLI_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn cli_command(engine: &Engine, home: &Path) -> Command {
+    // The engine CLI must never read the operator's real HOME: credential
+    // helpers, registry logins and engine configuration live there. Point it
+    // at artifact-local scratch exactly like the Python transport's cli_env,
+    // use a fixed minimal PATH, and keep XDG_RUNTIME_DIR for rootless Podman.
+    let mut cmd = engine.command();
+    cmd.env("HOME", home);
+    #[cfg(unix)]
+    {
+        cmd.env("PATH", "/usr/bin:/bin");
+        cmd.env("LANG", "C.UTF-8");
+    }
+    #[cfg(windows)]
+    {
+        cmd.env("USERPROFILE", home);
+    }
+    cmd
+}
+
 pub fn execute(
     row: &PolicyRow,
     paths: &CommandPaths,
@@ -323,6 +965,18 @@ pub fn execute(
 ) -> Result<CommandReceipt, String> {
     let file = std::env::var_os("SKY_STANDALONE_OCI").ok_or("Missing OCI profile")?;
     execute_profile(row, paths, cancel, deadline, Path::new(&file))
+}
+
+enum Outcome {
+    // The container exited and post-inspection succeeded.
+    Done {
+        out: Vec<u8>,
+        err: Vec<u8>,
+        exit_code: i32,
+        timed_out: bool,
+    },
+    // The outer capture deadline ended the attach before container exit.
+    Expired { out: Vec<u8>, err: Vec<u8>, raw_outer_end: Instant },
 }
 
 pub fn execute_profile(
@@ -347,147 +1001,172 @@ pub fn execute_profile(
         .get("image_id")
         .and_then(|v| v.as_str())
         .filter(|id| id.strip_prefix("sha256:").is_some_and(hash))
-        .ok_or("Invalid image ID")?;
+        .ok_or("Invalid image ID")?
+        .to_string();
     let start = Instant::now();
     let row_end = start + Duration::from_secs(row.timeout);
-    let end = match deadline {
-        Deadline::Unlimited => row_end,
-        Deadline::At(t) => t.min(row_end),
+    let model_end = match deadline {
+        Deadline::Unlimited => None,
+        Deadline::At(t) => Some(t),
     };
-    let archive = crate::container_input::archive(&paths.workspace)?;
+    let bounded = |instant: Instant| -> Instant {
+        match model_end {
+            Some(end) => end.min(instant),
+            None => instant,
+        }
+    };
+    let op_end = bounded(row_end);
+    // When the model budget is the tighter constraint, deadline expiry is
+    // budget exhaustion, never a row timeout or a backend failure.
+    let row_is_binding = model_end.is_none_or(|end| row_end <= end);
+
+    let timeout_receipt = |out: Vec<u8>, err: Vec<u8>| -> CommandReceipt {
+        // Partial output is preserved bounded, never discarded. Truncation
+        // means capture-limit or presentation clipping, never the timeout
+        // itself, exactly like the Python transport's output_limited flag.
+        let byte_limited = out.len() > OUT_LIMIT || err.len() > OUT_LIMIT;
+        let stdout_raw = strip_probe(&out).map(|(_, rest)| rest).unwrap_or(&out);
+        let stdout = String::from_utf8_lossy(stdout_raw);
+        let stderr = String::from_utf8_lossy(&err);
+        let clipped = stdout.chars().count() > 12000 || stderr.chars().count() > 12000;
+        CommandReceipt {
+            exit_code: None,
+            timed_out: true,
+            wall_seconds: start.elapsed().as_secs_f64(),
+            stdout: stdout.chars().take(12000).collect(),
+            stderr: stderr.chars().take(12000).collect(),
+            output_truncated: byte_limited || clipped,
+        }
+    };
+
+    // Artifact-local CLI home; the engine CLI must never see the operator's
+    // real HOME. Rootless Podman still receives XDG_RUNTIME_DIR.
+    let sequence = CLI_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let cli_home = paths
+        .scratch
+        .join(format!(".oci-home-{}-{sequence}", std::process::id()));
+    std::fs::create_dir(&cli_home).map_err(|_| "Cannot allocate OCI CLI home")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&cli_home, std::fs::Permissions::from_mode(0o700));
+    }
+    let cli_home = cli_home.as_path();
+
     let mut random = [0; 32];
     crate::secutil::fill_random(&mut random).map_err(|_| "Cannot allocate OCI identity")?;
     let owner = crate::sha256::hex(&random);
     let name = format!("sky-{}", &owner[..24]);
-    let mut create = args(&[
-        "create",
-        "-i",
-        "--name",
-        &name,
-        "--label",
-        &format!("sky.owner={owner}"),
-        "--pull=never",
-        "--network=none",
-        "--read-only",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
-        "--user=65534:65534",
-        "--pids-limit=128",
-        "--memory=2g",
-        "--memory-swap=2g",
-        "--cpus=2",
-        "--ipc=private",
-        "--log-driver=none",
-        "--no-healthcheck",
-        "--restart=no",
-        "--tmpfs",
-        "/work:rw,nosuid,nodev,size=512m,mode=1777",
-        "--workdir=/work",
-        "--env=HOME=/work/home",
-        "--env=TMPDIR=/work/tmp",
-        "--env=CARGO_NET_OFFLINE=true",
-        "--env=CARGO_HOME=/work/cargo",
-        "--env=GOMODCACHE=/opt/sky/go-mod",
-        "--env=GOCACHE=/work/home/go-cache",
-        "--env=GOPROXY=off",
-        "--env=GOTOOLCHAIN=local",
-        "--entrypoint=/usr/bin/timeout",
-        id,
-        "--kill-after=2",
-        &format!("{}", row.timeout + 3),
-        "/bin/sh",
-        "-c",
-        CHECK,
-        "sky-check",
-    ]);
-    create.extend(row.argv.iter().cloned());
-    let run = || -> Result<(Output, i32), String> {
-        let created = capture(engine.command(), &create, vec![], end, cancel)?;
+
+    let run = || -> Result<Outcome, String> {
+        let archive = crate::container_input::archive(&paths.workspace)?;
+        // Charge image preflight, archiving and creation against the row
+        // budget exactly like the Python helper charges environment setup.
+        if Instant::now() >= op_end {
+            return Err("ROW_TIMEOUT".into());
+        }
+        let inspected = run_capture(
+            cli_command(&engine, cli_home),
+            &args(&["image", "inspect", &id]),
+            vec![],
+            op_end,
+            cancel,
+        )?;
+        if !inspected.status.success() {
+            return Err("Pinned image not installed".into());
+        }
+        let text = std::str::from_utf8(&inspected.out).map_err(|_| "Invalid image inspection")?;
+        let rows: crate::json::JsonValue =
+            crate::json::parse_control(text).map_err(|_| "Invalid image inspection")?;
+        let image = index(&rows, 0);
+        let image_env = validate_image_shape(image)?;
+        let observed_id = field(image, "Id").and_then(|v| v.as_str()).unwrap_or("");
+        if observed_id.trim_start_matches("sha256:") != id.trim_start_matches("sha256:") {
+            return Err("Pinned image does not match the installed image".into());
+        }
+        let arch = field(image, "Architecture")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing image architecture")?
+            .to_string();
+
+        // The in-container timeout is the row budget remaining after setup,
+        // never the full row timeout; the outer capture deadline adds slack so
+        // the inner timeout fires first and output arrives through the normal
+        // container-exit path.
+        let remaining = row_end.saturating_duration_since(Instant::now()).as_secs_f64();
+        if remaining <= 0.0 {
+            return Err("ROW_TIMEOUT".into());
+        }
+        let inner = remaining;
+        let (create, expected_cmd) =
+            create_argv(&engine.kind, &name, &owner, &arch, &id, inner, &row.argv);
+
+        let created = run_capture(
+            cli_command(&engine, cli_home),
+            &create,
+            vec![],
+            op_end,
+            cancel,
+        )?;
         if !created.status.success() {
             return Err("OCI create failed".into());
         }
         let cid = std::str::from_utf8(&created.out)
             .map_err(|_| "Invalid container identity")?
-            .trim();
-        if !hash(cid) {
+            .trim()
+            .to_string();
+        if !hash(&cid) {
             return Err("Invalid container identity".into());
         }
-        let result = capture(
-            engine.command(),
-            &args(&["inspect", cid]),
+        let result = run_capture(
+            cli_command(&engine, cli_home),
+            &args(&["inspect", &cid]),
             vec![],
-            end,
+            op_end,
             cancel,
         )?;
+        if !result.status.success() {
+            return Err("Container attestation failed".into());
+        }
         let text = std::str::from_utf8(&result.out).map_err(|_| "Container attestation failed")?;
         let inspect: crate::json::JsonValue =
             crate::json::parse_control(text).map_err(|_| "Container attestation failed")?;
-        let spec = index(&inspect, 0);
-        let host = field(spec, "HostConfig");
-        if !result.status.success()
-            || field(spec, "Id").and_then(|v| v.as_str()) != Some(cid)
-            || field(spec, "Image").and_then(|v| v.as_str()) != Some(id)
-            || field(field(field(spec, "Config"), "Labels"), "sky.owner")
-                .and_then(|v| v.as_str())
-                != Some(owner.as_str())
-            || field(field(spec, "Config"), "User").and_then(|v| v.as_str())
-                != Some("65534:65534")
-            || field(host, "NetworkMode").and_then(|v| v.as_str()) != Some("none")
-            || field(host, "Privileged").and_then(|v| v.as_bool()) != Some(false)
-            || field(host, "ReadonlyRootfs").and_then(|v| v.as_bool()) != Some(true)
-            || !field(host, "CapDrop")
-                .and_then(|v| v.as_array())
-                .is_some_and(|v| {
-                    v.iter()
-                        .any(|x| x.as_str().is_some_and(|c| c.eq_ignore_ascii_case("ALL")))
-                })
-            || !field(host, "SecurityOpt")
-                .and_then(|v| v.as_array())
-                .is_some_and(|v| {
-                    v.iter().any(|x| {
-                        matches!(
-                            x.as_str(),
-                            Some("no-new-privileges" | "no-new-privileges:true")
-                        )
-                    })
-                })
-            || field(host, "PidsLimit").and_then(|v| v.as_i64()) != Some(128)
-            || field(host, "Memory").and_then(|v| v.as_i64()) != Some(2_147_483_648)
-            || field(host, "MemorySwap").and_then(|v| v.as_i64()) != Some(2_147_483_648)
-            || field(host, "CapAdd")
-                .and_then(|v| v.as_array())
-                .is_some_and(|v| !v.is_empty())
-            || field(host, "Devices")
-                .and_then(|v| v.as_array())
-                .is_some_and(|v| !v.is_empty())
-            || field(host, "PidMode").and_then(|v| v.as_str()) == Some("host")
-            || field(host, "IpcMode").and_then(|v| v.as_str()) == Some("host")
-            || field(host, "UTSMode").and_then(|v| v.as_str()) == Some("host")
-            || field(host, "Binds")
-                .and_then(|v| v.as_array())
-                .is_some_and(|v| !v.is_empty())
-            || field(spec, "Mounts")
-                .and_then(|v| v.as_array())
-                .is_some_and(|v| {
-                    v.iter().any(|m| {
-                        m.get("Type").and_then(|v| v.as_str()) != Some("tmpfs")
-                    })
-                })
-        {
-            return Err("OCI isolation attestation failed".into());
-        }
+        attest_container(
+            &engine.kind,
+            index(&inspect, 0),
+            &cid,
+            &id,
+            &name,
+            &owner,
+            &expected_cmd,
+            &image_env,
+        )?;
+
+        let attach_started = Instant::now();
+        let raw_outer_end = attach_started + Duration::from_secs_f64(inner) + OUTER_SLACK;
+        let outer_end = bounded(raw_outer_end);
         let io = capture(
-            engine.command(),
-            &args(&["start", "-a", "-i", cid]),
+            cli_command(&engine, cli_home),
+            &args(&["start", "-a", "-i", &cid]),
             archive,
-            end,
+            outer_end,
             cancel,
         )?;
-        let state = capture(
-            engine.command(),
-            &args(&["inspect", cid]),
+        let io = match io {
+            Capture::Expired { out, err } => {
+                return Ok(Outcome::Expired {
+                    out,
+                    err,
+                    raw_outer_end,
+                });
+            }
+            Capture::Exited(output) => output,
+        };
+        let state = run_capture(
+            cli_command(&engine, cli_home),
+            &args(&["inspect", &cid]),
             vec![],
-            end,
+            bounded(Instant::now() + Duration::from_secs(15)),
             cancel,
         )?;
         let text = std::str::from_utf8(&state.out).map_err(|_| "Missing OCI exit receipt")?;
@@ -496,7 +1175,7 @@ pub fn execute_profile(
         let container = index(&observed, 0);
         let status = field(container, "State");
         if !state.status.success()
-            || field(container, "Id").and_then(|v| v.as_str()) != Some(cid)
+            || field(container, "Id").and_then(|v| v.as_str()) != Some(cid.as_str())
             || field(status, "Status").and_then(|v| v.as_str()) != Some("exited")
             || field(status, "OOMKilled").and_then(|v| v.as_bool()) != Some(false)
             || field(status, "Error")
@@ -512,68 +1191,400 @@ pub fn execute_profile(
         if !io.status.success() && code == 0 {
             return Err("Container attachment failed".into());
         }
-        Ok((io, code))
+        // Classify the timeout by container runtime evidence, not by exit code
+        // numerology: a check exiting 124 on its own is not a timeout, and a
+        // command still running when its budget elapsed is one regardless of
+        // the exact terminating exit status.
+        let started_at = field(status, "StartedAt")
+            .and_then(|v| v.as_str())
+            .and_then(parse_rfc3339_seconds);
+        let finished_at = field(status, "FinishedAt")
+            .and_then(|v| v.as_str())
+            .and_then(parse_rfc3339_seconds);
+        let (Some(begin), Some(end)) = (started_at, finished_at) else {
+            return Err("Missing OCI runtime timestamps".into());
+        };
+        let timed_out = end - begin >= inner - TIMEOUT_MARGIN;
+        Ok(Outcome::Done {
+            out: io.out,
+            err: io.err,
+            exit_code: code,
+            timed_out,
+        })
     };
+
     let result = run();
     // Clean up by verified identity even when the create/start CLI timed out.
     let clean = AtomicBool::new(false);
     let until = Instant::now() + Duration::from_secs(15);
-    let list = capture(
-        engine.command(),
-        &args(&[
-            "ps",
-            "-aq",
-            "--no-trunc",
-            "--filter",
-            &format!("label=sky.owner={owner}"),
-        ]),
-        vec![],
-        until,
-        &clean,
-    )?;
-    if !list.status.success() {
-        return Err("Cannot confirm OCI cleanup".into());
-    }
-    for cid in std::str::from_utf8(&list.out)
-        .map_err(|_| "Invalid cleanup response")?
-        .lines()
-    {
-        if !hash(cid)
-            || !capture(
-                engine.command(),
-                &args(&["rm", "-f", cid]),
-                vec![],
-                until,
-                &clean,
-            )?
-            .status
-            .success()
+    let cleanup = (|| -> Result<(), String> {
+        let list = run_capture(
+            cli_command(&engine, cli_home),
+            &args(&[
+                "ps",
+                "-aq",
+                "--no-trunc",
+                "--filter",
+                &format!("label=sky.owner={owner}"),
+            ]),
+            vec![],
+            until,
+            &clean,
+        )?;
+        if !list.status.success() {
+            return Err("Cannot confirm OCI cleanup".into());
+        }
+        for cid in std::str::from_utf8(&list.out)
+            .map_err(|_| "Invalid cleanup response")?
+            .lines()
         {
-            return Err("Cannot remove owned check container".into());
+            if !hash(cid)
+                || !run_capture(
+                    cli_command(&engine, cli_home),
+                    &args(&["rm", "-f", cid]),
+                    vec![],
+                    until,
+                    &clean,
+                )?
+                .status
+                .success()
+            {
+                return Err("Cannot remove owned check container".into());
+            }
+        }
+        Ok(())
+    })();
+    let removed_home = std::fs::remove_dir_all(cli_home);
+    cleanup?;
+    let _ = removed_home;
+
+    let outcome = match result {
+        Err(error) => {
+            return match error.as_str() {
+                "CANCELLED" => Err(error),
+                "ROW_TIMEOUT" if row_is_binding => Ok(timeout_receipt(Vec::new(), Vec::new())),
+                "ROW_TIMEOUT" => Err("BUDGET_EXHAUSTED".into()),
+                _ => Err(error),
+            };
+        }
+        Ok(outcome) => outcome,
+    };
+
+    match outcome {
+        Outcome::Expired {
+            out,
+            err,
+            raw_outer_end,
+        } => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("CANCELLED".into());
+            }
+            if model_end.is_some_and(|end| end < raw_outer_end) {
+                // The model budget, not the row timeout, ended the capture.
+                return Err("BUDGET_EXHAUSTED".into());
+            }
+            Ok(timeout_receipt(out, err))
+        }
+        Outcome::Done {
+            out,
+            err,
+            exit_code,
+            timed_out,
+        } => {
+            // The pinned shell emits the runtime boundary probe before any
+            // check output; missing or contradictory proof fails closed.
+            let Some((probe, rest)) = strip_probe(&out) else {
+                return Err("OCI runtime boundary attestation failed".into());
+            };
+            if !probe_boundary_valid(&probe) {
+                return Err("OCI runtime boundary attestation failed".into());
+            }
+            let stdout = String::from_utf8_lossy(rest);
+            let stderr = String::from_utf8_lossy(&err);
+            let clipped = stdout.chars().count() > 12000 || stderr.chars().count() > 12000;
+            Ok(CommandReceipt {
+                exit_code: if timed_out { None } else { Some(exit_code) },
+                timed_out,
+                wall_seconds: start.elapsed().as_secs_f64(),
+                stdout: stdout.chars().take(12000).collect(),
+                stderr: stderr.chars().take(12000).collect(),
+                output_truncated: clipped,
+            })
         }
     }
-    let (out, code) = match result {
-        Err(e) if e == "ROW_TIMEOUT" && end == row_end => {
-            return Ok(CommandReceipt {
-                exit_code: None,
-                timed_out: true,
-                wall_seconds: start.elapsed().as_secs_f64(),
-                stdout: String::new(),
-                stderr: String::new(),
-                output_truncated: false,
-            });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rfc3339_seconds_parser() {
+        let a = parse_rfc3339_seconds("2026-11-28T22:25:31.019888643Z").unwrap();
+        let b = parse_rfc3339_seconds("2026-11-28T22:25:34.042111128Z").unwrap();
+        let delta = b - a;
+        assert!((delta - 3.022222485).abs() < 0.001, "delta={delta}");
+        // Timezone offsets must cancel correctly.
+        let c = parse_rfc3339_seconds("2026-11-28T23:25:31.019888643+01:00").unwrap();
+        assert!((c - a).abs() < 0.0001);
+        // Same instant, integer seconds and no fraction.
+        assert!(parse_rfc3339_seconds("2026-11-28T22:25:31Z").is_some());
+        assert!(parse_rfc3339_seconds("not-a-time").is_none());
+        assert!(parse_rfc3339_seconds("2026-11-28T22:25:31").is_none());
+        assert!(parse_rfc3339_seconds("2026-13-28T22:25:31Z").is_none());
+    }
+
+    #[test]
+    fn test_probe_strip_and_validation() {
+        let body = b"SKY-PROBE-v1-BEGIN\nUid:\t65534\t65534\t65534\t65534\nGid:\t65534\t65534\t65534\t65534\nGroups:\t65534 \nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t2\nSKY-PROBE-v1-END\nuser-output";
+        let (rows, rest) = strip_probe(body).expect("probe parses");
+        assert_eq!(rest, b"user-output");
+        assert!(probe_boundary_valid(&rows));
+
+        // Wrong capabilities must fail closed.
+        let bad = b"SKY-PROBE-v1-BEGIN\nUid:\t65534\t65534\t65534\t65534\nGid:\t65534\t65534\t65534\t65534\nGroups:\t65534 \nCapEff:\t0000000000000001\nCapBnd:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t2\nSKY-PROBE-v1-END\nx";
+        let (rows, _) = strip_probe(bad).unwrap();
+        assert!(!probe_boundary_valid(&rows));
+
+        // Unconfined seccomp must fail closed.
+        let bad = b"SKY-PROBE-v1-BEGIN\nUid:\t65534\t65534\t65534\t65534\nGid:\t65534\t65534\t65534\t65534\nGroups:\t65534 \nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t0\nSKY-PROBE-v1-END\nx";
+        let (rows, _) = strip_probe(bad).unwrap();
+        assert!(!probe_boundary_valid(&rows));
+
+        // Root execution must fail closed.
+        let bad = b"SKY-PROBE-v1-BEGIN\nUid:\t0\t0\t0\t0\nGid:\t65534\t65534\t65534\t65534\nGroups:\t65534 \nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t2\nSKY-PROBE-v1-END\nx";
+        let (rows, _) = strip_probe(bad).unwrap();
+        assert!(!probe_boundary_valid(&rows));
+
+        // Missing probe is not acceptable output.
+        assert!(strip_probe(b"no probe here").is_none());
+    }
+
+    #[test]
+    fn test_exact_env_matches() {
+        use crate::json::JsonValue as J;
+        let actual = J::Array(vec![
+            J::String("PATH=/usr/local/go/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin".into()),
+            J::String("HOME=/work/home".into()),
+            J::String("TMPDIR=/work/tmp".into()),
+            J::String("LANG=C.UTF-8".into()),
+            J::String("CARGO_NET_OFFLINE=true".into()),
+            J::String("CARGO_HOME=/work/cargo".into()),
+            J::String("GOMODCACHE=/opt/sky/go-mod".into()),
+            J::String("GOCACHE=/work/home/go-cache".into()),
+            J::String("GOPROXY=off".into()),
+            J::String("GOTOOLCHAIN=local".into()),
+        ]);
+        assert!(exact_env_matches(Some(&actual), &[], false));
+
+        // A leaked proxy variable must fail exact attestation.
+        let mut leaked = actual.as_array().unwrap().clone();
+        leaked.push(J::String("HTTP_PROXY=http://engine:3128".into()));
+        assert!(!exact_env_matches(Some(&J::Array(leaked)), &[], false));
+
+        // A missing variable must fail exact attestation.
+        let missing = actual.as_array().unwrap()[..9].to_vec();
+        assert!(!exact_env_matches(Some(&J::Array(missing)), &[], false));
+
+        // Duplicate keys must fail even with otherwise correct content.
+        let mut dup = actual.as_array().unwrap().clone();
+        dup.push(J::String("HOME=/work/home".into()));
+        assert!(!exact_env_matches(Some(&J::Array(dup)), &[], false));
+
+        // Image environment is merged and overridden by the pinned values.
+        let image_env = vec![
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string(),
+            "GOLANG_VERSION=1.25".to_string(),
+        ];
+        let mut merged = vec![J::String("GOLANG_VERSION=1.25".into())];
+        merged.extend(actual.as_array().unwrap().clone());
+        assert!(exact_env_matches(Some(&J::Array(merged.clone())), &image_env, false));
+
+        // Podman adds its container marker.
+        let mut pod = merged.clone();
+        pod.push(J::String("container=podman".into()));
+        assert!(exact_env_matches(Some(&J::Array(pod)), &image_env, true));
+        assert!(!exact_env_matches(Some(&J::Array(merged)), &image_env, true));
+    }
+
+    #[test]
+    fn test_exact_tmpfs_matches() {
+        use crate::json::JsonValue as J;
+        let tmpfs = J::Object(vec![(
+            "/work".into(),
+            J::String("rw,nosuid,nodev,size=512m,mode=1777".into()),
+        )]);
+        assert!(exact_tmpfs_matches(Some(&tmpfs), None));
+        // Option order does not matter.
+        let reordered = J::Object(vec![(
+            "/work".into(),
+            J::String("mode=1777,size=512m,nodev,nosuid,rw".into()),
+        )]);
+        assert!(exact_tmpfs_matches(Some(&reordered), None));
+        // Extra options fail on docker but rprivate is tolerated for podman.
+        let extra = J::Object(vec![(
+            "/work".into(),
+            J::String("rw,nosuid,nodev,size=512m,mode=1777,rprivate".into()),
+        )]);
+        assert!(!exact_tmpfs_matches(Some(&extra), None));
+        assert!(exact_tmpfs_matches(Some(&extra), Some("rprivate")));
+        // Missing options or destinations fail.
+        let shrunk = J::Object(vec![(
+            "/work".into(),
+            J::String("rw,nosuid,nodev,size=512m".into()),
+        )]);
+        assert!(!exact_tmpfs_matches(Some(&shrunk), None));
+        assert!(!exact_tmpfs_matches(Some(&J::Object(vec![])), None));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod live_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn docker_image_id() -> Option<String> {
+        let socket = std::path::Path::new("/var/run/docker.sock");
+        if !socket.exists() || !std::path::Path::new("/usr/bin/docker").is_file() {
+            return None;
         }
-        other => other?,
-    };
-    let stdout = String::from_utf8_lossy(&out.out);
-    let stderr = String::from_utf8_lossy(&out.err);
-    let clipped = stdout.chars().count() > 12000 || stderr.chars().count() > 12000;
-    Ok(CommandReceipt {
-        exit_code: Some(code),
-        timed_out: code == 124,
-        wall_seconds: start.elapsed().as_secs_f64(),
-        stdout: stdout.chars().take(12000).collect(),
-        stderr: stderr.chars().take(12000).collect(),
-        output_truncated: clipped,
-    })
+        let out = std::process::Command::new("/usr/bin/docker")
+            .args(["image", "inspect", "debian:bookworm-slim", "--format", "{{.Id}}"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if id.strip_prefix("sha256:").is_some_and(hash) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    struct Root(PathBuf);
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fixture(id: &str) -> Option<(Root, CommandPaths, PathBuf)> {
+        let root = std::env::temp_dir().join(format!(
+            "sky-oci-test-{}-{}",
+            std::process::id(),
+            CLI_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        if std::fs::create_dir(&root).is_err() {
+            return None;
+        }
+        let root = Root(root);
+        let workspace = root.0.join("workspace");
+        let scratch = root.0.join("scratch");
+        std::fs::create_dir(&workspace).ok()?;
+        std::fs::create_dir(&scratch).ok()?;
+        std::fs::write(workspace.join("input"), b"sky").ok()?;
+        let profile = root.0.join("engine.json");
+        let doc = format!(
+            "{{\"engine\":\"docker\",\"binary\":\"/usr/bin/docker\",\"endpoint\":\"unix:///var/run/docker.sock\",\"image\":\"{id}\",\"image_id\":\"{id}\"}}"
+        );
+        std::fs::write(&profile, doc).ok()?;
+        Some((
+            root,
+            CommandPaths {
+                workspace,
+                scratch,
+                extra_read: Vec::new(),
+            },
+            profile,
+        ))
+    }
+
+    fn row(argv: &[&str], timeout: u64) -> PolicyRow {
+        PolicyRow {
+            id: "live".into(),
+            argv: argv.iter().map(|s| (*s).to_string()).collect(),
+            cwd: ".".into(),
+            timeout,
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local docker daemon with debian:bookworm-slim"]
+    fn live_docker_end_to_end() {
+        let Some(id) = docker_image_id() else {
+            return;
+        };
+        let cancel = AtomicBool::new(false);
+
+        // Ordinary completion: exit code, probe-stripped exact output.
+        let Some((_root, paths, profile)) = fixture(&id) else {
+            return;
+        };
+        let receipt = execute_profile(
+            &row(&["cat", "input"], 30),
+            &paths,
+            &cancel,
+            Deadline::Unlimited,
+            &profile,
+        )
+        .expect("basic check runs");
+        assert_eq!(receipt.exit_code, Some(0));
+        assert_eq!(receipt.stdout, "sky");
+        assert!(!receipt.timed_out);
+        assert!(!receipt.output_truncated);
+
+        // Natural exit 124 well before the deadline is not a timeout.
+        let receipt = execute_profile(
+            &row(&["sh", "-c", "echo out; echo err >&2; exit 124"], 30),
+            &paths,
+            &cancel,
+            Deadline::Unlimited,
+            &profile,
+        )
+        .expect("exit-124 check runs");
+        assert_eq!(receipt.exit_code, Some(124));
+        assert!(!receipt.timed_out, "natural exit 124 must not report timed_out");
+        assert_eq!(receipt.stdout, "out\n");
+        assert_eq!(receipt.stderr, "err\n");
+
+        // A command exceeding its budget reports timed_out with partial output.
+        let receipt = execute_profile(
+            &row(&["sh", "-c", "echo partial; sleep 30"], 4),
+            &paths,
+            &cancel,
+            Deadline::Unlimited,
+            &profile,
+        )
+        .expect("timeout check runs");
+        assert!(receipt.timed_out, "budget expiry must report timed_out");
+        assert_eq!(receipt.exit_code, None);
+        assert_eq!(receipt.stdout, "partial\n");
+
+        // Failing checks propagate their exit code without timeout confusion.
+        let receipt = execute_profile(
+            &row(&["sh", "-c", "exit 3"], 30),
+            &paths,
+            &cancel,
+            Deadline::Unlimited,
+            &profile,
+        )
+        .expect("failing check runs");
+        assert_eq!(receipt.exit_code, Some(3));
+        assert!(!receipt.timed_out);
+
+        // No owned containers may survive any of the runs.
+        let left = std::process::Command::new("/usr/bin/docker")
+            .args(["ps", "-aq", "--filter", "label=sky.owner"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output();
+        if let Ok(out) = left {
+            assert!(out.stdout.iter().all(|b| b.is_ascii_whitespace()),
+                "owned containers leaked: {}", String::from_utf8_lossy(&out.stdout));
+        }
+    }
 }

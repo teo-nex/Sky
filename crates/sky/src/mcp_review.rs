@@ -134,13 +134,21 @@ pub(super) fn respond(
         _ => return Err("Invalid parent decision".into()),
     }
     let reply = object(vec![
-        ("round", round),
+        ("round", round.clone()),
         ("request_sha256", request_sha256),
         ("decision", decision),
         ("feedback", JsonValue::String(text.into())),
     ]);
+    let bytes = stringify(&reply);
+    if let Some(round_number) = round.as_u64() {
+        super::write_new_control(
+            job,
+            &format!("PARENT-FEEDBACK-{round_number:04}.json"),
+            bytes.as_bytes(),
+        )?;
+    }
     pending
         .state
-        .create(&pending.name, stringify(&reply).as_bytes(), 0o600)?;
+        .create(&pending.name, bytes.as_bytes(), 0o600)?;
     parse_control(r#"{"ok":true}"#)
 }

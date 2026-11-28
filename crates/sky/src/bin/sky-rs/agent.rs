@@ -87,6 +87,10 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         ("engine", s(engine.name())),
         ("allow_apply", JsonValue::Bool(false)),
         ("nested_workers", JsonValue::Bool(false)),
+        (
+            "native_subagents_disabled_in_project_config",
+            JsonValue::Bool(opts.flag("codex")),
+        ),
         ("write", strings(&writes)),
         ("create", strings(&creates)),
         ("checks", strings(&checks)),
@@ -194,6 +198,19 @@ pub(super) fn registration(
             ]),
         ),
     ]))
+}
+
+/// Explains the content-addressed policy left behind when a caller cannot
+/// complete the separate project-attachment transaction. The policy may have
+/// existed before this attempt, so this helper deliberately does not delete it;
+/// it names the exact digest and path that the operator can inspect or revoke.
+pub(super) fn unattached_policy_error(registration: &JsonValue, error: &str) -> String {
+    let sha = util::require_str(registration, "policy_sha256").unwrap_or_else(|_| "unknown".into());
+    let path = util::require_str(registration, "policy").unwrap_or_else(|_| "unknown".into());
+    format!(
+        "Project integration failed: {error}. The content-addressed policy {sha} remains at {path}; \
+         if no client uses it, revoke it with agent-remove --yes --policy-sha256 {sha}."
+    )
 }
 
 pub fn remove(base: &Path, opts: &Opts) -> Result<JsonValue, String> {

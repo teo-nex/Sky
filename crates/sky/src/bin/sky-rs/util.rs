@@ -42,6 +42,8 @@ fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
 /// Rejects every visible symlink/reparse component in `path`, including
 /// ancestors. Missing leaves are allowed because callers use this before
 /// creation; existing symlink leaves are never followed by the operations here.
+/// This is pathname validation for launcher-owned locations, not a race-proof
+/// openat/openat2-style resolver.
 pub(crate) fn reject_symlink_components(path: &Path) -> Result<(), String> {
     let mut current = Some(path);
     while let Some(part) = current {
@@ -302,7 +304,13 @@ pub fn available_space(path: &Path) -> Result<u64, String> {
                     total_free: *mut u64,
                 ) -> i32;
             }
-            if GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) == 0 {
+            if GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) == 0
+            {
                 return Err("cannot measure volume".into());
             }
         }

@@ -339,7 +339,20 @@ impl Root {
         expected_sha256: &str,
         bytes: &[u8],
     ) -> Result<FileSnapshot, String> {
-        self.replace_bound(path, expected_sha256, bytes, None)
+        self.replace_bound(path, expected_sha256, bytes, None, None)
+    }
+
+    /// Atomic replace with an expected permission-mode fence. The staged and
+    /// published file receives exactly this mode; a metadata-only chmod of the
+    /// target is therefore stale rather than being propagated.
+    pub fn replace_with_mode(
+        &self,
+        path: &str,
+        expected_sha256: &str,
+        expected_mode: u32,
+        bytes: &[u8],
+    ) -> Result<FileSnapshot, String> {
+        self.replace_bound(path, expected_sha256, bytes, None, Some(expected_mode))
     }
 
     pub(crate) fn replace_captured(
@@ -348,7 +361,13 @@ impl Root {
         expected: &FileSnapshot,
         bytes: &[u8],
     ) -> Result<FileSnapshot, String> {
-        self.replace_bound(path, &expected.sha256, bytes, Some(expected))
+        self.replace_bound(
+            path,
+            &expected.sha256,
+            bytes,
+            Some(expected),
+            Some(expected.mode & 0o777),
+        )
     }
 
     fn replace_bound(
@@ -357,8 +376,14 @@ impl Root {
         expected_sha256: &str,
         bytes: &[u8],
         expected_snapshot: Option<&FileSnapshot>,
+        expected_mode: Option<u32>,
     ) -> Result<FileSnapshot, String> {
         validate_replace_arguments(path, expected_sha256, bytes)?;
+        if let Some(mode) = expected_mode {
+            if mode > 0o777 {
+                return Err(format!("expected mode {:o} exceeds octal 0777", mode));
+            }
+        }
 
         self.verify_visible_root()?;
 
@@ -371,6 +396,14 @@ impl Root {
                 "expected sha256 mismatch: expected {}, got {}",
                 expected_sha256, current_snap.sha256
             ));
+        }
+        if let Some(mode) = expected_mode {
+            if current_snap.mode != mode {
+                return Err(format!(
+                    "expected mode mismatch for '{}': expected {:o}, got {:o}",
+                    path, mode, current_snap.mode
+                ));
+            }
         }
 
         if let Some(expected) = expected_snapshot {
@@ -409,6 +442,7 @@ impl Root {
         }
 
         let orig_meta = CapturedMeta::from_file_meta(&orig_meta_raw);
+        let stage_mode = expected_mode.unwrap_or(orig_meta.mode & 0o777);
 
         let pid = std::process::id();
         let ts = SystemTime::now()
@@ -455,7 +489,7 @@ impl Root {
         let new_ino = temp_meta.ino();
 
         let stage_res = (|| -> Result<(), String> {
-            let chmod_res = unsafe { fchmod(temp_file.as_raw_fd(), (orig_meta.mode & 0o777) as _) };
+            let chmod_res = unsafe { fchmod(temp_file.as_raw_fd(), stage_mode as _) };
             if chmod_res != 0 {
                 return Err(format!(
                     "failed to fchmod temporary file: {}",
@@ -499,7 +533,7 @@ impl Root {
             if current_target_snap.sha256 != expected_sha256
                 || current_target_snap.dev != orig_meta.dev
                 || current_target_snap.inode != orig_meta.ino
-                || (current_target_snap.mode & 0o777) != (orig_meta.mode & 0o777)
+                || (current_target_snap.mode & 0o777) != stage_mode
             {
                 return Err("target content or identity changed before swap".to_string());
             }
@@ -552,10 +586,10 @@ impl Root {
                     new_dev, new_ino, post_snap.dev, post_snap.inode
                 ));
             }
-            if (post_snap.mode & 0o777) != (orig_meta.mode & 0o777) {
+            if (post_snap.mode & 0o777) != stage_mode {
                 return Err(format!(
                     "target mode drift after swap: expected {:o}, got {:o}",
-                    orig_meta.mode & 0o777,
+                    stage_mode,
                     post_snap.mode & 0o777
                 ));
             }
@@ -603,25 +637,25 @@ impl Root {
         match post_swap_closure {
             Ok(snap) => Ok(snap),
             Err(verify_err) => {
-                let target_file_res = open_hidden_descriptor(&parent_file, leaf_name);
-                let backup_file_res = open_hidden_descriptor(&parent_file, &temp_name);
-
-                let can_rollback = match (&target_file_res, &backup_file_res) {
-                    (Ok(t_file), Ok(b_file)) => {
-                        let t_meta = t_file.metadata().ok();
-                        let b_meta = b_file.metadata().ok();
-                        match (t_meta, b_meta) {
-                            (Some(tm), Some(bm)) => {
-                                tm.dev() == new_dev
-                                    && tm.ino() == new_ino
-                                    && bm.dev() == orig_meta.dev
-                                    && bm.ino() == orig_meta.ino
-                            }
-                            _ => false,
-                        }
-                    }
-                    _ => false,
-                };
+                let candidate_sha256 = sha256::hex(bytes);
+                let target_still_exact = self
+                    .read(path, MAX_REPLACE_LIMIT)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|snap| {
+                        snap.sha256 == candidate_sha256
+                            && snap.dev == new_dev
+                            && snap.inode == new_ino
+                            && (snap.mode & 0o777) == stage_mode
+                    });
+                let backup_still_exact = read_and_verify_backup(
+                    &parent_file,
+                    &temp_name,
+                    expected_sha256,
+                    &orig_meta,
+                )
+                .is_ok();
+                let can_rollback = target_still_exact && backup_still_exact;
 
                 if can_rollback {
                     let swap_back = unsafe {
@@ -662,7 +696,18 @@ impl Root {
 
     /// Public atomic remove primitive.
     pub fn remove(&self, path: &str, expected_sha256: &str) -> Result<(), String> {
-        self.remove_bound(path, expected_sha256, None)
+        self.remove_bound(path, expected_sha256, None, None)
+    }
+
+    /// Atomic remove with a permission-mode fence, used before rollback so a
+    /// metadata-only destination change is treated as a conflict.
+    pub fn remove_with_mode(
+        &self,
+        path: &str,
+        expected_sha256: &str,
+        expected_mode: u32,
+    ) -> Result<(), String> {
+        self.remove_bound(path, expected_sha256, None, Some(expected_mode))
     }
 
     pub(crate) fn remove_captured(
@@ -670,7 +715,7 @@ impl Root {
         path: &str,
         expected: &FileSnapshot,
     ) -> Result<(), String> {
-        self.remove_bound(path, &expected.sha256, Some(expected))
+        self.remove_bound(path, &expected.sha256, Some(expected), Some(expected.mode & 0o777))
     }
 
     fn remove_bound(
@@ -678,8 +723,14 @@ impl Root {
         path: &str,
         expected_sha256: &str,
         expected_snapshot: Option<&FileSnapshot>,
+        expected_mode: Option<u32>,
     ) -> Result<(), String> {
         validate_replace_arguments(path, expected_sha256, &[])?;
+        if let Some(mode) = expected_mode {
+            if mode > 0o777 {
+                return Err(format!("expected mode {:o} exceeds octal 0777", mode));
+            }
+        }
 
         self.verify_visible_root()?;
 
@@ -692,6 +743,14 @@ impl Root {
                 "expected sha256 mismatch: expected {}, got {}",
                 expected_sha256, current_snap.sha256
             ));
+        }
+        if let Some(mode) = expected_mode {
+            if current_snap.mode != mode {
+                return Err(format!(
+                    "expected mode mismatch for '{}': expected {:o}, got {:o}",
+                    path, mode, current_snap.mode
+                ));
+            }
         }
 
         if let Some(expected) = expected_snapshot {
@@ -1055,6 +1114,46 @@ mod tests {
         fs::hard_link(&orig_path, &link_path).unwrap();
         assert!(root.remove("file.txt", &link_snap.sha256).is_err());
         assert!(orig_path.exists());
+
+        let _ = fs::remove_dir_all(&canonical_root);
+    }
+
+    #[test]
+    fn test_replace_and_remove_with_mode_reject_metadata_only_staleness() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "sky_test_mode_fence_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let canonical_root = fs::canonicalize(&temp_dir).unwrap();
+        let root = Root::open(&canonical_root).unwrap();
+        let snap = root.create("file.txt", b"original", 0o644).unwrap();
+        let path = canonical_root.join("file.txt");
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+        let stale = root.replace_with_mode("file.txt", &snap.sha256, 0o644, b"changed");
+        assert!(stale.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o777);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let replaced = root
+            .replace_with_mode("file.txt", &snap.sha256, 0o644, b"changed")
+            .unwrap();
+        assert_eq!(replaced.bytes, b"changed");
+        assert_eq!(replaced.mode, 0o644);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(root.remove_with_mode("file.txt", &replaced.sha256, 0o644).is_err());
+        assert!(path.exists());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(root.remove_with_mode("file.txt", &replaced.sha256, 0o644).is_ok());
+        assert!(!path.exists());
 
         let _ = fs::remove_dir_all(&canonical_root);
     }

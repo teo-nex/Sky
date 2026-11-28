@@ -219,35 +219,10 @@ fn bounded_pipe(mut reader: impl Read) -> std::io::Result<Vec<u8>> {
     Ok(data)
 }
 
-fn inspect_image_architecture(
-    kind: &str,
-    binary: &Path,
-    endpoint: &str,
-    image: &str,
-) -> Result<(), String> {
-    // container_engine::provision intentionally keeps its engine invocation private and
-    // does not expose the inspected Architecture field. Repeat the same pinned CLI
-    // invocation here rather than trusting a mutable image reference or host order.
-    let mut command = Command::new(binary);
-    command.env_clear();
-    for name in [
-        "HOME",
-        "USERPROFILE",
-        "SystemRoot",
-        "TMP",
-        "TEMP",
-        "TMPDIR",
-        "XDG_RUNTIME_DIR",
-    ] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
-    if kind == "docker" {
-        command.arg("--host").arg(endpoint);
-    } else {
-        command.arg("--remote").arg("--url").arg(endpoint);
-    }
+fn inspect_image_architecture(mut command: Command, image: &str) -> Result<(), String> {
+    // container_engine::provision intentionally does not expose the inspected
+    // Architecture field. Reuse its pinned/sanitized engine command for one
+    // follow-up inspection rather than trusting a mutable image reference.
     let mut child = command
         .args(["image", "inspect", image])
         .stdin(Stdio::null())
@@ -384,7 +359,10 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
             image,
             opts.flag("pull-image"),
         )?;
-        inspect_image_architecture(kind, &binary, endpoint, image)?;
+        inspect_image_architecture(
+            sky::container_engine::Engine::load(&profile)?.command(),
+            image,
+        )?;
         util::parse_json(&profile.to_string())?
     } else {
         obj(vec![

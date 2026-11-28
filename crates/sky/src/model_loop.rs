@@ -9,6 +9,7 @@ use crate::{
     one_turn,
     worker_tools::Tools,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -36,6 +37,14 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
+fn escaped_char_len(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\x08' | '\t' | '\n' | '\x0C' | '\r' => 2,
+        c if (c as u32) <= 0x1f => 6,
+        c => c.len_utf8(),
+    }
+}
+
 fn escaped_str_len(s: &str, remaining: usize) -> Result<usize, &'static str> {
     if s.len() > remaining {
         return Err(CONTEXT_LIMIT);
@@ -45,17 +54,44 @@ fn escaped_str_len(s: &str, remaining: usize) -> Result<usize, &'static str> {
         return Err(CONTEXT_LIMIT);
     }
     for ch in s.chars() {
-        let esc = match ch {
-            '"' | '\\' | '\x08' | '\t' | '\n' | '\x0C' | '\r' => 2usize,
-            c if (c as u32) <= 0x1f => 6usize,
-            c => c.len_utf8(),
-        };
-        len = len.checked_add(esc).ok_or(CONTEXT_LIMIT)?;
+        len = len.checked_add(escaped_char_len(ch)).ok_or(CONTEXT_LIMIT)?;
         if len > remaining {
             return Err(CONTEXT_LIMIT);
         }
     }
     Ok(len)
+}
+
+// Providers that use plaintext reasoning need it back for tool-calling
+// continuity, but one uncontrolled chain-of-thought field may not consume the
+// whole 192 KiB history in a few turns. The raw turn remains in `turns` for
+// audit; committed history keeps a bounded tail because the end is what leads
+// into the assistant content and tool calls. ChatGPT Responses continuity does
+// not consume this plaintext field: responses.rs reinjects encrypted reasoning
+// items independently, keyed by the function-call id.
+const COMMITTED_REASONING_MAX_BYTES: usize = 16 * 1024;
+const REASONING_ELISION: &str = "[earlier reasoning omitted]\n";
+
+fn committed_reasoning(reasoning: &str) -> Cow<'_, str> {
+    if escaped_str_len(reasoning, usize::MAX).unwrap_or(usize::MAX) <= COMMITTED_REASONING_MAX_BYTES {
+        return Cow::Borrowed(reasoning);
+    }
+
+    // COMMITTED_REASONING_MAX_BYTES is a serialized-string budget, including
+    // the surrounding quotes and JSON escaping. Otherwise a control-heavy
+    // chain could occupy up to six times its raw UTF-8 length in history.
+    let marker_cost: usize = REASONING_ELISION.chars().map(escaped_char_len).sum();
+    let mut suffix_cost = 0usize;
+    let mut start = reasoning.len();
+    for (index, ch) in reasoning.char_indices().rev() {
+        let cost = escaped_char_len(ch);
+        if 2 + marker_cost + suffix_cost + cost > COMMITTED_REASONING_MAX_BYTES {
+            break;
+        }
+        suffix_cost += cost;
+        start = index;
+    }
+    Cow::Owned(format!("{}{}", REASONING_ELISION, &reasoning[start..]))
 }
 
 fn canonical_json_len(val: &JsonValue, depth: usize, budget: usize) -> Result<usize, &'static str> {
@@ -291,9 +327,10 @@ fn projected_pair_len(
         assistant_len = assistant_len.checked_add(esc).ok_or(CONTEXT_LIMIT)?;
     }
     if let Some(reasoning) = &turn.reasoning_content {
+        let committed = committed_reasoning(reasoning);
         assistant_len = assistant_len
             .checked_add(",\"reasoning_content\":".len()).ok_or(CONTEXT_LIMIT)?
-            .checked_add(escaped_str_len(reasoning, budget)?).ok_or(CONTEXT_LIMIT)?;
+            .checked_add(escaped_str_len(committed.as_ref(), budget)?).ok_or(CONTEXT_LIMIT)?;
     }
 
     let n_calls = turn.tool_calls.len();
@@ -544,7 +581,7 @@ fn incomplete_parent_completion(messages: &JsonValue, turn: &one_turn::Outcome,
         ("content".into(), turn.content.clone().map(JsonValue::String).unwrap_or(JsonValue::Null)),
     ];
     if let Some(reasoning) = &turn.reasoning_content {
-        assistant.push(("reasoning_content".into(), JsonValue::String(reasoning.clone())));
+        assistant.push(("reasoning_content".into(), JsonValue::String(committed_reasoning(reasoning).into_owned())));
     }
     next.push(JsonValue::Object(assistant));
     next.push(JsonValue::Object(vec![
@@ -596,7 +633,13 @@ mod parent_completion_tests {
 fn append_rejected_json(messages: &JsonValue, record: &crate::tool_json_recovery::RejectedTurn,
     max_bytes: usize) -> Result<JsonValue, &'static str> {
     let mut next = messages.as_array().ok_or(INVALID_ARGUMENT)?.clone();
-    next.extend(record.exchange());
+    let mut exchange = record.exchange();
+    if let Some(JsonValue::Object(fields)) = exchange.first_mut() {
+        if let Some((_, JsonValue::String(reasoning))) = fields.iter_mut().find(|(key, _)| key == "reasoning_content") {
+            *reasoning = committed_reasoning(reasoning).into_owned();
+        }
+    }
+    next.extend(exchange);
     let next = JsonValue::Array(next);
     canonical_json_len(&next, 0, max_bytes)?;
     Ok(next)
@@ -863,7 +906,7 @@ pub fn run_with_feedback(
                         }),
                     ];
                     if let Some(reasoning) = &previous.reasoning_content {
-                        partial.push(("reasoning_content".into(), JsonValue::String(reasoning.clone())));
+                        partial.push(("reasoning_content".into(), JsonValue::String(committed_reasoning(reasoning).into_owned())));
                     }
                     if let JsonValue::Array(items) = &mut pending {
                         items.push(JsonValue::Object(partial));
@@ -1180,7 +1223,7 @@ pub fn run_with_feedback(
 
         if let Some(reasoning) = &turn_outcome.reasoning_content {
             if let JsonValue::Object(fields) = &mut assistant_msg {
-                fields.push(("reasoning_content".to_string(), JsonValue::String(reasoning.clone())));
+                fields.push(("reasoning_content".to_string(), JsonValue::String(committed_reasoning(reasoning).into_owned())));
             }
         }
 
@@ -1723,7 +1766,7 @@ pub fn run_resume(
 
         if let Some(reasoning) = &turn_outcome.reasoning_content {
             if let JsonValue::Object(fields) = &mut assistant_msg {
-                fields.push(("reasoning_content".to_string(), JsonValue::String(reasoning.clone())));
+                fields.push(("reasoning_content".to_string(), JsonValue::String(committed_reasoning(reasoning).into_owned())));
             }
         }
 
@@ -1938,7 +1981,7 @@ mod exact_context_budget_tests {
             ("content".into(),turn.content.clone().map(JsonValue::String).unwrap_or(JsonValue::Null)),
             ("tool_calls".into(),JsonValue::Array(calls))];
         if let Some(reasoning) = &turn.reasoning_content {
-            assistant.push(("reasoning_content".into(),JsonValue::String(reasoning.clone())));
+            assistant.push(("reasoning_content".into(),JsonValue::String(committed_reasoning(reasoning).into_owned())));
         }
         items.push(JsonValue::Object(assistant));
         let results = project_history_results(committed, turn, checks, 192000).unwrap();
@@ -2039,8 +2082,30 @@ mod exact_context_budget_tests {
     }
 
     #[test]
-    fn authentic_reasoning_cannot_bypass_the_context_guard() {
-        let mut turn=check_turn(true);turn.reasoning_content=Some("r".repeat(192000));
-        assert_eq!(history_pair_len(&JsonValue::Array(vec![]),&turn,&["qa".into()],192000),Err(CONTEXT_LIMIT));
+    fn oversized_reasoning_is_bounded_in_history_but_not_in_the_audit_turn() {
+        let raw = "r".repeat(192000);
+        let mut turn=check_turn(true);turn.reasoning_content=Some(raw.clone());
+        let checks=["qa".into()];
+        let empty=JsonValue::Array(vec![]);
+        let projected=candidate(&empty,&turn,&checks);
+        let assistant=projected.as_array().unwrap().iter()
+            .find(|item| item.get("role").and_then(JsonValue::as_str)==Some("assistant")).unwrap();
+        let committed=assistant.get("reasoning_content").and_then(JsonValue::as_str).unwrap();
+        let committed_wire_len=json::stringify(&JsonValue::String(committed.to_string())).len();
+        assert_eq!(committed_wire_len,COMMITTED_REASONING_MAX_BYTES);
+        assert!(committed.starts_with(REASONING_ELISION));
+        assert_eq!(turn.reasoning_content.as_deref(),Some(raw.as_str()));
+        assert_eq!(history_pair_len(&empty,&turn,&checks,192000),Ok(json::stringify(&projected).len()));
+
+        let unicode_raw="😀".repeat(5000);
+        let unicode=committed_reasoning(&unicode_raw);
+        assert!(json::stringify(&JsonValue::String(unicode.to_string())).len()<=COMMITTED_REASONING_MAX_BYTES);
+        assert!(unicode.ends_with('😀'));
+        assert!(!unicode.contains('\u{fffd}'));
+
+        let control_raw="\u{0000}".repeat(5000);
+        let controls=committed_reasoning(&control_raw);
+        assert!(controls.len()<COMMITTED_REASONING_MAX_BYTES / 2);
+        assert!(json::stringify(&JsonValue::String(controls.to_string())).len()<=COMMITTED_REASONING_MAX_BYTES);
     }
 }

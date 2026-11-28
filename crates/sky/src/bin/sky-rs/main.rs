@@ -44,7 +44,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct Opts {
     pub values: BTreeMap<String, Vec<String>>,
     pub flags: BTreeSet<String>,
@@ -267,7 +267,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
 }
 
 fn parse(raw: &[String]) -> Result<(String, Opts), String> {
-    if raw.len() == 1 && raw[0] == "--version" {
+    if raw.first().is_some_and(|arg| arg == "--version") {
         return Ok(("--version".into(), Opts::default()));
     }
     if raw.first().is_some_and(|arg| arg == "-h" || arg == "--help") {
@@ -291,9 +291,7 @@ fn parse(raw: &[String]) -> Result<(String, Opts), String> {
             return Ok((command, opts));
         }
         if arg == "--version" {
-            opts.flags.insert("version".into());
-            index += 1;
-            continue;
+            return Err(format!("unknown option '--version' for command '{command}'"));
         }
         let Some(name) = arg.strip_prefix("--") else {
             if spec.positional_run && !arg.starts_with('-') && opts.one("run").is_none() {
@@ -578,6 +576,14 @@ fn print_error_json(value: &sky::json::JsonValue) {
     eprintln!("{}", sky::json::stringify(value));
 }
 
+fn valid_run_id(id: &str) -> bool {
+    id.len() == 36
+        && id.starts_with("run-")
+        && id.as_bytes()[4..]
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+}
+
 fn existing_policy_names(base: &Path) -> Result<BTreeSet<String>, String> {
     let folder = base.join("policies");
     let entries = match std::fs::read_dir(&folder) {
@@ -664,18 +670,13 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         "watch" => {
             let runs = base.join("runs");
             let target = match opts.one("run") {
-                Some(id)
-                    if id.starts_with("run-")
-                        && id.bytes().all(|b| b == b'-' || b.is_ascii_alphanumeric()) =>
-                {
-                    runs.join(id)
-                }
+                Some(id) if valid_run_id(id) => runs.join(id),
                 Some(_) => return Err("Invalid run ID".into()),
                 None => std::fs::read_dir(&runs)
                     .map_err(|e| e.to_string())?
                     .filter_map(Result::ok)
                     .filter(|e| {
-                        e.file_name().to_string_lossy().starts_with("run-")
+                        valid_run_id(&e.file_name().to_string_lossy())
                             && e.file_type().is_ok_and(|t| t.is_dir())
                             && e.path().join("events.jsonl").is_file()
                     })
@@ -724,7 +725,7 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
                 if report.get("ok").and_then(sky::json::JsonValue::as_bool) == Some(true) {
                     0
                 } else {
-                    1
+                    2
                 },
             )
         }
@@ -875,6 +876,14 @@ mod tests {
         assert!(opts.flag("help"));
         assert!(help_text("run").contains("usage: sky-rs run"));
         assert!(GLOBAL_HELP.contains("usage: sky-rs"));
+    }
+
+    #[test]
+    fn run_ids_match_the_python_shape() {
+        assert!(valid_run_id("run-0123456789abcdef0123456789abcdef"));
+        assert!(!valid_run_id("run-0123456789ABCDEF0123456789abcdef"));
+        assert!(!valid_run_id("run-abc"));
+        assert!(!valid_run_id("run-0123456789abcdef0123456789abcdeff"));
     }
 }
 

@@ -72,8 +72,6 @@ impl Gate {
             self.budget_exhausted = true;
         }
 
-        self.tool_used = self.tool_used.saturating_add(1);
-
         let is_budget_err = self.budget_exhausted;
         let is_explicit = self.explicit_closed;
 
@@ -98,6 +96,15 @@ impl Gate {
             None
         };
 
+        // Malformed transport noise is not a model tool call and must not eat
+        // the worker budget. A well-formed envelope is counted even when the
+        // session is already terminal: its refusal is still the response to
+        // one model-emitted call, which keeps checkpoint tool counts aligned.
+        let validated = parse_request(line, parsed_id.as_deref());
+        if validated.is_ok() {
+            self.tool_used = self.tool_used.saturating_add(1);
+        }
+
         if is_budget_err {
             return Err(error_response(parsed_id.as_deref(), "BUDGET_EXHAUSTED"));
         }
@@ -106,81 +113,85 @@ impl Gate {
             return Err(error_response(parsed_id.as_deref(), "SESSION_TERMINAL"));
         }
 
-        if line.len() > MAX_JSON_BYTES {
-            return Err(error_response(None, "INVALID_REQUEST"));
-        }
-
-        let parsed_root = match parse(line) {
-            Ok(val) => val,
-            Err(_) => return Err(error_response(None, "INVALID_REQUEST")),
-        };
-
-        let map = match parsed_root {
-            JsonValue::Object(map) => map,
-            _ => return Err(error_response(None, "INVALID_REQUEST")),
-        };
-
-        let mut id_val: Option<String> = None;
-        let mut tool_val: Option<String> = None;
-        let mut args_val: Option<JsonValue> = None;
-        let mut seen_keys = HashSet::new();
-
-        for (k, v) in map {
-            if !seen_keys.insert(k.clone()) {
-                return Err(error_response(parsed_id.as_deref(), "INVALID_REQUEST"));
-            }
-            match k.as_str() {
-                "id" => {
-                    match v {
-                        JsonValue::String(s) => id_val = Some(s),
-                        _ => return Err(error_response(parsed_id.as_deref(), "INVALID_REQUEST")),
-                    }
-                }
-                "tool" => {
-                    match v {
-                        JsonValue::String(s) => tool_val = Some(s),
-                        _ => return Err(error_response(parsed_id.as_deref(), "INVALID_REQUEST")),
-                    }
-                }
-                "arguments" => args_val = Some(v),
-                _ => return Err(error_response(parsed_id.as_deref(), "INVALID_REQUEST")),
-            }
-        }
-
-        let id_str = match id_val {
-            Some(s) => {
-                if is_valid_id(&s) {
-                    s
-                } else {
-                    return Err(error_response(None, "INVALID_REQUEST"));
-                }
-            }
-            _ => return Err(error_response(None, "INVALID_REQUEST")),
-        };
-
-        let tool_str = match tool_val {
-            Some(s) => {
-                let count = s.chars().count();
-                if (1..=64).contains(&count) {
-                    s
-                } else {
-                    return Err(error_response(Some(&id_str), "INVALID_REQUEST"));
-                }
-            }
-            _ => return Err(error_response(Some(&id_str), "INVALID_REQUEST")),
-        };
-
-        let arguments = match args_val {
-            Some(args @ JsonValue::Object(_)) => args,
-            _ => return Err(error_response(Some(&id_str), "INVALID_REQUEST")),
-        };
-
-        Ok(Request {
-            id: id_str,
-            tool: tool_str,
-            arguments,
-        })
+        validated
     }
+}
+
+fn parse_request(line: &str, parsed_id: Option<&str>) -> Result<Request, JsonValue> {
+    if line.len() > MAX_JSON_BYTES {
+        return Err(error_response(None, "INVALID_REQUEST"));
+    }
+
+    let parsed_root = match parse(line) {
+        Ok(val) => val,
+        Err(_) => return Err(error_response(None, "INVALID_REQUEST")),
+    };
+
+    let map = match parsed_root {
+        JsonValue::Object(map) => map,
+        _ => return Err(error_response(None, "INVALID_REQUEST")),
+    };
+
+    let mut id_val: Option<String> = None;
+    let mut tool_val: Option<String> = None;
+    let mut args_val: Option<JsonValue> = None;
+    let mut seen_keys = HashSet::new();
+
+    for (k, v) in map {
+        if !seen_keys.insert(k.clone()) {
+            return Err(error_response(parsed_id, "INVALID_REQUEST"));
+        }
+        match k.as_str() {
+            "id" => {
+                match v {
+                    JsonValue::String(s) => id_val = Some(s),
+                    _ => return Err(error_response(parsed_id, "INVALID_REQUEST")),
+                }
+            }
+            "tool" => {
+                match v {
+                    JsonValue::String(s) => tool_val = Some(s),
+                    _ => return Err(error_response(parsed_id, "INVALID_REQUEST")),
+                }
+            }
+            "arguments" => args_val = Some(v),
+            _ => return Err(error_response(parsed_id, "INVALID_REQUEST")),
+        }
+    }
+
+    let id_str = match id_val {
+        Some(s) => {
+            if is_valid_id(&s) {
+                s
+            } else {
+                return Err(error_response(None, "INVALID_REQUEST"));
+            }
+        }
+        _ => return Err(error_response(None, "INVALID_REQUEST")),
+    };
+
+    let tool_str = match tool_val {
+        Some(s) => {
+            let count = s.chars().count();
+            if (1..=64).contains(&count) {
+                s
+            } else {
+                return Err(error_response(Some(&id_str), "INVALID_REQUEST"));
+            }
+        }
+        _ => return Err(error_response(Some(&id_str), "INVALID_REQUEST")),
+    };
+
+    let arguments = match args_val {
+        Some(args @ JsonValue::Object(_)) => args,
+        _ => return Err(error_response(Some(&id_str), "INVALID_REQUEST")),
+    };
+
+    Ok(Request {
+        id: id_str,
+        tool: tool_str,
+        arguments,
+    })
 }
 
 fn is_valid_id(s: &str) -> bool {
@@ -398,6 +409,35 @@ mod tests {
         assert_eq!(err.get("code").unwrap().as_str(), Some("SESSION_TERMINAL"));
         assert_eq!(err.get("id").unwrap().as_str(), Some("1"));
         assert_eq!(gate.used(), 1);
+    }
+
+    #[test]
+    fn malformed_worker_input_does_not_consume_tool_budget() {
+        let mut gate = Gate::new(1, 60).unwrap();
+        for line in [
+            "",
+            "not json",
+            r#"{"id":"bad","tool":"test"}"#,
+            r#"{"id":"bad","tool":"test","arguments":[]}"#,
+            r#"{"id":"bad","id":"bad","tool":"test","arguments":{}}"#,
+        ] {
+            let err = gate.enter(line).unwrap_err();
+            assert_eq!(err.get("code").unwrap().as_str(), Some("INVALID_REQUEST"), "{line}");
+        }
+        assert_eq!(gate.used(), 0);
+        assert!(!gate.is_terminal());
+
+        let first = gate.enter(r#"{"id":"1","tool":"test","arguments":{}}"#);
+        assert!(first.is_ok());
+        assert_eq!(gate.used(), 1);
+
+        let second = gate.enter(r#"{"id":"2","tool":"test","arguments":{}}"#).unwrap_err();
+        assert_eq!(second.get("code").unwrap().as_str(), Some("BUDGET_EXHAUSTED"));
+        assert_eq!(gate.used(), 2);
+
+        let malformed_after_budget = gate.enter("not json").unwrap_err();
+        assert_eq!(malformed_after_budget.get("code").unwrap().as_str(), Some("BUDGET_EXHAUSTED"));
+        assert_eq!(gate.used(), 2);
     }
 
     #[test]

@@ -124,4 +124,46 @@ mod tests {
         let mut reader = BufReader::new(too_long.as_slice());
         assert_eq!(read_line_capped(&mut reader).unwrap().len(), MAX_EVENT_LINE_BYTES + 1);
     }
+
+    #[test]
+    fn run_done_terminates_follow_mode() {
+        let temp = super::super::util::TempDir::new().unwrap();
+        let run = temp.path().join("run-test");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::write(
+            run.join("events.jsonl"),
+            b"{\"schema\":1,\"ts_ms\":1,\"event\":\"run_done\",\"ok\":true}\n",
+        )
+        .unwrap();
+        assert_eq!(run_watch(&run, false), Ok(0));
+    }
+
+    #[test]
+    fn once_stops_at_eof_without_a_terminal_event() {
+        let temp = super::super::util::TempDir::new().unwrap();
+        let run = temp.path().join("run-test");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::write(
+            run.join("events.jsonl"),
+            b"{\"schema\":1,\"ts_ms\":1,\"event\":\"turn_start\"}\n",
+        )
+        .unwrap();
+        assert_eq!(run_watch(&run, true), Ok(0));
+    }
+
+    #[test]
+    fn invalid_utf8_and_oversized_lines_are_errors() {
+        let temp = super::super::util::TempDir::new().unwrap();
+        let run = temp.path().join("run-test");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::write(run.join("events.jsonl"), b"\xff").unwrap();
+        assert!(run_watch(&run, true).unwrap_err().contains("UTF-8"));
+
+        let mut oversized = vec![b'x'; MAX_EVENT_LINE_BYTES + 1];
+        oversized.push(b'\n');
+        std::fs::write(run.join("events.jsonl"), oversized).unwrap();
+        assert!(run_watch(&run, true)
+            .unwrap_err()
+            .contains("line limit"));
+    }
 }

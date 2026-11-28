@@ -12,6 +12,27 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use crate::contract::security_name_fold;
 use crate::sealed::{validate_draft_filesystem, Draft};
+
+/// Complete the core projection for the full-casefold sigma/compatibility
+/// class while contract.rs remains owned by another change. This helper never
+/// rewrites paths; it is used only for collision comparison.
+fn revision_security_name_fold(name: &str) -> String {
+    security_name_fold(name)
+        .chars()
+        .map(|ch| match ch {
+            'µ' => 'μ',
+            'ς' => 'σ',
+            'ϐ' => 'β',
+            'ϑ' => 'θ',
+            'ϕ' => 'φ',
+            'ϖ' => 'π',
+            'ϰ' => 'κ',
+            'ϱ' => 'ρ',
+            'ϵ' => 'ε',
+            other => other,
+        })
+        .collect()
+}
 use crate::sha256;
 
 pub const MAX_SNAPSHOT_FILE_BYTES: u64 = 4_194_304; // 4 MiB
@@ -278,7 +299,7 @@ fn collect_snapshot_once(
     let mut case_check = HashSet::new();
     let mut inputs_set = HashSet::with_capacity(draft.inputs.len());
     for inp in &draft.inputs {
-        let lower = security_name_fold(inp);
+        let lower = revision_security_name_fold(inp);
         if !case_check.insert(lower) {
             return Err(format!(
                 "case alias conflict detected for selected path '{}'",
@@ -289,7 +310,7 @@ fn collect_snapshot_once(
         selected_paths.insert(inp.clone());
     }
     for wr in &draft.write_scope {
-        let lower = security_name_fold(wr);
+        let lower = revision_security_name_fold(wr);
         if !selected_paths.contains(wr) {
             if !case_check.insert(lower) {
                 return Err(format!(

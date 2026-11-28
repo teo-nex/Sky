@@ -84,18 +84,10 @@ mod study_impl {
     static COUNTER: AtomicU64 = AtomicU64::new(1);
     const MAX_TOTAL_OUTPUT_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB
     const MAX_UNICODE_CHARS: usize = 12000;
-    const RLIMIT_FSIZE: i32 = 1;
-
-    #[repr(C)]
-    struct Rlimit {
-        rlim_cur: u64,
-        rlim_max: u64,
-    }
 
     unsafe extern "C" {
         fn fchdir(fd: i32) -> i32;
         fn kill(pid: i32, sig: i32) -> i32;
-        fn setrlimit(resource: i32, rlp: *const Rlimit) -> i32;
     }
 
     struct ProcessGroupGuard {
@@ -251,13 +243,6 @@ mod study_impl {
         let cwd_fd = plan.cwd_root.fd.as_raw_fd();
         unsafe {
             cmd.pre_exec(move || {
-                let rlim = Rlimit {
-                    rlim_cur: MAX_TOTAL_OUTPUT_BYTES,
-                    rlim_max: MAX_TOTAL_OUTPUT_BYTES,
-                };
-                if setrlimit(RLIMIT_FSIZE, &rlim) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
                 if fchdir(cwd_fd) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -643,16 +628,14 @@ mod study_impl {
         cmd.stderr(Stdio::from(stderr_write_handle));
         cmd.process_group(0);
 
+        // Output is bounded by the capture files' combined-size monitoring
+        // below, never by a process-wide file-size limit: legitimate check
+        // artifacts (cargo build outputs, dependency archives) may exceed the
+        // output cap, exactly like the Python runtime, which never applies
+        // RLIMIT_FSIZE and bounds only captured output and snapshot sizes.
         let cwd_fd = cwd.fd.as_raw_fd();
         unsafe {
             cmd.pre_exec(move || {
-                let rlim = Rlimit {
-                    rlim_cur: MAX_TOTAL_OUTPUT_BYTES,
-                    rlim_max: MAX_TOTAL_OUTPUT_BYTES,
-                };
-                if setrlimit(RLIMIT_FSIZE, &rlim) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
                 if fchdir(cwd_fd) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -692,7 +675,11 @@ mod study_impl {
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    guard.disarm();
+                    // Python's bootstrap kills the process group
+                    // unconditionally, including after a normal leader exit:
+                    // background descendants of a finished check never
+                    // survive it.
+                    guard.kill_group();
                     exit_status = Some(status);
                     break;
                 }
@@ -914,16 +901,10 @@ mod study_impl {
             .stderr(Stdio::from(stderr_file))
             .process_group(0);
 
-        // Bound file growth while the child runs, not just when reading back.
-        unsafe {
-            cmd.pre_exec(|| {
-                let limit = Rlimit { rlim_cur: MAX_TOTAL_OUTPUT_BYTES, rlim_max: MAX_TOTAL_OUTPUT_BYTES };
-                if setrlimit(RLIMIT_FSIZE, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        // Bound output growth while the child runs, not just when reading
+        // back. Like the Python runtime, no process-wide file-size limit is
+        // applied: legitimate check artifacts may exceed the output cap, and
+        // only captured stdout/stderr are bounded (combined, below).
         let started = Instant::now();
         let timeout = Duration::from_secs(row.timeout);
         let mut child = cmd.spawn().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
@@ -940,8 +921,22 @@ mod study_impl {
                 break None;
             }
             match child.try_wait() {
-                Ok(Some(status)) => { group.disarm(); break Some(status); }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                // Python's bootstrap kills the process group unconditionally,
+                // including after a normal leader exit: background descendants
+                // of a finished check never survive it.
+                Ok(Some(status)) => { group.kill_group(); break Some(status); }
+                Ok(None) => {
+                    // stdout and stderr share one combined cap, exactly like
+                    // the macOS native path: a runaway writer is stopped while
+                    // it runs, not just measured after the fact.
+                    let out_len = stdout_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
+                    let err_len = stderr_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
+                    if out_len.checked_add(err_len).is_none_or(|total| total > MAX_TOTAL_OUTPUT_BYTES) {
+                        let _ = group.stop_owned(&mut child);
+                        return Err(OUTPUT_LIMIT.to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
                 Err(_) => {
                     let _ = group.stop_owned(&mut child);
                     return Err(format!("{COMMAND_FAILED}: wait failed"));
@@ -949,7 +944,8 @@ mod study_impl {
             }
         };
         let (stdout_bytes, out_truncated) = read_bounded_output(&mut stdout_read, MAX_TOTAL_OUTPUT_BYTES as usize)?;
-        let (stderr_bytes, err_truncated) = read_bounded_output(&mut stderr_read, MAX_TOTAL_OUTPUT_BYTES as usize)?;
+        let remaining_limit = (MAX_TOTAL_OUTPUT_BYTES as usize).saturating_sub(stdout_bytes.len());
+        let (stderr_bytes, err_truncated) = read_bounded_output(&mut stderr_read, remaining_limit)?;
         let (stdout, stdout_chars_truncated) = truncate_unicode_lossy(&stdout_bytes, MAX_UNICODE_CHARS);
         let (stderr, stderr_chars_truncated) = truncate_unicode_lossy(&stderr_bytes, MAX_UNICODE_CHARS);
         Ok(CommandReceipt {

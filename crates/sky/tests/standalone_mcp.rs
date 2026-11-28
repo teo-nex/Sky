@@ -91,7 +91,7 @@ fn answer_turn(mut stream: TcpStream, turn: usize) {
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}", sse.len()).unwrap();
 }
 
-fn delegate(entry: &JsonValue, id: &str) -> JsonValue {
+fn delegate_raw(entry: &JsonValue, id: &str) -> (JsonValue, String) {
     let args = entry.get("args").unwrap().as_array().unwrap();
     let mut child = Command::new(BIN)
         .args(args.iter().map(|arg| arg.as_str().unwrap()))
@@ -121,8 +121,18 @@ fn delegate(entry: &JsonValue, id: &str) -> JsonValue {
         .last()
         .unwrap();
     let reply = json::parse(line).unwrap();
-    let result = reply.get("result").unwrap();
-    assert_eq!(result.get("isError").unwrap().as_bool(), Some(false));
+    let result = reply.get("result").unwrap().clone();
+    (result, line.to_string())
+}
+
+fn delegate(entry: &JsonValue, id: &str) -> JsonValue {
+    let (result, line) = delegate_raw(entry, id);
+    assert_eq!(
+        result.get("isError").unwrap().as_bool(),
+        Some(false),
+        "{}",
+        line
+    );
     let text = &result.get("content").unwrap().as_array().unwrap()[0];
     json::parse(text.get("text").unwrap().as_str().unwrap()).unwrap()
 }
@@ -145,12 +155,16 @@ fn registered_worker_verifies_a_candidate_and_rejects_changed_pins() {
     fs::write(project.join("requirements.md"), "Make answer.md").unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    cli(&base, "setup", &["--model", "fixture", "--base-url", &url]);
     let engine = if cfg!(target_os = "macos") {
         "native"
     } else {
         "host"
     };
+    cli(
+        &base,
+        "setup",
+        &["--model", "fixture", "--base-url", &url, "--engine", engine],
+    );
     let registration = cli(
         &base,
         "agent-init",
@@ -198,19 +212,19 @@ fn registered_worker_verifies_a_candidate_and_rejects_changed_pins() {
     eprintln!("standalone MCP accepted task: {:?}", start.elapsed());
 
     fs::write(project.join("requirements.md"), "changed").unwrap();
-    let reply = delegate(entry, "second");
-    let error = reply
-        .get("final")
-        .unwrap()
-        .get("result")
-        .unwrap()
-        .get("error")
-        .unwrap();
+    // Python preflight contract: a changed pinned acceptance input fails the
+    // submission itself before any job is registered or inference is spent.
+    let (result, line) = delegate_raw(entry, "second");
+    assert_eq!(
+        result.get("isError").unwrap().as_bool(),
+        Some(true),
+        "{}",
+        line
+    );
+    let text = &result.get("content").unwrap().as_array().unwrap()[0];
+    let error = text.get("text").unwrap().as_str().unwrap();
     assert!(
-        error
-            .as_str()
-            .unwrap()
-            .contains("Pinned acceptance inputs changed"),
+        error.contains("Pinned acceptance inputs"),
         "{error:?}"
     );
     cli(&base, "agent-remove", &["--yes", "--policy-sha256", hash]);

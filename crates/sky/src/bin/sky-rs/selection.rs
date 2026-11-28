@@ -65,6 +65,29 @@ const IGNORED: &[&str] = &[
     ".pytest_cache",
 ];
 
+/// Launcher-local Unicode casefold completion for the security projection.
+/// contract.rs already lowercases and handles the expansion characters used by
+/// older callers. Python's str.casefold additionally folds the Greek sigma
+/// class and several simple compatibility aliases; keep those aliases here
+/// because contract.rs is owned by another change.
+fn launcher_security_name_fold(name: &str) -> String {
+    sky::contract::security_name_fold(name)
+        .chars()
+        .map(|ch| match ch {
+            'µ' => 'μ',
+            'ς' => 'σ',
+            'ϐ' => 'β',
+            'ϑ' => 'θ',
+            'ϕ' => 'φ',
+            'ϖ' => 'π',
+            'ϰ' => 'κ',
+            'ϱ' => 'ρ',
+            'ϵ' => 'ε',
+            other => other,
+        })
+        .collect()
+}
+
 pub struct Selection {
     pub files: BTreeMap<String, FileSnapshot>,
     scoped: bool,
@@ -74,21 +97,73 @@ pub struct Selection {
 
 impl Selection {
     pub fn verify_source(&self, project: &Path, root: &Root) -> Result<(), String> {
-        if !self.scoped {
-            let mut names = Vec::new();
-            walk_filtered(project, "", &mut names, 0, self.exclude_media)?;
-            names.extend(self.build.iter().cloned());
-            names.sort();
-            if !names.iter().eq(self.files.keys()) {
-                return Err("Selected source paths changed during run; refusing apply".into());
-            }
-        }
+        self.verify_tree_names(project, &[])?;
         for (name, before) in &self.files {
             let current = root.read(name, MAX_FILE as usize)?;
             if !current.is_some_and(|file| file.sha256 == before.sha256 && file.mode == before.mode)
             {
                 return Err(format!("Source changed during run; refusing apply: {name}"));
             }
+        }
+        Ok(())
+    }
+
+    /// Late whole-source validation after an apply write loop. Existing files
+    /// must retain their baseline mode; intentionally written files must have
+    /// the candidate bytes, while read-only and unscoped files are unchanged.
+    pub fn verify_applied_source(
+        &self,
+        project: &Path,
+        root: &Root,
+        writable: &[String],
+        creates: &[String],
+        candidates: &BTreeMap<String, FileSnapshot>,
+    ) -> Result<(), String> {
+        self.verify_tree_names(project, creates)?;
+        for (name, before) in &self.files {
+            let expected_sha = if writable.contains(name) {
+                &candidates
+                    .get(name)
+                    .ok_or_else(|| format!("Missing candidate snapshot: {name}"))?
+                    .sha256
+            } else {
+                &before.sha256
+            };
+            let current = root
+                .read(name, MAX_FILE as usize)?
+                .ok_or_else(|| format!("Source file disappeared during apply: {name}"))?;
+            if &current.sha256 != expected_sha || current.mode != before.mode {
+                return Err(format!("Source changed during apply; refusing success: {name}"));
+            }
+        }
+        for name in creates {
+            let candidate = candidates
+                .get(name)
+                .ok_or_else(|| format!("Missing candidate snapshot: {name}"))?;
+            let current = root
+                .read(name, MAX_FILE as usize)?
+                .ok_or_else(|| format!("Created file disappeared during apply: {name}"))?;
+            if current.sha256 != candidate.sha256 || current.mode != 0o644 {
+                return Err(format!("Created file changed during apply; refusing success: {name}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_tree_names(&self, project: &Path, created: &[String]) -> Result<(), String> {
+        if self.scoped {
+            return Ok(());
+        }
+        let mut names = Vec::new();
+        walk_filtered(project, "", &mut names, 0, self.exclude_media)?;
+        names.extend(self.build.iter().cloned());
+        names.sort();
+        let mut expected: Vec<String> = self.files.keys().cloned().collect();
+        expected.extend(created.iter().cloned());
+        expected.sort();
+        expected.dedup();
+        if names != expected {
+            return Err("Selected source paths changed during run; refusing apply".into());
         }
         Ok(())
     }
@@ -351,7 +426,7 @@ pub fn select_with(
                 MAX_FILE
             ));
         }
-        let fold = sky::contract::security_name_fold(&name);
+        let fold = launcher_security_name_fold(&name);
         if !folded.insert(fold) {
             return Err("Case-colliding project paths".into());
         }
@@ -400,7 +475,7 @@ pub fn validate_scope(
     let mut occupied: BTreeSet<String> = selection
         .files
         .keys()
-        .map(|name| sky::contract::security_name_fold(name))
+        .map(|name| launcher_security_name_fold(name))
         .collect();
     let input_dirs: BTreeSet<PathBuf> = if scoped {
         selection
@@ -413,7 +488,7 @@ pub fn validate_scope(
     };
     for path in creates_in {
         validate_relative(path)?;
-        let fold = sky::contract::security_name_fold(path);
+        let fold = launcher_security_name_fold(path);
         if occupied.contains(&fold) {
             return Err(format!("Create paths must be absent: {path}"));
         }
@@ -564,6 +639,17 @@ mod tests {
         assert!(validate_relative("node_modules/x.js").is_err());
         assert!(validate_relative("C:evil.txt").is_err());
         assert!(validate_relative("trailing. ").is_err());
+        assert!(validate_relative("trailing.").is_err());
+        assert!(validate_relative("trailing ").is_err());
+        assert!(validate_relative("CON").is_err());
+        assert!(validate_relative("dir/lpt1.txt").is_err());
+    }
+
+    #[test]
+    fn launcher_casefold_covers_sigma_and_compatibility_aliases() {
+        assert_eq!(launcher_security_name_fold("Σςσ"), "σσσ");
+        assert_eq!(launcher_security_name_fold("µ"), "μ");
+        assert_eq!(launcher_security_name_fold("ϐ"), "β");
     }
 
     #[test]

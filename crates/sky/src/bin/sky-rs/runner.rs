@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ring::rand::{SecureRandom, SystemRandom};
 use sky::json::JsonValue;
 
 use super::config;
@@ -19,9 +20,20 @@ use super::engine::{self, Engine};
 use super::receipt;
 use super::selection::{self, Selection};
 use super::util::{self, n, obj, opt_s, s, save_json};
-use super::{Opts, VERSION, unique_id};
+use super::{Opts, VERSION};
 
 const MAX_RUN_SECONDS: u64 = 630;
+
+fn new_run_id() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "Cannot generate a run ID")?;
+    Ok(format!(
+        "run-{}",
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    ))
+}
 
 fn run_event(trace: &Path, event: &str, fields: Vec<(&str, JsonValue)>) {
     let ts_ms = SystemTime::now()
@@ -69,6 +81,7 @@ fn parse_check_timeout(opts: &Opts) -> Result<u64, String> {
 
 pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let started = Instant::now();
+    let timeout = parse_check_timeout(opts)?;
     let project = PathBuf::from(opts.one("project").ok_or("--project is required")?);
     let project =
         fs::canonicalize(&project).map_err(|e| format!("--project does not resolve: {e}"))?;
@@ -121,8 +134,6 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             selection::MAX_CHECKS
         ));
     }
-    let timeout = parse_check_timeout(opts)?;
-
     let pinned = parse_pinned(opts.one("pinned-check-inputs").unwrap_or("{}"))?;
     let scoped = opts.flag("scoped");
     let reads = opts.all("read");
@@ -168,7 +179,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         }
     }
 
-    let run = base.join("runs").join(format!("run-{}", unique_id()));
+    let run = base.join("runs").join(new_run_id()?);
     util::ensure_dir(&run, 0o700)?;
     let public = run.join("project");
     util::ensure_dir(&public, 0o700)?;
@@ -334,8 +345,18 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             }
         }
     }
-    if !ok && error.is_none() {
-        error = Some("INCOMPLETE_SUBMISSION: worker did not complete all acceptance checks".into());
+    let mut checks_exceeded = Vec::new();
+    if !ok && error.as_deref().is_none_or(|code| code == "INCOMPLETE_SUBMISSION") {
+        checks_exceeded = timed_out_checks(&response, &docs.check_ids);
+        if checks_exceeded.is_empty() {
+            if error.is_none() {
+                error = Some(
+                    "INCOMPLETE_SUBMISSION: worker did not complete all acceptance checks".into(),
+                );
+            }
+        } else {
+            error = Some("CHECK_TIMEOUT".into());
+        }
     }
 
     let mut applied = false;
@@ -423,6 +444,13 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             })
             .count();
         util::set_field(&mut result, "changed_file_count", n(changed as u64));
+    }
+    if !checks_exceeded.is_empty() {
+        util::set_field(
+            &mut result,
+            "timed_out_checks",
+            JsonValue::Array(checks_exceeded.iter().map(|id| s(id.clone())).collect()),
+        );
     }
     if let Some(name) = task_file {
         if result.get("status").is_none() {
@@ -782,6 +810,54 @@ fn validate_verified(
     Ok((receipt, snaps))
 }
 
+fn timed_out_checks(response: &JsonValue, check_ids: &[String]) -> Vec<String> {
+    let mut latest = BTreeMap::new();
+    for turn in response
+        .get("turns")
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let calls = turn.get("tool_calls").and_then(JsonValue::as_array);
+        let results = turn.get("tool_results").and_then(JsonValue::as_array);
+        let (Some(calls), Some(results)) = (calls, results) else {
+            continue;
+        };
+        for (call, result) in calls.iter().zip(results.iter()) {
+            if call.get("name").and_then(JsonValue::as_str) != Some("code_verify")
+                || call.get("id").and_then(JsonValue::as_str)
+                    != result.get("id").and_then(JsonValue::as_str)
+                || result.get("ok") != Some(&JsonValue::Bool(true))
+            {
+                continue;
+            }
+            for check in result
+                .get("checks")
+                .and_then(JsonValue::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(id) = check.get("id").and_then(JsonValue::as_str) {
+                    latest.insert(id.to_string(), check.clone());
+                }
+            }
+        }
+    }
+    check_ids
+        .iter()
+        .filter(|id| {
+            latest.get(*id).is_some_and(|check| {
+                check.get("passed") == Some(&JsonValue::Bool(false))
+                    && check
+                        .get("command")
+                        .and_then(|command| command.get("timed_out"))
+                        == Some(&JsonValue::Bool(true))
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 fn worker_usage(response: &JsonValue) -> JsonValue {
     let turns = response.get("turns").and_then(JsonValue::as_array);
     let attempts = turns.map(Vec::len).unwrap_or(0) as u64;
@@ -888,5 +964,39 @@ mod tests {
             "x".into(),
         ];
         assert!(host_check_supported(&extra).is_err());
+    }
+
+    #[test]
+    fn check_timeout_detection_follows_latest_matching_verify_result() {
+        let response = util::parse_json(
+            r#"{"turns":[{"tool_calls":[{"id":"v1","name":"code_verify"}],"tool_results":[{"id":"v1","ok":true,"checks":[{"id":"acceptance","passed":false,"command":{"timed_out":true}}]}]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            timed_out_checks(&response, &["acceptance".to_string()]),
+            vec!["acceptance".to_string()]
+        );
+        assert!(timed_out_checks(&response, &["other".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn check_timeout_range_is_validated_upfront() {
+        let mut opts = Opts::default();
+        opts.values
+            .insert("check-timeout".into(), vec!["0".into()]);
+        assert_eq!(parse_check_timeout(&opts).unwrap_err(), "--check-timeout must be in 1..120");
+        opts.values
+            .insert("check-timeout".into(), vec!["120".into()]);
+        assert_eq!(parse_check_timeout(&opts).unwrap(), 120);
+    }
+
+    #[test]
+    fn generated_run_ids_match_the_python_shape() {
+        let id = new_run_id().unwrap();
+        assert_eq!(id.len(), 36);
+        assert!(id.starts_with("run-"));
+        assert!(id.as_bytes()[4..]
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte)));
     }
 }

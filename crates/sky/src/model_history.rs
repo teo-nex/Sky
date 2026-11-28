@@ -29,6 +29,225 @@ fn escaped_str_len(s: &str, remaining: usize) -> Result<usize, &'static str> {
     Ok(len)
 }
 
+fn exact_str_len(s: &str) -> Result<usize, &'static str> {
+    escaped_str_len(s, usize::MAX)
+}
+
+fn add_bytes(total: usize, part: usize) -> Result<usize, &'static str> {
+    total.checked_add(part).ok_or(CONTEXT_LIMIT)
+}
+
+// Fixed ASCII object keys cost quote + key bytes + quote + colon on the wire.
+fn key_bytes(key: &str) -> usize {
+    key.len() + 3
+}
+
+fn simple_message_bytes(item: &JsonValue) -> Result<usize, &'static str> {
+    let entries = item.as_object().ok_or(INVALID_ARGUMENT)?;
+    if entries.len() != 2 {
+        return Err(INVALID_ARGUMENT);
+    }
+    let mut role_val: Option<&str> = None;
+    let mut content_val: Option<&str> = None;
+    for (key, value) in entries {
+        match key.as_str() {
+            "role" if role_val.is_none() => {
+                role_val = Some(value.as_str().ok_or(INVALID_ARGUMENT)?);
+            }
+            "content" if content_val.is_none() => {
+                content_val = Some(value.as_str().ok_or(INVALID_ARGUMENT)?);
+            }
+            _ => return Err(INVALID_ARGUMENT),
+        }
+    }
+    let role = role_val.ok_or(INVALID_ARGUMENT)?;
+    if role != "system" && role != "user" {
+        return Err(INVALID_ARGUMENT);
+    }
+    let content = content_val.ok_or(INVALID_ARGUMENT)?;
+    if content.is_empty() {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    let mut bytes = 2 + 1 + key_bytes("role") + key_bytes("content");
+    bytes = add_bytes(bytes, exact_str_len(role)?)?;
+    bytes = add_bytes(bytes, exact_str_len(content)?)?;
+    Ok(bytes)
+}
+
+fn tool_call_bytes(call: &JsonValue) -> Result<usize, &'static str> {
+    let entries = call.as_object().ok_or(INVALID_ARGUMENT)?;
+    if entries.len() != 3 {
+        return Err(INVALID_ARGUMENT);
+    }
+    let mut id_val: Option<&str> = None;
+    let mut type_val: Option<&str> = None;
+    let mut function_val: Option<&Vec<(String, JsonValue)>> = None;
+    for (key, value) in entries {
+        match key.as_str() {
+            "id" if id_val.is_none() => {
+                id_val = Some(value.as_str().ok_or(INVALID_ARGUMENT)?);
+            }
+            "type" if type_val.is_none() => {
+                type_val = Some(value.as_str().ok_or(INVALID_ARGUMENT)?);
+            }
+            "function" if function_val.is_none() => {
+                function_val = Some(value.as_object().ok_or(INVALID_ARGUMENT)?);
+            }
+            _ => return Err(INVALID_ARGUMENT),
+        }
+    }
+    let id = id_val.ok_or(INVALID_ARGUMENT)?;
+    let call_type = type_val.ok_or(INVALID_ARGUMENT)?;
+    if call_type != "function" {
+        return Err(INVALID_ARGUMENT);
+    }
+    let function_entries = function_val.ok_or(INVALID_ARGUMENT)?;
+    if function_entries.len() != 2 {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    let mut name_val: Option<&str> = None;
+    let mut arguments_val: Option<&str> = None;
+    for (key, value) in function_entries {
+        match key.as_str() {
+            "name" if name_val.is_none() => {
+                name_val = Some(value.as_str().ok_or(INVALID_ARGUMENT)?);
+            }
+            "arguments" if arguments_val.is_none() => {
+                arguments_val = Some(value.as_str().ok_or(INVALID_ARGUMENT)?);
+            }
+            _ => return Err(INVALID_ARGUMENT),
+        }
+    }
+    let name = name_val.ok_or(INVALID_ARGUMENT)?;
+    let arguments = arguments_val.ok_or(INVALID_ARGUMENT)?;
+
+    // Three call keys plus two nested function keys, object braces and commas.
+    let mut bytes = 2 + 2 + key_bytes("id") + key_bytes("type") + key_bytes("function")
+        + 2 + 1 + key_bytes("name") + key_bytes("arguments");
+    bytes = add_bytes(bytes, exact_str_len(id)?)?;
+    bytes = add_bytes(bytes, exact_str_len(call_type)?)?;
+    bytes = add_bytes(bytes, exact_str_len(name)?)?;
+    bytes = add_bytes(bytes, exact_str_len(arguments)?)?;
+    Ok(bytes)
+}
+
+fn tool_calls_bytes(calls: &[JsonValue]) -> Result<usize, &'static str> {
+    if calls.is_empty() || calls.len() > 128 {
+        return Err(INVALID_ARGUMENT);
+    }
+    let mut bytes = 2usize;
+    for (index, call) in calls.iter().enumerate() {
+        if index > 0 {
+            bytes = add_bytes(bytes, 1)?;
+        }
+        bytes = add_bytes(bytes, tool_call_bytes(call)?)?;
+    }
+    Ok(bytes)
+}
+
+fn assistant_message_bytes(item: &JsonValue) -> Result<usize, &'static str> {
+    let entries = item.as_object().ok_or(INVALID_ARGUMENT)?;
+    if !(2..=4).contains(&entries.len()) {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    let mut role_seen = false;
+    let mut content_val: Option<&JsonValue> = None;
+    let mut reasoning_val: Option<&str> = None;
+    let mut tool_calls_val: Option<&Vec<JsonValue>> = None;
+    for (key, value) in entries {
+        match key.as_str() {
+            "role" if !role_seen => {
+                if value.as_str() != Some("assistant") {
+                    return Err(INVALID_ARGUMENT);
+                }
+                role_seen = true;
+            }
+            "content" if content_val.is_none() => {
+                if !matches!(value, JsonValue::Null | JsonValue::String(_)) {
+                    return Err(INVALID_ARGUMENT);
+                }
+                content_val = Some(value);
+            }
+            "reasoning_content" if reasoning_val.is_none() => {
+                reasoning_val = Some(value.as_str().ok_or(INVALID_ARGUMENT)?);
+            }
+            "tool_calls" if tool_calls_val.is_none() => {
+                tool_calls_val = Some(value.as_array().ok_or(INVALID_ARGUMENT)?);
+            }
+            _ => return Err(INVALID_ARGUMENT),
+        }
+    }
+    if !role_seen || content_val.is_none() {
+        return Err(INVALID_ARGUMENT);
+    }
+    let optional_fields = reasoning_val.is_some() as usize + tool_calls_val.is_some() as usize;
+    if entries.len() != 2 + optional_fields {
+        return Err(INVALID_ARGUMENT);
+    }
+
+    let mut bytes = 2 + (entries.len() - 1) + key_bytes("role") + key_bytes("content");
+    if reasoning_val.is_some() {
+        bytes = add_bytes(bytes, key_bytes("reasoning_content"))?;
+    }
+    if tool_calls_val.is_some() {
+        bytes = add_bytes(bytes, key_bytes("tool_calls"))?;
+    }
+    bytes = add_bytes(bytes, exact_str_len("assistant")?)?;
+    bytes = add_bytes(bytes, match content_val.ok_or(INVALID_ARGUMENT)? {
+        JsonValue::Null => 4,
+        JsonValue::String(text) => exact_str_len(text)?,
+        _ => return Err(INVALID_ARGUMENT),
+    })?;
+    if let Some(reasoning) = reasoning_val {
+        bytes = add_bytes(bytes, exact_str_len(reasoning)?)?;
+    }
+    if let Some(calls) = tool_calls_val {
+        bytes = add_bytes(bytes, tool_calls_bytes(calls)?)?;
+    }
+    Ok(bytes)
+}
+
+fn tool_message_bytes(item: &JsonValue) -> Result<usize, &'static str> {
+    let entries = item.as_object().ok_or(INVALID_ARGUMENT)?;
+    if entries.len() != 3 {
+        return Err(INVALID_ARGUMENT);
+    }
+    let mut role_seen = false;
+    let mut tool_call_id_val: Option<&str> = None;
+    let mut content_val: Option<&str> = None;
+    for (key, value) in entries {
+        match key.as_str() {
+            "role" if !role_seen => {
+                if value.as_str() != Some("tool") {
+                    return Err(INVALID_ARGUMENT);
+                }
+                role_seen = true;
+            }
+            "tool_call_id" if tool_call_id_val.is_none() => {
+                tool_call_id_val = Some(value.as_str().ok_or(INVALID_ARGUMENT)?);
+            }
+            "content" if content_val.is_none() => {
+                content_val = Some(value.as_str().ok_or(INVALID_ARGUMENT)?);
+            }
+            _ => return Err(INVALID_ARGUMENT),
+        }
+    }
+    if !role_seen {
+        return Err(INVALID_ARGUMENT);
+    }
+    let tool_call_id = tool_call_id_val.ok_or(INVALID_ARGUMENT)?;
+    let content = content_val.ok_or(INVALID_ARGUMENT)?;
+
+    let mut bytes = 2 + 2 + key_bytes("role") + key_bytes("tool_call_id") + key_bytes("content");
+    bytes = add_bytes(bytes, exact_str_len("tool")?)?;
+    bytes = add_bytes(bytes, exact_str_len(tool_call_id)?)?;
+    bytes = add_bytes(bytes, exact_str_len(content)?)?;
+    Ok(bytes)
+}
+
 pub fn validate_initial(messages: &JsonValue, max_bytes: usize) -> Result<(), &'static str> {
     if max_bytes < 1 || max_bytes > 192_000 {
         return Err(INVALID_ARGUMENT);
@@ -991,136 +1210,17 @@ pub fn validate_resume(
             is_first = false;
         }
 
-        let entries = match item.as_object() {
-            Some(e) => e,
-            None => return Err(INVALID_ARGUMENT),
+        let role = item.get("role").and_then(JsonValue::as_str).ok_or(INVALID_ARGUMENT)?;
+        let msg_bytes = match role {
+            "assistant" => assistant_message_bytes(item)?,
+            "tool" => tool_message_bytes(item)?,
+            "system" | "user" => simple_message_bytes(item)?,
+            _ => return Err(INVALID_ARGUMENT),
         };
 
-        if entries.len() == 2 {
-            let mut role_str = "";
-            let mut content_str = "";
-            for (k, v) in entries {
-                match k.as_str() {
-                    "role" => {
-                        role_str = v.as_str().ok_or(INVALID_ARGUMENT)?;
-                    }
-                    "content" => {
-                        content_str = v.as_str().ok_or(INVALID_ARGUMENT)?;
-                    }
-                    _ => return Err(INVALID_ARGUMENT),
-                }
-            }
-
-            let rem = max_bytes.checked_sub(total_bytes).ok_or(CONTEXT_LIMIT)?;
-            let rem_after_fixed = rem.checked_sub(20).ok_or(CONTEXT_LIMIT)?;
-            let role_len = escaped_str_len(role_str, rem_after_fixed)?;
-            let rem_after_role = rem_after_fixed.checked_sub(role_len).ok_or(CONTEXT_LIMIT)?;
-            let content_len = escaped_str_len(content_str, rem_after_role)?;
-
-            let msg_bytes = 20usize
-                .checked_add(role_len).ok_or(CONTEXT_LIMIT)?
-                .checked_add(content_len).ok_or(CONTEXT_LIMIT)?;
-
-            total_bytes = total_bytes.checked_add(msg_bytes).ok_or(CONTEXT_LIMIT)?;
-            if total_bytes > max_bytes {
-                return Err(CONTEXT_LIMIT);
-            }
-        } else if entries.len() == 3 {
-            let role_val = item.get("role").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
-            if role_val == "assistant" {
-                let role_str = role_val;
-                let content_val = item.get("content").ok_or(INVALID_ARGUMENT)?;
-                let tool_calls = item.get("tool_calls").and_then(|v| v.as_array()).ok_or(INVALID_ARGUMENT)?;
-
-                let rem = max_bytes.checked_sub(total_bytes).ok_or(CONTEXT_LIMIT)?;
-                let rem_after_fixed = rem.checked_sub(34).ok_or(CONTEXT_LIMIT)?;
-                let role_len = escaped_str_len(role_str, rem_after_fixed)?;
-                let rem_after_role = rem_after_fixed.checked_sub(role_len).ok_or(CONTEXT_LIMIT)?;
-
-                let (content_bytes, rem_after_content) = match content_val {
-                    JsonValue::Null => (4usize, rem_after_role.checked_sub(4).ok_or(CONTEXT_LIMIT)?),
-                    JsonValue::String(s) => {
-                        let c_len = escaped_str_len(s, rem_after_role)?;
-                        let r = rem_after_role.checked_sub(c_len).ok_or(CONTEXT_LIMIT)?;
-                        (c_len, r)
-                    }
-                    _ => return Err(INVALID_ARGUMENT),
-                };
-
-                let mut calls_array_bytes: usize = 2; // '[' + ']'
-                let mut current_rem = rem_after_content.checked_sub(2).ok_or(CONTEXT_LIMIT)?;
-
-                let mut tc_first = true;
-                for tc in tool_calls {
-                    if !tc_first {
-                        calls_array_bytes = calls_array_bytes.checked_add(1).ok_or(CONTEXT_LIMIT)?;
-                        current_rem = current_rem.checked_sub(1).ok_or(CONTEXT_LIMIT)?;
-                    } else {
-                        tc_first = false;
-                    }
-
-                    let tc_id = tc.get("id").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
-                    let tc_type = tc.get("type").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
-                    let func_obj = tc.get("function").ok_or(INVALID_ARGUMENT)?;
-                    let fn_name = func_obj.get("name").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
-                    let fn_args = func_obj.get("arguments").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
-
-                    // Call object overhead: 27, function object overhead: 22 -> 49 fixed bytes
-                    let rem_call = current_rem.checked_sub(49).ok_or(CONTEXT_LIMIT)?;
-                    let id_len = escaped_str_len(tc_id, rem_call)?;
-                    let rem_type = rem_call.checked_sub(id_len).ok_or(CONTEXT_LIMIT)?;
-                    let type_len = escaped_str_len(tc_type, rem_type)?;
-                    let rem_name = rem_type.checked_sub(type_len).ok_or(CONTEXT_LIMIT)?;
-                    let name_len = escaped_str_len(fn_name, rem_name)?;
-                    let rem_args = rem_name.checked_sub(name_len).ok_or(CONTEXT_LIMIT)?;
-                    let args_len = escaped_str_len(fn_args, rem_args)?;
-
-                    let single_call_bytes = 49usize
-                        .checked_add(id_len).ok_or(CONTEXT_LIMIT)?
-                        .checked_add(type_len).ok_or(CONTEXT_LIMIT)?
-                        .checked_add(name_len).ok_or(CONTEXT_LIMIT)?
-                        .checked_add(args_len).ok_or(CONTEXT_LIMIT)?;
-
-                    calls_array_bytes = calls_array_bytes.checked_add(single_call_bytes).ok_or(CONTEXT_LIMIT)?;
-                    current_rem = rem_args.checked_sub(args_len).ok_or(CONTEXT_LIMIT)?;
-                }
-
-                let msg_bytes = 34usize
-                    .checked_add(role_len).ok_or(CONTEXT_LIMIT)?
-                    .checked_add(content_bytes).ok_or(CONTEXT_LIMIT)?
-                    .checked_add(calls_array_bytes).ok_or(CONTEXT_LIMIT)?;
-
-                total_bytes = total_bytes.checked_add(msg_bytes).ok_or(CONTEXT_LIMIT)?;
-                if total_bytes > max_bytes {
-                    return Err(CONTEXT_LIMIT);
-                }
-            } else if role_val == "tool" {
-                let role_str = role_val;
-                let content_str = item.get("content").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
-                let tool_call_id_str = item.get("tool_call_id").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
-
-                let rem = max_bytes.checked_sub(total_bytes).ok_or(CONTEXT_LIMIT)?;
-                let rem_after_fixed = rem.checked_sub(36).ok_or(CONTEXT_LIMIT)?;
-                let role_len = escaped_str_len(role_str, rem_after_fixed)?;
-                let rem_after_role = rem_after_fixed.checked_sub(role_len).ok_or(CONTEXT_LIMIT)?;
-                let content_len = escaped_str_len(content_str, rem_after_role)?;
-                let rem_after_content = rem_after_role.checked_sub(content_len).ok_or(CONTEXT_LIMIT)?;
-                let tcid_len = escaped_str_len(tool_call_id_str, rem_after_content)?;
-
-                let msg_bytes = 36usize
-                    .checked_add(role_len).ok_or(CONTEXT_LIMIT)?
-                    .checked_add(content_len).ok_or(CONTEXT_LIMIT)?
-                    .checked_add(tcid_len).ok_or(CONTEXT_LIMIT)?;
-
-                total_bytes = total_bytes.checked_add(msg_bytes).ok_or(CONTEXT_LIMIT)?;
-                if total_bytes > max_bytes {
-                    return Err(CONTEXT_LIMIT);
-                }
-            } else {
-                return Err(INVALID_ARGUMENT);
-            }
-        } else {
-            return Err(INVALID_ARGUMENT);
+        total_bytes = total_bytes.checked_add(msg_bytes).ok_or(CONTEXT_LIMIT)?;
+        if total_bytes > max_bytes {
+            return Err(CONTEXT_LIMIT);
         }
     }
 
@@ -1230,5 +1330,50 @@ mod review_history_tests {
         assert!(validate_resume_layout(&valid,96).is_ok());
         let orphan=parse(r#"[{"role":"user","content":"task"},{"role":"assistant","content":"partial","reasoning_content":"plan"},{"role":"tool","tool_call_id":"x","content":"{}"}]"#);
         assert!(validate_resume_layout(&orphan,96).is_err());
+    }
+
+    #[test]
+    fn validate_resume_accepts_every_layout_permitted_reasoning_shape_at_exact_bytes() {
+        let parse=|s| crate::json::Parser::new(s).unwrap().parse().unwrap();
+        let cases = [
+            // Two fields: role plus content; null content is valid for a tool-less assistant.
+            r#"[{"role":"user","content":"task"},{"role":"assistant","content":null},{"role":"user","content":"continue"}]"#,
+            // Three fields without tool calls: reasoning_content is the optional third field.
+            r#"[{"role":"user","content":"task"},{"role":"assistant","content":"partial","reasoning_content":"plan"},{"role":"user","content":"continue"}]"#,
+            // Three fields with tool calls and no reasoning remain valid.
+            r#"[{"role":"user","content":"task"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"code_read","arguments":"{\"path\":\"x\"}"}}]},{"role":"tool","tool_call_id":"call_1","content":"{}"}]"#,
+            // Four fields are the live reasoning-model tool shape, followed by a reasoning-only turn.
+            r#"[{"role":"user","content":"task"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"code_read","arguments":"{\"path\":\"x\"}"}}],"reasoning_content":"plan"},{"role":"tool","tool_call_id":"call_1","content":"{}"},{"role":"assistant","content":"done","reasoning_content":"final"},{"role":"user","content":"continue"}]"#,
+        ];
+        for raw in cases {
+            let value = parse(raw);
+            assert!(validate_resume_layout(&value, 96).is_ok(), "{raw}");
+            let exact = crate::json::stringify(&value).len();
+            assert!(validate_resume(&value, exact, 96).is_ok(), "{raw}");
+            assert_eq!(validate_resume(&value, exact - 1, 96), Err(CONTEXT_LIMIT), "{raw}");
+        }
+    }
+
+    #[test]
+    fn validate_resume_still_rejects_malformed_reasoning_and_tool_shapes() {
+        let parse=|s| crate::json::Parser::new(s).unwrap().parse().unwrap();
+        let cases = [
+            // reasoning_content must be a string.
+            r#"[{"role":"user","content":"task"},{"role":"assistant","content":"partial","reasoning_content":3},{"role":"user","content":"continue"}]"#,
+            // role/content plus an unknown third key is not a permitted assistant shape.
+            r#"[{"role":"user","content":"task"},{"role":"assistant","content":"partial","chain_of_thought":"plan"},{"role":"user","content":"continue"}]"#,
+            // A reasoning-only assistant cannot authorize an orphan tool result.
+            r#"[{"role":"user","content":"task"},{"role":"assistant","content":"partial","reasoning_content":"plan"},{"role":"tool","tool_call_id":"call_1","content":"{}"}]"#,
+            // The four-field tool shape still requires every ordered tool result.
+            r#"[{"role":"user","content":"task"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"code_read","arguments":"{\"path\":\"x\"}"}}],"reasoning_content":"plan"}]"#,
+            // Content is required even when reasoning and calls are present.
+            r#"[{"role":"user","content":"task"},{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"code_read","arguments":"{\"path\":\"x\"}"}}],"reasoning_content":"plan"},{"role":"tool","tool_call_id":"call_1","content":"{}"},{"role":"user","content":"continue"}]"#,
+            // Layout-valid reasoning does not make semantically malformed call arguments valid.
+            r#"[{"role":"user","content":"task"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"code_read","arguments":"{}"}}],"reasoning_content":"plan"},{"role":"tool","tool_call_id":"call_1","content":"{}"},{"role":"user","content":"continue"}]"#,
+        ];
+        for raw in cases {
+            let value = parse(raw);
+            assert_eq!(validate_resume(&value, 192000, 96), Err(INVALID_ARGUMENT), "{raw}");
+        }
     }
 }

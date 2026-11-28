@@ -34,17 +34,42 @@ const TRUSTED_BIN_PREFIXES: &[&str] = &[
     "/opt/homebrew",
 ];
 
+// Runtime/toolchain read scope for the Seatbelt profile. Only the paths a
+// check interpreter or toolchain actually needs: system frameworks and
+// libraries, the dyld cache, and the binary/library/support subtrees of the
+// toolchain prefixes. The etc/var subtrees of the Homebrew prefixes are
+// deliberately excluded: nothing in the toolchain needs them, they can hold
+// operator service configuration and credentials, and every readable byte is
+// exfiltratable through check stdout.
 const TRUSTED_READ_DIRS: &[&str] = &[
     "/System",
-    "/usr",
+    "/usr/bin",
+    "/usr/lib",
+    "/usr/libexec",
+    "/usr/share",
+    "/usr/sbin",
+    "/usr/local/bin",
+    "/usr/local/Cellar",
+    "/usr/local/Frameworks",
+    "/usr/local/include",
+    "/usr/local/lib",
+    "/usr/local/opt",
+    "/usr/local/sbin",
+    "/usr/local/share",
     "/bin",
     "/sbin",
     "/Library/Apple",
     "/Library/Frameworks",
     "/Library/Developer/CommandLineTools",
-    "/opt/homebrew",
+    "/opt/homebrew/bin",
+    "/opt/homebrew/Cellar",
+    "/opt/homebrew/Frameworks",
+    "/opt/homebrew/include",
+    "/opt/homebrew/lib",
+    "/opt/homebrew/opt",
+    "/opt/homebrew/sbin",
+    "/opt/homebrew/share",
     "/private/var/db/dyld",
-    "/private/etc",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -186,6 +186,8 @@ pub fn install(prefix: &Path, expected: Option<&str>) -> Result<JsonValue, Strin
 }
 
 pub fn verify(prefix: &Path) -> Result<JsonValue, String> {
+    // Canonicalizing first would erase the very redirect this check must reject.
+    util::reject_symlink_components(prefix)?;
     let root = prefix.canonicalize().map_err(|e| e.to_string())?;
     let marker = util::read_json(&root.join("INSTALL.json"), 8192)?;
     if util::get_str(&marker, "owner") != Some("sky-rs")
@@ -230,6 +232,7 @@ pub fn uninstall(prefix: &Path, opts: &Opts) -> Result<JsonValue, String> {
     if !opts.flag("yes") {
         return Err("Use uninstall --yes after archiving your results".into());
     }
+    util::reject_symlink_components(prefix)?;
     let root = prefix.canonicalize().map_err(|e| e.to_string())?;
     let home =
         std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
@@ -351,6 +354,14 @@ mod tests {
         opts.flags.insert("yes".into());
         #[cfg(unix)]
         {
+            use std::os::unix::fs::symlink;
+
+            let linked_prefix = root.join("linked-prefix");
+            symlink(&prefix, &linked_prefix).unwrap();
+            assert!(verify(&linked_prefix).is_err());
+            assert!(uninstall(&linked_prefix, &opts).is_err());
+            fs::remove_file(&linked_prefix).unwrap();
+
             let backslash_entry = prefix.join("runs\\backup");
             fs::write(&backslash_entry, b"not a run").unwrap();
             let error = uninstall(&prefix, &opts).unwrap_err();

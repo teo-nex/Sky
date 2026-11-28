@@ -16,18 +16,81 @@ fn record_dir(base: &Path, project: &Path) -> Result<PathBuf, String> {
         .join(sky::sha256::hex(text.as_bytes())))
 }
 
-fn restore(project: &Root, name: &str, row: &JsonValue) -> Result<(), String> {
+fn restore(project: &Path, name: &str, row: &JsonValue) -> Result<(), String> {
     let expected = row
         .get("installed")
         .and_then(JsonValue::as_str)
         .ok_or("Invalid integration receipt")?;
     if let Some(encoded) = row.get("before").and_then(JsonValue::as_str) {
         let bytes = sky::b64::decode_standard(encoded).map_err(|_| "Invalid integration backup")?;
-        project.replace(name, expected, &bytes)?;
+        operator_write(project, name, &bytes, Some(expected))?;
     } else {
-        project.remove(name, expected)?;
+        operator_remove(project, name, Some(expected))?;
     }
     Ok(())
+}
+
+/// Operator-confirmed integration writes (AGENTS.md and .codex/config.toml).
+/// These are explicit onboarding actions, not worker-controlled mutations, so
+/// they must not pass through the worker-protected native mutation primitives
+/// (which reject AGENTS.md by design). Still refuses to write through symlinks
+/// and publishes atomically within the target directory.
+fn operator_write(
+    project: &Path,
+    name: &str,
+    bytes: &[u8],
+    expect_current_sha: Option<&str>,
+) -> Result<(), String> {
+    let target = project.join(name);
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("Refusing to write through symlink: {name}"));
+        }
+        if !meta.is_file() {
+            return Err(format!("Invalid integration target: {name}"));
+        }
+    }
+    if let Some(expected) = expect_current_sha {
+        let current = fs::read(&target).map_err(|e| e.to_string())?;
+        if sky::sha256::hex(&current) != expected {
+            return Err(format!("Integration target changed since install: {name}"));
+        }
+    }
+    let parent = target.parent().ok_or("Invalid integration target")?;
+    if let Ok(meta) = fs::symlink_metadata(parent) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("Refusing to write through symlinked directory: {name}"));
+        }
+    }
+    let mut random = [0u8; 8];
+    sky::secutil::fill_random(&mut random).map_err(|_| "Cannot allocate staging name")?;
+    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let tmp = parent.join(format!(".sky-operator-{suffix}"));
+    let write_result = (|| -> Result<(), String> {
+        util::write_new(&tmp, bytes, 0o644)?;
+        fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_result
+}
+
+fn operator_remove(project: &Path, name: &str, expect_current_sha: Option<&str>) -> Result<(), String> {
+    let target = project.join(name);
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("Refusing to remove symlinked target: {name}"));
+        }
+    }
+    if let Some(expected) = expect_current_sha {
+        let current = fs::read(&target).map_err(|e| e.to_string())?;
+        if sky::sha256::hex(&current) != expected {
+            return Err(format!("Integration target changed since install: {name}"));
+        }
+    }
+    fs::remove_file(&target).map_err(|e| e.to_string())
 }
 
 pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> Result<(), String> {
@@ -149,15 +212,11 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
         fs::create_dir(&codex).map_err(|e| e.to_string())?;
     }
     for (index, (name, old, bytes)) in updates.iter().enumerate() {
-        let outcome = if let Some(old) = old {
-            root.replace(name, &old.sha256, bytes)
-        } else {
-            root.create(name, bytes, 0o600)
-        };
+        let outcome = operator_write(&project, name, bytes, old.as_ref().map(|s| s.sha256.as_str()));
         if let Err(err) = outcome {
             for (prev, _, _) in updates[..index].iter().rev() {
                 let row = targets.get(prev).ok_or("Invalid integration receipt")?;
-                restore(&root, prev, row)?;
+                restore(&project, prev, row)?;
             }
             if new_codex {
                 let _ = fs::remove_dir(&codex);
@@ -212,7 +271,7 @@ pub fn inspect(base: &Path, project: &str, remove: bool) -> Result<sky::json::Js
     if remove {
         for target in TARGETS.into_iter().rev() {
             if let Some(row) = record.get("targets").and_then(|rows| rows.get(target)) {
-                restore(&root, target, row)?;
+                restore(&project, target, row)?;
             }
         }
         if record.get("created_codex").and_then(JsonValue::as_bool) == Some(true) {

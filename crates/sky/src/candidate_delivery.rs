@@ -2,8 +2,14 @@
 //! Validate a delivered workspace against the receipt produced by `code_verify`.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(not(unix))]
 use std::fs;
 use std::path::Path;
+
+#[cfg(unix)]
+use rustix::fd::OwnedFd;
+#[cfg(unix)]
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 
 use crate::contract::read_control_file;
 use crate::json::{self, JsonValue};
@@ -51,52 +57,220 @@ pub fn load(state: &Path) -> Result<Receipt, String> {
     })
 }
 
+struct ScanState<'a> {
+    receipt: &'a Receipt,
+    writable: &'a [String],
+    remaining_files: BTreeSet<&'a str>,
+    remaining_dirs: BTreeSet<&'a str>,
+    captures: BTreeMap<String, FileSnapshot>,
+    scanned: BTreeMap<String, FileSnapshot>,
+    total: u64,
+}
+
+impl<'a> ScanState<'a> {
+    fn new(receipt: &'a Receipt, writable: &'a [String]) -> Self {
+        Self {
+            receipt,
+            writable,
+            remaining_files: receipt.files.keys().map(String::as_str).collect(),
+            remaining_dirs: receipt.directories.iter().map(String::as_str).collect(),
+            captures: BTreeMap::new(),
+            scanned: BTreeMap::new(),
+            total: 0,
+        }
+    }
+
+    fn directory(&mut self, name: &str) -> Result<(), String> {
+        if !self.remaining_dirs.remove(name) {
+            return Err(format!("Unexpected candidate entry: {name}"));
+        }
+        Ok(())
+    }
+
+    fn file(&mut self, root: &Root, name: &str) -> Result<(), String> {
+        if !self.remaining_files.remove(name) {
+            return Err(format!("Unexpected candidate entry: {name}"));
+        }
+        let snap = root
+            .read(name, MAX_FILE as usize)?
+            .ok_or("Candidate file disappeared")?;
+        if self.receipt.files.get(name) != Some(&snap.sha256) {
+            return Err(format!("Candidate differs from verified revision: {name}"));
+        }
+        self.total = self
+            .total
+            .checked_add(snap.bytes.len() as u64)
+            .ok_or("Candidate total size overflow")?;
+        if self.total > MAX_TOTAL {
+            return Err("Candidate total-size limit exceeded".into());
+        }
+        if self.writable.iter().any(|path| path == name) {
+            self.captures.insert(name.to_owned(), snap.clone());
+        }
+        self.scanned.insert(name.to_owned(), snap);
+        Ok(())
+    }
+
+    fn finish(self, root: &Root) -> Result<BTreeMap<String, FileSnapshot>, String> {
+        if !self.remaining_files.is_empty() || !self.remaining_dirs.is_empty() {
+            return Err("Candidate files or directories are missing".into());
+        }
+        // The receipt format is hash-only because that is what beta/sky.py
+        // consumes. Compensate at the delivery boundary by proving that the
+        // complete snapshots, including mode and inode identity, remained
+        // stable while the exact tree was validated.
+        for (name, held) in &self.scanned {
+            let repeat = root.read(name, MAX_FILE as usize)?;
+            if repeat.as_ref() != Some(held) {
+                return Err(format!("Candidate changed during delivery validation: {name}"));
+            }
+        }
+        Ok(self.captures)
+    }
+}
+
+#[cfg(unix)]
+struct PinnedDirectory {
+    relative: String,
+    depth: usize,
+    fd: OwnedFd,
+    dir: Dir,
+}
+
+#[cfg(unix)]
+enum PinnedEntry {
+    End,
+    Entry {
+        name: String,
+        kind: FileType,
+        child_fd: Option<OwnedFd>,
+        child_depth: usize,
+    },
+}
+
+#[cfg(unix)]
+impl PinnedDirectory {
+    const OPEN_FLAGS: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+
+    fn root(root: &Root) -> Result<Self, String> {
+        let fd = rustix::fs::openat(&root.fd, c".", Self::OPEN_FLAGS, Mode::empty())
+            .map_err(|e| format!("cannot pin candidate root: {e}"))?;
+        Self::with_fd(fd, String::new(), 0)
+    }
+
+    fn with_fd(fd: OwnedFd, relative: String, depth: usize) -> Result<Self, String> {
+        let dir = Dir::read_from(&fd).map_err(|e| format!("cannot enumerate pinned candidate directory: {e}"))?;
+        Ok(Self { relative, depth, fd, dir })
+    }
+
+    fn next_entry(&mut self) -> Result<PinnedEntry, String> {
+        loop {
+            let Some(row) = self.dir.next() else {
+                return Ok(PinnedEntry::End);
+            };
+            let row = row.map_err(|e| format!("cannot enumerate pinned candidate directory: {e}"))?;
+            let leaf_c = row.file_name().to_owned();
+            if leaf_c.to_bytes() == b"." || leaf_c.to_bytes() == b".." {
+                continue;
+            }
+            let leaf = std::str::from_utf8(leaf_c.to_bytes())
+                .map_err(|_| "Non-Unicode candidate path")?;
+            let name = if self.relative.is_empty() {
+                leaf.to_owned()
+            } else {
+                format!("{}/{leaf}", self.relative)
+            };
+            let stat = rustix::fs::statat(&self.fd, &leaf_c, AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|e| format!("cannot inspect candidate entry '{name}': {e}"))?;
+            let kind = FileType::from_raw_mode(stat.st_mode);
+            let child_depth = self.depth + 1;
+            if child_depth > 64 {
+                return Err("Candidate nesting exceeds 64 levels".into());
+            }
+            let child_fd = if kind == FileType::Directory {
+                Some(
+                    rustix::fs::openat(&self.fd, &leaf_c, Self::OPEN_FLAGS, Mode::empty())
+                        .map_err(|e| format!("cannot pin candidate directory '{name}': {e}"))?,
+                )
+            } else {
+                None
+            };
+            return Ok(PinnedEntry::Entry { name, kind, child_fd, child_depth });
+        }
+    }
+}
+
+#[cfg(unix)]
+fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String> {
+    let mut stack = vec![PinnedDirectory::root(root)?];
+    while !stack.is_empty() {
+        let step = {
+            let frame = stack.last_mut().expect("non-empty scan stack");
+            frame.next_entry()?
+        };
+        match step {
+            PinnedEntry::End => {
+                stack.pop();
+            }
+            PinnedEntry::Entry { name, kind, child_fd, child_depth } => match kind {
+                FileType::Directory => {
+                    state.directory(&name)?;
+                    let fd = child_fd.ok_or("pinned candidate directory missing descriptor")?;
+                    stack.push(PinnedDirectory::with_fd(fd, name, child_depth)?);
+                }
+                FileType::RegularFile => state.file(root, &name)?,
+                _ => return Err(format!("Unexpected candidate entry: {name}")),
+            },
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    root.verify_visible_root()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String> {
+    let workspace = root.path.clone();
+    let mut todo = vec![(String::new(), 0usize)];
+    while let Some((parent, depth)) = todo.pop() {
+        if depth > 64 {
+            return Err("Candidate nesting exceeds 64 levels".into());
+        }
+        let dir = if parent.is_empty() { workspace.clone() } else { workspace.join(&parent) };
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        let held = Root::open(&dir)?;
+        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let leaf = entry.file_name().into_string().map_err(|_| "Non-Unicode candidate path")?;
+            let name = if parent.is_empty() { leaf } else { format!("{parent}/{leaf}") };
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_dir() {
+                state.directory(&name)?;
+                todo.push((name, depth + 1));
+            } else if kind.is_file() {
+                state.file(root, &name)?;
+            } else {
+                return Err(format!("Unexpected candidate entry: {name}"));
+            }
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        held.verify_visible_root()?;
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    root.verify_visible_root()?;
+    Ok(())
+}
+
 impl Receipt {
     /// Validate every entry but hold bytes only for destinations that may be applied.
     pub fn capture(&self, workspace: &Path, writable: &[String]) -> Result<BTreeMap<String, FileSnapshot>, String> {
         let root = Root::open(workspace)?;
-        let mut remaining_files: BTreeSet<_> = self.files.keys().map(String::as_str).collect();
-        let mut remaining_dirs: BTreeSet<_> = self.directories.iter().map(String::as_str).collect();
-        let mut todo = vec![(String::new(), 0)];
-        let mut captures = BTreeMap::new();
-        let mut total = 0;
-        while let Some((parent, depth)) = todo.pop() {
-            if depth > 64 {
-                return Err("Candidate nesting exceeds 64 levels".into());
-            }
-            let dir = if parent.is_empty() { workspace.to_owned() } else { workspace.join(&parent) };
-            let _held = Root::open(&dir)?;
-            for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
-                let entry = entry.map_err(|e| e.to_string())?;
-                let leaf = entry.file_name().into_string().map_err(|_| "Non-Unicode candidate path")?;
-                let name = if parent.is_empty() { leaf } else { format!("{parent}/{leaf}") };
-                let kind = entry.file_type().map_err(|e| e.to_string())?;
-                if kind.is_dir() && remaining_dirs.remove(name.as_str()) {
-                    todo.push((name, depth + 1));
-                    continue;
-                }
-                if !kind.is_file() || !remaining_files.remove(name.as_str()) {
-                    return Err(format!("Unexpected candidate entry: {name}"));
-                }
-                let snap = root.read(&name, MAX_FILE as usize)?.ok_or("Candidate file disappeared")?;
-                if self.files[&name] != snap.sha256 {
-                    return Err(format!("Candidate differs from verified revision: {name}"));
-                }
-                total += snap.bytes.len() as u64;
-                if total > MAX_TOTAL {
-                    return Err("Candidate total-size limit exceeded".into());
-                }
-                if writable.contains(&name) {
-                    captures.insert(name, snap);
-                }
-            }
-            #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-            _held.verify_visible_root()?;
-        }
-        if !remaining_files.is_empty() || !remaining_dirs.is_empty() {
-            return Err("Candidate files or directories are missing".into());
-        }
-        Ok(captures)
+        let mut state = ScanState::new(self, writable);
+        scan_candidate_tree(&root, &mut state)?;
+        state.finish(&root)
     }
 }
 
@@ -119,4 +293,42 @@ pub(crate) fn verify_delivery(install: &Path, result: &JsonValue) -> Result<(), 
     }
     receipt.capture(&workspace, &[])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_accepts_exact_pinned_tree_and_rejects_unexpected_entries() {
+        let base = std::env::temp_dir().join(format!(
+            "sky-candidate-delivery-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let workspace = base.join("workspace");
+        std::fs::create_dir_all(workspace.join("sub")).unwrap();
+        std::fs::write(workspace.join("sub/ok.txt"), b"ok").unwrap();
+        let hash = sha256::hex(b"ok");
+        let make_receipt = || Receipt {
+            revision: "r".into(),
+            files: BTreeMap::from([("sub/ok.txt".to_string(), hash.clone())]),
+            directories: BTreeSet::from(["sub".to_string()]),
+            sha256: "0".repeat(64),
+        };
+        let captured = make_receipt()
+            .capture(&workspace, &["sub/ok.txt".to_string()])
+            .unwrap();
+        assert_eq!(captured["sub/ok.txt"].bytes, b"ok");
+
+        std::fs::write(workspace.join("sub/extra.txt"), b"extra").unwrap();
+        let error = make_receipt()
+            .capture(&workspace, &["sub/ok.txt".to_string()])
+            .unwrap_err();
+        assert!(error.contains("Unexpected candidate entry"), "{error}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

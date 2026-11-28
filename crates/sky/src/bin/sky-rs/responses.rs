@@ -286,11 +286,15 @@ impl Conversation {
             if total > MAX_WIRE {
                 return Err(502);
             }
-            for &b in &chunk {
-                if b != b'\n' {
-                    line.push(b);
-                    continue;
-                }
+            let mut offset = 0usize;
+            loop {
+                let newline = chunk[offset..].iter().position(|b| *b == b'\n');
+                let Some(pos) = newline else {
+                    line.extend_from_slice(&chunk[offset..]);
+                    break;
+                };
+                line.extend_from_slice(&chunk[offset..offset + pos]);
+                offset += pos + 1;
                 if line.last() == Some(&b'\r') {
                     line.pop();
                 }

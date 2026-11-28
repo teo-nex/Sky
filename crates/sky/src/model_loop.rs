@@ -352,9 +352,28 @@ fn projected_pair_len(
 }
 
 const SELECTIVE_INPUT_GUIDANCE: &str = "\nThe task contract inputs list readable permissions, not a required reading list. Read TASK.md first, then choose the relevant source files, tests and referenced specifications. Batch only reads whose relevance is already established. A path being listed as readable is not by itself a reason to read it.";
+const MAX_INLINE_INPUT_BYTES: usize = 16_384;
 
 fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &JsonValue, duplicate_run: bool, economy: &crate::model_economy::Policy) -> JsonValue {
-    let (input_catalog, grouped_inputs) = economy.input_catalog(&draft.inputs);
+    let (mut input_catalog, grouped_inputs) = economy.input_catalog(&draft.inputs);
+    let bounded_inputs = json::stringify(&input_catalog).len() > MAX_INLINE_INPUT_BYTES;
+    if bounded_inputs {
+        let mut preview = Vec::new();
+        let mut bytes = 2;
+        for path in draft.inputs.iter().filter(|path| {
+            path.as_str() == "TASK.md" || draft.write_scope.contains(path)
+        }).chain(draft.inputs.iter().filter(|path| {
+            path.as_str() != "TASK.md" && !draft.write_scope.contains(path)
+        })) {
+            let entry = JsonValue::String(path.clone());
+            bytes += json::stringify(&entry).len() + 1;
+            if bytes > MAX_INLINE_INPUT_BYTES {
+                break;
+            }
+            preview.push(entry);
+        }
+        input_catalog = JsonValue::Array(preview);
+    }
     let system_instructions = concat!(
         "System workflow:\n",
         "- Carry out requested coding changes, reading exact selected relative paths.\n",
@@ -418,7 +437,16 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
     #[cfg(feature = "study-atomic-edits")]
     system_instructions.push_str("\nOnce you have the source, emit all independent edits in the same assistant response. Use one code_change action:batch_replace for multiple replacements in a file, with path and edits:[{old,new},...]. Sky verifies the current read or write receipt automatically. Each old must match uniquely; include enough surrounding code. Edits run in order and are all validated before the file is written. Use separate tool calls for distinct files. Set complete:true on the last mutation when the task is done to run the selected checks and submit for review. If a mutation or check fails, address that failure before continuing. For a truncated read, copy the continuation arguments exactly.");
     if !guidance.is_empty() { system_instructions.push('\n'); system_instructions.push_str(&guidance); }
-    if grouped_inputs { system_instructions.push('\n'); system_instructions.push_str(crate::model_economy::INPUT_CATALOG_GUIDANCE); }
+    if bounded_inputs {
+        system_instructions = system_instructions.replace(
+            "searches file content and returns relative paths, not filename lookup",
+            "searches file content and can also find paths with paths_only:true",
+        );
+        system_instructions.push_str("\nThe input list below is abbreviated. For other granted files, use code_search with paths_only:true and a literal substring in query. Narrow the query or path directory if results are truncated. Exact granted paths are still directly readable.");
+    } else if grouped_inputs {
+        system_instructions.push('\n');
+        system_instructions.push_str(crate::model_economy::INPUT_CATALOG_GUIDANCE);
+    }
     let system_msg = JsonValue::Object(vec![
         ("role".to_string(), JsonValue::String("system".to_string())),
         ("content".to_string(), JsonValue::String(system_instructions.to_string())),
@@ -1719,7 +1747,29 @@ pub fn run_resume(
 
 #[cfg(test)]
 mod selective_translation_regression {
-    use super::compile_briefing_messages;
+    use super::{compile_briefing_messages, MAX_INLINE_INPUT_BYTES};
+
+    #[test]
+    fn long_input_catalog_keeps_task_and_writable_paths_in_bounded_prompt() {
+        let mut repository = draft();
+        repository.inputs.extend((0..2000).map(|n| format!("generated/{n:04}-{}.txt", "fixture".repeat(21))));
+        repository.inputs.push("zz-edit.md".into());
+        repository.write_scope = vec!["zz-edit.md".into()];
+        let caller = J::Array(vec![]);
+        let policy = crate::model_economy::Policy::default();
+        let compiled = compile_briefing_messages(&repository, &caller, false, &policy);
+        let messages = compiled.as_array().unwrap();
+        let system = messages[0].get("content").and_then(J::as_str).unwrap();
+        let task = messages[1].get("content").and_then(J::as_str).unwrap();
+        assert!(system.contains("paths_only:true"));
+        let payload = json::parse(task.strip_prefix("Task contract data:\n").unwrap()).unwrap();
+        let inputs = payload.get("inputs").unwrap();
+        assert!(json::stringify(inputs).len() <= MAX_INLINE_INPUT_BYTES);
+        let entries = inputs.as_array().unwrap();
+        assert!(entries.iter().any(|path| path.as_str() == Some("TASK.md")));
+        assert!(entries.iter().any(|path| path.as_str() == Some("zz-edit.md")));
+        assert!(entries.len() < repository.inputs.len());
+    }
     use crate::json::{self, JsonValue as J};
     use crate::sealed::{Budgets, Draft, DraftContext, Requirement};
 

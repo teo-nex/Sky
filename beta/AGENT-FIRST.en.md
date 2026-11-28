@@ -21,7 +21,10 @@ Repeat `--check-input` for acceptance files that must remain unchanged across jo
 
 Successful results carry a revision and the SHA-256 of `state/VERIFIED-CANDIDATE.json`. Sky checks the candidate again on retrieval. A missing or modified candidate returns `CANDIDATE_INVALIDATED`. Following an interrupted server, saved unfinished jobs report `INTERRUPTED` and keep their evidence and consumed slots.
 
-The terminal result summarizes worker usage as complete, partial, or unknown. Parent-client usage is recorded by the client.
+The terminal result reports worker token usage as complete, partial, or unknown. The parent client records its own usage.
+`worker_telemetry` reports measured request-body bytes and a bounded context or stream diagnostic when available.
+Match `request_id` from MCP with `run_id` in the launcher receipt. Use `summary_only: true`
+with `sky_result` for routine follow-up. `summary_json_bytes` measures that compact JSON before the size field itself.
 
 `agent-init` writes a bounded `.sky-agent/policy.json` and appends parent instructions to `AGENTS.md`, retaining exact originals for removal. `--codex` also adds `.codex/config.toml`: a stdio `sky` MCP server and both `features.multi_agent = false` and `features.multi_agent_v2 = false`. Existing `[features]` settings or an existing Sky server cause an explicit merge conflict before any write. Home/global configuration, PATH, auth and services are never edited. Trust/reload the project in the client, then call `sky_policy`; a file written or a successful doctor is not proof that the client loaded it. Client policies and command-line overrides may take precedence.
 

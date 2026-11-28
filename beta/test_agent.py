@@ -35,7 +35,7 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   self.stub=argparse.Namespace(BASE=self.base,VERSION='fixture',verify=lambda:None,selected=sky.selected,read=sky.read,require_run_space=sky.require_run_space,
                                 require_parent_feedback=lambda:None,candidate_receipt=sky.candidate_receipt,
                                 scoped_inputs=sky.scoped_inputs,
-                                validate_scoped_contract=lambda *args:None)
+                                validate_contract=lambda *args:None)
   self.args=argparse.Namespace(project=str(self.project),write=['code.py'],create=[],check=['python3 code.py'],check_timeout=10,max_jobs=2,max_parallel=1,codex=True)
   self.manager=None
  def tearDown(self):
@@ -109,7 +109,7 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   with unrelated.open('wb') as stream:stream.truncate(5*1024**2)
   manager=self.manager_open()
   self.assertEqual(manager.policy['scoped_inputs'],['acceptance.py','code.py'])
-  with patch.object(self.stub,'validate_scoped_contract',side_effect=ValueError('Rejected by core')):
+  with patch.object(self.stub,'validate_contract',side_effect=ValueError('Rejected by core')):
    with self.assertRaisesRegex(ValueError,'Rejected by core'):
     manager.submit({'request_id':'scoped','task':'Edit the selected file'})
   self.assertEqual(manager.jobs,{})
@@ -119,6 +119,23 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   folder=manager.jobs['scoped']['folder']
   self.assertEqual(sky.read(folder/'SCOPED-INPUTS.json'),['acceptance.py','code.py'])
   self.assertEqual(manager.result({'request_id':'scoped'})['state'],'SUCCEEDED')
+ def test_full_project_admission_rejects_before_reserving_job_and_returns_compact_result(self):
+  self.args.max_jobs=1
+  self.install()
+  manager=self.manager_open()
+  request={'request_id':'first','task':'Change the code.'}
+  with patch.object(self.stub,'validate_contract',side_effect=ValueError('Rejected by core')):
+   with self.assertRaisesRegex(ValueError,'Rejected by core'):
+    manager.submit(request)
+  self.assertEqual(manager.jobs,{})
+  manager.submit(request)
+  manager.threads[-1].join(timeout=10)
+  self.assertEqual(manager.result({'request_id':'first'})['final']['state'],'SUCCEEDED')
+  compact=manager.result({'request_id':'first','summary_only':True})
+  self.assertEqual(compact['state'],'SUCCEEDED')
+  self.assertNotIn('final',compact)
+  self.assertGreater(compact['summary_json_bytes'],0)
+
  def test_media_exclusion_preserves_policy_between_preflight_and_worker(self):
   image=self.project/'large.PNG'
   with image.open('wb') as stream:stream.truncate(5*1024**2)

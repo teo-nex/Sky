@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, tempfile, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from itertools import chain
 from pathlib import Path
 
 VERSION='0.1.0-beta.4.6'
@@ -404,7 +405,8 @@ def scoped_inputs(args, extra=()):
     return sorted(set(reads) | set(args.write) | set(extra))
 
 
-def selected(project, input_names=None, *, exclude_media=False):
+def selected(project, input_names=None, *, exclude_media=False, include_build=()):
+    from agent import under_build
     from general_project import MAX_FILE, MAX_FILES, MAX_TOTAL, canonical, excluded, relative
 
     if input_names is not None and exclude_media:
@@ -414,11 +416,22 @@ def selected(project, input_names=None, *, exclude_media=False):
     sizes = {}
     folded = set()
     total = 0
+    build_names = set()
+    for name in include_build:
+        parts = relative(name).split('/')
+        if (not under_build(name) or excluded(parts[-1])
+                or any(excluded(part) and part.casefold() != 'build' for part in parts[:-1])):
+            raise ValueError('--include-build-file requires an exact file under a build directory: ' + name)
+        build_names.add(name)
     names = project_file_names(project, exclude_media=exclude_media) if input_names is None else input_names
+    if build_names:
+        names = chain((name for name in names if name not in build_names), sorted(build_names))
     for name in names:
         relative_name = relative(name)
-        if input_names is not None:
-            if any(excluded(part) for part in name.split('/')):
+        if input_names is not None or name in build_names:
+            parts = name.split('/')
+            if name not in build_names and (excluded(parts[-1]) or
+                    any(excluded(part) and part.casefold() != 'build' for part in parts[:-1])):
                 raise ValueError('Scoped input is excluded by project policy: ' + name)
             if not (project / name).exists():
                 raise ValueError('Scoped input file is missing: ' + name)
@@ -523,7 +536,7 @@ def contract_documents(files, writable, commands, timeout, requirement, goal, *,
     return draft, operator
 
 
-def validate_scoped_contract(project, files, writable, commands, timeout, task):
+def validate_contract(project, files, writable, commands, timeout, task):
     config = read(BASE/'config.json')
     draft, operator = contract_documents(files, writable, commands, timeout, task, task,
                                          native=config.get('check_backend') == 'macos-seatbelt')
@@ -536,14 +549,14 @@ def validate_scoped_contract(project, files, writable, commands, timeout, task):
                                      '--contract', str(folder/'draft.json'), '--operator', str(folder/'operator.json')],
                                     capture_output=True, encoding='utf-8', timeout=30)
         except subprocess.TimeoutExpired as error:
-            raise ValueError('Scoped contract preflight did not finish in 30 seconds') from error
+            raise ValueError('Contract preflight did not finish in 30 seconds') from error
     if result.returncode != 0:
         try:
             report = json.loads(result.stdout)
         except ValueError:
             report = {}
         detail = report.get('message') or report.get('error') or f'core exited with status {result.returncode}'
-        raise ValueError(f'Scoped contract rejected during preflight: {detail}')
+        raise ValueError(f'Contract rejected during preflight: {detail}')
 
 
 def snapshot_file(source, target):
@@ -598,15 +611,47 @@ def worker_environment(key_env, research=False):
             if key == key_env or key.upper() in platform_vars or (research and key.startswith('SKY_STUDY_'))}
 
 
-def worker_usage(response, stderr):
+def worker_observations(stderr, error):
     attempts = 0
+    measured = total = peak = 0
+    diagnostic = None
     with stderr.open('rb') as stream:
         for line in stream:
-            if b'"reasoning_route"' in line:
-                try:
-                    attempts += json.loads(line).get('event') == 'reasoning_route'
-                except (ValueError, AttributeError):
-                    pass
+            if not line.startswith(b'{') or len(line) > 2048:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            kind, stage = event.get('event'), event.get('stage')
+            if kind == 'reasoning_route':
+                attempts += 1
+                size = event.get('request_bytes')
+                if type(size) is int and 0 < size <= 256_000:
+                    measured += 1
+                    total += size
+                    peak = max(peak, size)
+            elif error == 'CONTEXT_LIMIT' and kind == 'context_limit' and stage == 'append_tool_history':
+                limit, history = event.get('limit_bytes'), event.get('history_bytes')
+                if type(limit) is int and type(history) is int and 0 <= history <= limit <= 192_000:
+                    diagnostic = {'stage': stage, 'limit_bytes': limit, 'history_bytes': history}
+            elif error == 'PROTOCOL_ERROR' and kind == 'model_protocol_failure' and stage in (
+                    'http_framing', 'sse_decode', 'sse_finish', 'stream_event', 'stream_finish'):
+                reason = event.get('reason')
+                if isinstance(reason, str) and re.fullmatch(r'[A-Z_]{1,64}', reason):
+                    diagnostic = {'stage': stage, 'reason': reason}
+    telemetry = {'request_bytes': total if measured else None, 'peak_request_bytes': peak if measured else None,
+                 'measured_requests': measured}
+    if diagnostic:
+        telemetry['diagnostic'] = diagnostic
+    return attempts, telemetry
+
+
+def worker_usage(response, stderr, *, attempts=None):
+    if attempts is None:
+        attempts, _ = worker_observations(stderr, None)
     wanted = ('input_tokens', 'output_tokens', 'cached_input_tokens')
     known = {name: 0 for name in wanted}
     counts = {name: 0 for name in wanted}
@@ -670,7 +715,8 @@ def wait_for_worker(process, run, cancel_file, started):
             process.wait(timeout=5)
     return interruption
 
-def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates, verified_files, *, input_names=None, exclude_media=False):
+def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates, verified_files, *,
+                    input_names=None, exclude_media=False, include_build=()):
     from general_project import canonical
     originals=run_dir/'originals'
     originals.mkdir()
@@ -705,7 +751,7 @@ def apply_candidate(project, candidate, run_dir, baseline, modes, writable, crea
         save(run_dir/'APPLY-PLAN.json',{'source':str(project),'created':sorted(creates),'paths':{
             name:{'before_sha256':baseline.get(name),'before_mode':modes.get(name),
                   'candidate_sha256':sha} for name,_,_,_,sha in entries}})
-        current=selected(project, input_names, exclude_media=exclude_media)
+        current=selected(project, input_names, exclude_media=exclude_media, include_build=include_build)
         if set(current)!=baseline.keys() or any(
             digest(p)!=baseline[n] or stat.S_IMODE(p.stat().st_mode)!=modes[n]
             for n,p in current.items()
@@ -762,9 +808,10 @@ def run(a):
     pinned=json.loads(getattr(a, 'pinned_check_inputs', '{}'))
     if not isinstance(pinned,dict):
         raise ValueError('Invalid pinned acceptance inputs')
-    input_names=scoped_inputs(a, [*pinned, *([task_file] if task_file else [])])
+    include_build=getattr(a, 'include_build_file', ())
+    input_names=scoped_inputs(a, [*pinned, *include_build, *([task_file] if task_file else [])])
     exclude_media=getattr(a, 'exclude_media', False)
-    files=selected(project, input_names, exclude_media=exclude_media)
+    files=selected(project, input_names, exclude_media=exclude_media, include_build=include_build)
     writes,create_paths,commands=validate_scope(project,files,a.write,a.create,a.check,scoped=input_names is not None)
     writable=sorted(writes+create_paths)
     creates=set(create_paths)
@@ -881,7 +928,7 @@ def run(a):
                     check.get('revision') != receipt['revision'] for check in verification['checks']
                 ):
                     raise ValueError('Candidate receipt does not match the acceptance revision')
-                if set(selected(candidate))!=set(files)|creates:
+                if set(receipt['files'])!=set(files)|creates:
                     raise ValueError('Candidate file set changed')
                 if any(receipt['files'].get(n)!=sha for n,sha in baseline.items() if n not in writable):
                     raise ValueError('Candidate changed read-only inputs')
@@ -901,20 +948,23 @@ def run(a):
         if ok and a.apply:
             try:
                 apply_candidate(project,candidate,run,baseline,modes,writable,creates,receipt['files'],
-                                input_names=input_names,exclude_media=exclude_media)
+                                input_names=input_names,exclude_media=exclude_media,include_build=include_build)
                 applied=True
             except (ValueError,OSError,KeyboardInterrupt) as failure:
                 apply_error=str(failure)
+        attempts, telemetry = worker_observations(run/'stderr.log', error)
         result={'ok':ok and apply_error is None,'version':VERSION,'submitted':ok,'applied':applied,
                 'candidate':str(candidate) if ok else None,'artifacts':str(run),
                 'seconds':time.monotonic()-started,'error':apply_error or error,'model':config['model'],
                 'model_provider':'chatgpt_plan' if chatgpt else 'gateway',
                 'check_backend':'macos-seatbelt' if native else 'oci','telemetry_file':'events.jsonl',
-                'source_changed_without_apply':False,'usage':worker_usage(response,run/'stderr.log')}
+                'source_changed_without_apply':False,'run_id':run.name,'worker_telemetry':telemetry,
+                'usage':worker_usage(response,run/'stderr.log',attempts=attempts)}
         if ok:
             changed=sum(receipt['files'].get(name)!=baseline.get(name) for name in writable)
             result.update(candidate_revision=receipt['revision'], candidate_receipt_sha256=receipt_sha,
-                          changed_file_count=changed)
+                          changed_file_count=changed,
+                          checks=[{'id': check['id'], 'passed': check['passed']} for check in verification['checks']])
         if checks_exceeded:
             result['timed_out_checks'] = checks_exceeded
         if status is not None:
@@ -974,6 +1024,7 @@ def main():
     r.add_argument('--cancel-file',help=argparse.SUPPRESS)
     agent.snapshot_options(r)
     r.add_argument('--read', action='append', default=[], help='Additional exact input path (requires --scoped)')
+    r.add_argument('--include-build-file', action='append', default=[], help='Include an exact read-only file under build/')
     r.add_argument('--scoped-input-manifest', help=argparse.SUPPRESS)
     r.add_argument('--pinned-check-inputs',default='{}',help=argparse.SUPPRESS)
     r.add_argument('--parent-feedback-control',help=argparse.SUPPRESS)

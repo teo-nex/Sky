@@ -159,6 +159,9 @@ Existing writable files, pinned `agent-init --check-input` files and a CLI
 so include their dependency files explicitly. In scoped mode the MCP policy pins
 the file list and validates it with the native core before allocating a job.
 Without `--scoped`, Sky selects files from the repository as usual.
+Use `--include-build-file build/spec.txt` in `run` or `agent-init` to include one exact read-only
+file from a normally excluded build directory. In a scoped CLI or MCP task you can also name it
+in the explicit read list. The same exclusions and snapshot limits still apply.
 
 Use `--exclude-media` in `run` or `agent-init` to omit common image, audio and video files by extension. The same selection applies during delegation and apply. Use `--scoped` with explicit paths when your checks need those assets. Both modes keep the existing snapshot limits.
 Read-only inputs can include `.editorconfig` and exact Next.js route directories

@@ -42,7 +42,8 @@ the existing Rust core; the launcher does not reimplement them.
 crates/sky/src/bin/sky-rs/
   main.rs        argument parsing + dispatch + top-level error envelope
   engine.rs      execution-engine abstraction and detection (native/host/podman/docker)
-  config.rs      setup/doctor/config validation; ChatGPT and remote bridge stubs
+  config.rs      setup/doctor/config validation and per-worker model routes
+  provider.rs    per-run authenticated HTTPS/SSE adapter for API-key providers
   selection.rs   project walk, scoped inputs, path and size admission
   contract.rs    draft/operator construction, seal, model request
   worker.rs      internal `__model-worker` entry point (model loop child)
@@ -115,12 +116,23 @@ the Python launcher's bounded subprocess, avoids mutating the launcher's
 environment (Rust 2024 `set_var` is unsafe and this crate forbids unsafe), and
 lets the parent set `SKY_NATIVE_SANDBOX=1` only for the worker.
 
-The merged branch retains the complete Python custom-provider bridge
-(`beta/custom_provider.py`, `setup --provider`, and the run/doctor wiring).
-The Rust launcher does not yet include a TLS/SSE bridge, so `sky-rs setup
---provider` fails with "not ported yet" and points at the Python launcher.
-Local OpenAI-compatible gateways at `http://127.0.0.1:PORT/v1` are fully
-supported by `sky-rs`.
+External OpenAI-compatible Chat Completions providers use a Rust HTTPS/SSE
+adapter in the launcher. Configure an operator-trusted endpoint:
+
+```sh
+sky-rs setup --base "$install" --provider custom \
+  --base-url https://example.org/v1 --model MODEL --key-env SKY_PROVIDER_KEY
+```
+
+`--provider opencode-go` selects `https://opencode.ai/zen/go/v1`,
+`deepseek-v4.1-flash` and `OPENCODE_API_KEY`. Setup does not contact the
+provider or save the key. `run` and `doctor --check-model` use the same
+route. The core worker connects to an ephemeral loopback listener with
+a random credential; only the parent authenticates to the upstream using
+Rustls. No system proxy, HTTP redirects or automatic HTTP retries. Upstream
+error bodies are not forwarded. A run permits at most 32 authenticated
+turns, 512,000 request bytes and 16 MiB of response body per turn.
+The existing `http://127.0.0.1:PORT/v1` local gateway needs no adapter.
 
 ## Run pipeline (ported)
 
@@ -173,11 +185,11 @@ registration, not active work or saved evidence. `demo --allow-model-calls`
 uses a generated project, one MCP job and an independent file check. Retain
 the demo directory for review. As with `run`, host execution is opt-in.
 
-Ported: `run` (host/native engine), `setup` (local gateway config only),
+Ported: `run` (host/native engine), `setup` (local gateway or HTTPS API key),
 `doctor` (config/key/engine report, optional model probe), `serve` (native MCP
 stdio server), `--version`.
 
-Stubbed with an explicit error: `setup --chatgpt`, `setup --provider`,
+Stubbed with an explicit error: `setup --chatgpt`,
 `chatgpt-login`, `chatgpt-logout`, `uninstall`,
 the live Codex comparison (`benchmark`), container-engine
 execution, and container/image provisioning.

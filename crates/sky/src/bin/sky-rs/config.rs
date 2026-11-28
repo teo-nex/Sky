@@ -4,9 +4,8 @@
 
 //! `setup` and `doctor` for the draft launcher.
 //!
-//! This draft configures only a local OpenAI-compatible gateway. ChatGPT OAuth,
-//! remote HTTPS provider bridges, and container-image provisioning are called
-//! out as not ported instead of being approximated.
+//! Local gateways use the core protocol directly. For HTTPS providers the
+//! launcher creates a temporary worker route and retains the upstream key.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -14,6 +13,7 @@ use std::sync::atomic::AtomicBool;
 use sky::json::JsonValue;
 
 use super::engine;
+use super::provider::{self, Bridge};
 use super::util::{self, n, obj, opt_s, s};
 use super::{Opts, VERSION};
 
@@ -27,6 +27,26 @@ pub struct ConfigFile {
 }
 
 impl ConfigFile {
+    fn validate(&self) -> Result<(), String> {
+        let mut worker = self.clone();
+        if self.base_url.starts_with("https://") {
+            provider::endpoint(&self.base_url)?;
+            worker.base_url = "http://127.0.0.1:1/v1".into();
+        }
+        sky::model_client::Config::parse(&worker.text()).map(|_| ())
+    }
+
+    pub fn worker_route(&self) -> Result<(Self, Option<Bridge>), String> {
+        if !self.base_url.starts_with("https://") {
+            return Ok((self.clone(), None));
+        }
+        let bridge = Bridge::start(&self.base_url, &self.model, &self.api_key_env)?;
+        let mut worker = self.clone();
+        worker.base_url = bridge.url.clone();
+        worker.api_key_env = "SKY_WORKER_ROUTE_TOKEN".into();
+        Ok((worker, Some(bridge)))
+    }
+
     pub fn to_json_value(&self) -> JsonValue {
         obj(vec![
             ("base_url", s(self.base_url.clone())),
@@ -59,18 +79,23 @@ pub fn load(base: &Path) -> Result<ConfigFile, String> {
 
 pub fn parse_text(text: &str) -> Result<ConfigFile, String> {
     let raw = util::parse_json(text)?;
-    if raw.get("provider").is_some() || raw.get("upstream_url").is_some() {
-        return Err(
-            "This installation uses the remote/custom provider bridge, which is not ported yet. \
-             Configure a local OpenAI-compatible gateway with sky-rs setup --base-url/--model."
-                .into(),
-        );
+    let installed_url = util::require_str(&raw, "base_url")?;
+    let base_url = match (raw.get("provider"), raw.get("upstream_url")) {
+        (None, None) => installed_url,
+        (Some(kind), Some(url)) if matches!(kind.as_str(), Some("custom" | "opencode-go")) => {
+            let url = url.as_str().ok_or("Invalid upstream URL")?;
+            provider::endpoint(url)?;
+            url.to_owned()
+        }
+        _ => return Err("Unsupported provider configuration; ChatGPT OAuth requires the packaged launcher".into()),
+    };
+    if raw.get("provider").is_none() && !base_url.starts_with("https://") {
+        sky::model_client::Config::parse(text)?;
     }
     // The core config parser is the single validator for routes, key names,
     // model names, token limits and reasoning effort.
-    sky::model_client::Config::parse(text).map_err(|e| format!("Invalid config.json: {e}"))?;
-    Ok(ConfigFile {
-        base_url: util::require_str(&raw, "base_url")?,
+    let config = ConfigFile {
+        base_url,
         model: util::require_str(&raw, "model")?,
         api_key_env: util::require_str(&raw, "api_key_env")?,
         max_output_tokens: raw
@@ -82,7 +107,9 @@ pub fn parse_text(text: &str) -> Result<ConfigFile, String> {
             .and_then(JsonValue::as_str)
             .unwrap_or("high")
             .to_string(),
-    })
+    };
+    config.validate()?;
+    Ok(config)
 }
 
 fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
@@ -93,24 +120,27 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
                 .into(),
         );
     }
-    if let Some(provider) = opts.one("provider") {
-        return Err(format!(
-            "The Rust launcher does not include the '{provider}' custom HTTPS bridge yet. \
-             Use beta/sky.py for that provider, or configure a local OpenAI-compatible gateway here."
-        ));
-    }
+    let preset = match opts.one("provider") {
+        Some("opencode-go") => true,
+        None | Some("custom") => false,
+        Some(other) => return Err(format!("Unknown provider: {other}")),
+    };
     let base_url = opts
         .one("base-url")
-        .unwrap_or("http://127.0.0.1:20128/v1")
+        .unwrap_or(if preset { "https://opencode.ai/zen/go/v1" } else { "http://127.0.0.1:20128/v1" })
         .to_string();
-    if base_url.starts_with("https://") {
-        return Err("Remote https:// providers are not ported yet; use a local 127.0.0.1 gateway.".into());
+    if opts.one("provider").is_some() {
+        provider::endpoint(&base_url)?;
+        if preset && base_url.trim_end_matches('/') != "https://opencode.ai/zen/go/v1" {
+            return Err("Use --provider custom and an explicit --key-env for a different endpoint".into());
+        }
     }
     let model = opts
         .one("model")
-        .ok_or("Use setup --model with a local OpenAI-compatible gateway.")?
+        .or(preset.then_some("deepseek-v4.1-flash"))
+        .ok_or("Use setup --model to select a provider model.")?
         .to_string();
-    let api_key_env = opts.one("key-env").unwrap_or("SKY_API_KEY").to_string();
+    let api_key_env = opts.one("key-env").unwrap_or(if preset { "OPENCODE_API_KEY" } else { "SKY_API_KEY" }).to_string();
     let reasoning_effort = opts.one("reasoning-effort").unwrap_or("high").to_string();
     let config = ConfigFile {
         base_url,
@@ -119,8 +149,7 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
         max_output_tokens: 12000,
         reasoning_effort,
     };
-    sky::model_client::Config::parse(&config.text())
-        .map_err(|e| format!("Invalid setup configuration: {e}"))?;
+    config.validate().map_err(|e| format!("Invalid setup configuration: {e}"))?;
     Ok(config)
 }
 
@@ -188,9 +217,12 @@ fn disk_free_bytes(base: &Path) -> Option<u64> {
 }
 
 fn probe_model(config: &ConfigFile) -> Result<(), String> {
-    let client = sky::model_client::Client::open(
-        sky::model_client::Config::parse(&config.text())?,
-    )?;
+    let (worker, bridge) = config.worker_route()?;
+    let cfg = sky::model_client::Config::parse(&worker.text())?;
+    let client = match &bridge {
+        Some(b) => sky::model_client::Client::with_credential(cfg, b.token.clone())?,
+        None => sky::model_client::Client::open(cfg)?,
+    };
     let messages = util::parse_json(r#"[{"role":"user","content":"Reply with OK."}]"#)?;
     let tools = util::parse_json("[]")?;
     let cancel = AtomicBool::new(false);
@@ -270,11 +302,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_remote_https_bridge() {
+    fn accepts_remote_https_without_contacting_provider() {
         let mut opts = Opts::default();
         opts.values.insert("model".into(), vec!["m".into()]);
         opts.values
             .insert("base-url".into(), vec!["https://example.test/v1".into()]);
-        assert!(create_config(&opts).unwrap_err().contains("not ported"));
+        assert_eq!(create_config(&opts).unwrap().base_url, "https://example.test/v1");
     }
 }

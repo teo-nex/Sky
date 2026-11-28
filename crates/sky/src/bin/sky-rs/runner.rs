@@ -137,12 +137,14 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let sealed = contract::seal(&public, &docs)?;
     util::write_new(&run.join("task.contract"), sealed.as_bytes(), 0o600)?;
     save_json(&run.join("request.json"), &contract::request(&goal))?;
-    util::write_new(&run.join("config.json"), config.text().as_bytes(), 0o600)?;
+    let (worker_config, bridge) = config.worker_route()?;
+    util::write_new(&run.join("config.json"), worker_config.text().as_bytes(), 0o600)?;
 
     let cancel_path = opts.one("cancel-file").map(PathBuf::from)
         .or_else(|| std::env::var_os("SKY_CANCEL_FILE").map(PathBuf::from));
     let (exit_code, timed_out, cancelled) =
-        spawn_worker(&run, &config.api_key_env, engine, &base, cancel_path.as_deref())?;
+        spawn_worker(&run, &config.api_key_env, bridge.as_ref(), engine, &base, cancel_path.as_deref())?;
+    drop(bridge);
     if timed_out || cancelled {
         return Err(format!(
             "Run cancelled/timed out; partial artifacts retained at {}",
@@ -339,6 +341,7 @@ fn snapshot_files(
 fn spawn_worker(
     run: &Path,
     key_env: &str,
+    bridge: Option<&super::provider::Bridge>,
     engine: Engine,
     base: &Path,
     external_cancel: Option<&Path>,
@@ -370,11 +373,16 @@ fn spawn_worker(
         "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TZ",
         "XDG_RUNTIME_DIR", "SKY_STATUS_FILE", "SKY_EVENT_LOG",
     ] {
+        if bridge.is_some() && name == key_env {
+            continue;
+        }
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
     }
-    if let Some(value) = std::env::var_os(key_env) {
+    if let Some(bridge) = bridge {
+        command.env("SKY_WORKER_ROUTE_TOKEN", &bridge.token);
+    } else if let Some(value) = std::env::var_os(key_env) {
         command.env(key_env, value);
     }
     if engine == Engine::NativeMacos {

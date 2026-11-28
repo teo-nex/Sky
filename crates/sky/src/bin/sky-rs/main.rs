@@ -15,6 +15,7 @@ mod config;
 mod contract;
 mod engine;
 mod guided;
+mod provider;
 mod receipt;
 mod runner;
 mod selection;

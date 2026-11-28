@@ -152,6 +152,10 @@ Captured check logs are retained as `CHECK-OUTPUT.txt` with a SHA256 receipt. Lo
 
 ## Boundaries and evidence
 
+Use `sky watch [RUN_ID]` to view structured events for a run. Add `--follow` to watch new events while it runs. Events include model requests, token counts when reported, tools, checks, and the final status.
+
+For a new ChatGPT-plan installation, `sky setup --chatgpt --model-turn-seconds 300` sets the provider's per-turn streaming budget. The allowed range is 30–900 seconds, subject to the overall run deadline.
+
 For a task in a large repository, pass `--scoped --write README.md` to `run`
 or `agent-init`. Repeat `--read path/to/file` for additional exact input files.
 Existing writable files, pinned `agent-init --check-input` files and a CLI

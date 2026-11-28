@@ -1202,6 +1202,7 @@ fn rv_code(code: &str) -> bool {
             | "CHANGE_FAILED"
             | "COMMAND_DENIED"
             | "COMMAND_FAILED"
+            | crate::checks::CHECK_BACKEND_FAILED
             | "UNSUPPORTED_COMMAND_CAPABILITY"
             | "CANCELLED"
             | "INTERNAL_ERROR"

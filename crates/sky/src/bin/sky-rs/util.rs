@@ -30,6 +30,17 @@ pub fn opt_s(value: Option<&str>) -> JsonValue {
     value.map(|v| s(v)).unwrap_or(JsonValue::Null)
 }
 
+pub fn set_field(object: &mut JsonValue, key: &str, value: JsonValue) {
+    let JsonValue::Object(fields) = object else {
+        unreachable!("launcher result must be an object");
+    };
+    if let Some((_, previous)) = fields.iter_mut().find(|(name, _)| name == key) {
+        *previous = value;
+    } else {
+        fields.push((key.into(), value));
+    }
+}
+
 pub fn parse_json(text: &str) -> Result<JsonValue, String> {
     json::parse_control(text).map_err(|e| format!("invalid JSON: {e}"))
 }

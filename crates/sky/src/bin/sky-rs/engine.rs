@@ -37,9 +37,9 @@ impl Engine {
 pub fn resolve(requested: Option<&str>, installed: Option<&str>) -> Result<Engine, String> {
     let requested = requested.unwrap_or("auto");
     let engine = match requested {
-        "auto" => match installed.unwrap_or("host") {
+        "auto" => match installed.ok_or("Missing or invalid engine marker; refusing to select a fallback")? {
             "native_macos" => Engine::NativeMacos,
-            "host" | "" => Engine::Host,
+            "host" => return Err("Host checks are unsandboxed; explicitly select --engine host for trusted checks".into()),
             "podman" => Engine::Podman,
             "docker" => Engine::Docker,
             other => return Err(format!("unknown installed engine '{other}'")),
@@ -117,8 +117,9 @@ mod tests {
         } else {
             assert!(native.unwrap_err().contains("macOS"));
         }
-        assert_eq!(resolve(None, None).unwrap(), Engine::Host);
-        assert_eq!(resolve(None, Some("host")).unwrap(), Engine::Host);
+        assert!(resolve(None, None).is_err());
+        assert!(resolve(None, Some("host")).is_err());
+        assert_eq!(resolve(Some("host"), None).unwrap(), Engine::Host);
     }
 
     #[test]

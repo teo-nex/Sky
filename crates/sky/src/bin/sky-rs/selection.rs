@@ -37,9 +37,28 @@ const IGNORED: &[&str] = &[
 
 pub struct Selection {
     pub files: BTreeMap<String, FileSnapshot>,
+    scoped: bool,
 }
 
 impl Selection {
+    pub fn verify_source(&self, project: &Path, root: &Root) -> Result<(), String> {
+        if !self.scoped {
+            let mut names = Vec::new();
+            walk(project, "", &mut names, 0)?;
+            names.sort();
+            if !names.iter().eq(self.files.keys()) {
+                return Err("Selected source paths changed during run; refusing apply".into());
+            }
+        }
+        for (name, before) in &self.files {
+            let current = root.read(name, MAX_FILE as usize)?;
+            if !current.is_some_and(|file| file.sha256 == before.sha256 && file.mode == before.mode) {
+                return Err(format!("Source changed during run; refusing apply: {name}"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.files.keys().cloned().collect()
     }
@@ -61,6 +80,7 @@ pub fn excluded_component(component: &str) -> bool {
     let lower = component.to_lowercase();
     (component.starts_with('.') && !PUBLIC_DOT.contains(&component))
         || IGNORED.contains(&lower.as_str())
+        || FORBIDDEN.contains(&lower.as_str())
         || lower.starts_with(".env.")
         || lower.ends_with(".pem")
         || lower.ends_with(".key")
@@ -116,17 +136,12 @@ fn walk(project: &Path, relative: &str, out: &mut Vec<String>, depth: usize) -> 
     } else {
         project.join(relative)
     };
-    let mut entries = Vec::new();
     for entry in fs::read_dir(&dir).map_err(|e| format!("cannot list '{}': {e}", dir.display()))? {
         let entry = entry.map_err(|e| format!("cannot list '{}': {e}", dir.display()))?;
         let name = entry
             .file_name()
             .into_string()
             .map_err(|_| format!("non-UTF-8 path under '{}'", dir.display()))?;
-        entries.push(name);
-    }
-    entries.sort();
-    for name in entries {
         if excluded_component(&name) {
             continue;
         }
@@ -145,6 +160,9 @@ fn walk(project: &Path, relative: &str, out: &mut Vec<String>, depth: usize) -> 
             walk(project, &child_rel, out, depth + 1)?;
         } else if meta.is_file() {
             out.push(child_rel);
+            if out.len() > MAX_FILES {
+                return Err("Repository snapshot file-count limit exceeded".into());
+            }
         } else {
             return Err(format!("Only ordinary project files are supported: {child_rel}"));
         }
@@ -225,7 +243,7 @@ pub fn select(project: &Path, input_names: Option<&[String]>) -> Result<Selectio
         }
         files.insert(name, snapshot);
     }
-    Ok(Selection { files })
+    Ok(Selection { files, scoped: input_names.is_some() })
 }
 
 /// Validates `--write`/`--create` against the selected snapshot.
@@ -307,7 +325,8 @@ pub fn parse_command(text: &str) -> Result<Vec<String>, String> {
     let mut single = false;
     let mut double = false;
     let mut escaped = false;
-    for ch in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
         if ch == '\0' {
             return Err("Check must be a bounded argv command".into());
         }
@@ -328,7 +347,7 @@ pub fn parse_command(text: &str) -> Result<Vec<String>, String> {
         if double {
             match ch {
                 '"' => double = false,
-                '\\' => escaped = true,
+                '\\' if matches!(chars.peek(), Some('"' | '\\')) => escaped = true,
                 _ => token.push(ch),
             }
             continue;
@@ -346,7 +365,7 @@ pub fn parse_command(text: &str) -> Result<Vec<String>, String> {
                 double = true;
                 started = true;
             }
-            c if c.is_whitespace() => {
+            ' ' | '\t' | '\r' | '\n' => {
                 if started {
                     argv.push(std::mem::take(&mut token));
                     started = false;
@@ -414,6 +433,7 @@ mod tests {
         .unwrap();
         assert_eq!(&argv[..4], ["python3", "-I", "-B", "-c"]);
         assert!(argv[4].contains("answer.md"));
+        assert_eq!(parse_command(r#"python3 -c "print('\n')""#).unwrap()[2], r"print('\n')");
     }
 
     #[test]

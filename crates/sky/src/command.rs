@@ -513,45 +513,14 @@ mod study_impl {
         result
     }
 
-    #[cfg(target_os = "macos")]
     struct DisposableCheckTree(PathBuf);
 
-    #[cfg(target_os = "macos")]
     impl Drop for DisposableCheckTree {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn copy_tree_disposable(src: &Path, dst: &Path) -> Result<(), String> {
-        fs::create_dir_all(dst).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
-        for entry in fs::read_dir(src).map_err(|e| format!("{COMMAND_FAILED}: {e}"))? {
-            let entry = entry.map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
-            let ty = entry.file_type().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
-            let from = entry.path();
-            let to = dst.join(entry.file_name());
-            if ty.is_dir() {
-                copy_tree_disposable(&from, &to)?;
-            } else if ty.is_file() {
-                fs::copy(&from, &to).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
-            }
-        }
-        Ok(())
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    struct DisposableDirGuard(PathBuf);
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    impl Drop for DisposableDirGuard {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-
-    #[cfg(target_os = "macos")]
     fn copy_check_tree(
         root: &crate::native_fs::Root, source: &Path, destination: &Path, bytes: &mut usize,
         entries: &mut usize, cancel: &std::sync::atomic::AtomicBool,
@@ -899,13 +868,18 @@ mod study_impl {
         scratch_root.verify_visible_root().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
 
         let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let work_copy = paths.scratch.join(format!(".sky_host_work_{}_{}", std::process::id(), seq));
-        copy_tree_disposable(&paths.workspace, &work_copy)?;
-        let _guard = DisposableDirGuard(work_copy.clone());
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = paths.scratch.join(format!(".sky_host_{}_{}", std::process::id(), seq));
+        fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| e.to_string())?;
+        let scratch = DisposableCheckTree(dir);
+        let work_copy = scratch.0.join("work");
+        fs::create_dir(&work_copy).map_err(|e| e.to_string())?;
+        let (mut bytes, mut entries) = (0, 0);
+        copy_check_tree(&workspace_root, Path::new(""), &work_copy, &mut bytes, &mut entries, cancel, deadline)?;
         let cwd = if row.cwd == "." { work_copy.clone() } else { work_copy.join(&row.cwd) };
         if !cwd.is_dir() { return Err(format!("{COMMAND_FAILED}: check cwd does not exist")); }
 
-        let home = paths.scratch.join(format!(".sky_host_home_{}_{}", std::process::id(), seq));
+        let home = scratch.0.join("home");
         fs::create_dir_all(&home).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
         let tmp = home.join("tmp");
         fs::create_dir_all(&tmp).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
@@ -917,8 +891,8 @@ mod study_impl {
                 .into_iter().map(PathBuf::from).find(|p| p.is_file()))
             .ok_or_else(|| format!("{COMMAND_FAILED}: python3 not found for host check"))?;
 
-        let (stdout_path, stdout_file) = create_exclusive_output_file(&paths.scratch, "host_stdout")?;
-        let (stderr_path, stderr_file) = create_exclusive_output_file(&paths.scratch, "host_stderr")?;
+        let (_, stdout_file) = create_exclusive_output_file(&scratch.0, "stdout")?;
+        let (_, stderr_file) = create_exclusive_output_file(&scratch.0, "stderr")?;
         let mut stdout_read = stdout_file.try_clone().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
         let mut stderr_read = stderr_file.try_clone().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
 
@@ -935,6 +909,16 @@ mod study_impl {
             .stderr(Stdio::from(stderr_file))
             .process_group(0);
 
+        // Bound file growth while the child runs, not just when reading back.
+        unsafe {
+            cmd.pre_exec(|| {
+                let limit = Rlimit { rlim_cur: MAX_TOTAL_OUTPUT_BYTES, rlim_max: MAX_TOTAL_OUTPUT_BYTES };
+                if setrlimit(RLIMIT_FSIZE, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         let started = Instant::now();
         let timeout = Duration::from_secs(row.timeout);
         let mut child = cmd.spawn().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
@@ -963,9 +947,6 @@ mod study_impl {
         let (stderr_bytes, err_truncated) = read_bounded_output(&mut stderr_read, MAX_TOTAL_OUTPUT_BYTES as usize)?;
         let (stdout, stdout_chars_truncated) = truncate_unicode_lossy(&stdout_bytes, MAX_UNICODE_CHARS);
         let (stderr, stderr_chars_truncated) = truncate_unicode_lossy(&stderr_bytes, MAX_UNICODE_CHARS);
-        let _ = fs::remove_file(&stdout_path);
-        let _ = fs::remove_file(&stderr_path);
-        let _ = fs::remove_dir_all(&home);
         Ok(CommandReceipt {
             exit_code: status.and_then(|s| s.code()),
             timed_out,

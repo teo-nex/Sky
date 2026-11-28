@@ -5,6 +5,7 @@ Keeps real API keys out of the sky-core worker process environment while
 streaming Chat Completions SSE and emitting structured live_log JSONL events.
 """
 from contextlib import contextmanager
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import json
@@ -15,9 +16,10 @@ import sys
 import threading
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 MAX_REQUEST = 512_000
+MAX_RESPONSE = 16 * 1024 * 1024  # Same wire-body budget as the Rust client.
 TURN_DEADLINE_SECONDS = 420
 SOCKET_TIMEOUT_SECONDS = 300
 
@@ -59,6 +61,11 @@ def _log_event(log_path, event, **fields):
         pass
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class Bridge:
     """Ephemeral 127.0.0.1 HTTP-to-HTTPS streaming bridge for one Sky worker run."""
 
@@ -72,13 +79,15 @@ class Bridge:
         self.failure = None
         self.requests = 0
         self.lock = threading.Lock()
-        self._ssl_ctx = ssl.create_default_context()
+        self._upstream = build_opener(NoRedirect(), HTTPSHandler(context=ssl.create_default_context()))
 
     @contextmanager
     def listen(self):
         bridge = self
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def log_message(self, *args):
                 pass
 
@@ -107,6 +116,8 @@ class Bridge:
                         if not re.fullmatch(r"[0-9]{1,6}", size) or not 0 < int(size) <= MAX_REQUEST:
                             raise ValueError("Invalid Sky model request size")
                         payload = json.loads(self.rfile.read(int(size)))
+                        if not isinstance(payload, dict):
+                            raise ValueError("Expected a model request object")
                         if payload.get("model") != bridge.model:
                             raise ValueError("Worker requested an unexpected model")
                         if bridge.strip_reasoning_effort or payload.get("reasoning_effort") == "none":
@@ -137,20 +148,33 @@ class Bridge:
                             "User-Agent": "sky-native/0.1.0-beta.4",
                         },
                     )
+                    self.response_started = False
                     try:
-                        ctx = bridge._ssl_ctx if endpoint.startswith("https://") else None
-                        with urlopen(req, timeout=SOCKET_TIMEOUT_SECONDS, context=ctx) as resp:
+                        with bridge._upstream.open(req, timeout=SOCKET_TIMEOUT_SECONDS) as resp:
                             status = resp.status
-                            chunks = []
+                            if status != 200:
+                                raise OSError(f"Unexpected upstream response: HTTP {status}")
+                            self.send_response(200)
+                            self.send_header("Content-Type", "text/event-stream")
+                            self.send_header("Transfer-Encoding", "chunked")
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.response_started = True
+                            size = 0
                             deadline = started + TURN_DEADLINE_SECONDS
                             while True:
                                 if time.monotonic() >= deadline:
                                     raise TimeoutError(f"Upstream turn exceeded {TURN_DEADLINE_SECONDS}s deadline")
-                                chunk = resp.read(16384)
+                                chunk = resp.read1(16384)
                                 if not chunk:
                                     break
-                                chunks.append(chunk)
-                            content = b"".join(chunks)
+                                size += len(chunk)
+                                if size > MAX_RESPONSE:
+                                    raise OSError("Provider response exceeds size limit")
+                                self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+                                self.wfile.write(chunk)
+                                self.wfile.write(b"\r\n")
+                            self.wfile.write(b"0\r\n\r\n")
                             elapsed_ms = int((time.monotonic() - started) * 1000)
                             _log_event(
                                 bridge.log_path,
@@ -158,15 +182,9 @@ class Bridge:
                                 turn=turn_num,
                                 status=status,
                                 elapsed_ms=elapsed_ms,
-                                bytes=len(content),
+                                bytes=size,
                             )
                             bridge.failure = None
-                            self.send_response(200)
-                            self.send_header("Content-Type", "text/event-stream")
-                            self.send_header("Content-Length", str(len(content)))
-                            self.send_header("Connection", "close")
-                            self.end_headers()
-                            self.wfile.write(content)
                     except HTTPError as exc:
                         err_body = ""
                         try:
@@ -189,7 +207,7 @@ class Bridge:
                         _log_event(bridge.log_path, "provider_timeout", turn=turn_num, elapsed_ms=elapsed_ms)
                         bridge.failure = str(exc)
                         self._respond_error(504, b"")
-                    except (URLError, OSError) as exc:
+                    except (HTTPException, URLError, OSError) as exc:
                         elapsed_ms = int((time.monotonic() - started) * 1000)
                         _log_event(
                             bridge.log_path,
@@ -202,6 +220,10 @@ class Bridge:
                         self._respond_error(503, b"")
 
             def _respond_error(self, status, content):
+                if getattr(self, "response_started", False):
+                    # A missing terminal chunk marks an interrupted stream.
+                    self.close_connection = True
+                    return
                 self.send_response(status)
                 self.send_header("Content-Type", "text/plain")
                 self.send_header("Content-Length", str(len(content)))

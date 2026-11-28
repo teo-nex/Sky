@@ -67,10 +67,10 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def mcp_entry(sky, policy_path, policy_sha, parent_feedback=False):
+def mcp_entry(sky, policy_path, policy_sha, parent_feedback=False, handoff_only=False):
     configuration = sky.read(sky.BASE / 'config.json')
     if (configuration.get('sandbox') == 'native_macos'
-            or configuration.get('check_backend') == 'macos-seatbelt') and not parent_feedback:
+            or configuration.get('check_backend') == 'macos-seatbelt') and not (parent_feedback or handoff_only):
         return {
             'command': str(sky.core()),
             'args': ['mcp', 'serve', '--policy', str(policy_path), '--policy-sha256', policy_sha],
@@ -365,7 +365,7 @@ def init(sky, args):
     added_bytes = len(text) if input_names is None or 'AGENTS.md' in files else 0
     if len(new_agents) > MAX_FILE or sum(path.stat().st_size for path in files.values()) + added_bytes > MAX_TOTAL:
         raise ValueError('Agent onboarding would exceed the repository byte limit')
-    entry = mcp_entry(sky, owned / 'policy.json', policy_sha, parent_feedback)
+    entry = mcp_entry(sky, owned / 'policy.json', policy_sha, parent_feedback, handoff_only)
     new_config = None
     if args.codex:
         features = ['multi_agent', 'multi_agent_v2']

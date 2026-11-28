@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
@@ -17,6 +17,9 @@ use std::thread;
 use crate::json::{parse as parse_json, stringify, JsonValue};
 use crate::live_log;
 use crate::sha256;
+
+#[path = "mcp_jobs.rs"]
+mod jobs;
 
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_MESSAGE_BYTES: usize = 131_072;
@@ -30,22 +33,69 @@ struct Policy {
     write: Vec<String>,
     create: Vec<String>,
     checks: Vec<String>,
+    scope_args: Vec<String>,
     check_timeout: u64,
     max_jobs: usize,
     max_parallel: usize,
 }
 
 impl Policy {
+    fn scope_args(raw: &JsonValue) -> Result<Vec<String>, String> {
+        let mut args = Vec::new();
+        if let Some(names) = raw.get("scoped_inputs") {
+            args.push("--scoped".into());
+            for name in names.as_array().ok_or("Invalid policy.scoped_inputs")? {
+                args.push(format!("--read={}", name.as_str().ok_or("Invalid scoped path")?));
+            }
+        }
+        if let Some(pins) = raw.get("check_inputs") {
+            pins.as_object().ok_or("Invalid policy.check_inputs")?;
+            args.push(format!("--pinned-check-inputs={}", stringify(pins)));
+        }
+        if raw.get("exclude_media").and_then(JsonValue::as_bool) == Some(true) {
+            args.push("--exclude-media".into());
+        }
+        if let Some(names) = raw.get("include_build_files") {
+            for name in names.as_array().ok_or("Invalid policy.include_build_files")? {
+                args.push(format!("--include-build-file={}", name.as_str().ok_or("Invalid build path")?));
+            }
+        }
+        Ok(args)
+    }
+
     fn load_and_verify(path: &Path, expected_sha: &str) -> Result<Self, String> {
-        let bytes = fs::read(path).map_err(|e| format!("Cannot read policy: {e}"))?;
-        let actual_sha = sha256::hex(&bytes);
+        let text = crate::contract::read_control_file(path)?;
+        let actual_sha = sha256::hex(text.as_bytes());
         if actual_sha != expected_sha {
             return Err("Policy SHA mismatch; refusing work".into());
         }
-        let text = std::str::from_utf8(&bytes).map_err(|_| "Policy is not valid UTF-8".to_string())?;
-        let raw = parse_json(text).map_err(|_| "Policy is not valid JSON".to_string())?;
+        let raw = crate::json::parse_control(&text).map_err(|_| "Policy is not valid JSON".to_string())?;
+        if raw.get("schema").and_then(JsonValue::as_u64) != Some(1)
+            || raw.get("allow_apply").and_then(JsonValue::as_bool) != Some(false)
+            || raw.get("nested_workers").and_then(JsonValue::as_bool) != Some(false)
+        {
+            return Err("Invalid delegation policy".into());
+        }
         let project = raw.get("project").and_then(JsonValue::as_str).ok_or("Missing policy.project")?.to_string();
         let installation = raw.get("installation").and_then(JsonValue::as_str).ok_or("Missing policy.installation")?.to_string();
+        for (key, file) in [
+            ("manifest_sha256", "MANIFEST.json"),
+            ("config_sha256", "config.json"),
+            ("profile_sha256", "runtime/profile.json"),
+        ] {
+            let expected = raw.get(key).and_then(JsonValue::as_str).ok_or_else(|| format!("Missing policy.{key}"))?;
+            let content = crate::contract::read_control_file(&Path::new(&installation).join(file))
+                .map_err(|e| format!("Cannot verify {file}: {e}"))?;
+            if expected != sha256::hex(content.as_bytes()) {
+                return Err(format!("Pinned installation file changed: {file}"));
+            }
+        }
+        for key in ["parent_feedback", "handoff_only"] {
+            if raw.get(key).and_then(JsonValue::as_bool) == Some(true) {
+                return Err(format!("{key} policies require the Python MCP adapter"));
+            }
+        }
+        let scope_args = Self::scope_args(&raw)?;
         let str_list = |key: &str| -> Result<Vec<String>, String> {
             let arr = raw.get(key).and_then(JsonValue::as_array).ok_or_else(|| format!("Missing policy.{key}"))?;
             arr.iter()
@@ -55,10 +105,14 @@ impl Policy {
         let write = str_list("write")?;
         let create = str_list("create")?;
         let checks = str_list("checks")?;
-        let check_timeout = raw.get("check_timeout").and_then(JsonValue::as_u64).unwrap_or(120);
-        let max_jobs = raw.get("max_jobs").and_then(JsonValue::as_u64).unwrap_or(8) as usize;
-        let max_parallel = raw.get("max_parallel").and_then(JsonValue::as_u64).unwrap_or(2) as usize;
-        if !(1..=64).contains(&max_jobs) || !(1..=8).contains(&max_parallel) {
+        let number = |key| raw.get(key).and_then(JsonValue::as_u64).ok_or_else(|| format!("Invalid policy.{key}"));
+        let check_timeout = number("check_timeout")?;
+        let max_jobs = number("max_jobs")?;
+        let max_parallel = number("max_parallel")?;
+        if !(1..=64).contains(&max_jobs) || !(1..=8).contains(&max_parallel)
+            || !(1..=120).contains(&check_timeout) || !(1..=16).contains(&checks.len())
+            || !(1..=64).contains(&(write.len() + create.len()))
+        {
             return Err("Invalid delegation limits".into());
         }
         Ok(Self {
@@ -68,9 +122,10 @@ impl Policy {
             write,
             create,
             checks,
+            scope_args,
             check_timeout,
-            max_jobs,
-            max_parallel,
+            max_jobs: max_jobs as usize,
+            max_parallel: max_parallel as usize,
         })
     }
 }
@@ -255,6 +310,7 @@ fn spawn_job_thread(shared: Arc<(Mutex<ServerState>, Condvar)>, request_id: Stri
         for chk in &policy.checks {
             cmd.arg(format!("--check={chk}"));
         }
+        cmd.args(&policy.scope_args);
 
         let out_path = folder.join("stdout.json");
         let err_path = folder.join("stderr.log");
@@ -350,7 +406,7 @@ fn handle_tool_call(
                 }
                 guard.seq += 1;
                 let folder = guard.root.join(format!("job-{}-{}", live_log::now_ms(), guard.seq));
-                fs::create_dir_all(&folder).map_err(|e| format!("Cannot create job folder: {e}"))?;
+                fs::create_dir(&folder).map_err(|e| format!("Cannot create job folder: {e}"))?;
                 let req_json = JsonValue::Object(vec![
                     ("request_id".into(), JsonValue::String(ident.clone())),
                     ("task".into(), JsonValue::String(task.clone())),
@@ -444,13 +500,20 @@ pub fn serve(policy_path: &Path, policy_sha: &str) -> i32 {
         ("policy".into(), JsonValue::String(policy_path.display().to_string())),
     ]);
 
+    let (_owner, jobs) = match jobs::open(&root, policy_sha) {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("{error}");
+            return 2;
+        }
+    };
     let shared = Arc::new((
         Mutex::new(ServerState {
             policy_path: policy_path.to_path_buf(),
             policy_sha: policy_sha.to_string(),
             policy,
             root,
-            jobs: BTreeMap::new(),
+            jobs,
             closing: false,
             seq: 0,
         }),
@@ -466,7 +529,7 @@ pub fn serve(policy_path: &Path, policy_sha: &str) -> i32 {
 
     loop {
         line.clear();
-        match reader.read_line(&mut line) {
+        match (&mut reader).take(MAX_MESSAGE_BYTES as u64 + 1).read_line(&mut line) {
             Ok(0) => break,
             Ok(n) if n > MAX_MESSAGE_BYTES => {
                 let resp = JsonValue::Object(vec![
@@ -622,6 +685,14 @@ pub fn serve(policy_path: &Path, policy_sha: &str) -> i32 {
         }
     }
 
+    let mut state = shared.0.lock().unwrap();
+    state.closing = true;
+    for job in state.jobs.values().filter(|job| job.final_receipt.is_none()) {
+        let _ = fs::write(job.folder.join("CANCEL"), b"1");
+    }
+    while state.jobs.values().any(|job| job.final_receipt.is_none()) {
+        state = shared.1.wait(state).unwrap();
+    }
     live_log::emit(vec![("event".into(), JsonValue::String("mcp_shutdown".into()))]);
     0
 }
@@ -651,5 +722,14 @@ mod tests {
         assert!(!valid_request_id("bad id with spaces"));
         assert!(valid_task("Fix bug in calc.py"));
         assert!(!valid_task("   "));
+    }
+
+    #[test]
+    fn scoped_worker_receives_read_paths_and_pins() {
+        let policy = parse_json(r#"{"scoped_inputs":["src/main.py","test qa.py"],"check_inputs":{"test qa.py":"digest"}}"#).unwrap();
+        assert_eq!(Policy::scope_args(&policy).unwrap(), [
+            "--scoped", "--read=src/main.py", "--read=test qa.py",
+            r#"--pinned-check-inputs={"test qa.py":"digest"}"#,
+        ]);
     }
 }

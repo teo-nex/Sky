@@ -32,6 +32,7 @@ class CustomProviderTests(unittest.TestCase):
 
     def test_bridge_forwards_sse_and_logs(self):
         seen = {}
+        first_frame_read = threading.Event()
 
         class MockUpstream(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -42,12 +43,15 @@ class CustomProviderTests(unittest.TestCase):
                 seen["auth"] = self.headers.get("Authorization")
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 seen["model"] = body["model"]
-                payload = b'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+                frame = b'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n'
+                end = b'\ndata: [DONE]\n\n'
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Content-Length", str(len(frame) + len(end)))
                 self.end_headers()
-                self.wfile.write(payload)
+                self.wfile.write(frame)
+                seen["streaming"] = first_frame_read.wait(timeout=3)
+                self.wfile.write(end)
 
         srv = HTTPServer(("127.0.0.1", 0), MockUpstream)
         t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -69,7 +73,10 @@ class CustomProviderTests(unittest.TestCase):
                         headers={"Authorization": "Bearer " + bridge.token, "Content-Type": "application/json"},
                     )
                     with urlopen(req, timeout=5) as resp:
+                        self.assertIn(b'"content":"ok"', resp.readline())
+                        first_frame_read.set()
                         out = resp.read().decode()
+                self.assertTrue(seen["streaming"])
                 self.assertIn("[DONE]", out)
                 self.assertEqual(seen["path"], "/v1/chat/completions")
                 self.assertEqual(seen["auth"], "Bearer secret-opencode-key")
@@ -78,6 +85,8 @@ class CustomProviderTests(unittest.TestCase):
                 self.assertEqual(events, ["provider_request", "provider_response"])
         finally:
             srv.shutdown()
+            srv.server_close()
+            t.join()
 
 
 if __name__ == "__main__":

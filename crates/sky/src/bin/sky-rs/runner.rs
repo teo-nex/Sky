@@ -41,6 +41,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     if opts.flag("stdio") {
         return Err("--stdio framed relay is not ported yet".into());
     }
+    if opts.one("parent-feedback-control").is_some() {
+        return Err("--parent-feedback-control requires the Python launcher".into());
+    }
 
     let writes = opts.all("write");
     let creates = opts.all("create");
@@ -136,7 +139,10 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     save_json(&run.join("request.json"), &contract::request(&goal))?;
     util::write_new(&run.join("config.json"), config.text().as_bytes(), 0o600)?;
 
-    let (exit_code, timed_out, cancelled) = spawn_worker(&run, &config.api_key_env, engine, &base)?;
+    let cancel_path = opts.one("cancel-file").map(PathBuf::from)
+        .or_else(|| std::env::var_os("SKY_CANCEL_FILE").map(PathBuf::from));
+    let (exit_code, timed_out, cancelled) =
+        spawn_worker(&run, &config.api_key_env, engine, &base, cancel_path.as_deref())?;
     if timed_out || cancelled {
         return Err(format!(
             "Run cancelled/timed out; partial artifacts retained at {}",
@@ -178,7 +184,6 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
 
     let mut applied = false;
     let mut apply_error = None;
-    let mut changed = 0;
     if ok && opts.flag("apply") {
         match receipt::apply(
             &project,
@@ -189,9 +194,8 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             &scope.writable,
             &scope.creates,
         ) {
-            Ok(report) => {
+            Ok(()) => {
                 applied = true;
-                changed = report.changed;
             }
             Err(failure) => apply_error = Some(failure),
         }
@@ -217,14 +221,17 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     ]);
     if ok {
         if let Some(receipt) = &receipt {
-            result = replace(result, "candidate_revision", s(receipt.revision.clone()));
-            result = replace(result, "candidate_receipt_sha256", s(receipt.sha256.clone()));
+            util::set_field(&mut result, "candidate_revision", s(receipt.revision.clone()));
+            util::set_field(&mut result, "candidate_receipt_sha256", s(receipt.sha256.clone()));
         }
-        result = replace(result, "changed_file_count", n(changed));
+        let changed = writable_snaps.iter().filter(|(name, candidate)| {
+            selection.files.get(*name).is_none_or(|original| original.sha256 != candidate.sha256)
+        }).count();
+        util::set_field(&mut result, "changed_file_count", n(changed as u64));
     }
     if let Some(name) = task_file {
-        result = replace(result, "status", s(if ok { "DONE" } else { "FAILED" }));
-        result = replace(result, "task_input_sha256", s(baselines[name].clone()));
+        util::set_field(&mut result, "status", s(if ok && apply_error.is_none() { "DONE" } else { "FAILED" }));
+        util::set_field(&mut result, "task_input_sha256", s(baselines[name].clone()));
     }
     save_json(&run.join("RESULT.json"), &result)?;
     println!("{}", sky::json::stringify(&result));
@@ -334,7 +341,11 @@ fn spawn_worker(
     key_env: &str,
     engine: Engine,
     base: &Path,
+    external_cancel: Option<&Path>,
 ) -> Result<(Option<i32>, bool, bool), String> {
+    if external_cancel.is_some_and(Path::exists) {
+        return Ok((None, false, true));
+    }
     let exe = std::env::current_exe().map_err(|e| format!("cannot resolve sky-rs executable: {e}"))?;
     let stdout = OpenOptions::new()
         .write(true)
@@ -375,7 +386,12 @@ fn spawn_worker(
     if matches!(engine, Engine::NativeMacos | Engine::Host) {
         if let Ok(text) = fs::read_to_string(base.join("runtime/python.path")) {
             if let Some(path) = text.lines().next().map(str::trim).filter(|p| !p.is_empty()) {
-                command.env("SKY_NATIVE_PYTHON", path);
+                let variable = if engine == Engine::NativeMacos {
+                    "SKY_STANDALONE_PYTHON"
+                } else {
+                    "SKY_NATIVE_PYTHON"
+                };
+                command.env(variable, path);
             }
         }
     }
@@ -393,9 +409,7 @@ fn spawn_worker(
             terminate(&mut child, cancel_file);
             return Ok((None, true, false));
         }
-        if cancel_source.exists() || std::path::Path::new(
-            &std::env::var("SKY_CANCEL_FILE").unwrap_or_default(),
-        ).exists()
+        if cancel_source.exists() || external_cancel.is_some_and(Path::exists)
         {
             let _ = write_cancel(&cancel_file, &cancel_source);
             terminate(&mut child, cancel_file);
@@ -538,18 +552,6 @@ fn worker_usage(response: &JsonValue) -> JsonValue {
             ]),
         ),
     ])
-}
-
-fn replace(value: JsonValue, key: &str, replacement: JsonValue) -> JsonValue {
-    match value {
-        JsonValue::Object(fields) => JsonValue::Object(
-            fields
-                .into_iter()
-                .map(|(k, v)| if k == key { (k, replacement.clone()) } else { (k, v) })
-                .collect(),
-        ),
-        other => other,
-    }
 }
 
 #[cfg(test)]

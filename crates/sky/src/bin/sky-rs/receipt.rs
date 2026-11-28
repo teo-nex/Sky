@@ -25,13 +25,9 @@ pub struct Receipt {
     pub sha256: String,
 }
 
-pub struct ApplyReport {
-    pub changed: u64,
-}
-
 enum Written {
     Created { name: String, sha: String },
-    Replaced { name: String, sha: String, original: FileSnapshot },
+    Replaced { name: String, sha: String },
 }
 
 impl Written {
@@ -141,14 +137,9 @@ fn walk(
         return Err("Candidate nesting exceeds 64 levels".into());
     }
     let dir = if relative.is_empty() { project.to_path_buf() } else { project.join(relative) };
-    let mut entries = Vec::new();
     for entry in fs::read_dir(&dir).map_err(|e| format!("cannot list candidate: {e}"))? {
         let entry = entry.map_err(|e| format!("cannot list candidate: {e}"))?;
-        entries.push(entry.file_name());
-    }
-    entries.sort();
-    for name in entries {
-        let name = name
+        let name = entry.file_name()
             .into_string()
             .map_err(|_| "Candidate contains a non-UTF-8 path".to_string())?;
         let child_rel = if relative.is_empty() { name.clone() } else { format!("{relative}/{name}") };
@@ -167,6 +158,9 @@ fn walk(
                 seen_files, seen_dirs, total, writable_snaps,
             )?;
         } else if meta.is_file() {
+            if seen_files.len() >= MAX_FILES {
+                return Err("Candidate file-count limit exceeded".into());
+            }
             if !seen_files.insert(child_rel.clone()) {
                 return Err(format!("Candidate duplicate path: {child_rel}"));
             }
@@ -245,7 +239,7 @@ pub fn apply(
     receipt: &Receipt,
     writable: &[String],
     creates: &[String],
-) -> Result<ApplyReport, String> {
+) -> Result<(), String> {
     let root = Root::open(project)?;
     save_json(
         &run.join("APPLY-PLAN.json"),
@@ -253,6 +247,7 @@ pub fn apply(
     )?;
 
     // Preflight every destination before the first write.
+    selection.verify_source(project, &root)?;
     for name in writable {
         let candidate = candidate_snaps
             .get(name)
@@ -263,17 +258,6 @@ pub fn apply(
         if creates.contains(name) {
             if fs::symlink_metadata(project.join(name)).is_ok() {
                 return Err(format!("Create destination appeared before apply: {name}"));
-            }
-        } else {
-            let before = selection
-                .files
-                .get(name)
-                .ok_or_else(|| format!("Writable path missing from snapshot: {name}"))?;
-            let current = root
-                .read(name, MAX_FILE as usize)?
-                .ok_or_else(|| format!("Source project changed during apply preparation: {name}"))?;
-            if current.sha256 != before.sha256 {
-                return Err(format!("Source project changed during apply preparation: {name}"));
             }
         }
     }
@@ -289,7 +273,7 @@ pub fn apply(
                 root.create(name, &candidate.bytes, 0o644)?;
                 written.push(Written::Created { name: name.clone(), sha: candidate.sha256.clone() });
             } else {
-                let original = selection.files[name].clone();
+                let original = &selection.files[name];
                 if candidate.sha256 == original.sha256 {
                     continue;
                 }
@@ -297,7 +281,6 @@ pub fn apply(
                 written.push(Written::Replaced {
                     name: name.clone(),
                     sha: candidate.sha256.clone(),
-                    original,
                 });
             }
         }
@@ -311,15 +294,19 @@ pub fn apply(
                 return Err(format!("Applied file digest mismatch: {name}"));
             }
         }
-        Ok(())
+        let names: Vec<String> = written.iter().map(Written::name).collect();
+        save_json(
+            &run.join("APPLY-STATUS.json"),
+            &obj(vec![("status", s("applied")), ("written", strings(&names))]),
+        )
     })();
 
     if let Err(error) = result {
         for item in written.iter().rev() {
             let rollback = match item {
                 Written::Created { name, sha } => root.remove(name, sha),
-                Written::Replaced { name, sha, original } => {
-                    root.replace(name, sha, &original.bytes).map(|_| ())
+                Written::Replaced { name, sha } => {
+                    root.replace(name, sha, &selection.files[name].bytes).map(|_| ())
                 }
             };
             if let Err(rollback_error) = rollback {
@@ -344,19 +331,7 @@ pub fn apply(
         ));
     }
 
-    let names: Vec<String> = written.iter().map(Written::name).collect();
-    save_json(
-        &run.join("APPLY-STATUS.json"),
-        &obj(vec![("status", s("applied")), ("written", strings(&names))]),
-    )?;
-    let changed = writable
-        .iter()
-        .filter(|name| {
-            selection.files.get(*name).map(|v| &v.sha256)
-                != receipt.files.get(*name)
-        })
-        .count() as u64;
-    Ok(ApplyReport { changed })
+    Ok(())
 }
 
 pub fn last_verification_revision(response: &JsonValue) -> Option<&str> {

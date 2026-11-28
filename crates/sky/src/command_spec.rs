@@ -438,7 +438,22 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
             }
         }
 
-        let (executable, is_rust) = if row.argv[0] == "python3" && crate::command::uses_macos_sandbox() {
+        let standalone_python = std::env::var_os("SKY_STANDALONE_PYTHON");
+        let (executable, is_rust) = if row.argv[0] == "python3" && crate::command::uses_macos_sandbox()
+            && let Some(path) = standalone_python
+        {
+            // The standalone launcher has no bundled runtime. Never expand the
+            // Seatbelt read policy to accommodate its configured interpreter.
+            let python = std::fs::canonicalize(path).map_err(|_| INVALID_COMMAND)?;
+            if !TRUSTED_BIN_PREFIXES.iter().any(|prefix| python.starts_with(prefix)) {
+                return Err(INVALID_COMMAND.into());
+            }
+            let meta = std::fs::metadata(&python).map_err(|_| INVALID_COMMAND)?;
+            if !meta.is_file() || meta.mode() & 0o111 == 0 {
+                return Err(INVALID_COMMAND.into());
+            }
+            (python, false)
+        } else if row.argv[0] == "python3" && crate::command::uses_macos_sandbox() {
             // The installer verifies this exact bundled interpreter. Grant reads
             // to its runtime only, outside the account/config directories.
             let bin = std::env::current_exe().map_err(|_| INVALID_COMMAND.to_string())?;
@@ -464,17 +479,6 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
                 if !in_trusted {
                     if let Ok(py_str) = validate_raw_path_string(py_root) {
                         extra_read_dirs.push(py_str.to_string());
-                    }
-                }
-            }
-        }
-
-        let mut path_val = FIXED_PATH_STR.to_string();
-        if row.argv[0] == "python3" {
-            if let Some(py_bin) = executable.parent() {
-                if let Some(py_bin_str) = py_bin.to_str() {
-                    if !FIXED_PATH_DIRS.contains(&py_bin_str) {
-                        path_val = format!("{}:{}", py_bin_str, FIXED_PATH_STR);
                     }
                 }
             }

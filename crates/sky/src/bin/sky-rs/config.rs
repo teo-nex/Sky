@@ -237,42 +237,24 @@ pub fn doctor(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         ),
         ("run_disk_min_bytes", n(5 * 1024 * 1024 * 1024)),
     ]);
-    let mut ok = true;
+    let mut ok = free.is_some_and(|bytes| bytes >= 5 * 1024 * 1024 * 1024);
     if opts.flag("check-model") {
         match probe_model(&config) {
-            Ok(()) => out = replace(&out, "model_route", s("ok")),
+            Ok(()) => util::set_field(&mut out, "model_route", s("ok")),
             Err(error) => {
                 ok = false;
-                out = replace(&out, "model_route", s("failed"));
-                out = replace(&out, "model_error", s(error));
+                util::set_field(&mut out, "model_route", s("failed"));
+                util::set_field(&mut out, "model_error", s(error));
             }
         }
-        out = replace(&out, "model_probe_attempts", n(1));
+        util::set_field(&mut out, "model_probe_attempts", n(1));
     }
-    out = replace(&out, "ok", JsonValue::Bool(ok));
+    util::set_field(&mut out, "ok", JsonValue::Bool(ok));
 
     let run = base.join("runs").join(format!("doctor-{}", super::unique_id()));
     util::ensure_dir(&run, 0o700)?;
     util::save_json(&run.join("RESULT.json"), &out)?;
     Ok((out, if ok { 0 } else { 1 }))
-}
-
-fn replace(value: &JsonValue, key: &str, replacement: JsonValue) -> JsonValue {
-    match value {
-        JsonValue::Object(fields) => JsonValue::Object(
-            fields
-                .iter()
-                .map(|(k, v)| {
-                    if k == key {
-                        (k.clone(), replacement.clone())
-                    } else {
-                        (k.clone(), v.clone())
-                    }
-                })
-                .collect(),
-        ),
-        other => other.clone(),
-    }
 }
 
 #[cfg(test)]

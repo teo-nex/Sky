@@ -70,13 +70,14 @@ The launcher never assumes Docker.
 | Platform | Default for this draft | Future engine |
 | --- | --- | --- |
 | macOS | `native_macos` (Seatbelt, raw argv) | Podman `sky-podman` machine |
-| Linux | `host` (raw argv) | rootless Podman or Docker |
-| Windows | `host` | existing OCI helper path |
+| Linux | No implicit host execution; use `--engine host` for trusted checks | rootless Podman or Docker |
+| Windows | Not validated | existing OCI helper path |
 
 `setup --native-sandbox` selects the macOS Seatbelt path; on other platforms it
 is an error. `--engine auto|native|host|podman|docker` is accepted by `run`.
 `auto` resolves to `native_macos` when the installed `runtime/engine.json` says
-so, otherwise `host`. Selecting `podman`/`docker` fails with a clear
+so. A missing or invalid marker fails closed; host execution requires explicit
+`--engine host` even when setup recorded a host installation. Selecting `podman`/`docker` fails with a clear
 "engine execution not ported yet" error instead of silently running on the
 host. `doctor` reports which engines are present (including
 `/opt/homebrew/bin/podman` on macOS) but does not require one.
@@ -159,5 +160,8 @@ provider support.
   engine resolution, and receipt validation.
 - Existing `cargo test --manifest-path crates/sky/Cargo.toml --lib` must stay
   green.
-- End-to-end proof on a tiny project: write `OK` to `answer.md`, check with a
-  host `python3 -I -B -c ...` command, local gateway, no container.
+- Run `python3 -B crates/sky/tests/launcher_apply_cli.py --binary PATH_TO_SKY_RS`
+  with a package-feature build on Linux or macOS. A deterministic loopback
+  fixture checks preview, rejection of a stale task, and successful apply.
+  It selects host explicitly on Linux and Seatbelt on macOS; no provider
+  credentials, container or external network connection are needed.

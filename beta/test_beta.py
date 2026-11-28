@@ -24,6 +24,7 @@ class BetaTests(unittest.TestCase):
                                                'check_backend': 'macos-seatbelt'})
                 output = io.StringIO()
                 with patch.object(sky, 'BASE', base), patch.object(sky, 'verify'), \
+                     patch.object(sky, 'mkdir_private', side_effect=Path.mkdir), \
                      patch.object(sky, 'probe_native_sandbox'), \
                      patch.object(sky.shutil, 'disk_usage', return_value=SimpleNamespace(free=free)), \
                      patch.object(sky.subprocess, 'check_output', return_value='Sky test'), \
@@ -157,6 +158,7 @@ class BetaTests(unittest.TestCase):
                 sky.save(base/'config.json', {'model': 'test-model', 'api_key_env': 'SKY_TEST_KEY'})
                 output = io.StringIO()
                 with patch.object(sky, 'BASE', base), patch.object(sky, 'verify'), \
+                     patch.object(sky, 'mkdir_private', side_effect=Path.mkdir), \
                      patch.dict('sys.modules', {'oci_environment': SimpleNamespace(OCIEnvironment=lambda *args, **kw: env)}), \
                      patch.object(sky.subprocess, 'check_output', return_value='Sky test'), \
                      patch.object(sky.subprocess, 'run') as invoke, contextlib.redirect_stdout(output):

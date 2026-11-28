@@ -298,10 +298,10 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
         // tsx/jsx, read-only. Writes and lowercase/data secret-looking names
         // retain the lexical policy (token.py, secrets.ts, tokenizer-password.ts).
         let is_component_password_source = !is_write && is_terminal && seg.is_ascii()
-            && seg_lower.rsplit_once('.').map_or(false, |(stem, ext)| {
+            && seg.rsplit_once('.').map_or(false, |(stem, ext)| {
                 matches!(ext, "tsx" | "jsx")
                     && stem.as_bytes().first().is_some_and(|c| c.is_ascii_uppercase())
-                    && stem.contains("password")
+                    && stem.contains("Password")
             });
         let is_forbidden_keyword = (seg_lower.contains("secret")
             || seg_lower.contains("credential")

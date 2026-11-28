@@ -109,6 +109,10 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     verify_standalone(&path, &sha, exe.clone())?;
+    registration(&path, &sha, &exe, &config.api_key_env)
+}
+
+pub(super) fn registration(path: &Path, sha: &str, exe: &Path, key_env: &str) -> Result<JsonValue, String> {
     let path = path.to_str().ok_or("Non-Unicode policy path")?;
     let args = [
         "serve",
@@ -116,12 +120,12 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         "--policy",
         path,
         "--policy-sha256",
-        &sha,
+        sha,
     ];
     Ok(obj(vec![
         ("ok", JsonValue::Bool(true)),
         ("policy", s(path)),
-        ("policy_sha256", s(&sha)),
+        ("policy_sha256", s(sha)),
         (
             "mcp",
             obj(vec![
@@ -130,10 +134,31 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
                     s(exe.to_str().ok_or("Non-Unicode executable path")?),
                 ),
                 ("args", JsonValue::Array(args.into_iter().map(s).collect())),
-                ("env_vars", strings(&[config.api_key_env])),
+                ("env_vars", JsonValue::Array(vec![s(key_env)])),
             ]),
         ),
     ]))
+}
+
+pub fn remove(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
+    if !opts.flag("yes") {
+        return Err("Revoking a registration requires --yes and --policy-sha256".into());
+    }
+    let hash = opts.one("policy-sha256").ok_or("--policy-sha256 is required")?;
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        return Err("Invalid SHA-256".into());
+    }
+    let folder = base.canonicalize().map_err(|err| err.to_string())?.join("policies");
+    let file = format!("{hash}.json");
+    if let Some(path) = opts.one("policy") {
+        if Path::new(path) != folder.join(&file) {
+            return Err("Policy is outside this installation or its name does not match".into());
+        }
+    }
+    // Only remove the content-addressed operator policy; retained runs belong
+    // to the operator and revocation does not cancel an already running job.
+    sky::native_fs::Root::open(&folder)?.remove(&file, hash)?;
+    Ok(obj(vec![("ok", JsonValue::Bool(true)), ("revoked", s(hash))]))
 }
 
 pub fn doctor(opts: &Opts) -> Result<JsonValue, String> {

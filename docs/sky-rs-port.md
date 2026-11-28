@@ -163,13 +163,23 @@ it does not locate or spawn `sky.py`. Python may be an operator-selected
 acceptance tool. Legacy package policies (schema 1) continue to use
 the packaged launcher; no fallback occurs between policy formats.
 
+`connect --policy PATH --policy-sha256 HASH` starts a real stdio server and
+checks its handshake and policy reply without inference. With the same scope
+arguments as `agent-init`, it registers and verifies in one step. `onboard`
+prompts for a fixed scope and confirms before writing a policy. Neither
+command modifies the user's global client configuration.
+`agent-remove --base BASE --policy-sha256 HASH --yes` revokes that native
+registration, not active work or saved evidence. `demo --allow-model-calls`
+uses a generated project, one MCP job and an independent file check. Retain
+the demo directory for review. As with `run`, host execution is opt-in.
+
 Ported: `run` (host/native engine), `setup` (local gateway config only),
 `doctor` (config/key/engine report, optional model probe), `serve` (native MCP
 stdio server), `--version`.
 
 Stubbed with an explicit error: `setup --chatgpt`, `setup --provider`,
 `chatgpt-login`, `chatgpt-logout`, `uninstall`,
-`agent-remove`, `onboard`, `connect`, `demo`, `benchmark`, container-engine
+the live Codex comparison (`benchmark`), container-engine
 execution, and container/image provisioning.
 
 `setup --chatgpt` fails with `not ported yet`; a full Rust OAuth/SSE bridge is
@@ -177,6 +187,28 @@ out of scope for this draft. The Python launcher keeps both ChatGPT and custom
 provider support.
 
 ## Tests
+
+Measured during the standalone MCP port (before the shared delivery-validator
+change); these are not timings of the final PR head. Release builds use the
+package features. [Raw samples, binary hashes and live usage](../benchmarks/results/pr22-linux-macos.json).
+
+| Accepted task, wall time | Linux x86_64, explicit host | macOS arm64, Seatbelt |
+| --- | ---: | ---: |
+| Direct `run`, two-turn fixture, median of 10 | 155.22 ms | 145.48 ms |
+| MCP `sky_run`, same fixture, median of 10 | 161.23 ms | 151.01 ms |
+| MCP `sky_run`, real `gpt-6.2-sol`, one job per OS | 8.153 s | 7.680 s |
+
+Both live jobs used `medium`, two model calls and an existing Python ChatGPT
+OAuth bridge. The scoped synthetic task required exactly `OK\n` in a new
+candidate file; the harness checked the bytes and that the source did not
+change. These jobs do not measure OAuth-port performance or establish a
+platform speedup. Reproduce offline with `python3 -I -B benchmarks/standalone_task.py
+--binary PATH_TO_RELEASE_SKY_RS`. Live use is opt-in.
+
+The author's unmodified `benchmarks/native_rust_bench.py` also ran on the Mac:
+native doctor 10.39 ms, four MCP RPCs 3.67 ms, full sample task 231.73 ms
+(medians). Its native probes use the newly built `sky`; its Python and E2E
+arms use its pre-existing beta.4 package, not the standalone `sky-rs` build.
 
 - Unit tests for command parsing, path admission, contract shape (raw argv),
   engine resolution, and receipt validation.

@@ -14,6 +14,7 @@ mod agent;
 mod config;
 mod contract;
 mod engine;
+mod guided;
 mod receipt;
 mod runner;
 mod selection;
@@ -50,7 +51,7 @@ impl Opts {
 
 const BOOL_OPTIONS: &[&str] = &[
     "apply", "chatgpt", "check-model", "native-sandbox", "new-account", "pull-image", "purge",
-    "scoped", "standalone", "stdio", "yes",
+    "scoped", "standalone", "stdio", "yes", "allow-model-calls",
 ];
 const VALUE_OPTIONS: &[&str] = &[
     "base", "base-url", "cancel-file", "check", "check-timeout", "create", "engine", "image",
@@ -159,11 +160,8 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         }
         return Ok(sky::mcp_server::serve(Path::new(policy), sha));
     }
-    if command == "agent-remove" {
-        return stubs::not_ported(command, "Agent onboarding remains in beta/agent.py for now.").map(|_| 0);
-    }
-    if matches!(command, "onboard" | "connect" | "demo" | "benchmark") {
-        return stubs::not_ported(command, "Guided onboarding remains in beta/onboarding.py for now.").map(|_| 0);
+    if command == "benchmark" {
+        return stubs::not_ported(command, "The live Codex comparison remains in beta/benchmark.py.").map(|_| 0);
     }
     if matches!(command, "chatgpt-login" | "chatgpt-logout") {
         return stubs::not_ported(
@@ -182,6 +180,23 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
 
     let base = base_path(opts)?;
     match command {
+        "onboard" => {
+            print_json(&guided::onboard(&base, opts)?);
+            Ok(0)
+        }
+        "connect" => {
+            print_json(&guided::connect(&base, opts)?);
+            Ok(0)
+        }
+        "demo" => {
+            let report = guided::demo(&base, opts)?;
+            print_json(&report);
+            Ok(if report.get("ok").and_then(sky::json::JsonValue::as_bool) == Some(true) { 0 } else { 1 })
+        }
+        "agent-remove" => {
+            print_json(&agent::remove(&base, opts)?);
+            Ok(0)
+        }
         "agent-init" => {
             print_json(&agent::init(&base, opts)?);
             Ok(0)

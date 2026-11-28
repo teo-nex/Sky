@@ -1,0 +1,460 @@
+{
+  "author_macos": {
+    "platform": "darwin-arm64",
+    "rust_binary_bytes": 3313952,
+    "doctor": {
+      "rust_native_doctor": {
+        "runs": 10,
+        "min_ms": 9.63,
+        "median_ms": 10.39,
+        "p95_ms": 305.9,
+        "max_ms": 305.9
+      },
+      "python_native_doctor": {
+        "runs": 10,
+        "min_ms": 64.23,
+        "median_ms": 64.86,
+        "p95_ms": 353.98,
+        "max_ms": 353.98
+      },
+      "speedup_median_x": 6.24
+    },
+    "mcp_stdio": {
+      "rust_mcp_roundtrip": {
+        "runs": 10,
+        "min_ms": 3.25,
+        "median_ms": 3.67,
+        "p95_ms": 4.88,
+        "max_ms": 4.88
+      },
+      "python_mcp_roundtrip": {
+        "runs": 10,
+        "min_ms": 57.42,
+        "median_ms": 60.61,
+        "p95_ms": 62.99,
+        "max_ms": 62.99
+      },
+      "speedup_median_x": 16.53
+    },
+    "e2e_native_run": {
+      "e2e_2turn_wall": {
+        "runs": 5,
+        "min_ms": 172.7,
+        "median_ms": 231.73,
+        "p95_ms": 240.3,
+        "max_ms": 240.3
+      },
+      "sandbox_check_wall": {
+        "runs": 5,
+        "min_ms": 20.0,
+        "median_ms": 21.0,
+        "p95_ms": 25.0,
+        "max_ms": 25.0
+      }
+    }
+  },
+  "linux-bench": {
+    "platform": "Linux-6.12.113+deb13-amd64-x86_64-with-glibc2.41",
+    "model": "fixture",
+    "live": false,
+    "binary_sha256": "2cf15d08d30517ebe3a9a5f6c560a9ebfbef74c57e93b5b813c55b69d48274a1",
+    "binary_bytes": 2994856,
+    "measurements": {
+      "rust_version": {
+        "n": 10,
+        "median_ms": 2.53,
+        "p95_ms": 3.32,
+        "samples_ms": [
+          2.91,
+          2.67,
+          2.11,
+          2.25,
+          2.89,
+          1.74,
+          2.39,
+          2.95,
+          3.32,
+          2.27
+        ]
+      },
+      "python_version": {
+        "n": 10,
+        "median_ms": 181.28,
+        "p95_ms": 285.37,
+        "samples_ms": [
+          188.75,
+          172.4,
+          180.08,
+          182.48,
+          211.22,
+          285.37,
+          176.15,
+          164.92,
+          188.6,
+          172.95
+        ]
+      },
+      "mcp_four_rpc": {
+        "n": 10,
+        "median_ms": 4.3,
+        "p95_ms": 6.16,
+        "samples_ms": [
+          3.12,
+          3.8,
+          4.38,
+          3.99,
+          4.74,
+          4.22,
+          5.86,
+          5.69,
+          4.18,
+          6.16
+        ]
+      },
+      "direct_verified_task": {
+        "n": 10,
+        "median_ms": 155.22,
+        "p95_ms": 156.86,
+        "samples_ms": [
+          155.18,
+          154.85,
+          105.57,
+          154.91,
+          156.86,
+          156.12,
+          155.26,
+          155.48,
+          155.1,
+          156.05
+        ]
+      },
+      "direct_last_check": {
+        "n": 10,
+        "median_ms": 61.0,
+        "p95_ms": 83,
+        "samples_ms": [
+          61,
+          61,
+          41,
+          61,
+          83,
+          61,
+          61,
+          61,
+          61,
+          61
+        ]
+      },
+      "mcp_verified_task": {
+        "n": 10,
+        "median_ms": 161.23,
+        "p95_ms": 217.3,
+        "samples_ms": [
+          160.82,
+          160.45,
+          109.39,
+          161.24,
+          217.3,
+          161.4,
+          160.95,
+          161.21,
+          176.55,
+          161.81
+        ]
+      },
+      "mcp_last_check": {
+        "n": 10,
+        "median_ms": 61.0,
+        "p95_ms": 91,
+        "samples_ms": [
+          61,
+          61,
+          41,
+          61,
+          84,
+          61,
+          61,
+          61,
+          91,
+          61
+        ]
+      }
+    },
+    "accepted_count": 20,
+    "observed_backends": [
+      "host"
+    ]
+  },
+  "mac-bench": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "model": "fixture",
+    "live": false,
+    "binary_sha256": "1eb67c6354022123ec3373098cf9a3a3420a31b4fbedcebc330ca0dc3a656e37",
+    "binary_bytes": 2890560,
+    "measurements": {
+      "rust_version": {
+        "n": 10,
+        "median_ms": 5.79,
+        "p95_ms": 11.48,
+        "samples_ms": [
+          11.48,
+          6.56,
+          5.51,
+          6.13,
+          5.27,
+          5.97,
+          6.21,
+          4.5,
+          5.61,
+          4.95
+        ]
+      },
+      "python_version": {
+        "n": 10,
+        "median_ms": 62.56,
+        "p95_ms": 96.38,
+        "samples_ms": [
+          96.38,
+          64.32,
+          60.64,
+          63.02,
+          60.06,
+          61.31,
+          63.33,
+          65.15,
+          61.54,
+          62.11
+        ]
+      },
+      "mcp_four_rpc": {
+        "n": 10,
+        "median_ms": 5.53,
+        "p95_ms": 6.75,
+        "samples_ms": [
+          5.91,
+          6.24,
+          5.36,
+          5.06,
+          5.48,
+          5.57,
+          5.02,
+          5.11,
+          6.25,
+          6.75
+        ]
+      },
+      "direct_verified_task": {
+        "n": 10,
+        "median_ms": 145.48,
+        "p95_ms": 149.07,
+        "samples_ms": [
+          145.04,
+          140.35,
+          141.94,
+          142.17,
+          145.91,
+          148.19,
+          144.07,
+          146.3,
+          146.47,
+          149.07
+        ]
+      },
+      "direct_last_check": {
+        "n": 10,
+        "median_ms": 25.0,
+        "p95_ms": 25,
+        "samples_ms": [
+          25,
+          25,
+          25,
+          20,
+          25,
+          25,
+          23,
+          25,
+          25,
+          23
+        ]
+      },
+      "mcp_verified_task": {
+        "n": 10,
+        "median_ms": 151.01,
+        "p95_ms": 153.77,
+        "samples_ms": [
+          153.77,
+          152.73,
+          150.55,
+          151.36,
+          145.54,
+          150.66,
+          151.43,
+          153.55,
+          147.45,
+          148.65
+        ]
+      },
+      "mcp_last_check": {
+        "n": 10,
+        "median_ms": 25.0,
+        "p95_ms": 25,
+        "samples_ms": [
+          25,
+          25,
+          25,
+          25,
+          23,
+          25,
+          24,
+          24,
+          25,
+          25
+        ]
+      }
+    },
+    "accepted_count": 20,
+    "observed_backends": [
+      "native_macos_sandbox"
+    ]
+  },
+  "linux-sol": {
+    "platform": "Linux-6.12.113+deb13-amd64-x86_64-with-glibc2.41",
+    "model": "gpt-6.2-sol",
+    "live": true,
+    "binary_sha256": "2cf15d08d30517ebe3a9a5f6c560a9ebfbef74c57e93b5b813c55b69d48274a1",
+    "binary_bytes": 2994856,
+    "measurements": {
+      "rust_version": {
+        "n": 1,
+        "median_ms": 2.94,
+        "p95_ms": 2.94,
+        "samples_ms": [
+          2.94
+        ]
+      },
+      "python_version": {
+        "n": 1,
+        "median_ms": 196.15,
+        "p95_ms": 196.15,
+        "samples_ms": [
+          196.15
+        ]
+      },
+      "mcp_four_rpc": {
+        "n": 1,
+        "median_ms": 4.74,
+        "p95_ms": 4.74,
+        "samples_ms": [
+          4.74
+        ]
+      },
+      "mcp_verified_task": {
+        "n": 1,
+        "median_ms": 8152.88,
+        "p95_ms": 8152.88,
+        "samples_ms": [
+          8152.88
+        ]
+      },
+      "mcp_last_check": {
+        "n": 1,
+        "median_ms": 61,
+        "p95_ms": 61,
+        "samples_ms": [
+          61
+        ]
+      }
+    },
+    "accepted_count": 1,
+    "observed_backends": [
+      "host"
+    ],
+    "usage": {
+      "cached_input_tokens": 0,
+      "input_tokens": 4103,
+      "known_tokens": {
+        "cached_input_tokens": 0,
+        "input_tokens": 4103,
+        "output_tokens": 45
+      },
+      "observed_attempts": 2,
+      "output_tokens": 45,
+      "state": "complete",
+      "usage_counts": {
+        "cached_input_tokens": 2,
+        "input_tokens": 2,
+        "output_tokens": 2
+      }
+    }
+  },
+  "mac-sol": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "model": "gpt-6.2-sol",
+    "live": true,
+    "binary_sha256": "1eb67c6354022123ec3373098cf9a3a3420a31b4fbedcebc330ca0dc3a656e37",
+    "binary_bytes": 2890560,
+    "measurements": {
+      "rust_version": {
+        "n": 1,
+        "median_ms": 4.26,
+        "p95_ms": 4.26,
+        "samples_ms": [
+          4.26
+        ]
+      },
+      "python_version": {
+        "n": 1,
+        "median_ms": 64.42,
+        "p95_ms": 64.42,
+        "samples_ms": [
+          64.42
+        ]
+      },
+      "mcp_four_rpc": {
+        "n": 1,
+        "median_ms": 4.83,
+        "p95_ms": 4.83,
+        "samples_ms": [
+          4.83
+        ]
+      },
+      "mcp_verified_task": {
+        "n": 1,
+        "median_ms": 7679.68,
+        "p95_ms": 7679.68,
+        "samples_ms": [
+          7679.68
+        ]
+      },
+      "mcp_last_check": {
+        "n": 1,
+        "median_ms": 45,
+        "p95_ms": 45,
+        "samples_ms": [
+          45
+        ]
+      }
+    },
+    "accepted_count": 1,
+    "observed_backends": [
+      "native_macos_sandbox"
+    ],
+    "usage": {
+      "cached_input_tokens": 0,
+      "input_tokens": 4103,
+      "known_tokens": {
+        "cached_input_tokens": 0,
+        "input_tokens": 4103,
+        "output_tokens": 49
+      },
+      "observed_attempts": 2,
+      "output_tokens": 49,
+      "state": "complete",
+      "usage_counts": {
+        "cached_input_tokens": 2,
+        "input_tokens": 2,
+        "output_tokens": 2
+      }
+    }
+  }
+}

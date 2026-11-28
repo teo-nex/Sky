@@ -168,7 +168,12 @@ fn registered_worker_verifies_a_candidate_and_rejects_changed_pins() {
             CHECK,
         ],
     );
-    let entry = registration.get("mcp").unwrap();
+    let path = registration.get("policy").unwrap().as_str().unwrap();
+    let hash = registration.get("policy_sha256").unwrap().as_str().unwrap();
+    let connection = cli(&base, "connect", &["--policy", path, "--policy-sha256", hash]);
+    assert_eq!(connection.get("mcp_stdio").unwrap().as_str(), Some("verified"));
+    assert_eq!(connection.get("model_calls").unwrap().as_u64(), Some(0));
+    let entry = connection.get("mcp").unwrap();
     let model = thread::spawn(move || {
         for turn in 0..2 {
             let (stream, _) = listener.accept().unwrap();
@@ -208,4 +213,7 @@ fn registered_worker_verifies_a_candidate_and_rejects_changed_pins() {
             .contains("Pinned acceptance inputs changed"),
         "{error:?}"
     );
+    cli(&base, "agent-remove", &["--yes", "--policy-sha256", hash]);
+    assert!(!Path::new(path).exists());
+    assert!(candidate.is_dir(), "revocation must retain candidate evidence");
 }

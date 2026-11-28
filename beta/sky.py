@@ -56,7 +56,10 @@ def docker(*args, windows_executable=None):
 def model_config(a):
     effort=getattr(a,'reasoning_effort','high')
     if effort not in REASONING_EFFORTS:raise ValueError('Invalid reasoning effort')
+    turn_seconds=getattr(a,'model_turn_seconds',300)
+    if type(turn_seconds) is not int or not 30<=turn_seconds<=900:raise ValueError('Model turn budget must be between 30 and 900 seconds')
     return {'base_url':a.base_url,'model':a.model,'api_key_env':a.key_env,'max_output_tokens':12000,'reasoning_effort':effort,
+            'model_turn_seconds':turn_seconds,
             'economy':{'selective_inputs':True,'prefill_sources':False,'prefill_references':False}}
 
 
@@ -633,7 +636,7 @@ def run(a):
         elif chatgpt:
             from chatgpt_auth import Session
             from chatgpt_provider import Bridge
-            provider = Bridge(Session(BASE), config['model'])
+            provider = Bridge(Session(BASE), config['model'], config.get('model_turn_seconds', 300))
             config['base_url'] = cleanup.enter_context(provider.listen())
             config['api_key_env'] = 'SKY_EPHEMERAL_KEY'
             ephemeral[config['api_key_env']] = provider.token
@@ -735,6 +738,7 @@ def main():
     sub=p.add_subparsers(dest='command',required=True)
     s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model');s.add_argument('--chatgpt',action='store_true',help='Use your ChatGPT plan without an external model gateway');s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
     s.add_argument('--reasoning-effort',choices=REASONING_EFFORTS,default='high',help='Fixed model reasoning effort for this fresh installation; default: high. Must be supported by the selected provider/model.')
+    s.add_argument('--model-turn-seconds',type=int,default=300,metavar='30..900',help='Per-turn ChatGPT stream budget in seconds; default: 300. Raise it for long reasoning turns.')
     d=sub.add_parser('doctor')
     d.add_argument('--check-model',action='store_true',
                    help='also send one bounded streaming completion to the configured local gateway (may use quota)')

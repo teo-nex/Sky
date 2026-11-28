@@ -286,7 +286,7 @@ fn scoped_names(
     Ok(Some(names))
 }
 
-fn host_check_supported(argv: &[String]) -> Result<(), String> {
+pub(super) fn host_check_supported(argv: &[String]) -> Result<(), String> {
     if argv.first().map(String::as_str) != Some("python3") {
         return Err(
             "Host checks currently support python3 -I [-B] -c ...; use --engine native on macOS \

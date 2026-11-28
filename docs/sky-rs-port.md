@@ -141,12 +141,34 @@ supported by `sky-rs`.
 
 ## Command status
 
+### Standalone MCP registrations
+
+`sky-rs agent-init` registers a fixed manual MCP policy without editing
+`AGENTS.md`, Codex configuration, or the project. The immutable policy is
+written under `<base>/policies/`. For example, after standalone `setup`:
+
+```sh
+sky-rs agent-init --base "$install" --project "$project" --scoped \
+  --read TASK.md --check-input acceptance.py --write calc.py \
+  --check "python3 -I -B -c \"import runpy; runpy.run_path('acceptance.py')\""
+```
+
+On Linux add `--engine host` **only for trusted acceptance commands**.
+Use the returned `mcp.command`, `mcp.args`, and `mcp.env_vars` in a stdio
+client. `agent-doctor --policy PATH --policy-sha256 HASH` rechecks the
+policy and installation pins without a model request. Keep the hash in
+the calling client's configuration, not under control of the model.
+`serve --standalone` runs schema-2 jobs through the same `sky-rs` binary;
+it does not locate or spawn `sky.py`. Python may be an operator-selected
+acceptance tool. Legacy package policies (schema 1) continue to use
+the packaged launcher; no fallback occurs between policy formats.
+
 Ported: `run` (host/native engine), `setup` (local gateway config only),
 `doctor` (config/key/engine report, optional model probe), `serve` (native MCP
 stdio server), `--version`.
 
 Stubbed with an explicit error: `setup --chatgpt`, `setup --provider`,
-`chatgpt-login`, `chatgpt-logout`, `uninstall`, `agent-init`, `agent-doctor`,
+`chatgpt-login`, `chatgpt-logout`, `uninstall`,
 `agent-remove`, `onboard`, `connect`, `demo`, `benchmark`, container-engine
 execution, and container/image provisioning.
 

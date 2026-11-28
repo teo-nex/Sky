@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod agent;
 mod config;
 mod contract;
 mod engine;
@@ -49,13 +50,13 @@ impl Opts {
 
 const BOOL_OPTIONS: &[&str] = &[
     "apply", "chatgpt", "check-model", "native-sandbox", "new-account", "pull-image", "purge",
-    "scoped", "stdio", "yes",
+    "scoped", "standalone", "stdio", "yes",
 ];
 const VALUE_OPTIONS: &[&str] = &[
     "base", "base-url", "cancel-file", "check", "check-timeout", "create", "engine", "image",
     "key-env", "model", "parent-feedback-control", "pinned-check-inputs", "policy",
     "policy-sha256", "project", "provider", "python", "read", "reasoning-effort", "run",
-    "scoped-input-manifest", "task", "task-file", "write",
+    "scoped-input-manifest", "task", "task-file", "write", "check-input", "max-jobs", "max-parallel",
 ];
 
 fn parse(raw: &[String]) -> Result<(String, Opts), String> {
@@ -152,9 +153,13 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         let sha = opts
             .one("policy-sha256")
             .ok_or("serve requires --policy <path> --policy-sha256 <sha>")?;
+        if opts.flag("standalone") {
+            let binary = std::env::current_exe().map_err(|e| e.to_string())?;
+            return Ok(sky::mcp_server::serve_standalone(Path::new(policy), sha, binary));
+        }
         return Ok(sky::mcp_server::serve(Path::new(policy), sha));
     }
-    if matches!(command, "agent-init" | "agent-doctor" | "agent-remove") {
+    if command == "agent-remove" {
         return stubs::not_ported(command, "Agent onboarding remains in beta/agent.py for now.").map(|_| 0);
     }
     if matches!(command, "onboard" | "connect" | "demo" | "benchmark") {
@@ -177,6 +182,14 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
 
     let base = base_path(opts)?;
     match command {
+        "agent-init" => {
+            print_json(&agent::init(&base, opts)?);
+            Ok(0)
+        }
+        "agent-doctor" => {
+            print_json(&agent::doctor(opts)?);
+            Ok(0)
+        }
         "setup" => {
             print_json(&config::setup(&base, opts)?);
             Ok(0)

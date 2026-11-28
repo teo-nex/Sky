@@ -25,11 +25,50 @@ const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 const MAX_MESSAGE_BYTES: usize = 131_072;
 const MAX_TASK_CHARS: usize = 1000;
 
+pub const NATIVE_PINS: &[(&str, &str)] = &[
+    ("config_sha256", "config.json"),
+    ("engine_sha256", "runtime/engine.json"),
+    ("python_path_sha256", "runtime/python.path"),
+];
+const PACKAGE_PINS: &[(&str, &str)] = &[
+    ("manifest_sha256", "MANIFEST.json"),
+    ("config_sha256", "config.json"),
+    ("profile_sha256", "runtime/profile.json"),
+];
+
+#[derive(Clone)]
+enum Launcher {
+    Package,
+    Standalone(PathBuf),
+}
+
+impl Launcher {
+    fn command(&self, policy: &Policy) -> Command {
+        let install = Path::new(&policy.installation);
+        match self {
+            Self::Standalone(binary) => {
+                let mut cmd = Command::new(binary);
+                cmd.arg("run").arg("--base").arg(install);
+                cmd.arg("--engine").arg(&policy.engine);
+                cmd
+            }
+            Self::Package => {
+                let python = fs::read_to_string(install.join("runtime/python.path"))
+                    .unwrap_or_else(|_| "python3".into());
+                let mut cmd = Command::new(python.trim());
+                cmd.args(["-I", "-B"]).arg(install.join("sky.py")).arg("run");
+                cmd
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Policy {
     raw: JsonValue,
     project: String,
     installation: String,
+    engine: String,
     write: Vec<String>,
     create: Vec<String>,
     checks: Vec<String>,
@@ -63,14 +102,18 @@ impl Policy {
         Ok(args)
     }
 
-    fn load_and_verify(path: &Path, expected_sha: &str) -> Result<Self, String> {
+    fn load_and_verify(path: &Path, expected_sha: &str, launcher: &Launcher) -> Result<Self, String> {
         let text = crate::contract::read_control_file(path)?;
         let actual_sha = sha256::hex(text.as_bytes());
         if actual_sha != expected_sha {
             return Err("Policy SHA mismatch; refusing work".into());
         }
         let raw = crate::json::parse_control(&text).map_err(|_| "Policy is not valid JSON".to_string())?;
-        if raw.get("schema").and_then(JsonValue::as_u64) != Some(1)
+        let (schema, pins) = match launcher {
+            Launcher::Package => (1, PACKAGE_PINS),
+            Launcher::Standalone(_) => (2, NATIVE_PINS),
+        };
+        if raw.get("schema").and_then(JsonValue::as_u64) != Some(schema)
             || raw.get("allow_apply").and_then(JsonValue::as_bool) != Some(false)
             || raw.get("nested_workers").and_then(JsonValue::as_bool) != Some(false)
         {
@@ -78,11 +121,14 @@ impl Policy {
         }
         let project = raw.get("project").and_then(JsonValue::as_str).ok_or("Missing policy.project")?.to_string();
         let installation = raw.get("installation").and_then(JsonValue::as_str).ok_or("Missing policy.installation")?.to_string();
-        for (key, file) in [
-            ("manifest_sha256", "MANIFEST.json"),
-            ("config_sha256", "config.json"),
-            ("profile_sha256", "runtime/profile.json"),
-        ] {
+        let engine = match launcher {
+            Launcher::Package => "",
+            Launcher::Standalone(_) => match raw.get("engine").and_then(JsonValue::as_str) {
+                Some(engine @ ("host" | "native_macos")) => engine,
+                _ => return Err("Standalone policy requires an explicit supported engine".into()),
+            },
+        };
+        for &(key, file) in pins {
             let expected = raw.get(key).and_then(JsonValue::as_str).ok_or_else(|| format!("Missing policy.{key}"))?;
             let content = crate::contract::read_control_file(&Path::new(&installation).join(file))
                 .map_err(|e| format!("Cannot verify {file}: {e}"))?;
@@ -96,6 +142,7 @@ impl Policy {
             }
         }
         let scope_args = Self::scope_args(&raw)?;
+        let engine = engine.to_owned();
         let str_list = |key: &str| -> Result<Vec<String>, String> {
             let arr = raw.get(key).and_then(JsonValue::as_array).ok_or_else(|| format!("Missing policy.{key}"))?;
             arr.iter()
@@ -119,6 +166,7 @@ impl Policy {
             raw,
             project,
             installation,
+            engine,
             write,
             create,
             checks,
@@ -139,6 +187,7 @@ struct JobEntry {
 }
 
 struct ServerState {
+    launcher: Launcher,
     policy_path: PathBuf,
     policy_sha: String,
     policy: Policy,
@@ -263,11 +312,12 @@ pub fn tools_list_json() -> JsonValue {
 
 fn spawn_job_thread(shared: Arc<(Mutex<ServerState>, Condvar)>, request_id: String) {
     thread::spawn(move || {
-        let (policy, folder, task, status_file) = {
+        let (policy, mut cmd, folder, task, status_file) = {
             let guard = shared.0.lock().unwrap();
             let entry = &guard.jobs[&request_id];
             (
                 guard.policy.clone(),
+                guard.launcher.command(&guard.policy),
                 entry.folder.clone(),
                 entry.task.clone(),
                 entry.status_file.clone(),
@@ -280,18 +330,7 @@ fn spawn_job_thread(shared: Arc<(Mutex<ServerState>, Condvar)>, request_id: Stri
             ("folder".into(), JsonValue::String(folder.display().to_string())),
         ]);
 
-        let install = PathBuf::from(&policy.installation);
-        let py_path_file = install.join("runtime/python.path");
-        let python = fs::read_to_string(&py_path_file)
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|_| "python3".to_string());
-        let sky_py = install.join("sky.py");
-
-        let mut cmd = Command::new(&python);
-        cmd.args(["-I", "-B"])
-            .arg(&sky_py)
-            .arg("run")
-            .arg("--project")
+        cmd.arg("--project")
             .arg(&policy.project)
             .arg(format!("--task={task}"))
             .arg("--check-timeout")
@@ -375,7 +414,7 @@ fn handle_tool_call(
 ) -> Result<JsonValue, String> {
     let mut guard = shared.0.lock().unwrap();
     // Re-verify policy SHA on every call.
-    guard.policy = Policy::load_and_verify(&guard.policy_path, &guard.policy_sha)?;
+    guard.policy = Policy::load_and_verify(&guard.policy_path, &guard.policy_sha, &guard.launcher)?;
     let install = guard.policy.installation.clone();
 
     match name {
@@ -472,7 +511,19 @@ fn handle_tool_call(
 }
 
 pub fn serve(policy_path: &Path, policy_sha: &str) -> i32 {
-    let policy = match Policy::load_and_verify(policy_path, policy_sha) {
+    serve_with(policy_path, policy_sha, Launcher::Package)
+}
+
+pub fn serve_standalone(policy_path: &Path, policy_sha: &str, binary: PathBuf) -> i32 {
+    serve_with(policy_path, policy_sha, Launcher::Standalone(binary))
+}
+
+pub fn verify_standalone(path: &Path, sha: &str, binary: PathBuf) -> Result<JsonValue, String> {
+    Ok(Policy::load_and_verify(path, sha, &Launcher::Standalone(binary))?.raw)
+}
+
+fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
+    let policy = match Policy::load_and_verify(policy_path, policy_sha, &launcher) {
         Ok(p) => p,
         Err(e) => {
             live_log::emit(vec![
@@ -509,6 +560,7 @@ pub fn serve(policy_path: &Path, policy_sha: &str) -> i32 {
     };
     let shared = Arc::new((
         Mutex::new(ServerState {
+            launcher,
             policy_path: policy_path.to_path_buf(),
             policy_sha: policy_sha.to_string(),
             policy,

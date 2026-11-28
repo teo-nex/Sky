@@ -17,6 +17,56 @@ use sky::sealed::{parse_policy, Policy};
 use super::util::{n, obj, opt_s, s};
 use super::Opts;
 
+const WORKER_OUTPUT_LIMIT: usize = 4_194_304;
+const OUTPUT_LIMIT_JSON: &str = "{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}";
+
+fn escaped_char_len(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\x08' | '\t' | '\n' | '\x0C' | '\r' => 2,
+        c if (c as u32) <= 0x1f => 6,
+        c => c.len_utf8(),
+    }
+}
+
+fn escaped_str_len(text: &str) -> usize {
+    text.chars().fold(2usize, |total, ch| {
+        total.saturating_add(escaped_char_len(ch))
+    })
+}
+
+fn json_encoded_len(value: &JsonValue) -> usize {
+    match value {
+        JsonValue::Null => 4,
+        JsonValue::Bool(true) => 4,
+        JsonValue::Bool(false) => 5,
+        JsonValue::Number(number) => number.len(),
+        JsonValue::String(text) => escaped_str_len(text),
+        JsonValue::Array(items) => {
+            let mut total = 1usize;
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    total = total.saturating_add(1);
+                }
+                total = total.saturating_add(json_encoded_len(item));
+            }
+            total.saturating_add(1)
+        }
+        JsonValue::Object(fields) => {
+            let mut total = 1usize;
+            for (index, (key, item)) in fields.iter().enumerate() {
+                if index > 0 {
+                    total = total.saturating_add(1);
+                }
+                total = total
+                    .saturating_add(escaped_str_len(key))
+                    .saturating_add(1)
+                    .saturating_add(json_encoded_len(item));
+            }
+            total.saturating_add(1)
+        }
+    }
+}
+
 fn encode(outcome: sky::model_loop::Outcome, tools_used: u64, terminal: bool) -> JsonValue {
     let ok = outcome.error.is_none();
     let turns = outcome
@@ -36,14 +86,18 @@ fn encode(outcome: sky::model_loop::Outcome, tools_used: u64, terminal: bool) ->
                     })
                     .collect(),
             );
-            obj(vec![
-                ("content", opt_s(turn.content.as_deref())),
-                ("finish_reason", opt_s(turn.finish_reason.as_deref())),
-                ("usage", turn.usage.unwrap_or(JsonValue::Null)),
-                ("tool_calls", calls),
-                ("tool_results", JsonValue::Array(turn.tool_results)),
-                ("error", opt_s(turn.error.as_deref())),
-            ])
+            let mut fields: Vec<(String, JsonValue)> = vec![
+                ("content".into(), opt_s(turn.content.as_deref())),
+                ("finish_reason".into(), opt_s(turn.finish_reason.as_deref())),
+                ("usage".into(), turn.usage.unwrap_or(JsonValue::Null)),
+                ("tool_calls".into(), calls),
+                ("tool_results".into(), JsonValue::Array(turn.tool_results)),
+                ("error".into(), opt_s(turn.error.as_deref())),
+            ];
+            if let Some(record) = turn.rejected_tool_turn {
+                fields.push(("rejected_tool_turn".into(), record.raw_assistant().clone()));
+            }
+            JsonValue::Object(fields)
         })
         .collect();
     obj(vec![
@@ -55,6 +109,44 @@ fn encode(outcome: sky::model_loop::Outcome, tools_used: u64, terminal: bool) ->
     ])
 }
 
+fn encode_limited(
+    outcome: sky::model_loop::Outcome,
+    tools_used: u64,
+    terminal: bool,
+) -> Result<String, ()> {
+    let value = encode(outcome, tools_used, terminal);
+    if json_encoded_len(&value) > WORKER_OUTPUT_LIMIT {
+        return Err(());
+    }
+    Ok(sky::json::stringify(&value))
+}
+
+fn print_output(
+    outcome: sky::model_loop::Outcome,
+    tools_used: u64,
+    terminal: bool,
+    exit_code: i32,
+) -> i32 {
+    match encode_limited(outcome, tools_used, terminal) {
+        Ok(json) => {
+            println!("{json}");
+            exit_code
+        }
+        Err(()) => {
+            println!("{OUTPUT_LIMIT_JSON}");
+            1
+        }
+    }
+}
+
+fn startup_outcome(error: &str) -> sky::model_loop::Outcome {
+    sky::model_loop::Outcome {
+        messages: JsonValue::Null,
+        turns: Vec::new(),
+        error: Some(error.to_string()),
+    }
+}
+
 fn prepare(run: &Path) -> Result<
     (
         PathBuf,
@@ -62,14 +154,21 @@ fn prepare(run: &Path) -> Result<
         Policy,
         model_cli_input::Inputs,
     ),
-    String,
+    &'static str,
 > {
     let project = run.join("project");
-    let contract_text = sky::contract::read_control_file(&run.join("task.contract"))?;
-    let operator_text = sky::contract::read_control_file(&run.join("operator.json"))?;
-    let policy = parse_policy(&operator_text)?;
-    let validated = sky::envelope::validate(&project, &contract_text, &policy)?;
-    let root = sky::native_fs::Root::open(run)?;
+    let contract_text = sky::contract::read_control_file(&run.join("task.contract"))
+        .map_err(|error| sky::model_cli_runtime::report_startup_failure("read_contract", &error))?;
+    let operator_text = sky::contract::read_control_file(&run.join("operator.json"))
+        .map_err(|error| sky::model_cli_runtime::report_startup_failure("read_operator", &error))?;
+    let policy = parse_policy(&operator_text)
+        .map_err(|error| sky::model_cli_runtime::report_startup_failure("parse_operator", &error))?;
+    let validated = sky::envelope::validate(&project, &contract_text, &policy).map_err(|error| {
+        sky::model_cli_runtime::report_startup_failure("validate_envelope", &error)
+    })?;
+    let root = sky::native_fs::Root::open(run).map_err(|error| {
+        sky::model_cli_runtime::report_startup_failure("open_run_root", &error)
+    })?;
     let inputs = model_cli_input::load(
         &root,
         "config.json",
@@ -77,7 +176,7 @@ fn prepare(run: &Path) -> Result<
         &validated.draft.budgets,
         &policy.budgets,
     )
-    .map_err(str::to_string)?;
+    .map_err(|error| sky::model_cli_runtime::report_startup_failure("load_route_and_request", error))?;
     Ok((project, contract_text, policy, inputs))
 }
 
@@ -91,42 +190,14 @@ pub fn run(opts: &Opts) -> i32 {
     };
     let (project, contract, policy, inputs) = match prepare(&run) {
         Ok(value) => value,
-        Err(error) => {
-            println!(
-                "{}",
-                sky::json::stringify(&obj(vec![
-                    ("ok", JsonValue::Bool(false)),
-                    ("error", s(error)),
-                    ("turns", JsonValue::Array(Vec::new())),
-                    ("tools_used", n(0)),
-                    ("terminal", JsonValue::Bool(false)),
-                ]))
-            );
-            return 2;
-        }
+        Err(error) => return print_output(startup_outcome(error), 0, false, 2),
     };
     let state = run.join("state");
     match sky::model_cli_runtime::run(&project, &contract, &policy, inputs, &state) {
         Ok(result) => {
             let code = if result.outcome.error.is_some() { 1 } else { 0 };
-            println!(
-                "{}",
-                sky::json::stringify(&encode(result.outcome, result.tools_used, result.terminal))
-            );
-            code
+            print_output(result.outcome, result.tools_used, result.terminal, code)
         }
-        Err(error) => {
-            println!(
-                "{}",
-                sky::json::stringify(&obj(vec![
-                    ("ok", JsonValue::Bool(false)),
-                    ("error", s(error)),
-                    ("turns", JsonValue::Array(Vec::new())),
-                    ("tools_used", n(0)),
-                    ("terminal", JsonValue::Bool(false)),
-                ]))
-            );
-            2
-        }
+        Err(error) => print_output(startup_outcome(error), 0, false, 2),
     }
 }

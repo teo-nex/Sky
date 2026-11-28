@@ -8,6 +8,11 @@ use std::io::Read;
 use std::path::Path;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::collections::HashMap;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::sync::{Mutex, OnceLock};
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use crate::contract::security_name_fold;
@@ -162,6 +167,114 @@ impl SecureRootDescriptor {
 struct FileMetaInfo {
     dev: u64,
     ino: u64,
+    size: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl FileMetaInfo {
+    /// Capture identity and change-detection metadata. The caller guarantees the
+    /// metadata comes from fstat on the open descriptor (or an equivalent
+    /// same-inode source), so the captured tuple always describes the exact file
+    /// the scanner holds open rather than a re-stat of a racing path.
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        FileMetaInfo {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            mtime_sec: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime_sec: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    }
+
+    /// Full identity-and-state equality. If every field matches, the inode is the
+    /// same object and no modification event can have happened in between: any
+    /// write, truncate, chmod, chown, link or utimensat updates ctime, and ctime
+    /// cannot be set backwards by userland.
+    fn same_file_state(&self, other: &FileMetaInfo) -> bool {
+        self.dev == other.dev
+            && self.ino == other.ino
+            && self.size == other.size
+            && self.mtime_sec == other.mtime_sec
+            && self.mtime_nsec == other.mtime_nsec
+            && self.ctime_sec == other.ctime_sec
+            && self.ctime_nsec == other.ctime_nsec
+    }
+
+    fn hash_cache_key(&self) -> HashCacheKey {
+        (
+            self.dev,
+            self.ino,
+            self.size,
+            self.mtime_sec,
+            self.mtime_nsec,
+            self.ctime_sec,
+            self.ctime_nsec,
+        )
+    }
+}
+
+/// Process-global content-hash cache key: (dev, ino, size, mtime sec+nsec,
+/// ctime sec+nsec). The ctime nanoseconds are a mandatory part of the key:
+/// mtime can be forged backwards by userland through utimensat, but ctime
+/// cannot — every modification event sets ctime to the current time and no
+/// userland API moves it backwards. A full key match therefore implies the
+/// inode is the same object whose content is byte-identical to the cached read
+/// (an attacker restoring identical content is harmless: same content hashes
+/// the same). The residual risk is two modification events landing in the same
+/// clock tick with identical nanosecond stamps, which is not attacker
+/// controllable and is accepted by the scan-window design.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+type HashCacheKey = (u64, u64, u64, i64, i64, i64, i64);
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+static CONTENT_HASH_CACHE: OnceLock<Mutex<HashMap<HashCacheKey, (String, u64)>>> = OnceLock::new();
+
+/// Hard bound on cache entries; simple clear-on-overflow keeps memory bounded
+/// without eviction-order complexity. 65536 entries is far beyond any single
+/// revision working set.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const CONTENT_HASH_CACHE_MAX_ENTRIES: usize = 65_536;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn hash_cache_lookup(key: &HashCacheKey) -> Option<(String, u64)> {
+    let cache = CONTENT_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let guard = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.get(key).cloned()
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn hash_cache_insert(key: &HashCacheKey, hash_hex: String, len: u64) {
+    let cache = CONTENT_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.len() >= CONTENT_HASH_CACHE_MAX_ENTRIES && !guard.contains_key(key) {
+        guard.clear();
+    }
+    guard.insert(*key, (hash_hex, len));
+}
+
+/// Test-only log of every full content read, keyed by absolute path so parallel
+/// tests can filter to their own tree. This is the primary evidence that the
+/// metadata fast path skips redundant content reads.
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+static CONTENT_READ_LOG: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+fn log_content_read(path: &Path) {
+    let log = CONTENT_READ_LOG.get_or_init(|| Mutex::new(Vec::new()));
+    let mut guard = log
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.push(path.to_string_lossy().to_string());
 }
 
 fn open_and_read_regular_file(
@@ -174,112 +287,200 @@ fn open_and_read_regular_file(
     {
         let value = _root.root.read(path_display, max_bytes as usize)?
             .ok_or("snapshot leaf absent")?;
-        return Ok((value.bytes, FileMetaInfo { dev: value.dev, ino: value.inode }));
+        let size = value.bytes.len() as u64;
+        return Ok((value.bytes, FileMetaInfo {
+            dev: value.dev,
+            ino: value.inode,
+            size,
+            mtime_sec: 0,
+            mtime_nsec: 0,
+            ctime_sec: 0,
+            ctime_nsec: 0,
+        }));
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        
-        const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
-
-        
-
-        let mut file = secure_open(path, O_NONBLOCK)
-            .map_err(|e| format!("cannot open file '{}': {e}", path_display))?;
-
-        let meta_before = file
-            .metadata()
-            .map_err(|e| format!("cannot access metadata for '{}': {e}", path_display))?;
-
-        if !meta_before.file_type().is_file() {
-            return Err(format!(
-                "file '{}' is not a regular file (symlinks, directories and devices are denied)",
-                path_display
-            ));
-        }
-
-        if meta_before.nlink() != 1 {
-            return Err(format!(
-                "file '{}' has link count {} (hard links denied)",
-                path_display,
-                meta_before.nlink()
-            ));
-        }
-
-        if meta_before.len() > max_bytes {
-            return Err(format!(
-                "file '{}' exceeds maximum allowed size of {} bytes",
-                path_display, max_bytes
-            ));
-        }
-
-        let mut buf = Vec::new();
-        file.by_ref()
-            .take(max_bytes + 1)
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("cannot read file '{}': {e}", path_display))?;
-
-        if buf.len() > max_bytes as usize {
-            return Err(format!(
-                "file '{}' exceeds maximum allowed size of {} bytes",
-                path_display, max_bytes
-            ));
-        }
-
-        let meta_after = file
-            .metadata()
-            .map_err(|e| format!("cannot access metadata after read for '{}': {e}", path_display))?;
-
-        if meta_before.dev() != meta_after.dev()
-            || meta_before.ino() != meta_after.ino()
-            || meta_before.len() != meta_after.len()
-            || meta_before.mtime() != meta_after.mtime()
-            || meta_before.mtime_nsec() != meta_after.mtime_nsec()
-            || meta_before.ctime() != meta_after.ctime()
-            || meta_before.ctime_nsec() != meta_after.ctime_nsec()
-            || meta_after.nlink() != 1
-            || buf.len() as u64 != meta_after.len()
-        {
-            return Err(format!(
-                "file '{}' metadata changed during read",
-                path_display
-            ));
-        }
-
-        let path_meta = fs::symlink_metadata(path)
-            .map_err(|e| format!("cannot verify file path '{}': {e}", path_display))?;
-
-        if !path_meta.file_type().is_file()
-            || path_meta.nlink() != 1
-            || path_meta.dev() != meta_before.dev()
-            || path_meta.ino() != meta_before.ino()
-            || path_meta.len() != meta_before.len()
-            || path_meta.mtime() != meta_before.mtime()
-            || path_meta.mtime_nsec() != meta_before.mtime_nsec()
-            || path_meta.ctime() != meta_before.ctime()
-            || path_meta.ctime_nsec() != meta_before.ctime_nsec()
-        {
-            return Err(format!(
-                "file '{}' path identity changed",
-                path_display
-            ));
-        }
-
-        let _ = secure_open(path, O_NONBLOCK)
-            .map_err(|e| format!("cannot re-verify file path '{}': {e}", path_display))?;
-
-        Ok((
-            buf,
-            FileMetaInfo {
-                dev: meta_before.dev(),
-                ino: meta_before.ino(),
-            },
-        ))
+        let (file, info) = secure_open_stat_regular_file(path, path_display, max_bytes)?;
+        return finish_verified_read(file, info, path, path_display, max_bytes);
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (path, path_display, max_bytes);
         Err("secure file read is only supported on macOS".to_string())
     }
+}
+
+/// Open a regular file through the no-symlink secure open path and capture full
+/// identity metadata from fstat on that same open descriptor. Enforces the
+/// regular-file, single-link and per-file size invariants before the caller
+/// decides whether content needs to be read at all, so the byte cap applies
+/// even when a cache hit lets the scanner skip reading entirely.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn secure_open_stat_regular_file(
+    path: &Path,
+    path_display: &str,
+    max_bytes: u64,
+) -> Result<(File, FileMetaInfo), String> {
+    const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+
+    let file = secure_open(path, O_NONBLOCK)
+        .map_err(|e| format!("cannot open file '{}': {e}", path_display))?;
+
+    // std File::metadata() is fstat on the open descriptor on Unix: the captured
+    // metadata describes the exact file the scanner holds open, never a re-stat
+    // of a possibly swapped path.
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot access metadata for '{}': {e}", path_display))?;
+
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "file '{}' is not a regular file (symlinks, directories and devices are denied)",
+            path_display
+        ));
+    }
+
+    if meta.nlink() != 1 {
+        return Err(format!(
+            "file '{}' has link count {} (hard links denied)",
+            path_display,
+            meta.nlink()
+        ));
+    }
+
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds maximum allowed size of {} bytes",
+            path_display, max_bytes
+        ));
+    }
+
+    Ok((file, FileMetaInfo::from_metadata(&meta)))
+}
+
+/// Pin the open-descriptor metadata against the visible path identity. The
+/// no-follow secure open already guarantees the descriptor was reached without
+/// symlink traversal; this comparison additionally detects the path having been
+/// swapped to a different inode around the open.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn verify_path_identity(
+    info: &FileMetaInfo,
+    path: &Path,
+    path_display: &str,
+) -> Result<(), String> {
+    let path_meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot verify file path '{}': {e}", path_display))?;
+
+    if !path_meta.file_type().is_file()
+        || path_meta.nlink() != 1
+        || path_meta.dev() != info.dev
+        || path_meta.ino() != info.ino
+        || path_meta.len() != info.size
+        || path_meta.mtime() != info.mtime_sec
+        || path_meta.mtime_nsec() != info.mtime_nsec
+        || path_meta.ctime() != info.ctime_sec
+        || path_meta.ctime_nsec() != info.ctime_nsec
+    {
+        return Err(format!(
+            "file '{}' path identity changed",
+            path_display
+        ));
+    }
+    Ok(())
+}
+
+/// Read file content from an already open, already fstat-validated descriptor
+/// and prove the file did not change during the read: metadata before and after
+/// the read must be identical, the link count must stay 1, the byte count must
+/// match the size, and the visible path identity must match the descriptor.
+/// The returned FileMetaInfo is therefore a proven-stable description of the
+/// exact bytes returned alongside it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn finish_verified_read(
+    mut file: File,
+    info: FileMetaInfo,
+    path: &Path,
+    path_display: &str,
+    max_bytes: u64,
+) -> Result<(Vec<u8>, FileMetaInfo), String> {
+    #[cfg(test)]
+    log_content_read(path);
+
+    let mut buf = Vec::new();
+    file.by_ref()
+        .take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("cannot read file '{}': {e}", path_display))?;
+
+    if buf.len() > max_bytes as usize {
+        return Err(format!(
+            "file '{}' exceeds maximum allowed size of {} bytes",
+            path_display, max_bytes
+        ));
+    }
+
+    let meta_after = file
+        .metadata()
+        .map_err(|e| format!("cannot access metadata after read for '{}': {e}", path_display))?;
+
+    let after = FileMetaInfo::from_metadata(&meta_after);
+
+    if !info.same_file_state(&after)
+        || meta_after.nlink() != 1
+        || buf.len() as u64 != meta_after.len()
+    {
+        return Err(format!(
+            "file '{}' metadata changed during read",
+            path_display
+        ));
+    }
+
+    verify_path_identity(&info, path, path_display)?;
+
+    const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+    let _ = secure_open(path, O_NONBLOCK)
+        .map_err(|e| format!("cannot re-verify file path '{}': {e}", path_display))?;
+
+    Ok((buf, info))
+}
+
+/// Baseline-file content read with the process-global hash cache. The size cap,
+/// regular-file and link-count invariants are enforced from the open-descriptor
+/// fstat before any cache decision, so oversized files error even on a hit.
+/// On a hit the cached hash is provably the hash of the current content (see
+/// HashCacheKey), and the fd-to-path identity is still pinned; on a miss the
+/// read verification path is identical to the uncached secure read.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn read_baseline_file_content(
+    _root: &SecureRootDescriptor,
+    full_path: &Path,
+    path_str: &str,
+) -> Result<(String, u64, FileMetaInfo), String> {
+    let (file, info) = secure_open_stat_regular_file(full_path, path_str, MAX_SNAPSHOT_FILE_BYTES)?;
+
+    let key = info.hash_cache_key();
+    if let Some((hash_hex, len)) = hash_cache_lookup(&key) {
+        verify_path_identity(&info, full_path, path_str)?;
+        return Ok((hash_hex, len, info));
+    }
+
+    let (bytes, info) = finish_verified_read(file, info, full_path, path_str, MAX_SNAPSHOT_FILE_BYTES)?;
+    let len = bytes.len() as u64;
+    let hash_hex = sha256::hex(&bytes);
+    hash_cache_insert(&key, hash_hex.clone(), len);
+    Ok((hash_hex, len, info))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn read_baseline_file_content(
+    root: &SecureRootDescriptor,
+    full_path: &Path,
+    path_str: &str,
+) -> Result<(String, u64, FileMetaInfo), String> {
+    let (bytes, info) = open_and_read_regular_file(root, full_path, path_str, MAX_SNAPSHOT_FILE_BYTES)?;
+    let len = bytes.len() as u64;
+    let hash_hex = sha256::hex(&bytes);
+    Ok((hash_hex, len, info))
 }
 
 fn collect_snapshot_once(

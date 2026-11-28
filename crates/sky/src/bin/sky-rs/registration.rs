@@ -29,6 +29,30 @@ impl Registration {
     }
 }
 
+/// Per-project fixed-policy registration, mirroring Python beta/agent.py
+/// mcp_entry(): the parent client launches a server pinned to exactly one
+/// project's policy, not the multi-project session server.
+pub fn policy_entry(base: &Path, policy_path: &str, policy_sha256: &str) -> Result<Registration, String> {
+    let cfg = config::load(base)?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let command = exe.to_str().ok_or("Executable path is not UTF-8")?.to_string();
+    Ok(Registration {
+        command,
+        args: vec![
+            "serve".into(),
+            "--standalone".into(),
+            "--policy".into(),
+            policy_path.into(),
+            "--policy-sha256".into(),
+            policy_sha256.into(),
+        ],
+        env_vars: if cfg.chatgpt { Vec::new() } else { vec![cfg.api_key_env] },
+        startup_timeout_sec: 20,
+        tool_timeout_sec: 720,
+        enabled_tools: None,
+    })
+}
+
 pub fn entry(base: &Path) -> Result<Registration, String> {
     let cfg = config::load(base)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;

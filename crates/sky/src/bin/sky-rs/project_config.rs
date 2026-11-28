@@ -144,7 +144,9 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
         if has("features") || audit.tables.iter().any(|t| t == "mcp_servers.sky") {
             return Err("Existing Codex features or Sky entry require manual merge".into());
         }
-        let mut entry = registration::entry(base)?;
+        let policy_path = util::require_str(registration, "policy")?;
+        let policy_sha = util::require_str(registration, "policy_sha256")?;
+        let mut entry = registration::policy_entry(base, &policy_path, &policy_sha)?;
         let mut prefix = String::new();
         let mut features =
             String::from("[features]\nmulti_agent = false\nmulti_agent_v2 = false\n");

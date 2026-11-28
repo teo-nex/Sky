@@ -280,6 +280,24 @@ fn inspect_image_architecture(mut command: Command, image: &str) -> Result<(), S
     Ok(())
 }
 
+/// Idempotent setup write: an identical existing file is a tolerated partial
+/// prefix (skip), different content is a hard error, otherwise publish
+/// atomically and record for rollback. Mirrors beta/sky.py setup items.
+fn write_setup_item(path: &Path, bytes: &[u8], written: &mut Vec<PathBuf>) -> Result<(), String> {
+    if let Ok(existing) = std::fs::read(path) {
+        if existing == bytes {
+            return Ok(());
+        }
+        return Err(format!(
+            "Partial setup data differs from this setup: {}",
+            path.display()
+        ));
+    }
+    util::write_new(path, bytes, 0o600)?;
+    written.push(path.to_path_buf());
+    Ok(())
+}
+
 pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let requested = opts.one("engine");
     let container = requested.filter(|s| matches!(*s, "podman" | "docker"));
@@ -388,21 +406,39 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         )?;
         config.validate()?;
     }
-    util::save_json(&base.join("runtime/engine.json"), &engine_doc)?;
-    let mut stored = config.to_json_value();
-    if config.chatgpt {
-        util::set_field(&mut stored, "provider", s("chatgpt"));
-        util::set_field(&mut stored, "model_turn_seconds", n(config.turn_seconds));
-    }
-    util::save_json(&config_path, &stored)?;
+    // Python setup contract (beta/sky.py): write config.json LAST, tolerate
+    // an identical partial prefix, and unwind everything written if setup
+    // fails — a failed setup must not wedge the installation.
+    let mut written: Vec<PathBuf> = Vec::new();
+    let setup_result = (|| -> Result<(), String> {
+        let mut engine_bytes = sky::json::stringify(&engine_doc).into_bytes();
+        engine_bytes.push(b'\n');
+        write_setup_item(&base.join("runtime/engine.json"), &engine_bytes, &mut written)?;
 
-    let python = opts
-        .one("python")
-        .map(PathBuf::from)
-        .or_else(|| engine::find_executable("python3"));
-    if let Some(python) = python {
-        let text = format!("{}\n", python.display());
-        util::write_new(&base.join("runtime/python.path"), text.as_bytes(), 0o600)?;
+        let python = opts
+            .one("python")
+            .map(PathBuf::from)
+            .or_else(|| engine::find_executable("python3"));
+        if let Some(python) = python {
+            let text = format!("{}\n", python.display());
+            write_setup_item(&base.join("runtime/python.path"), text.as_bytes(), &mut written)?;
+        }
+
+        let mut stored = config.to_json_value();
+        if config.chatgpt {
+            util::set_field(&mut stored, "provider", s("chatgpt"));
+            util::set_field(&mut stored, "model_turn_seconds", n(config.turn_seconds));
+        }
+        let mut config_bytes = sky::json::stringify(&stored).into_bytes();
+        config_bytes.push(b'\n');
+        write_setup_item(&config_path, &config_bytes, &mut written)?;
+        Ok(())
+    })();
+    if let Err(err) = setup_result {
+        for path in written.iter().rev() {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(err);
     }
 
     Ok(obj(vec![

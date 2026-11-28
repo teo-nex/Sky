@@ -144,7 +144,7 @@ pub fn tool_schema() -> JsonValue {
     "type": "function",
     "function": {
       "name": "code_write",
-      "description": "Write the complete content of a granted project-relative file. Create a missing granted file or replace an existing file after a fresh code_read. Existing-file writes consume the read freshness; reread before another write or edit. Runtime enforces exact writable paths, current hash, atomic mutation, backups and the 4 MiB limit. No parent directory creation, absolute paths, traversal or extra permissions. Empty content cannot erase an existing nonempty file: supply the complete replacement, or use an explicit code_change replace/delete for intentional removal. Empty new files remain allowed.",
+      "description": "Write the complete content of a granted project-relative file. Create a missing granted file or replace an existing file after a fresh code_read. Existing-file writes consume the read freshness; reread before another write or edit. Runtime enforces exact writable paths, current hash, atomic mutation, backups and the 4 MiB resulting-file limit. Large files must be built incrementally across multiple writes or edits because each call transports far less than that. No parent directory creation, absolute paths, traversal or extra permissions. Empty content cannot erase an existing nonempty file: supply the complete replacement, or use an explicit code_change replace/delete for intentional removal. Empty new files remain allowed.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,

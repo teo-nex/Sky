@@ -4,9 +4,9 @@
 
 //! `run` orchestration for the draft launcher.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -79,6 +79,13 @@ fn parse_check_timeout(opts: &Opts) -> Result<u64, String> {
     Ok(timeout)
 }
 
+fn decode_task_stdin(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() > 4000 {
+        return Err("Task input exceeds 4000 UTF-8 bytes".into());
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|_| "Task input must be valid UTF-8".into())
+}
+
 pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let started = Instant::now();
     let timeout = parse_check_timeout(opts)?;
@@ -89,32 +96,33 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     if project == base || project.starts_with(&base) || base.starts_with(&project) {
         return Err("Project and installation must be disjoint".into());
     }
-    if util::available_space(&base)?
-        < 5 * 1024 * 1024 * 1024
-    {
-        return Err("At least 5 GiB must be available on the installation volume".into());
+    let free_space = util::available_space(&base)?;
+    if free_space < 5 * 1024 * 1024 * 1024 {
+        return Err(format!(
+            "Sky needs at least 5 GiB free on its installation volume ({:.2} GiB available at {})",
+            free_space as f64 / 1024_f64.powi(3),
+            base.display()
+        ));
     }
     let config = config::load(&base)?;
     let engine = engine::resolve(opts.one("engine"), engine::installed(&base).as_deref())?;
 
     let task_file = opts.one("task-file");
-    let mut task_stdin = String::new();
-    let task = if opts.flag("task-stdin") {
+    let task_stdin = if opts.flag("task-stdin") {
         use std::io::Read;
         if opts.one("task").is_some() || opts.flag("stdio") {
             return Err("Conflicting task input modes".into());
         }
+        let mut bytes = Vec::new();
         std::io::stdin()
             .take(4001)
-            .read_to_string(&mut task_stdin)
-            .map_err(|_| "Invalid UTF-8 task")?;
-        if task_stdin.len() > 4000 {
-            return Err("Task exceeds byte limit".into());
-        }
-        Some(task_stdin.trim())
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Cannot read task input")?;
+        Some(decode_task_stdin(&bytes)?)
     } else {
-        opts.one("task")
+        None
     };
+    let task = task_stdin.as_deref().or_else(|| opts.one("task"));
     if task.is_some() == task_file.is_some() {
         return Err("Use exactly one of --task or --task-file".into());
     }
@@ -312,28 +320,31 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         ])
     });
 
-    let mut ok = interruption.is_none()
-        && exit_code == Some(0)
-        && response.get("ok") == Some(&JsonValue::Bool(true))
-        && response
-            .get("error")
-            .is_none_or(|v| matches!(v, JsonValue::Null));
+    let verification = if interruption.is_none() && exit_code == Some(0) {
+        completed_verification(&response, &docs.check_ids)
+    } else {
+        None
+    };
+    let mut ok = verification.is_some();
     let mut error: Option<String> = interruption.map(str::to_string).or_else(|| {
         response
             .get("error")
             .and_then(JsonValue::as_str)
             .map(str::to_string)
     });
+    let mut error_code = None;
+    if !ok && error.as_deref() == Some("TOOL_FAILED") && check_backend_failed(&response) {
+        error_code = Some("CHECK_BACKEND_FAILED");
+    }
     let mut receipt: Option<receipt::Receipt> = None;
     let mut writable_snaps = BTreeMap::new();
     if ok {
         match validate_verified(
             &run,
-            &response,
+            verification.expect("completed verification"),
             &selection,
             &scope.writable,
             &scope.creates,
-            &docs.check_ids,
         ) {
             Ok((value, snaps)) => {
                 receipt = Some(value);
@@ -345,10 +356,16 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             }
         }
     }
+    let mut status = match error.as_deref() {
+        Some("CANCELLED") => Some("CANCELLED"),
+        Some("DEADLINE_EXCEEDED" | "CHECK_TIMEOUT") => Some("TIMEOUT"),
+        _ => None,
+    };
     let mut checks_exceeded = Vec::new();
     if !ok && error.as_deref().is_none_or(|code| code == "INCOMPLETE_SUBMISSION") {
         checks_exceeded = timed_out_checks(&response, &docs.check_ids);
         if checks_exceeded.is_empty() {
+            status = Some("INCOMPLETE_SUBMISSION");
             if error.is_none() {
                 error = Some(
                     "INCOMPLETE_SUBMISSION: worker did not complete all acceptance checks".into(),
@@ -356,6 +373,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             }
         } else {
             error = Some("CHECK_TIMEOUT".into());
+            status = Some("TIMEOUT");
         }
     }
 
@@ -378,11 +396,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         }
     }
 
-    let terminal_status = match error.as_deref() {
-        Some("CANCELLED") => Some("CANCELLED"),
-        Some("DEADLINE_EXCEEDED" | "CHECK_TIMEOUT") => Some("TIMEOUT"),
-        _ => None,
-    };
+    let (attempts, worker_telemetry) =
+        worker_observations(&run.join("stderr.log"), error.as_deref());
+    let usage = worker_usage(&response, attempts);
     let seconds = started.elapsed().as_secs_f64();
     let mut result = obj(vec![
         ("ok", JsonValue::Bool(ok && apply_error.is_none())),
@@ -415,11 +431,24 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             "run_id",
             s(run.file_name().unwrap_or_default().to_string_lossy()),
         ),
+        ("check_backend", s(check_backend)),
+        ("telemetry_file", s("events.jsonl")),
+        ("worker_telemetry", worker_telemetry),
         ("source_changed_without_apply", JsonValue::Bool(false)),
-        ("usage", worker_usage(&response)),
+        ("usage", usage),
     ]);
-    if let Some(status) = terminal_status {
+    if let Some(status) = status {
         util::set_field(&mut result, "status", s(status));
+    }
+    if let Some(code) = error_code {
+        util::set_field(&mut result, "error_code", s(code));
+        if code == "CHECK_BACKEND_FAILED" {
+            util::set_field(
+                &mut result,
+                "next_step",
+                s("Run sky doctor and inspect check_start/check_done in the run events."),
+            );
+        }
     }
     if ok {
         if let Some(receipt) = &receipt {
@@ -444,6 +473,27 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             })
             .count();
         util::set_field(&mut result, "changed_file_count", n(changed as u64));
+        if let Some(verification) = verification {
+            let rows = verification
+                .get("checks")
+                .and_then(JsonValue::as_array)
+                .into_iter()
+                .flatten()
+                .map(|check| {
+                    obj(vec![
+                        (
+                            "id",
+                            check.get("id").cloned().unwrap_or(JsonValue::Null),
+                        ),
+                        (
+                            "passed",
+                            check.get("passed").cloned().unwrap_or(JsonValue::Null),
+                        ),
+                    ])
+                })
+                .collect();
+            util::set_field(&mut result, "checks", JsonValue::Array(rows));
+        }
     }
     if !checks_exceeded.is_empty() {
         util::set_field(
@@ -474,7 +524,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         vec![
             (
                 "status",
-                s(terminal_status.unwrap_or(if result_ok { "DONE" } else { "FAILED" })),
+                s(status.unwrap_or(if result_ok { "DONE" } else { "FAILED" })),
             ),
             ("submitted", JsonValue::Bool(ok)),
             ("applied", JsonValue::Bool(applied)),
@@ -720,40 +770,87 @@ fn spawn_worker(
             None => {}
         }
         if started.elapsed() > Duration::from_secs(MAX_RUN_SECONDS) {
-            let _ = write_cancel(&cancel_file, &cancel_source);
-            terminate(&mut child, cancel_file);
+            terminate(&mut child, &cancel_file);
             return Ok((None, true, false));
         }
         if cancel_source.exists() || external_cancel.is_some_and(Path::exists) {
-            let _ = write_cancel(&cancel_file, &cancel_source);
-            terminate(&mut child, cancel_file);
+            terminate(&mut child, &cancel_file);
             return Ok((None, false, true));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-fn write_cancel(cancel: &Path, source: &Path) -> Result<(), String> {
-    if source.exists() {
-        fs::write(cancel, b"1").map_err(|e| format!("cannot write cancel marker: {e}"))?;
-        return Ok(());
+fn ordinary_single_link(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !metadata.file_type().is_file() {
+        return false;
     }
-    if let Some(parent) = cancel.parent() {
-        if !parent.exists() {
-            let _ = fs::create_dir_all(parent);
-        }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.nlink() == 1
     }
-    fs::write(cancel, b"1").map_err(|e| format!("cannot write cancel marker: {e}"))
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.number_of_links() == 1
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        true
+    }
 }
 
-fn terminate(child: &mut std::process::Child, cancel: PathBuf) {
-    let until = Instant::now() + Duration::from_secs(25);
+fn write_cancel_marker(cancel: &Path) -> bool {
+    ordinary_single_link(cancel) && fs::write(cancel, b"1").is_ok()
+}
+
+fn wait_for_child(child: &mut std::process::Child, timeout: Duration) -> bool {
+    let until = Instant::now() + timeout;
     while Instant::now() < until {
         if let Ok(Some(_)) = child.try_wait() {
-            let _ = fs::write(&cancel, b"1");
-            return;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+    matches!(child.try_wait(), Ok(Some(_)))
+}
+
+fn terminate_child(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let _ = rustix::process::kill_process(
+            rustix::process::Pid::from_child(child),
+            rustix::process::Signal::TERM,
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child.kill();
+    }
+}
+
+fn terminate(child: &mut std::process::Child, cancel: &Path) {
+    let grace_until = Instant::now() + Duration::from_secs(25);
+    let mut signalled = false;
+    while Instant::now() < grace_until {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        if !signalled && write_cancel_marker(cancel) {
+            signalled = true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    terminate_child(child);
+    if wait_for_child(child, Duration::from_secs(20)) {
+        return;
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -763,13 +860,107 @@ fn read_response(run: &Path) -> Result<JsonValue, String> {
     util::read_json(&run.join("stdout.json"), 4_194_304)
 }
 
+fn json_truthy(value: &JsonValue) -> bool {
+    match value {
+        JsonValue::Null => false,
+        JsonValue::Bool(value) => *value,
+        JsonValue::Number(value) => value.parse::<f64>().is_ok_and(|number| number != 0.0),
+        JsonValue::String(value) => !value.is_empty(),
+        JsonValue::Array(value) => !value.is_empty(),
+        JsonValue::Object(value) => !value.is_empty(),
+    }
+}
+
+fn completed_verification<'a>(
+    response: &'a JsonValue,
+    check_ids: &[String],
+) -> Option<&'a JsonValue> {
+    if response.get("error").is_some_and(json_truthy) {
+        return None;
+    }
+    let turns = response.get("turns")?.as_array()?;
+    let last = turns.last()?;
+    if last
+        .get("error")
+        .is_some_and(|error| !matches!(error, JsonValue::Null))
+    {
+        return None;
+    }
+    let calls = last.get("tool_calls")?.as_array()?;
+    let results = last.get("tool_results")?.as_array()?;
+    if calls.is_empty()
+        || calls.len() != results.len()
+        || !results
+            .iter()
+            .all(|result| result.get("ok") == Some(&JsonValue::Bool(true)))
+    {
+        return None;
+    }
+    let call = calls.last()?;
+    let result = results.last()?;
+    if call.get("name").and_then(JsonValue::as_str) != Some("code_verify")
+        || call
+            .get("arguments")
+            .and_then(|arguments| arguments.get("complete"))
+            != Some(&JsonValue::Bool(true))
+        || result.get("id") != call.get("id")
+    {
+        return None;
+    }
+    let checks = result.get("checks")?.as_array()?;
+    if checks
+        .iter()
+        .any(|check| check.get("id").and_then(JsonValue::as_str).is_none())
+    {
+        return None;
+    }
+    let observed: BTreeSet<&str> = checks
+        .iter()
+        .filter_map(|check| check.get("id").and_then(JsonValue::as_str))
+        .collect();
+    let expected: BTreeSet<&str> = check_ids.iter().map(String::as_str).collect();
+    if observed != expected
+        || !checks
+            .iter()
+            .all(|check| check.get("passed") == Some(&JsonValue::Bool(true)))
+    {
+        return None;
+    }
+    Some(result)
+}
+
+fn verification_matches_receipt(verification: &JsonValue, revision: &str) -> bool {
+    verification.get("revision").and_then(JsonValue::as_str) == Some(revision)
+        && verification
+            .get("checks")
+            .and_then(JsonValue::as_array)
+            .is_some_and(|checks| {
+                checks.iter().all(|check| {
+                    check.get("revision").and_then(JsonValue::as_str) == Some(revision)
+                })
+            })
+}
+
+fn check_backend_failed(response: &JsonValue) -> bool {
+    response
+        .get("turns")
+        .and_then(JsonValue::as_array)
+        .and_then(|turns| turns.last())
+        .and_then(|turn| turn.get("tool_results"))
+        .and_then(JsonValue::as_array)
+        .is_some_and(|results| {
+            results.iter().any(|result| {
+                result.get("code").and_then(JsonValue::as_str) == Some("CHECK_BACKEND_FAILED")
+            })
+        })
+}
+
 fn validate_verified(
     run: &Path,
-    response: &JsonValue,
+    verification: &JsonValue,
     selection: &Selection,
     writable: &[String],
     creates: &[String],
-    check_ids: &[String],
 ) -> Result<
     (
         receipt::Receipt,
@@ -778,12 +969,18 @@ fn validate_verified(
     String,
 > {
     let receipt = receipt::load(&run.join("state"))?;
-    if receipt::last_verification_revision(response) != Some(receipt.revision.as_str()) {
+    if !verification_matches_receipt(verification, &receipt.revision) {
         return Err("Candidate receipt does not match the acceptance revision".into());
     }
-    let observed = receipt::last_check_ids(response);
-    if observed != check_ids.iter().cloned().collect() {
-        return Err("Acceptance checks differ from the sealed selection".into());
+    let expected_files: BTreeSet<&str> = selection
+        .files
+        .keys()
+        .map(String::as_str)
+        .chain(creates.iter().map(String::as_str))
+        .collect();
+    let actual_files: BTreeSet<&str> = receipt.files.keys().map(String::as_str).collect();
+    if actual_files != expected_files {
+        return Err("Candidate file set changed".into());
     }
     for (name, baseline) in selection.baselines() {
         if !writable.contains(&name) && receipt.files.get(&name) != Some(&baseline) {
@@ -793,13 +990,6 @@ fn validate_verified(
     let candidate = run.join("state/prepared/workspace");
     if !candidate.is_dir() {
         return Err("Candidate workspace missing".into());
-    }
-    for name in receipt.files.keys() {
-        if !selection.files.contains_key(name) && !creates.contains(name) {
-            return Err(format!(
-                "Candidate contains a file outside the sealed scope: {name}"
-            ));
-        }
     }
     let snaps = receipt.capture(&candidate, writable)?;
     for name in writable {
@@ -858,9 +1048,120 @@ fn timed_out_checks(response: &JsonValue, check_ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn worker_usage(response: &JsonValue) -> JsonValue {
+fn valid_protocol_reason(reason: &str) -> bool {
+    (1..=64).contains(&reason.len())
+        && reason
+            .bytes()
+            .all(|byte| byte == b'_' || byte.is_ascii_uppercase())
+}
+
+fn worker_observations(stderr: &Path, error: Option<&str>) -> (u64, JsonValue) {
+    let mut attempts = 0u64;
+    let mut measured = 0u64;
+    let mut total = 0u64;
+    let mut peak = 0u64;
+    let mut diagnostic = None;
+    if let Ok(file) = fs::File::open(stderr) {
+        let mut reader = BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+            if !line.starts_with(b"{") || line.len() > 2048 {
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(&line) else {
+                continue;
+            };
+            let Ok(event) = util::parse_json(text) else {
+                continue;
+            };
+            let Some(kind) = event.get("event").and_then(JsonValue::as_str) else {
+                continue;
+            };
+            let stage = event.get("stage").and_then(JsonValue::as_str);
+            if kind == "reasoning_route" {
+                attempts = attempts.saturating_add(1);
+                if let Some(size) = event
+                    .get("request_bytes")
+                    .and_then(JsonValue::as_u64)
+                    .filter(|size| (1..=256_000).contains(size))
+                {
+                    measured = measured.saturating_add(1);
+                    total = total.saturating_add(size);
+                    peak = peak.max(size);
+                }
+            } else if error == Some("CONTEXT_LIMIT")
+                && kind == "context_limit"
+                && stage == Some("append_tool_history")
+            {
+                let limit = event.get("limit_bytes").and_then(JsonValue::as_u64);
+                let history = event.get("history_bytes").and_then(JsonValue::as_u64);
+                if let (Some(limit), Some(history)) = (limit, history) {
+                    if history <= limit && limit <= 192_000 {
+                        diagnostic = Some(obj(vec![
+                            ("stage", s("append_tool_history")),
+                            ("limit_bytes", n(limit)),
+                            ("history_bytes", n(history)),
+                        ]));
+                    }
+                }
+            } else if error == Some("PROTOCOL_ERROR")
+                && kind == "model_protocol_failure"
+                && matches!(
+                    stage,
+                    Some("http_framing")
+                        | Some("sse_decode")
+                        | Some("sse_finish")
+                        | Some("stream_event")
+                        | Some("stream_finish")
+                )
+            {
+                if let Some(reason) = event
+                    .get("reason")
+                    .and_then(JsonValue::as_str)
+                    .filter(|reason| valid_protocol_reason(reason))
+                {
+                    diagnostic = Some(obj(vec![
+                        ("stage", s(stage.unwrap_or_default())),
+                        ("reason", s(reason)),
+                    ]));
+                }
+            }
+        }
+    }
+    let measured_requests = measured > 0;
+    let mut telemetry = vec![
+        (
+            "request_bytes".to_string(),
+            if measured_requests {
+                n(total)
+            } else {
+                JsonValue::Null
+            },
+        ),
+        (
+            "peak_request_bytes".to_string(),
+            if measured_requests {
+                n(peak)
+            } else {
+                JsonValue::Null
+            },
+        ),
+        ("measured_requests".to_string(), n(measured)),
+    ];
+    if let Some(diagnostic) = diagnostic {
+        telemetry.push(("diagnostic".to_string(), diagnostic));
+    }
+    (attempts, JsonValue::Object(telemetry))
+}
+
+fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
     let turns = response.get("turns").and_then(JsonValue::as_array);
-    let attempts = turns.map(Vec::len).unwrap_or(0) as u64;
     let mut known = [0u64; 3];
     let mut counts = [0u64; 3];
     if let Some(turns) = turns {
@@ -887,12 +1188,13 @@ fn worker_usage(response: &JsonValue) -> JsonValue {
             ];
             for (index, value) in values.into_iter().enumerate() {
                 if let Some(value) = value {
-                    known[index] += value;
-                    counts[index] += 1;
+                    known[index] = known[index].saturating_add(value);
+                    counts[index] = counts[index].saturating_add(1);
                 }
             }
         }
     }
+    let attempts = observed_attempts.max(turns.map(Vec::len).unwrap_or(0) as u64);
     let complete = attempts > 0 && counts[0] == attempts && counts[1] == attempts;
     let state = if complete {
         "complete"
@@ -908,6 +1210,13 @@ fn worker_usage(response: &JsonValue) -> JsonValue {
             JsonValue::Null
         }
     };
+    let names = ["input_tokens", "output_tokens", "cached_input_tokens"];
+    let mut known_rows = Vec::new();
+    for index in 0..3 {
+        if counts[index] > 0 {
+            known_rows.push((names[index].to_string(), n(known[index])));
+        }
+    }
     obj(vec![
         ("state", s(state)),
         ("observed_attempts", n(attempts)),
@@ -921,14 +1230,7 @@ fn worker_usage(response: &JsonValue) -> JsonValue {
                 JsonValue::Null
             },
         ),
-        (
-            "known_tokens",
-            obj(vec![
-                ("input_tokens", n(known[0])),
-                ("output_tokens", n(known[1])),
-                ("cached_input_tokens", n(known[2])),
-            ]),
-        ),
+        ("known_tokens", JsonValue::Object(known_rows)),
         (
             "usage_counts",
             obj(vec![

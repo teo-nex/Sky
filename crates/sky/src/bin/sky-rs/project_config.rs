@@ -1,8 +1,7 @@
 //! Optional project integration. Originals and expected digests live in the
 //! installation, never in a project-controlled rollback document.
 use super::{Opts, registration, util};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
+use sky::json::JsonValue;
 use sky::native_fs::{FileSnapshot, Root};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,14 +16,13 @@ fn record_dir(base: &Path, project: &Path) -> Result<PathBuf, String> {
         .join(sky::sha256::hex(text.as_bytes())))
 }
 
-fn restore(project: &Root, name: &str, row: &Value) -> Result<(), String> {
-    let expected = row["installed"]
-        .as_str()
+fn restore(project: &Root, name: &str, row: &JsonValue) -> Result<(), String> {
+    let expected = row
+        .get("installed")
+        .and_then(JsonValue::as_str)
         .ok_or("Invalid integration receipt")?;
-    if let Some(encoded) = row["before"].as_str() {
-        let bytes = STANDARD
-            .decode(encoded)
-            .map_err(|_| "Invalid integration backup")?;
+    if let Some(encoded) = row.get("before").and_then(JsonValue::as_str) {
+        let bytes = sky::b64::decode_standard(encoded).map_err(|_| "Invalid integration backup")?;
         project.replace(name, expected, &bytes)?;
     } else {
         project.remove(name, expected)?;
@@ -75,33 +73,33 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
             Root::open(&codex)?.read("config.toml", 1_048_576)?
         };
         let bytes = old.as_ref().map(|f| f.bytes.as_slice()).unwrap_or(&[]);
-        let doc = std::str::from_utf8(bytes)
-            .map_err(|_| "Invalid Codex config")?
-            .parse::<toml::Table>()
-            .map_err(|_| "Invalid Codex TOML")?;
-        if doc.contains_key("features")
-            || doc.get("mcp_servers").and_then(|s| s.get("sky")).is_some()
-        {
+        let text = std::str::from_utf8(bytes).map_err(|_| "Invalid Codex config")?;
+        let audit = super::toml_mini::audit(text).map_err(|_| "Invalid Codex TOML")?;
+        let has = |name: &str| {
+            audit.top_keys.iter().any(|k| k == name) || audit.tables.iter().any(|t| t == name)
+        };
+        if has("features") || audit.tables.iter().any(|t| t == "mcp_servers.sky") {
             return Err("Existing Codex features or Sky entry require manual merge".into());
         }
-        let mut entry: Value = serde_json::from_str(&sky::json::stringify(
-            registration.get("mcp").ok_or("Missing MCP entry")?,
-        ))
-        .map_err(|_| "Invalid registration")?;
+        let mut entry = registration::entry(base)?;
         let mut prefix = String::new();
         let mut features =
             String::from("[features]\nmulti_agent = false\nmulti_agent_v2 = false\n");
         if opts.flag("codex-handoff-only") {
             if ["agents", "web_search", "sandbox_mode", "approval_policy"]
                 .iter()
-                .any(|k| doc.contains_key(*k))
+                .any(|k| has(k))
             {
                 return Err("Existing permissions require manual merge".into());
             }
             prefix.push_str("web_search = \"disabled\"\nsandbox_mode = \"read-only\"\napproval_policy = \"never\"\n");
             features.push_str("shell_tool = false\nunified_exec = false\napps = false\nplugins = false\ncode_mode = false\n\n[agents]\nenabled = false\n");
-            entry["enabled_tools"] =
-                json!(["sky_run_plan", "sky_status", "sky_result", "sky_cancel"]);
+            entry.enabled_tools = Some(vec![
+                "sky_run_plan".into(),
+                "sky_status".into(),
+                "sky_result".into(),
+                "sky_cancel".into(),
+            ]);
         }
         let mut pre = prefix.into_bytes();
         pre.extend_from_slice(bytes);
@@ -117,14 +115,34 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
     )?;
     fs::create_dir(&record).map_err(|e| e.to_string())?;
     util::set_mode(&record, 0o700)?;
-    let mut targets = json!({});
+    let mut target_rows = Vec::new();
     for (name, old, bytes) in &updates {
-        targets[name] = json!({"installed":sky::sha256::hex(bytes),"before":old.as_ref().map(|s:&FileSnapshot|STANDARD.encode(&s.bytes))});
+        let before = old
+            .as_ref()
+            .map(|s: &FileSnapshot| util::s(sky::b64::encode_standard(&s.bytes)))
+            .unwrap_or(JsonValue::Null);
+        target_rows.push((
+            name.to_string(),
+            util::obj(vec![
+                ("installed", util::s(sky::sha256::hex(bytes))),
+                ("before", before),
+            ]),
+        ));
     }
-    let receipt = json!({"project":project,"policy_sha256":util::require_str(registration,"policy_sha256")?,"targets":targets,"created_codex":new_codex});
+    let targets = JsonValue::Object(target_rows);
+    let project_text = project.to_str().ok_or("Non-Unicode project")?;
+    let receipt = util::obj(vec![
+        ("project", util::s(project_text)),
+        (
+            "policy_sha256",
+            util::s(util::require_str(registration, "policy_sha256")?),
+        ),
+        ("targets", targets.clone()),
+        ("created_codex", JsonValue::Bool(new_codex)),
+    ]);
     util::write_new(
         &record.join("integration.json"),
-        receipt.to_string().as_bytes(),
+        sky::json::stringify(&receipt).as_bytes(),
         0o600,
     )?;
     if new_codex {
@@ -138,7 +156,8 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
         };
         if let Err(err) = outcome {
             for (prev, _, _) in updates[..index].iter().rev() {
-                restore(&root, prev, &targets[prev])?;
+                let row = targets.get(prev).ok_or("Invalid integration receipt")?;
+                restore(&root, prev, row)?;
             }
             if new_codex {
                 let _ = fs::remove_dir(&codex);
@@ -161,23 +180,26 @@ pub fn inspect(base: &Path, project: &str, remove: bool) -> Result<sky::json::Js
     let document = Root::open(&dir)?
         .read("integration.json", 4 * 1024 * 1024)?
         .ok_or("Missing integration receipt")?;
-    let record: Value =
-        serde_json::from_slice(&document.bytes).map_err(|_| "Invalid integration receipt")?;
-    if record["project"].as_str() != project.to_str() {
+    let record: JsonValue = sky::json::parse_control(
+        std::str::from_utf8(&document.bytes).map_err(|_| "Invalid integration receipt")?,
+    )
+    .map_err(|_| "Invalid integration receipt")?;
+    if record.get("project").and_then(JsonValue::as_str) != project.to_str() {
         return Err("Mismatched registered project".into());
     }
-    let hash = record["policy_sha256"]
-        .as_str()
+    let hash = record
+        .get("policy_sha256")
+        .and_then(JsonValue::as_str)
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or("Invalid policy digest")?;
     let folder = base.join("policies");
     let name = format!("{hash}.json");
     for target in TARGETS {
-        if let Some(row) = record["targets"].get(target) {
+        if let Some(row) = record.get("targets").and_then(|rows| rows.get(target)) {
             let file = root
                 .read(target, 2_000_000)?
                 .ok_or("Managed project file disappeared")?;
-            if row["installed"] != file.sha256 {
+            if row.get("installed").and_then(JsonValue::as_str) != Some(file.sha256.as_str()) {
                 return Err(format!("Managed {target} changed; merge manually"));
             }
         }
@@ -189,11 +211,11 @@ pub fn inspect(base: &Path, project: &str, remove: bool) -> Result<sky::json::Js
     )?;
     if remove {
         for target in TARGETS.into_iter().rev() {
-            if let Some(row) = record["targets"].get(target) {
+            if let Some(row) = record.get("targets").and_then(|rows| rows.get(target)) {
                 restore(&root, target, row)?;
             }
         }
-        if record["created_codex"] == true {
+        if record.get("created_codex").and_then(JsonValue::as_bool) == Some(true) {
             let _ = fs::remove_dir(project.join(".codex"));
         }
         Root::open(&folder)?.remove(&name, hash)?;

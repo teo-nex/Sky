@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-use crate::json::{parse as parse_json, stringify, JsonValue};
+use crate::json::{parse_control as parse_json, stringify, JsonValue};
 use crate::live_log;
 use crate::sha256;
 
@@ -347,27 +347,102 @@ pub fn tools_list_json() -> JsonValue {
     )])
 }
 
-fn policy_tools(policy:&Policy)->JsonValue {
-    let mut doc:serde_json::Value = serde_json::from_str(&stringify(&tools_list_json())).expect("static tools");
-    let tools=doc["tools"].as_array_mut().expect("tool list");
-    let feedback=policy.raw.get("parent_feedback").and_then(JsonValue::as_bool)==Some(true);
-    let id=serde_json::json!({"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"});
-    let mut tool=|name:&str,desc:&str,props:serde_json::Value,required:&[&str]| tools.push(serde_json::json!({
-        "name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}}));
+fn object(fields: Vec<(&str, JsonValue)>) -> JsonValue {
+    JsonValue::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+fn policy_tools(policy: &Policy) -> JsonValue {
+    let mut doc = parse_json(&stringify(&tools_list_json())).expect("static tools");
+    let JsonValue::Object(fields) = &mut doc else {
+        panic!("static tools");
+    };
+    let tools_index = fields
+        .iter()
+        .position(|(key, _)| key == "tools")
+        .expect("tool list");
+    let tools = match &mut fields[tools_index].1 {
+        JsonValue::Array(rows) => rows,
+        _ => panic!("tool list"),
+    };
+    let feedback = policy.raw.get("parent_feedback").and_then(JsonValue::as_bool) == Some(true);
+    let id = || {
+        object(vec![
+            ("type", JsonValue::String("string".into())),
+            ("pattern", JsonValue::String("^[A-Za-z0-9_-]{1,64}$".into())),
+        ])
+    };
     if feedback {
-        tool("sky_review","Read the pending verified candidate for parent review.",serde_json::json!({"request_id":id}),&["request_id"]);
-        tool("sky_feedback","Reply to an exact review round.",serde_json::json!({"request_id":id,"round":{"type":"integer"},
-            "request_sha256":{"type":"string"},"decision":{"enum":["accept","revise","reject"]},"feedback":{"type":"string"}}),
-            &["request_id","round","request_sha256","decision","feedback"]);
+        tools.push(tool_schema(
+            "sky_review",
+            "Read the pending verified candidate for parent review.",
+            vec![("request_id".into(), id())],
+            &["request_id"],
+        ));
+        tools.push(tool_schema(
+            "sky_feedback",
+            "Reply to an exact review round.",
+            vec![
+                ("request_id".into(), id()),
+                (
+                    "round".into(),
+                    object(vec![("type", JsonValue::String("integer".into()))]),
+                ),
+                (
+                    "request_sha256".into(),
+                    object(vec![("type", JsonValue::String("string".into()))]),
+                ),
+                (
+                    "decision".into(),
+                    object(vec![(
+                        "enum",
+                        JsonValue::Array(vec![
+                            JsonValue::String("accept".into()),
+                            JsonValue::String("revise".into()),
+                            JsonValue::String("reject".into()),
+                        ]),
+                    )]),
+                ),
+                (
+                    "feedback".into(),
+                    object(vec![("type", JsonValue::String("string".into()))]),
+                ),
+            ],
+            &["request_id", "round", "request_sha256", "decision", "feedback"],
+        ));
     } else {
-        tool("sky_run_plan","Delegate up to eight ordered steps to one worker.",serde_json::json!({"request_id":id,
-            "steps":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":8}}),&["request_id","steps"]);
+        tools.push(tool_schema(
+            "sky_run_plan",
+            "Delegate up to eight ordered steps to one worker.",
+            vec![
+                ("request_id".into(), id()),
+                (
+                    "steps".into(),
+                    object(vec![
+                        ("type", JsonValue::String("array".into())),
+                        (
+                            "items",
+                            object(vec![("type", JsonValue::String("string".into()))]),
+                        ),
+                        ("minItems", JsonValue::Number("1".into())),
+                        ("maxItems", JsonValue::Number("8".into())),
+                    ]),
+                ),
+            ],
+            &["request_id", "steps"],
+        ));
     }
-    if feedback { tools.retain(|t|t["name"]!="sky_run"); }
-    if policy.raw.get("handoff_only").and_then(JsonValue::as_bool)==Some(true) {
-        tools.retain(|t|matches!(t["name"].as_str(),Some("sky_run_plan"|"sky_status"|"sky_result"|"sky_cancel")));
+    if feedback {
+        tools.retain(|t| t.get("name").and_then(JsonValue::as_str) != Some("sky_run"));
     }
-    parse_json(&doc.to_string()).expect("valid tool schemas")
+    if policy.raw.get("handoff_only").and_then(JsonValue::as_bool) == Some(true) {
+        tools.retain(|t| {
+            matches!(
+                t.get("name").and_then(JsonValue::as_str),
+                Some("sky_run_plan" | "sky_status" | "sky_result" | "sky_cancel")
+            )
+        });
+    }
+    parse_json(&stringify(&doc)).expect("valid tool schemas")
 }
 
 fn spawn_job_thread(shared: Arc<(Mutex<ServerState>, Condvar)>, request_id: String) {

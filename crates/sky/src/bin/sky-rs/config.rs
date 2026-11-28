@@ -7,8 +7,11 @@
 //! Local gateways use the core protocol directly. For HTTPS providers the
 //! launcher creates a temporary worker route and retains the upstream key.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use sky::json::JsonValue;
 
@@ -174,12 +177,19 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
         })
         .to_string();
     let reasoning_effort = opts.one("reasoning-effort").unwrap_or("high").to_string();
+    let turn_seconds = match opts.one("model-turn-seconds") {
+        Some(_) if !opts.flag("chatgpt") => {
+            return Err("--model-turn-seconds requires --chatgpt".into());
+        }
+        Some(text) => turn_budget(Some(
+            text.parse()
+                .map_err(|_| "Model turn budget must be an integer between 30 and 900 seconds.")?,
+        ))?,
+        None => turn_budget(None)?,
+    };
     let config = ConfigFile {
         chatgpt: opts.flag("chatgpt"),
-        turn_seconds: turn_budget(
-            opts.one("model-turn-seconds")
-                .map(|s| s.parse().unwrap_or(0)),
-        )?,
+        turn_seconds,
         base_url,
         model,
         api_key_env,
@@ -192,6 +202,109 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
     Ok(config)
 }
 
+fn expected_image_architecture() -> &'static str {
+    if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    }
+}
+
+fn bounded_pipe(mut reader: impl Read) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    reader
+        .by_ref()
+        .take(1_048_577)
+        .read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn inspect_image_architecture(
+    kind: &str,
+    binary: &Path,
+    endpoint: &str,
+    image: &str,
+) -> Result<(), String> {
+    // container_engine::provision intentionally keeps its engine invocation private and
+    // does not expose the inspected Architecture field. Repeat the same pinned CLI
+    // invocation here rather than trusting a mutable image reference or host order.
+    let mut command = Command::new(binary);
+    command.env_clear();
+    for name in [
+        "HOME",
+        "USERPROFILE",
+        "SystemRoot",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "XDG_RUNTIME_DIR",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    if kind == "docker" {
+        command.arg("--host").arg(endpoint);
+    } else {
+        command.arg("--remote").arg("--url").arg(endpoint);
+    }
+    let mut child = command
+        .args(["image", "inspect", image])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "Cannot start OCI CLI".to_string())?;
+    let stdout = child.stdout.take().ok_or("Missing engine stdout")?;
+    let stderr = child.stderr.take().ok_or("Missing engine stderr")?;
+    let stdout_reader = std::thread::spawn(move || bounded_pipe(stdout));
+    let stderr_reader = std::thread::spawn(move || bounded_pipe(stderr));
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|_| "Cannot wait for OCI process".to_string())?
+        {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("OCI image inspection timed out".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| "OCI reader stopped".to_string())?
+        .map_err(|_| "Cannot read OCI stdout".to_string())?;
+    let _stderr = stderr_reader
+        .join()
+        .map_err(|_| "OCI reader stopped".to_string())?
+        .map_err(|_| "Cannot read OCI stderr".to_string())?;
+    if stdout.len() > 1_048_576 {
+        return Err("Invalid image inspection".into());
+    }
+    if !status.success() {
+        return Err("The pinned worker image could not be inspected after download.".into());
+    }
+    let text = std::str::from_utf8(&stdout).map_err(|_| "Invalid image inspection")?;
+    let rows = sky::json::parse_control(text).map_err(|_| "Invalid image inspection")?;
+    let inspected = rows
+        .as_array()
+        .and_then(|items| items.first())
+        .ok_or("Invalid image inspection")?;
+    let architecture = inspected
+        .get("Architecture")
+        .and_then(JsonValue::as_str)
+        .ok_or("Invalid image inspection")?;
+    let expected = expected_image_architecture();
+    if architecture != expected {
+        return Err(format!("Expected volume-free linux/{expected} toolchain image"));
+    }
+    Ok(())
+}
+
 pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let requested = opts.one("engine");
     let container = requested.filter(|s| matches!(*s, "podman" | "docker"));
@@ -200,7 +313,9 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     {
         return Err("Unknown setup engine".into());
     }
-    if container.is_some() && opts.flag("native-sandbox") {
+    if opts.flag("native-sandbox")
+        && requested.is_some_and(|s| !matches!(s, "native" | "native_macos"))
+    {
         return Err("Choose one execution engine".into());
     }
     if container.is_none()
@@ -215,6 +330,13 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         || requested.is_none() && cfg!(target_os = "macos");
     if native && !cfg!(target_os = "macos") {
         return Err("--native-sandbox is supported on macOS only.".into());
+    }
+    if requested.is_none() && !native {
+        return Err(
+            "Choose an isolated setup engine: pass --engine docker or --engine podman with a pinned image. \
+             Use --engine host only as an explicit opt-in for trusted unsandboxed checks."
+                .into(),
+        );
     }
     let mut config = create_config(opts)?;
     let config_path = base.join("config.json");
@@ -252,14 +374,17 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
                 }
             })
             .ok_or("Specify --engine-endpoint unix:///absolute/path/to/local/socket")?;
+        let image = opts
+            .one("image")
+            .ok_or("Container setup requires --image repository@sha256:digest")?;
         let profile = sky::container_engine::provision(
             kind,
             &binary,
             endpoint,
-            opts.one("image")
-                .ok_or("Container setup requires --image repository@sha256:digest")?,
+            image,
             opts.flag("pull-image"),
         )?;
+        inspect_image_architecture(kind, &binary, endpoint, image)?;
         util::parse_json(&profile.to_string())?
     } else {
         obj(vec![
@@ -272,13 +397,15 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     };
     if config.chatgpt {
         let authenticated =
-            crate::oauth_store::Session::open(base)?.load()?["refresh_token"].is_string();
-        let runtime = super::oauth::runtime()?;
+            {
+                let doc = crate::oauth_store::Session::open(base)?.load()?;
+                doc.get("refresh_token").and_then(JsonValue::as_str).is_some()
+            };
         if !authenticated {
-            runtime.block_on(super::oauth::login(base, false))?;
+            super::oauth::login(base, false)?;
         }
         config.model = super::oauth::select_model(
-            &runtime.block_on(super::oauth::models(base))?,
+            &super::oauth::models(base)?,
             opts.one("model"),
         )?;
         config.validate()?;
@@ -317,12 +444,12 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
 }
 
 fn disk_free_bytes(base: &Path) -> Option<u64> {
-    fs2::available_space(base).ok()
+    util::available_space(base).ok()
 }
 
 fn probe_model(base: &Path, config: &ConfigFile) -> Result<(), String> {
     if config.chatgpt {
-        return super::oauth::runtime()?.block_on(super::oauth::check_model(base, &config.model));
+        return super::oauth::check_model(base, &config.model);
     }
     let (worker, bridge) = config.worker_route(base)?;
     let cfg = sky::model_client::Config::parse(&worker.text())?;
@@ -346,9 +473,12 @@ fn probe_model(base: &Path, config: &ConfigFile) -> Result<(), String> {
 
 fn check_isolation(base: &Path, engine: &str) -> Result<(), String> {
     if engine == "host" {
-        return Ok(());
+        return Err(
+            "Host checks are unsandboxed; doctor cannot verify worker isolation for --engine host"
+                .into(),
+        );
     }
-    let probe = tempfile::tempdir_in(base).map_err(|_| "Cannot create doctor workspace")?;
+    let probe = util::TempDir::new_in(base)?;
     let root = probe.path().canonicalize().map_err(|e| e.to_string())?;
     let workspace = root.join("workspace");
     let scratch = root.join("scratch");
@@ -394,13 +524,17 @@ fn check_isolation(base: &Path, engine: &str) -> Result<(), String> {
 }
 
 pub fn doctor(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
+    super::install::verify(base)?;
     let config = load(base)?;
     let availability = engine::detect();
     let installed = engine::installed(base);
     let key_available = if config.chatgpt {
-        crate::oauth_store::Session::open(base)?.load()?["refresh_token"].is_string()
+        {
+                let doc = crate::oauth_store::Session::open(base)?.load()?;
+                doc.get("refresh_token").and_then(JsonValue::as_str).is_some()
+            }
     } else {
-        std::env::var_os(&config.api_key_env).is_some()
+        std::env::var_os(&config.api_key_env).is_some_and(|value| !value.is_empty())
     };
     let free = disk_free_bytes(base);
     let mut out = obj(vec![
@@ -510,5 +644,46 @@ mod tests {
             create_config(&opts).unwrap().base_url,
             "https://example.test/v1"
         );
+    }
+
+    #[test]
+    fn model_turn_budget_requires_chatgpt() {
+        let mut opts = Opts::default();
+        opts.values.insert("model".into(), vec!["m".into()]);
+        opts.values
+            .insert("model-turn-seconds".into(), vec!["300".into()]);
+        assert_eq!(
+            create_config(&opts).unwrap_err(),
+            "--model-turn-seconds requires --chatgpt"
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn non_macos_setup_does_not_default_to_host() {
+        let mut opts = Opts::default();
+        opts.values.insert("model".into(), vec!["m".into()]);
+        let error = setup(Path::new("/definitely/not/a/sky/install"), &opts).unwrap_err();
+        assert!(error.contains("explicit opt-in"), "got: {error}");
+    }
+
+    #[test]
+    fn native_flag_conflicts_with_host_engine() {
+        let mut opts = Opts::default();
+        opts.flags.insert("native-sandbox".into());
+        opts.values.insert("engine".into(), vec!["host".into()]);
+        opts.values.insert("model".into(), vec!["m".into()]);
+        let error = setup(Path::new("/definitely/not/a/sky/install"), &opts).unwrap_err();
+        assert_eq!(error, "Choose one execution engine");
+    }
+
+    #[test]
+    fn image_architecture_matches_python_platform_rule() {
+        let expected = if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "amd64"
+        };
+        assert_eq!(expected_image_architecture(), expected);
     }
 }

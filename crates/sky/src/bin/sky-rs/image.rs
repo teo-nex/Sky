@@ -1,19 +1,22 @@
 //! Explicit trusted-project dependency preparation. Never invoked during inference.
 use super::{Opts, selection, util};
-use serde_json::{Value, json};
+use sky::json::JsonValue;
 use std::fs;
 use std::path::Path;
 use std::process::Stdio;
 
 pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
     let text = sky::contract::read_control_file(&base.join("runtime/engine.json"))?;
-    let cfg: Value = serde_json::from_str(&text).map_err(|_| "Invalid engine configuration")?;
+    let cfg: JsonValue =
+        sky::json::parse_control(&text).map_err(|_| "Invalid engine configuration")?;
     let cli = sky::container_engine::Engine::load(&cfg)?;
-    let image_id = cfg["image_id"]
-        .as_str()
+    let image_id = cfg
+        .get("image_id")
+        .and_then(JsonValue::as_str)
         .ok_or("Missing pinned base image")?;
-    let image = cfg["image"]
-        .as_str()
+    let image = cfg
+        .get("image")
+        .and_then(JsonValue::as_str)
         .ok_or("Missing pinned base reference")?;
     let tag = opts.one("tag").ok_or("Supply --tag sky-NAME:VERSION")?;
     let valid = |s: &str| {
@@ -73,7 +76,7 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         util::ensure_dir(path.parent().ok_or("Invalid source")?, 0o700)?;
         util::write_new(&path, &snap.bytes, 0o644)?;
     }
-    let inspect = |name: &str| -> Result<Value, String> {
+    let inspect = |name: &str| -> Result<JsonValue, String> {
         let out = cli
             .command()
             .args(["image", "inspect", name])
@@ -83,11 +86,16 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         if !out.status.success() {
             return Err("Image not installed".into());
         }
-        let rows: Value =
-            serde_json::from_slice(&out.stdout).map_err(|_| "Invalid image inspection")?;
-        Ok(rows[0].clone())
+        let text = std::str::from_utf8(&out.stdout).map_err(|_| "Invalid image inspection")?;
+        let rows: JsonValue =
+            sky::json::parse_control(text).map_err(|_| "Invalid image inspection")?;
+        Ok(rows
+            .as_array()
+            .and_then(|rows| rows.first())
+            .cloned()
+            .unwrap_or(JsonValue::Null))
     };
-    if inspect(image)?["Id"] != image_id {
+    if inspect(image)?.get("Id").and_then(JsonValue::as_str) != Some(image_id) {
         return Err("Pinned base image changed".into());
     }
     let reference = if image.starts_with("sha256:") {
@@ -144,11 +152,21 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
     }
     dockerfile.push_str("WORKDIR /\n");
     util::write_new(&out.join("Dockerfile"), dockerfile.as_bytes(), 0o600)?;
+    let project_files = JsonValue::Object(
+        selected
+            .baselines()
+            .into_iter()
+            .map(|(name, sha256)| (name, util::s(sha256)))
+            .collect(),
+    );
+    let inputs = util::obj(vec![
+        ("project_files", project_files),
+        ("base_id", util::s(image_id)),
+        ("allow_unlocked", JsonValue::Bool(unlocked)),
+    ]);
     util::write_new(
         &out.join("INPUTS.json"),
-        json!({"project_files":selected.baselines(),"base_id":image_id,"allow_unlocked":unlocked})
-            .to_string()
-            .as_bytes(),
+        sky::json::stringify(&inputs).as_bytes(),
         0o600,
     )?;
     let log = fs::File::create_new(out.join("build.log")).map_err(|e| e.to_string())?;
@@ -161,24 +179,37 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         .stderr(log)
         .status()
         .map_err(|_| "Cannot execute image build")?;
-    if !status.success() || inspect(&reference)?["Id"] != image_id {
+    if !status.success()
+        || inspect(&reference)?.get("Id").and_then(JsonValue::as_str) != Some(image_id)
+    {
         return Err("Build failed or base changed; inspect build.log".into());
     }
     let result = inspect(tag)?;
-    if result["Config"]["Volumes"]
-        .as_object()
-        .is_some_and(|v| !v.is_empty())
+    if result
+        .get("Config")
+        .and_then(|config| config.get("Volumes"))
+        .and_then(JsonValue::as_object)
+        .is_some_and(|volumes| !volumes.is_empty())
     {
         return Err("Result image has implicit mounts".into());
     }
     util::write_new(
         &out.join("IMAGE.json"),
-        result.to_string().as_bytes(),
+        sky::json::stringify(&result).as_bytes(),
         0o600,
     )?;
+    let result_id = result.get("Id").cloned().unwrap_or(JsonValue::Null);
+    let evidence = out.to_str().expect("path contains invalid UTF-8 characters");
     println!(
         "{}",
-        json!({"ok":true,"image":result["Id"],"base":image_id,"network_during_preparation":true,"model_calls":0,"evidence":out})
+        util::obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("image", result_id),
+            ("base", util::s(image_id)),
+            ("network_during_preparation", JsonValue::Bool(true)),
+            ("model_calls", util::n(0)),
+            ("evidence", util::s(evidence)),
+        ])
     );
     Ok(0)
 }

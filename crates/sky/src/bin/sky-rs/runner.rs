@@ -6,9 +6,10 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sky::json::JsonValue;
 
@@ -22,6 +23,50 @@ use super::{Opts, VERSION, unique_id};
 
 const MAX_RUN_SECONDS: u64 = 630;
 
+fn run_event(trace: &Path, event: &str, fields: Vec<(&str, JsonValue)>) {
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0);
+    let mut row = vec![
+        ("schema".to_string(), n(1)),
+        ("ts_ms".to_string(), n(ts_ms)),
+        ("event".to_string(), s(event)),
+    ];
+    row.extend(
+        fields
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value)),
+    );
+    let line = sky::json::stringify(&JsonValue::Object(row)) + "\n";
+    if let Ok(mut file) = OpenOptions::new().append(true).open(trace) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+fn phase_done(trace: &Path, phase: &str, started: Instant, ok: bool) {
+    run_event(
+        trace,
+        &format!("{phase}_done"),
+        vec![
+            ("ok", JsonValue::Bool(ok)),
+            ("elapsed_ms", n(started.elapsed().as_millis() as u64)),
+        ],
+    );
+}
+
+fn parse_check_timeout(opts: &Opts) -> Result<u64, String> {
+    let timeout: u64 = opts
+        .one("check-timeout")
+        .unwrap_or("120")
+        .parse()
+        .map_err(|_| "--check-timeout must be an integer")?;
+    if !(1..=120).contains(&timeout) {
+        return Err("--check-timeout must be in 1..120".into());
+    }
+    Ok(timeout)
+}
+
 pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let started = Instant::now();
     let project = PathBuf::from(opts.one("project").ok_or("--project is required")?);
@@ -31,7 +76,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     if project == base || project.starts_with(&base) || base.starts_with(&project) {
         return Err("Project and installation must be disjoint".into());
     }
-    if fs2::available_space(&base).map_err(|_| "Cannot determine available run space")?
+    if util::available_space(&base)?
         < 5 * 1024 * 1024 * 1024
     {
         return Err("At least 5 GiB must be available on the installation volume".into());
@@ -76,11 +121,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             selection::MAX_CHECKS
         ));
     }
-    let timeout: u64 = opts
-        .one("check-timeout")
-        .unwrap_or("120")
-        .parse()
-        .map_err(|_| "--check-timeout must be an integer")?;
+    let timeout = parse_check_timeout(opts)?;
 
     let pinned = parse_pinned(opts.one("pinned-check-inputs").unwrap_or("{}"))?;
     let scoped = opts.flag("scoped");
@@ -131,7 +172,34 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     util::ensure_dir(&run, 0o700)?;
     let public = run.join("project");
     util::ensure_dir(&public, 0o700)?;
-    snapshot_files(&public, &selection, &baselines)?;
+    let trace = run.join("events.jsonl");
+    util::write_new(&trace, b"", 0o600)?;
+    let check_backend = match engine {
+        Engine::NativeMacos => "macos-seatbelt",
+        Engine::Host => "host",
+        Engine::Docker | Engine::Podman => "oci",
+    };
+    run_event(
+        &trace,
+        "run_start",
+        vec![
+            ("check_backend", s(check_backend)),
+            ("apply_requested", JsonValue::Bool(opts.flag("apply"))),
+            ("checks", n(commands.len() as u64)),
+        ],
+    );
+    let snapshot_started = Instant::now();
+    run_event(
+        &trace,
+        "snapshot_start",
+        vec![
+            ("selected_files", n(selection.files.len() as u64)),
+            ("writable_files", n(scope.writable.len() as u64)),
+        ],
+    );
+    let snapshot_result = snapshot_files(&public, &selection, &baselines);
+    phase_done(&trace, "snapshot", snapshot_started, snapshot_result.is_ok());
+    snapshot_result?;
     if let Some(name) = task_file {
         if baselines.get(name) != selection.files.get(name).map(|v| &v.sha256) {
             return Err("Task file changed during snapshot".into());
@@ -160,7 +228,11 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     )?;
     save_json(&run.join("draft.json"), &docs.draft.to_json_value())?;
     save_json(&run.join("operator.json"), &docs.policy.to_json_value())?;
-    let sealed = contract::seal(&public, &docs)?;
+    let seal_started = Instant::now();
+    run_event(&trace, "seal_start", vec![]);
+    let sealed_result = contract::seal(&public, &docs);
+    phase_done(&trace, "seal", seal_started, sealed_result.is_ok());
+    let sealed = sealed_result?;
     util::write_new(&run.join("task.contract"), sealed.as_bytes(), 0o600)?;
     let mut request = contract::request(&goal);
     if let Some(control) = opts.one("parent-feedback-control") {
@@ -206,6 +278,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         .or_else(|| std::env::var_os("SKY_CANCEL_FILE").map(PathBuf::from));
     let (exit_code, timed_out, cancelled) = spawn_worker(
         &run,
+        &trace,
         &config.api_key_env,
         bridge.as_ref(),
         engine,
@@ -213,12 +286,13 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         cancel_path.as_deref(),
     )?;
     drop(bridge);
-    if timed_out || cancelled {
-        return Err(format!(
-            "Run cancelled/timed out; partial artifacts retained at {}",
-            run.display()
-        ));
-    }
+    let interruption = if timed_out {
+        Some("DEADLINE_EXCEEDED")
+    } else if cancelled {
+        Some("CANCELLED")
+    } else {
+        None
+    };
     let response = read_response(&run).unwrap_or_else(|_| {
         obj(vec![
             ("ok", JsonValue::Bool(false)),
@@ -227,15 +301,18 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         ])
     });
 
-    let mut ok = exit_code == Some(0)
+    let mut ok = interruption.is_none()
+        && exit_code == Some(0)
         && response.get("ok") == Some(&JsonValue::Bool(true))
         && response
             .get("error")
             .is_none_or(|v| matches!(v, JsonValue::Null));
-    let mut error: Option<String> = response
-        .get("error")
-        .and_then(JsonValue::as_str)
-        .map(str::to_string);
+    let mut error: Option<String> = interruption.map(str::to_string).or_else(|| {
+        response
+            .get("error")
+            .and_then(JsonValue::as_str)
+            .map(str::to_string)
+    });
     let mut receipt: Option<receipt::Receipt> = None;
     let mut writable_snaps = BTreeMap::new();
     if ok {
@@ -280,6 +357,11 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         }
     }
 
+    let terminal_status = match error.as_deref() {
+        Some("CANCELLED") => Some("CANCELLED"),
+        Some("DEADLINE_EXCEEDED" | "CHECK_TIMEOUT") => Some("TIMEOUT"),
+        _ => None,
+    };
     let seconds = started.elapsed().as_secs_f64();
     let mut result = obj(vec![
         ("ok", JsonValue::Bool(ok && apply_error.is_none())),
@@ -315,6 +397,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         ("source_changed_without_apply", JsonValue::Bool(false)),
         ("usage", worker_usage(&response)),
     ]);
+    if let Some(status) = terminal_status {
+        util::set_field(&mut result, "status", s(status));
+    }
     if ok {
         if let Some(receipt) = &receipt {
             util::set_field(
@@ -340,18 +425,45 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         util::set_field(&mut result, "changed_file_count", n(changed as u64));
     }
     if let Some(name) = task_file {
-        util::set_field(
-            &mut result,
-            "status",
-            s(if ok && apply_error.is_none() {
-                "DONE"
-            } else {
-                "FAILED"
-            }),
-        );
+        if result.get("status").is_none() {
+            util::set_field(
+                &mut result,
+                "status",
+                s(if ok && apply_error.is_none() {
+                    "DONE"
+                } else {
+                    "FAILED"
+                }),
+            );
+        }
         util::set_field(&mut result, "task_input_sha256", s(baselines[name].clone()));
     }
     save_json(&run.join("RESULT.json"), &result)?;
+    let result_ok = result.get("ok") == Some(&JsonValue::Bool(true));
+    run_event(
+        &trace,
+        "run_done",
+        vec![
+            (
+                "status",
+                s(terminal_status.unwrap_or(if result_ok { "DONE" } else { "FAILED" })),
+            ),
+            ("submitted", JsonValue::Bool(ok)),
+            ("applied", JsonValue::Bool(applied)),
+            ("ok", JsonValue::Bool(result_ok)),
+            (
+                "usage",
+                result
+                    .get("usage")
+                    .cloned()
+                    .unwrap_or(JsonValue::Null),
+            ),
+            (
+                "elapsed_ms",
+                n((seconds * 1000.0).round().max(0.0) as u64),
+            ),
+        ],
+    );
     if opts.flag("stdio") {
         println!(
             "{}",
@@ -364,7 +476,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     } else {
         println!("{}", sky::json::stringify(&result));
     }
-    let code = if result.get("ok") == Some(&JsonValue::Bool(true)) {
+    let code = if interruption.is_some() {
+        2
+    } else if result.get("ok") == Some(&JsonValue::Bool(true)) {
         0
     } else {
         1
@@ -482,6 +596,7 @@ fn snapshot_files(
 
 fn spawn_worker(
     run: &Path,
+    events: &Path,
     key_env: &str,
     bridge: Option<&super::provider::Bridge>,
     engine: Engine,
@@ -527,7 +642,6 @@ fn spawn_worker(
         "SystemRoot",
         "USERPROFILE",
         "SKY_STATUS_FILE",
-        "SKY_EVENT_LOG",
     ] {
         if name == key_env {
             continue;
@@ -536,6 +650,7 @@ fn spawn_worker(
             command.env(name, value);
         }
     }
+    command.env("SKY_RUN_EVENTS", events);
     if let Some(bridge) = bridge {
         command.env("SKY_WORKER_ROUTE_TOKEN", &bridge.token);
     } else {

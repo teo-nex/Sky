@@ -5,8 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use fs2::FileExt;
-use serde_json::{Value, json};
+use sky::json::{self, JsonValue};
 
 pub struct Session {
     dir: PathBuf,
@@ -65,6 +64,69 @@ fn restrict_directory(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn try_lock_exclusive(file: &File) -> Result<(), ()> {
+    use std::os::fd::AsFd;
+    rustix::fs::flock(
+        file.as_fd(),
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )
+    .map_err(|_| ())
+}
+
+#[cfg(windows)]
+fn try_lock_exclusive(file: &File) -> Result<(), ()> {
+    use std::os::windows::io::AsRawHandle;
+    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 2;
+    const LOCKFILE_FAIL_IMMEDIATELY: u32 = 1;
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: usize,
+    }
+    unsafe {
+        extern "system" {
+            fn LockFileEx(
+                file: usize,
+                flags: u32,
+                reserved: u32,
+                low: u32,
+                high: u32,
+                overlapped: *mut Overlapped,
+            ) -> i32;
+        }
+        let mut overlapped = Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            offset_high: 0,
+            event: 0,
+        };
+        if LockFileEx(
+            file.as_raw_handle() as usize,
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        ) == 0
+        {
+            return Err(());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn try_lock_exclusive(_file: &File) -> Result<(), ()> {
+    // Platforms without a locking primitive serialize on the create_new
+    // staging discipline inside write(); the beta targets only unix/windows.
+    Ok(())
+}
+
 impl Session {
     pub fn open(base: &Path) -> Result<Self, String> {
         let dir = base
@@ -108,12 +170,12 @@ impl Session {
             .map_err(|_| "Cannot open credential lock")?;
         let end = Instant::now() + Duration::from_secs(30);
         loop {
-            match FileExt::try_lock_exclusive(&lock) {
+            match try_lock_exclusive(&lock) {
                 Ok(()) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end => {
+                Err(()) if Instant::now() < end => {
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                Err(_) => return Err("Another Sky process is updating the session".into()),
+                Err(()) => return Err("Another Sky process is updating the session".into()),
             }
         }
         Ok(Self { dir, _lock: lock })
@@ -140,30 +202,46 @@ impl Session {
     }
 
     fn write(&self, name: &str, data: &[u8]) -> Result<(), String> {
-        let mut tmp =
-            tempfile::NamedTempFile::new_in(&self.dir).map_err(|_| "Cannot stage credentials")?;
-        tmp.write_all(data)
-            .and_then(|_| tmp.as_file().sync_all())
-            .map_err(|_| "Cannot save credentials")?;
-        tmp.persist(self.dir.join(name))
-            .map_err(|_| "Cannot publish credentials")?;
-        Ok(())
+        let mut random = [0u8; 8];
+        sky::secutil::fill_random(&mut random).map_err(|_| "Cannot stage credentials")?;
+        let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let staging = self.dir.join(format!(".stage-{suffix}"));
+        let result = (|| -> Result<(), String> {
+            {
+                let mut options = OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let mut file = options
+                    .open(&staging)
+                    .map_err(|_| "Cannot stage credentials")?;
+                file.write_all(data)
+                    .and_then(|_| file.sync_all())
+                    .map_err(|_| "Cannot save credentials")?;
+            }
+            super::util::atomic_rename(&staging, &self.dir.join(name))
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&staging);
+        }
+        result
     }
 
-    pub fn load(&self) -> Result<Value, String> {
+    pub fn load(&self) -> Result<JsonValue, String> {
         match self.read("chatgpt.json")? {
             Some(data) => {
-                serde_json::from_slice(&data).map_err(|_| "Invalid credential document".into())
+                let text = std::str::from_utf8(&data).map_err(|_| "Invalid credential document")?;
+                json::parse_control(text).map_err(|_| "Invalid credential document".into())
             }
-            None => Ok(json!({})),
+            None => Ok(JsonValue::Object(vec![])),
         }
     }
 
-    pub fn save(&self, value: &Value) -> Result<(), String> {
-        self.write(
-            "chatgpt.json",
-            &serde_json::to_vec(value).map_err(|_| "Invalid credentials")?,
-        )
+    pub fn save(&self, value: &JsonValue) -> Result<(), String> {
+        self.write("chatgpt.json", json::stringify(value).as_bytes())
     }
 
     pub fn host_id(&self) -> Result<String, String> {
@@ -186,7 +264,7 @@ impl Session {
             return Ok(id);
         }
         let mut bytes = [0u8; 16];
-        getrandom::getrandom(&mut bytes).map_err(|_| "Cannot generate host identity")?;
+        sky::secutil::fill_random(&mut bytes).map_err(|_| "Cannot generate host identity")?;
         bytes[6] = (bytes[6] & 15) | 64;
         bytes[8] = (bytes[8] & 63) | 128;
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();

@@ -1,17 +1,19 @@
 //! The remote side of Sky stdio v1. No API credentials travel in these frames.
 use super::util;
-use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
+use sky::json::{self, JsonValue};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use tokio::sync::oneshot;
 
 type Reply = Result<(u16, Vec<u8>), String>;
-type Turn = (Vec<u8>, oneshot::Sender<Reply>);
+type Turn = (Vec<u8>, mpsc::Sender<Reply>);
 pub struct Relay(mpsc::SyncSender<Turn>);
 
-fn next(input: &mut impl BufRead, n: u64) -> Result<Value, String> {
+fn object(fields: Vec<(&str, JsonValue)>) -> JsonValue {
+    JsonValue::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+fn next(input: &mut impl BufRead, n: u64) -> Result<JsonValue, String> {
     let mut data = Vec::new();
     input
         .take(32769)
@@ -20,11 +22,22 @@ fn next(input: &mut impl BufRead, n: u64) -> Result<Value, String> {
     if data.len() > 32768 || data.last() != Some(&b'\n') {
         return Err("Invalid relay framing".into());
     }
-    let value: Value = serde_json::from_slice(&data).map_err(|_| "Invalid relay JSON")?;
-    if value["v"] != 1 || value["n"] != n {
+    let text = std::str::from_utf8(&data).map_err(|_| "Invalid relay JSON")?;
+    let value: JsonValue = json::parse_control(text).map_err(|_| "Invalid relay JSON")?;
+    let version = value.get("v").and_then(JsonValue::as_u64);
+    let number = value.get("n").and_then(JsonValue::as_u64);
+    if version != Some(1) || number != Some(n) {
         return Err("Mismatched relay frame".into());
     }
     Ok(value)
+}
+
+fn exactly_keys(value: &JsonValue, count: usize) -> bool {
+    value.as_object().is_some_and(|rows| rows.len() == count)
+}
+
+fn frame_number(value: &JsonValue, key: &str) -> Option<u64> {
+    value.get(key).and_then(JsonValue::as_u64)
 }
 
 fn turn(root: &Path, n: u64, raw: &[u8], input: &mut impl BufRead) -> Reply {
@@ -32,61 +45,87 @@ fn turn(root: &Path, n: u64, raw: &[u8], input: &mut impl BufRead) -> Reply {
     let write = |suffix: &str, b: &[u8]| util::write_new(&stem.with_extension(suffix), b, 0o600);
     let hash = sky::sha256::hex(raw);
     write("request.json", raw)?;
-    write("intent.json",json!({"n":n,"request_sha256":hash,"request_bytes":raw.len(),"retry":false,"credential_scope":"none_in_rpc"}).to_string().as_bytes())?;
-    let request =
-        json!({"v":1,"type":"request","n":n,"body_b64":STANDARD.encode(raw),"sha256":hash});
+    let intent = object(vec![
+        ("n", JsonValue::Number(n.to_string())),
+        ("request_sha256", JsonValue::String(hash.clone())),
+        ("request_bytes", JsonValue::Number(raw.len().to_string())),
+        ("retry", JsonValue::Bool(false)),
+        ("credential_scope", JsonValue::String("none_in_rpc".into())),
+    ]);
+    write("intent.json", json::stringify(&intent).as_bytes())?;
+    let request = object(vec![
+        ("v", JsonValue::Number("1".into())),
+        ("type", JsonValue::String("request".into())),
+        ("n", JsonValue::Number(n.to_string())),
+        ("body_b64", JsonValue::String(sky::b64::encode_standard(raw))),
+        ("sha256", JsonValue::String(hash)),
+    ]);
     {
         let mut out = io::stdout().lock();
-        writeln!(out, "{request}")
+        writeln!(out, "{}", json::stringify(&request))
             .and_then(|_| out.flush())
             .map_err(|_| "RPC write failed")?;
     }
     let headers = next(input, n)?;
-    let status = headers["status"]
-        .as_u64()
+    let status = frame_number(&headers, "status")
         .filter(|n| (200..=599).contains(n))
         .ok_or("Invalid relay status")? as u16;
-    if headers["type"] != "headers"
-        || headers.as_object().is_none_or(|v| v.len() != 5)
-        || !headers["headers"].as_object().is_some_and(|m| {
-            m.iter().all(|(k, v)| {
+    let header_keys_valid = headers
+        .get("headers")
+        .and_then(JsonValue::as_object)
+        .is_some_and(|rows| {
+            rows.iter().all(|(key, value)| {
                 matches!(
-                    k.as_str(),
+                    key.as_str(),
                     "content-type" | "x-request-id" | "x-omniroute-request-id"
-                ) && v
+                ) && value
                     .as_str()
                     .is_some_and(|s| s.len() <= 1024 && !s.chars().any(char::is_control))
             })
-        })
+        });
+    if headers.get("type").and_then(JsonValue::as_str) != Some("headers")
+        || !exactly_keys(&headers, 5)
+        || !header_keys_valid
     {
         return Err("Invalid relay headers".into());
     }
     let mut body = Vec::new();
-    let mut seq = 0;
+    let mut seq = 0u64;
     loop {
         let frame = next(input, n)?;
-        if frame["type"] == "end" {
+        let kind = frame.get("type").and_then(JsonValue::as_str);
+        if kind == Some("end") {
             let digest = sky::sha256::hex(&body);
-            if frame.as_object().is_none_or(|v| v.len() != 5)
-                || frame["bytes"] != body.len()
-                || frame["sha256"] != digest
+            if !exactly_keys(&frame, 5)
+                || frame_number(&frame, "bytes") != Some(body.len() as u64)
+                || frame.get("sha256").and_then(JsonValue::as_str) != Some(digest.as_str())
             {
                 return Err("Relay response digest mismatch".into());
             }
             write("sse", &body)?;
-            write("receipt.json",json!({"n":n,"http_status":status,"response_bytes":body.len(),"response_sha256":digest,
-                "chunks":seq,"rpc_complete":true,"authoritative_usage":false}).to_string().as_bytes())?;
+            let receipt = object(vec![
+                ("n", JsonValue::Number(n.to_string())),
+                ("http_status", JsonValue::Number(status.to_string())),
+                ("response_bytes", JsonValue::Number(body.len().to_string())),
+                ("response_sha256", JsonValue::String(digest)),
+                ("chunks", JsonValue::Number(seq.to_string())),
+                ("rpc_complete", JsonValue::Bool(true)),
+                ("authoritative_usage", JsonValue::Bool(false)),
+            ]);
+            write("receipt.json", json::stringify(&receipt).as_bytes())?;
             return Ok((status, body));
         }
-        if frame["type"] != "chunk"
-            || frame["seq"] != seq
-            || frame.as_object().is_none_or(|v| v.len() != 5)
+        if kind != Some("chunk") || frame_number(&frame, "seq") != Some(seq) || !exactly_keys(&frame, 5)
         {
             return Err("Invalid chunk sequence".into());
         }
-        let chunk = STANDARD
-            .decode(frame["data_b64"].as_str().ok_or("Missing chunk")?)
-            .map_err(|_| "Invalid relay base64")?;
+        let chunk = sky::b64::decode_standard(
+            frame
+                .get("data_b64")
+                .and_then(JsonValue::as_str)
+                .ok_or("Missing chunk")?,
+        )
+        .map_err(|_| "Invalid relay base64")?;
         if chunk.is_empty() || chunk.len() > 8192 || body.len() + chunk.len() > 16 * 1024 * 1024 {
             return Err("Relay size limit".into());
         }
@@ -114,12 +153,12 @@ impl Relay {
         Ok(Self(tx))
     }
 
-    pub async fn request(&self, body: Vec<u8>) -> Result<(u16, Vec<u8>), u16> {
+    pub fn request(&self, body: Vec<u8>) -> Result<(u16, Vec<u8>), u16> {
         if body.len() > 256_000 {
             return Err(413);
         }
-        let (tx, rx) = oneshot::channel();
+        let (tx, rx) = mpsc::channel();
         self.0.try_send((body, tx)).map_err(|_| 502u16)?;
-        rx.await.map_err(|_| 502u16)?.map_err(|_| 502)
+        rx.recv().map_err(|_| 502u16)?.map_err(|_| 502)
     }
 }

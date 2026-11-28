@@ -1,12 +1,26 @@
 //! Parent replies are bound to the worker's immutable request bytes and round.
+use crate::json::{JsonValue, parse_control, stringify};
 use crate::native_fs::Root;
-use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 struct Pending {
     state: Root,
     name: String,
-    value: Value,
+    value: JsonValue,
+}
+
+fn object(fields: Vec<(&str, JsonValue)>) -> JsonValue {
+    JsonValue::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+fn set_object_field(value: &mut JsonValue, key: &str, field: JsonValue) {
+    if let JsonValue::Object(rows) = value {
+        if let Some(index) = rows.iter().position(|(k, _)| k == key) {
+            rows[index].1 = field;
+        } else {
+            rows.push((key.into(), field));
+        }
+    }
 }
 
 fn pending(job: &Path, install: &str) -> Result<Option<Pending>, String> {
@@ -14,16 +28,20 @@ fn pending(job: &Path, install: &str) -> Result<Option<Pending>, String> {
     if !channel.try_exists().map_err(|e| e.to_string())? {
         return Ok(None);
     }
-    let doc: Value = serde_json::from_str(&crate::contract::read_control_file(&channel)?)
-        .map_err(|_| "Invalid parent channel")?;
-    let run = PathBuf::from(doc["run"].as_str().ok_or("Missing bound run")?);
+    let text = crate::contract::read_control_file(&channel)?;
+    let doc: JsonValue = parse_control(&text).map_err(|_| "Invalid parent channel")?;
+    let run = PathBuf::from(
+        doc.get("run")
+            .and_then(JsonValue::as_str)
+            .ok_or("Missing bound run")?,
+    );
     let state = run.join("state");
     if run.parent() != Some(Path::new(install).join("runs").as_path())
         || !run
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|s| s.starts_with("run-"))
-        || doc["state"].as_str() != state.to_str()
+        || doc.get("state").and_then(JsonValue::as_str) != state.to_str()
     {
         return Err("Invalid bound run".into());
     }
@@ -51,14 +69,19 @@ fn pending(job: &Path, install: &str) -> Result<Option<Pending>, String> {
         let snapshot = root
             .read(name.to_str().unwrap(), 262144)?
             .ok_or("Missing review request")?;
-        let mut value: Value =
-            serde_json::from_slice(&snapshot.bytes).map_err(|_| "Invalid review request")?;
-        if value["round"].as_u64() != round.parse().ok()
-            || value["candidate"].as_str() != state.join("prepared/workspace").to_str()
+        let text = std::str::from_utf8(&snapshot.bytes).map_err(|_| "Invalid review request")?;
+        let mut value: JsonValue = parse_control(text).map_err(|_| "Invalid review request")?;
+        if value.get("round").and_then(JsonValue::as_u64) != round.parse().ok()
+            || value.get("candidate").and_then(JsonValue::as_str)
+                != state.join("prepared/workspace").to_str()
         {
             return Err("Review candidate does not match bound worker".into());
         }
-        value["request_sha256"] = json!(snapshot.sha256);
+        set_object_field(
+            &mut value,
+            "request_sha256",
+            JsonValue::String(snapshot.sha256),
+        );
         return Ok(Some(Pending {
             state: root,
             name: reply,
@@ -76,33 +99,48 @@ pub(super) fn respond(
     job: &Path,
     install: &str,
     action: &str,
-    args: &crate::json::JsonValue,
-) -> Result<crate::json::JsonValue, String> {
+    args: &JsonValue,
+) -> Result<JsonValue, String> {
     let pending = pending(job, install)?.ok_or("No pending parent review")?;
     if action == "sky_review" {
-        return crate::json::parse_control(&pending.value.to_string());
+        return parse_control(&pending.value.to_string());
     }
-    let args: Value =
-        serde_json::from_str(&crate::json::stringify(args)).map_err(|_| "Invalid feedback")?;
+    let args: JsonValue = parse_control(&stringify(args)).map_err(|_| "Invalid feedback")?;
+    let round = args.get("round").cloned().unwrap_or(JsonValue::Null);
+    let request_sha256 = args
+        .get("request_sha256")
+        .cloned()
+        .unwrap_or(JsonValue::Null);
     if args.as_object().is_none_or(|m| m.len() != 5)
-        || args["round"] != pending.value["round"]
-        || args["request_sha256"] != pending.value["request_sha256"]
+        || round.as_u64() != pending.value.get("round").and_then(JsonValue::as_u64)
+        || request_sha256.as_str()
+            != pending
+                .value
+                .get("request_sha256")
+                .and_then(JsonValue::as_str)
     {
         return Err("Stale or replayed parent feedback".into());
     }
-    let text = args["feedback"]
-        .as_str()
+    let text = args
+        .get("feedback")
+        .and_then(JsonValue::as_str)
         .filter(|s| s.len() <= 16000 && !s.contains('\0'))
         .ok_or("Invalid feedback")?;
-    match args["decision"].as_str() {
+    let decision = args.get("decision").cloned().unwrap_or(JsonValue::Null);
+    match decision.as_str() {
         Some("accept") if text.is_empty() => {}
         Some("revise") if !text.trim().is_empty() => {}
         Some("reject") => {}
         _ => return Err("Invalid parent decision".into()),
     }
-    let reply = json!({"round":args["round"],"request_sha256":args["request_sha256"],"decision":args["decision"],"feedback":text});
+    let reply = object(vec![
+        ("round", round),
+        ("request_sha256", request_sha256),
+        ("decision", decision),
+        ("feedback", JsonValue::String(text.into())),
+    ]);
     pending
         .state
-        .create(&pending.name, reply.to_string().as_bytes(), 0o600)?;
-    crate::json::parse(r#"{"ok":true}"#)
+        .create(&pending.name, stringify(&reply).as_bytes(), 0o600)?;
+    parse_control(r#"{"ok":true}"#)
 }

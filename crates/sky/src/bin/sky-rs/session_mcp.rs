@@ -1,7 +1,7 @@
 //! Dynamic session scope. Each accepted request gets one immutable fixed
 //! policy and one existing MCP job manager. Never delegate to unsandboxed host.
-use super::{Opts, agent, selection, unique_id};
-use serde_json::{Value, json};
+use super::{Opts, agent, selection, unique_id, util};
+use sky::json::{self, JsonValue};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use std::time::Duration;
 const GUIDE: &str = "Delegate one task in the active project, with exact read/write/create paths and acceptance checks. Return the candidate for review; never apply it.";
 const MAX_RPC: usize = 131072;
 
-fn read(reader: &mut impl BufRead, max: usize) -> Result<Option<Value>, String> {
+fn read(reader: &mut impl BufRead, max: usize) -> Result<Option<JsonValue>, String> {
     let mut buf = Vec::new();
     reader
         .take(max as u64 + 1)
@@ -28,7 +28,8 @@ fn read(reader: &mut impl BufRead, max: usize) -> Result<Option<Value>, String> 
     if buf.len() > max || buf.last() != Some(&b'\n') {
         return Err("MCP framing limit".into());
     }
-    serde_json::from_slice(&buf)
+    let text = std::str::from_utf8(&buf).map_err(|_| "Invalid MCP JSON")?;
+    json::parse_control(text)
         .map(Some)
         .map_err(|_| "Invalid MCP JSON".into())
 }
@@ -62,31 +63,49 @@ impl Connection {
             reader,
             seq: 0,
         };
-        result.rpc("initialize", json!({"protocolVersion":"2025-11-25"}))?;
+        result.rpc(
+            "initialize",
+            util::obj(vec![("protocolVersion", util::s("2025-11-25"))]),
+        )?;
         Ok(result)
     }
-    fn rpc(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    fn rpc(&mut self, method: &str, params: JsonValue) -> Result<JsonValue, String> {
         self.seq += 1;
-        let req = json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params});
+        let req = util::obj(vec![
+            ("jsonrpc", util::s("2.0")),
+            ("id", util::n(self.seq)),
+            ("method", util::s(method)),
+            ("params", params),
+        ]);
         let stdin = self.stdin.as_mut().ok_or("Closed MCP pipe")?;
-        writeln!(stdin, "{req}")
+        writeln!(stdin, "{}", json::stringify(&req))
             .and_then(|_| stdin.flush())
             .map_err(|_| "Lost MCP connection")?;
         let reply = read(&mut self.reader, 1_048_576)?.ok_or("Worker server stopped")?;
-        if reply["id"] != self.seq || reply.get("result").is_none() {
+        if reply.get("id").and_then(JsonValue::as_u64) != Some(self.seq) {
             return Err("Invalid worker response".into());
         }
-        Ok(reply["result"].clone())
+        reply
+            .get("result")
+            .cloned()
+            .ok_or_else(|| "Invalid worker response".to_string())
     }
-    fn tool(&mut self, name: &str, args: Value) -> Result<Value, String> {
-        let msg = self.rpc("tools/call", json!({"name":name,"arguments":args}))?;
-        let text = msg["content"][0]["text"]
-            .as_str()
+    fn tool(&mut self, name: &str, args: JsonValue) -> Result<JsonValue, String> {
+        let msg = self.rpc(
+            "tools/call",
+            util::obj(vec![("name", util::s(name)), ("arguments", args)]),
+        )?;
+        let text = msg
+            .get("content")
+            .and_then(JsonValue::as_array)
+            .and_then(|rows| rows.first())
+            .and_then(|row| row.get("text"))
+            .and_then(JsonValue::as_str)
             .ok_or("Malformed worker response")?;
-        if msg["isError"] != false {
+        if msg.get("isError").and_then(JsonValue::as_bool) != Some(false) {
             return Err(text.to_owned());
         }
-        serde_json::from_str(text).map_err(|_| "Malformed worker payload".into())
+        json::parse_control(text).map_err(|_| "Malformed worker payload".into())
     }
 }
 impl Drop for Connection {
@@ -96,35 +115,127 @@ impl Drop for Connection {
     }
 }
 
-fn tools() -> Value {
-    let id = json!({"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"});
-    let paths = json!({"type":"array","items":{"type":"string"}});
-    let mut out = vec![
-        json!({"name":"sky_delegate","description":GUIDE,"inputSchema":{"type":"object","additionalProperties":false,
-        "properties":{"request_id":id,"task":{"type":"string"},"project":{"type":"string"},"read":paths,"write":paths,
-        "create":paths,"check_inputs":paths,"checks":paths},"required":["project","task","request_id","checks"]}}),
-    ];
+fn tools() -> JsonValue {
+    let id = util::obj(vec![
+        ("type", util::s("string")),
+        ("pattern", util::s("^[A-Za-z0-9_-]{1,64}$")),
+    ]);
+    let string = util::obj(vec![("type", util::s("string"))]);
+    let paths = util::obj(vec![
+        ("type", util::s("array")),
+        ("items", string.clone()),
+    ]);
+    let mut out = vec![util::obj(vec![
+        ("name", util::s("sky_delegate")),
+        ("description", util::s(GUIDE)),
+        (
+            "inputSchema",
+            util::obj(vec![
+                ("type", util::s("object")),
+                ("additionalProperties", JsonValue::Bool(false)),
+                (
+                    "properties",
+                    util::obj(vec![
+                        ("request_id", id.clone()),
+                        ("task", string.clone()),
+                        ("project", string),
+                        ("read", paths.clone()),
+                        ("write", paths.clone()),
+                        ("create", paths.clone()),
+                        ("check_inputs", paths.clone()),
+                        ("checks", paths),
+                    ]),
+                ),
+                (
+                    "required",
+                    JsonValue::Array(vec![
+                        util::s("project"),
+                        util::s("task"),
+                        util::s("request_id"),
+                        util::s("checks"),
+                    ]),
+                ),
+            ]),
+        ),
+    ])];
     for (name, description) in [
         ("sky_status", "Read current job state"),
         ("sky_result", "Read candidate and final receipt"),
         ("sky_cancel", "Cancel the job cooperatively"),
     ] {
-        out.push(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":{"request_id":id},"required":["request_id"]}}));
+        out.push(util::obj(vec![
+            ("name", util::s(name)),
+            ("description", util::s(description)),
+            (
+                "inputSchema",
+                util::obj(vec![
+                    ("type", util::s("object")),
+                    (
+                        "properties",
+                        util::obj(vec![("request_id", id.clone())]),
+                    ),
+                    (
+                        "required",
+                        JsonValue::Array(vec![util::s("request_id")]),
+                    ),
+                ]),
+            ),
+        ]));
     }
-    json!({"tools":out})
+    util::obj(vec![("tools", JsonValue::Array(out))])
 }
 
-fn scope(base: &Path, args: &Value) -> Result<Opts, String> {
-    let raw = args["project"].as_str().ok_or("Missing project")?;
+/// Home directory resolution that does not fail open when the environment is
+/// missing or wrong: Unix falls back to the passwd entry, matching Python's
+/// Path.home() behavior.
+fn home_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return std::env::var_os("USERPROFILE").map(PathBuf::from).or_else(|| {
+            let drive = std::env::var_os("HOMEDRIVE")?;
+            let path = std::env::var_os("HOMEPATH")?;
+            Some(PathBuf::from(drive).join(path))
+        });
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if home.is_absolute() {
+            return Some(home);
+        }
+    }
+    #[cfg(unix)]
+    {
+        let passwd = std::fs::read("/etc/passwd").ok()?;
+        let uid = rustix::process::getuid().as_raw();
+        for line in passwd.split(|b| *b == b'\n') {
+            let mut fields = line.split(|b| *b == b':');
+            let _name = fields.next()?;
+            let _pass = fields.next()?;
+            let uid_field = fields.next()?;
+            let _gid = fields.next()?;
+            let _gecos = fields.next()?;
+            let dir = fields.next()?;
+            if std::str::from_utf8(uid_field).ok()?.parse::<u32>().ok() == Some(uid) {
+                let path = PathBuf::from(std::str::from_utf8(dir).ok()?);
+                if path.is_absolute() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
+    let raw = args
+        .get("project")
+        .and_then(JsonValue::as_str)
+        .ok_or("Missing project")?;
     let path = Path::new(raw);
     if !path.is_absolute() {
         return Err("Pass an absolute project directory".into());
     }
     let project = path.canonicalize().map_err(|_| "Missing project")?;
-    let home =
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
     if project.parent().is_none()
-        || home.and_then(|h| h.canonicalize().ok()) == Some(project.clone())
+        || home_dir().and_then(|h| h.canonicalize().ok()) == Some(project.clone())
         || project.starts_with(base)
         || base.starts_with(&project)
     {
@@ -144,7 +255,7 @@ fn scope(base: &Path, args: &Value) -> Result<Opts, String> {
     opts.values
         .insert("session-identity".into(), vec![unique_id()]);
     if args.as_object().is_none_or(|m| {
-        m.keys().any(|k| {
+        m.iter().any(|(k, _)| {
             !matches!(
                 k.as_str(),
                 "project"
@@ -194,20 +305,35 @@ fn scope(base: &Path, args: &Value) -> Result<Opts, String> {
 }
 
 struct Job {
-    args: Value,
+    args: JsonValue,
     connection: Arc<Mutex<Connection>>,
     active: Arc<AtomicBool>,
 }
-fn send(id: &Value, result: Value) {
+fn send(id: &JsonValue, result: JsonValue) {
+    let response = util::obj(vec![
+        ("jsonrpc", util::s("2.0")),
+        ("id", id.clone()),
+        ("result", result),
+    ]);
     let mut out = io::stdout().lock();
-    let _ = writeln!(out, "{}", json!({"jsonrpc":"2.0","id":id,"result":result}));
+    let _ = writeln!(out, "{}", json::stringify(&response));
     let _ = out.flush();
 }
-fn content(result: Result<Value, String>) -> Value {
-    match result {
-        Ok(v) => json!({"content":[{"type":"text","text":v.to_string()}],"isError":false}),
-        Err(e) => json!({"content":[{"type":"text","text":e}],"isError":true}),
-    }
+fn content(result: Result<JsonValue, String>) -> JsonValue {
+    let (text, is_error) = match result {
+        Ok(v) => (json::stringify(&v), false),
+        Err(e) => (e, true),
+    };
+    util::obj(vec![
+        (
+            "content",
+            JsonValue::Array(vec![util::obj(vec![
+                ("type", util::s("text")),
+                ("text", util::s(text)),
+            ])]),
+        ),
+        ("isError", JsonValue::Bool(is_error)),
+    ])
 }
 pub fn serve(base: &Path) -> Result<i32, String> {
     let base = base.canonicalize().map_err(|_| "Missing installation")?;
@@ -219,23 +345,42 @@ pub fn serve(base: &Path) -> Result<i32, String> {
     let outcome = (|| -> Result<(), String> {
         while let Some(req) = read(&mut reader, MAX_RPC)? {
             let Some(id) = req.get("id") else { continue };
-            let params = &req["params"];
-            match req["method"].as_str() {
+            let null = JsonValue::Null;
+            let params = req.get("params").unwrap_or(&null);
+            match req.get("method").and_then(JsonValue::as_str) {
                 Some("initialize") => {
                     initialized = true;
                     send(
                         id,
-                        json!({"serverInfo":{"name":"sky","version":super::VERSION},"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"instructions":GUIDE}),
+                        util::obj(vec![
+                            (
+                                "serverInfo",
+                                util::obj(vec![
+                                    ("name", util::s("sky")),
+                                    ("version", util::s(super::VERSION)),
+                                ]),
+                            ),
+                            ("protocolVersion", util::s("2025-11-25")),
+                            (
+                                "capabilities",
+                                util::obj(vec![("tools", util::obj(vec![]))]),
+                            ),
+                            ("instructions", util::s(GUIDE)),
+                        ]),
                     );
                 }
-                Some("ping") if initialized => send(id, json!({})),
+                Some("ping") if initialized => send(id, util::obj(vec![])),
                 Some("tools/list") if initialized => send(id, tools()),
                 Some("tools/call") if initialized => {
-                    let action = (|| -> Result<Option<Value>, String> {
-                        let name = params["name"].as_str().ok_or("Missing tool name")?;
-                        let args = &params["arguments"];
-                        let ident = args["request_id"]
-                            .as_str()
+                    let action = (|| -> Result<Option<JsonValue>, String> {
+                        let name = params
+                            .get("name")
+                            .and_then(JsonValue::as_str)
+                            .ok_or("Missing tool name")?;
+                        let args = params.get("arguments").unwrap_or(&null);
+                        let ident = args
+                            .get("request_id")
+                            .and_then(JsonValue::as_str)
                             .filter(|s| {
                                 !s.is_empty()
                                     && s.len() <= 64
@@ -255,17 +400,24 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                                 .tool(name, args.clone())
                                 .map(Some);
                         }
-                        let task = args["task"].as_str().ok_or("Missing task")?;
+                        let task = args
+                            .get("task")
+                            .and_then(JsonValue::as_str)
+                            .ok_or("Missing task")?;
                         selection::validate_task(task)?;
                         if let Some(job) = jobs.get(ident) {
-                            if job.args != *args {
+                            // Canonical serialization keeps retries independent of input key order.
+                            if json::stringify(&job.args) != json::stringify(args) {
                                 return Err("Request ID reused with different scope or task".into());
                             }
                             return job
                                 .connection
                                 .lock()
                                 .map_err(|_| "Worker stopped")?
-                                .tool("sky_result", json!({"request_id":ident}))
+                                .tool(
+                                    "sky_result",
+                                    util::obj(vec![("request_id", util::s(ident))]),
+                                )
                                 .map(Some);
                         }
                         if jobs.len() >= 64
@@ -275,7 +427,13 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                         }
                         let reg = agent::init(&base, &scope(&base, args)?)?;
                         let mut conn = Connection::start(&reg)?;
-                        conn.tool("sky_submit", json!({"request_id":ident,"task":task}))?;
+                        conn.tool(
+                            "sky_submit",
+                            util::obj(vec![
+                                ("request_id", util::s(ident)),
+                                ("task", util::s(task)),
+                            ]),
+                        )?;
                         let conn = Arc::new(Mutex::new(conn));
                         let active = Arc::new(AtomicBool::new(true));
                         jobs.insert(
@@ -293,11 +451,17 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                                     .lock()
                                     .map_err(|_| "Worker stopped".to_owned())
                                     .and_then(|mut c| {
-                                        c.tool("sky_result", json!({"request_id":ident}))
+                                        c.tool(
+                                            "sky_result",
+                                            util::obj(vec![
+                                                ("request_id", util::s(ident.as_str())),
+                                            ]),
+                                        )
                                     });
                                 match result {
                                     Ok(r)
-                                        if r["state"] == "RUNNING"
+                                        if r.get("state").and_then(JsonValue::as_str)
+                                            == Some("RUNNING")
                                             && !closed.load(Ordering::Acquire) =>
                                     {
                                         thread::sleep(Duration::from_millis(250))
@@ -317,12 +481,22 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                     }
                 }
                 _ => {
+                    let response = util::obj(vec![
+                        ("jsonrpc", util::s("2.0")),
+                        ("id", id.clone()),
+                        (
+                            "error",
+                            util::obj(vec![
+                                ("code", JsonValue::Number((-32600).to_string())),
+                                (
+                                    "message",
+                                    util::s("Invalid request or missing initialization"),
+                                ),
+                            ]),
+                        ),
+                    ]);
                     let mut out = io::stdout().lock();
-                    let _ = writeln!(
-                        out,
-                        "{}",
-                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"Invalid request or missing initialization"}})
-                    );
+                    let _ = writeln!(out, "{}", json::stringify(&response));
                 }
             }
         }
@@ -332,7 +506,10 @@ pub fn serve(base: &Path) -> Result<i32, String> {
     for (ident, job) in &jobs {
         if job.active.load(Ordering::Acquire) {
             if let Ok(mut conn) = job.connection.lock() {
-                let _ = conn.tool("sky_cancel", json!({"request_id":ident}));
+                let _ = conn.tool(
+                    "sky_cancel",
+                    util::obj(vec![("request_id", util::s(ident.as_str()))]),
+                );
             }
         }
     }

@@ -32,28 +32,22 @@ fn step(program: &Path, args: &[&str]) -> Result<(), String> {
     }
 }
 
-async fn download(url: &str, file: &Path, expected: &str, limit: u64) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(Duration::from_secs(600))
-        .build()
-        .map_err(|_| "Cannot start TLS")?;
-    let mut res = client
-        .get(url)
-        .send()
-        .await
+fn download(url: &str, file: &Path, expected: &str, limit: u64) -> Result<(), String> {
+    let parsed = super::net::parse_url(url)?;
+    if !parsed.https {
+        return Err("Engine artifacts require HTTPS".into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let mut res = super::net::exchange("GET", &parsed, &[], &[], deadline)
         .map_err(|_| "Cannot download engine artifact")?;
-    if !res.status().is_success() {
-        return Err(format!("Engine download HTTP {}", res.status().as_u16()));
+    if !(200..300).contains(&res.status) {
+        return Err(format!("Engine download HTTP {}", res.status));
     }
     let mut output = fs::File::create_new(file).map_err(|e| e.to_string())?;
     let mut size = 0u64;
     let mut sha = digest::Context::new(&digest::SHA256);
     while let Some(chunk) = res
-        .chunk()
-        .await
+        .read_chunk()
         .map_err(|_| "Incomplete engine download")?
     {
         size += chunk.len() as u64;
@@ -117,14 +111,14 @@ fn prepare() -> Result<(), String> {
             .iter()
             .any(|p| fs::read_to_string(p).is_ok_and(|s| s.contains(&origin)))
         {
-            let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let temp = super::util::TempDir::new()?;
             let key = temp.path().join("docker.asc");
-            super::oauth::runtime()?.block_on(download(
+            download(
                 &format!("{origin}/gpg"),
                 &key,
                 "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570",
                 1_048_576,
-            ))?;
+            )?;
             let src = temp.path().join("docker.sources");
             fs::write(&src,format!("Types: deb\nURIs: {origin}\nSuites: {suite}\nComponents: stable\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/sky-docker.asc\n")).map_err(|e|e.to_string())?;
             step(
@@ -180,14 +174,14 @@ fn prepare() -> Result<(), String> {
         if std::env::consts::ARCH != "aarch64" {
             return Err("Pinned automatic installation requires Apple Silicon".into());
         }
-        let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let temp = super::util::TempDir::new()?;
         let dmg = temp.path().join("Docker.dmg");
-        super::oauth::runtime()?.block_on(download(
+        download(
             "https://desktop.docker.com/mac/main/arm64/247138/Docker.dmg",
             &dmg,
             "cb8b2d63b312173df166aef3da4cdb92a8cd6ac66947fba026745fa7890eb5df",
             2 << 30,
-        ))?;
+        )?;
         let mount = temp.path().join("mount");
         fs::create_dir(&mount).map_err(|e| e.to_string())?;
         let m = mount.to_str().ok_or("Invalid temporary path")?;
@@ -254,14 +248,14 @@ fn prepare() -> Result<(), String> {
             )?;
             return Err("Restart Windows after enabling WSL2, then rerun engine setup".into());
         }
-        let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let temp = super::util::TempDir::new()?;
         let exe = temp.path().join("Docker Desktop Installer.exe");
-        super::oauth::runtime()?.block_on(download(
+        download(
             "https://desktop.docker.com/win/main/amd64/247138/Docker%20Desktop%20Installer.exe",
             &exe,
             "98b24fd6f56313899953ca4d2ed05645d69963b598143b75c6585fa4f7f639b2",
             2 << 30,
-        ))?;
+        )?;
         step(&exe, &["install", "--user", "--backend=wsl-2", "--quiet"])?;
     }
     Command::new(if app.is_file() { app } else { global })

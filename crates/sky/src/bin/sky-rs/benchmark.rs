@@ -1,6 +1,6 @@
 //! Opt-in two-arm comparison using a dedicated Codex profile and disposable projects.
 use super::{Opts, agent, config, engine, guided, unique_id, util};
-use serde_json::{Value, json};
+use sky::json::JsonValue;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -10,7 +10,32 @@ use std::time::{Duration, Instant};
 const TOKENS: [&str; 3] = ["input_tokens", "output_tokens", "cached_input_tokens"];
 const ID: &str = "guided-benchmark";
 
-fn usage(log: &Path, successful: bool) -> Result<Value, String> {
+fn nested<'a>(value: &'a JsonValue, path: &[&str]) -> Option<&'a JsonValue> {
+    let mut current = value;
+    for &key in path {
+        current = current.get(key)?;
+    }
+    Some(current)
+}
+
+fn is_number(value: Option<&JsonValue>) -> bool {
+    matches!(value, Some(JsonValue::Number(_)))
+}
+
+fn seconds_number(value: f64) -> JsonValue {
+    if value != 0.0 && value.abs() < 1e-5 {
+        // Match the prior formatter's scientific notation below 1e-5.
+        return JsonValue::Number(format!("{value:?}"));
+    }
+    let mut text = value.to_string();
+    if !text.contains('.') && !text.contains('e') && !text.contains('E') {
+        // Integral floats retain a decimal point in JSON output.
+        text.push_str(".0");
+    }
+    JsonValue::Number(text)
+}
+
+fn usage(log: &Path, successful: bool) -> Result<JsonValue, String> {
     let mut reader = BufReader::new(File::open(log).map_err(|_| "Missing Codex events")?);
     let (mut started, mut completed, mut clean) = (0, 0, successful);
     let (mut counts, mut known) = ([0; 3], [0u64; 3]);
@@ -29,17 +54,20 @@ fn usage(log: &Path, successful: bool) -> Result<Value, String> {
             clean = false;
             break;
         }
-        let Ok(row) = serde_json::from_slice::<Value>(&line) else {
+        let row = std::str::from_utf8(&line)
+            .ok()
+            .and_then(|text| sky::json::parse_control(text).ok());
+        let Some(row) = row else {
             clean = false;
             continue;
         };
-        match row["type"].as_str() {
+        match row.get("type").and_then(JsonValue::as_str) {
             Some("turn.started") => started += 1,
             Some("turn.failed") => clean = false,
             Some("turn.completed") => {
                 completed += 1;
                 for (i, k) in TOKENS.iter().enumerate() {
-                    if let Some(n) = row["usage"][k].as_u64() {
+                    if let Some(n) = nested(&row, &["usage", *k]).and_then(JsonValue::as_u64) {
                         known[i] = known[i].checked_add(n).ok_or("Token count overflow")?;
                         counts[i] += 1;
                     }
@@ -50,27 +78,40 @@ fn usage(log: &Path, successful: bool) -> Result<Value, String> {
         }
     }
     let turns = started.max(completed);
-    let mut value = json!({"turns":turns,"known_tokens":{}});
+    let mut known_tokens = JsonValue::Object(vec![]);
+    let mut token_fields = Vec::new();
+    let mut input_is_number = false;
+    let mut output_is_number = false;
     for (i, k) in TOKENS.iter().enumerate() {
         if counts[i] > 0 {
-            value["known_tokens"][k] = json!(known[i]);
+            util::set_field(&mut known_tokens, k, util::n(known[i]));
         }
-        value[k] = if clean && turns > 0 && counts[i] == turns {
-            json!(known[i])
+        let value = if clean && turns > 0 && counts[i] == turns {
+            util::n(known[i])
         } else {
-            Value::Null
+            JsonValue::Null
         };
+        if *k == "input_tokens" {
+            input_is_number = is_number(Some(&value));
+        } else if *k == "output_tokens" {
+            output_is_number = is_number(Some(&value));
+        }
+        token_fields.push((*k, value));
     }
-    value["state"] = json!(if value["input_tokens"].is_number()
-        && value["output_tokens"].is_number()
-    {
+    let state = if input_is_number && output_is_number {
         "complete"
     } else if counts.iter().any(|n| *n > 0) {
         "partial"
     } else {
         "unknown"
-    });
-    Ok(value)
+    };
+    let mut fields = vec![
+        ("turns", JsonValue::Number(turns.to_string())),
+        ("known_tokens", known_tokens),
+    ];
+    fields.extend(token_fields);
+    fields.push(("state", util::s(state)));
+    Ok(util::obj(fields))
 }
 
 fn arm(
@@ -79,8 +120,8 @@ fn arm(
     project: &Path,
     model: &str,
     effort: &str,
-    entry: Option<&Value>,
-) -> Result<Value, String> {
+    entry: Option<&JsonValue>,
+) -> Result<JsonValue, String> {
     let events = project.with_extension("events.jsonl");
     let errors = project.with_extension("stderr.log");
     let mut cmd = Command::new(bin);
@@ -101,7 +142,7 @@ fn arm(
         "-m",
         model,
         "-c",
-        &format!("model_reasoning_effort={}", json!(effort)),
+        &format!("model_reasoning_effort={}", util::s(effort)),
         "-c",
         "features.multi_agent=false",
         "-c",
@@ -156,9 +197,17 @@ fn arm(
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    Ok(
-        json!({"status":state,"returncode":code,"seconds":started.elapsed().as_secs_f64(),"usage":usage(&events,code==Some(0))?}),
-    )
+    let returncode = code
+        .map(|code| JsonValue::Number(code.to_string()))
+        .unwrap_or(JsonValue::Null);
+    let seconds = seconds_number(started.elapsed().as_secs_f64());
+    let usage_summary = usage(&events, code == Some(0))?;
+    Ok(util::obj(vec![
+        ("status", util::s(state)),
+        ("returncode", returncode),
+        ("seconds", seconds),
+        ("usage", usage_summary),
+    ]))
 }
 
 pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
@@ -239,17 +288,16 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
     }
     let reg = agent::init(&base, &scope)?;
     guided::call(&reg, "sky_policy", util::obj(vec![]))?;
-    let entry: Value = serde_json::from_str(&sky::json::stringify(
+    let entry: JsonValue = sky::json::parse_control(&sky::json::stringify(
         reg.get("mcp").ok_or("Invalid registration")?,
     ))
     .map_err(|_| "Invalid MCP registration")?;
     eprintln!("Benchmark evidence: {}", root.display());
     let mut a = arm(&bin, &home, &solo, model, effort, None)?;
-    a["accepted"] = json!(
-        a["returncode"] == 0
-            && fs::read(solo.join("sample.py")).is_ok_and(|v| v == b"VALUE = 7\n")
-            && fs::read_dir(&solo).map_err(|e| e.to_string())?.count() == 2
-    );
+    let solo_accepted = a.get("returncode").and_then(JsonValue::as_i64) == Some(0)
+        && fs::read(solo.join("sample.py")).is_ok_and(|v| v == b"VALUE = 7\n")
+        && fs::read_dir(&solo).map_err(|e| e.to_string())?.count() == 2;
+    util::set_field(&mut a, "accepted", JsonValue::Bool(solo_accepted));
     let mut b = arm(&bin, &home, &team, model, effort, Some(&entry))?;
     let final_record = guided::call(
         &reg,
@@ -257,45 +305,97 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
         util::obj(vec![("request_id", util::s(ID))]),
     )
     .ok()
-    .and_then(|v| serde_json::from_str::<Value>(&sky::json::stringify(&v)).ok())
-    .unwrap_or(Value::Null);
-    let details = &final_record["final"]["result"];
-    b["accepted"] = json!(
-        b["returncode"] == 0
-            && final_record["state"] == "SUCCEEDED"
-            && details["candidate_receipt_sha256"].is_string()
-            && fs::read(team.join("sample.py")).is_ok_and(|v| v == guided::SAMPLE.as_bytes())
-            && details["candidate"]
-                .as_str()
-                .and_then(|p| fs::read(Path::new(p).join("sample.py")).ok())
-                .is_some_and(|v| v == b"VALUE = 7\n")
+    .and_then(|v| sky::json::parse_control(&sky::json::stringify(&v)).ok())
+    .unwrap_or(JsonValue::Null);
+    let missing = JsonValue::Null;
+    let details = final_record
+        .get("final")
+        .and_then(|value| value.get("result"))
+        .unwrap_or(&missing);
+    let team_accepted = b.get("returncode").and_then(JsonValue::as_i64) == Some(0)
+        && final_record.get("state").and_then(JsonValue::as_str) == Some("SUCCEEDED")
+        && details
+            .get("candidate_receipt_sha256")
+            .and_then(JsonValue::as_str)
+            .is_some()
+        && fs::read(team.join("sample.py")).is_ok_and(|v| v == guided::SAMPLE.as_bytes())
+        && details
+            .get("candidate")
+            .and_then(JsonValue::as_str)
+            .and_then(|p| fs::read(Path::new(p).join("sample.py")).ok())
+            .is_some_and(|v| v == b"VALUE = 7\n");
+    util::set_field(&mut b, "accepted", JsonValue::Bool(team_accepted));
+    util::set_field(
+        &mut b,
+        "worker_usage",
+        details.get("usage").cloned().unwrap_or(JsonValue::Null),
     );
-    b["worker_usage"] = details["usage"].clone();
-    b["worker_state"] = final_record["state"].clone();
-    let passed = a["accepted"] == true && b["accepted"] == true;
-    let mut delta = json!({});
+    util::set_field(
+        &mut b,
+        "worker_state",
+        final_record
+            .get("state")
+            .cloned()
+            .unwrap_or(JsonValue::Null),
+    );
+    let passed = a.get("accepted").and_then(JsonValue::as_bool) == Some(true)
+        && b.get("accepted").and_then(JsonValue::as_bool) == Some(true);
+    let mut combined_tokens = JsonValue::Object(vec![]);
+    let mut delta = JsonValue::Object(vec![]);
     for k in TOKENS {
-        let combined =
-            if b["usage"]["state"] == "complete" && details["usage"]["state"] == "complete" {
-                b["usage"][k]
-                    .as_u64()
-                    .zip(details["usage"][k].as_u64())
-                    .and_then(|(x, y)| x.checked_add(y))
-            } else {
-                None
-            };
-        b["combined_tokens"][k] = json!(combined);
-        if let Some((x, y)) = combined.zip(a["usage"][k].as_u64()) {
-            delta[k] = json!(i128::from(x) - i128::from(y));
+        let combined = if nested(&b, &["usage", "state"]).and_then(JsonValue::as_str)
+            == Some("complete")
+            && nested(details, &["usage", "state"]).and_then(JsonValue::as_str)
+                == Some("complete")
+        {
+            nested(&b, &["usage", k])
+                .and_then(JsonValue::as_u64)
+                .zip(nested(details, &["usage", k]).and_then(JsonValue::as_u64))
+                .and_then(|(x, y)| x.checked_add(y))
+        } else {
+            None
+        };
+        util::set_field(
+            &mut combined_tokens,
+            k,
+            combined.map(util::n).unwrap_or(JsonValue::Null),
+        );
+        if let Some((x, y)) = combined.zip(nested(&a, &["usage", k]).and_then(JsonValue::as_u64)) {
+            util::set_field(
+                &mut delta,
+                k,
+                JsonValue::Number((i128::from(x) - i128::from(y)).to_string()),
+            );
         }
     }
-    let report = json!({"schema":1,"task":"value-assignment-exact-v1","sky_version":super::VERSION,"codex_model_requested":model,
-        "codex_reasoning_effort":effort,"worker_model_configured":cfg.model,"worker_reasoning_effort":cfg.reasoning_effort,"codex":a,"codex_sky":b,
-        "sky_minus_codex_tokens":if passed&&delta["input_tokens"].is_number()&&delta["output_tokens"].is_number(){delta}else{Value::Null},
-        "billing_estimate":null,"automatic_retries":0});
+    util::set_field(&mut b, "combined_tokens", combined_tokens);
+    let delta_complete =
+        is_number(delta.get("input_tokens")) && is_number(delta.get("output_tokens"));
+    let sky_minus_codex_tokens = if passed && delta_complete {
+        delta
+    } else {
+        JsonValue::Null
+    };
+    let report = util::obj(vec![
+        ("schema", util::n(1)),
+        ("task", util::s("value-assignment-exact-v1")),
+        ("sky_version", util::s(super::VERSION)),
+        ("codex_model_requested", util::s(model)),
+        ("codex_reasoning_effort", util::s(effort)),
+        ("worker_model_configured", util::s(cfg.model.clone())),
+        (
+            "worker_reasoning_effort",
+            util::s(cfg.reasoning_effort.clone()),
+        ),
+        ("codex", a),
+        ("codex_sky", b),
+        ("sky_minus_codex_tokens", sky_minus_codex_tokens),
+        ("billing_estimate", JsonValue::Null),
+        ("automatic_retries", util::n(0)),
+    ]);
     util::write_new(
         &root.join("BENCHMARK.json"),
-        report.to_string().as_bytes(),
+        sky::json::stringify(&report).as_bytes(),
         0o600,
     )?;
     println!("{report}");

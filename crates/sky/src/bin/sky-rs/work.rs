@@ -26,6 +26,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
         }
     }
     if opts.flag("prepare") {
+        util::ensure_dir(&project, 0o700)?;
         util::ensure_dir(&inputs, 0o700)?;
         super::print_json(&util::obj(vec![
             ("workspace", util::s(project.display().to_string())),

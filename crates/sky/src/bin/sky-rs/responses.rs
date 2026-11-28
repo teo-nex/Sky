@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Instant;
 
-use reqwest::Client;
-use serde_json::{Value, json};
+use sky::json::{self, JsonValue};
 
 const MAX_WIRE: usize = 4 * 1024 * 1024;
 const MAX_REPLY: usize = 256_000;
@@ -12,110 +12,185 @@ const NAMESPACE: &str = "sky";
 
 #[derive(Default)]
 pub struct Conversation {
-    reasoning: BTreeMap<String, Vec<Value>>,
+    reasoning: BTreeMap<String, Vec<JsonValue>>,
     retained: usize,
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, u16> {
-    value[key].as_str().ok_or(400)
+fn object(fields: Vec<(&str, JsonValue)>) -> JsonValue {
+    JsonValue::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+fn set(object: &mut JsonValue, key: &str, value: JsonValue) {
+    if let JsonValue::Object(fields) = object {
+        if let Some((_, slot)) = fields.iter_mut().find(|(name, _)| name == key) {
+            *slot = value;
+        } else {
+            fields.push((key.to_string(), value));
+        }
+    }
+}
+
+fn field<'a>(value: &'a JsonValue, key: &str) -> Result<&'a JsonValue, u16> {
+    value.get(key).ok_or(400)
+}
+
+fn text_field<'a>(value: &'a JsonValue, key: &str) -> Result<&'a str, u16> {
+    value.get(key).and_then(JsonValue::as_str).ok_or(400)
+}
+
+fn is_null_missing(value: &JsonValue, key: &str) -> bool {
+    value.get(key).is_none_or(|v| matches!(v, JsonValue::Null))
 }
 
 impl Conversation {
-    fn request(&self, worker: &Value) -> Result<Value, u16> {
+    fn request(&self, worker: &JsonValue) -> Result<JsonValue, u16> {
         let mut input = Vec::new();
-        for message in worker["messages"].as_array().ok_or(400u16)? {
-            let role = text(message, "role")?;
+        for message in field(worker, "messages")?.as_array().ok_or(400u16)? {
+            let role = text_field(message, "role")?;
             if role == "tool" {
-                input.push(
-                    json!({"type":"function_call_output","call_id":text(message,"tool_call_id")?,
-                    "output":text(message,"content")?}),
-                );
+                input.push(object(vec![
+                    ("type", JsonValue::String("function_call_output".into())),
+                    ("call_id", JsonValue::String(text_field(message, "tool_call_id")?.into())),
+                    ("output", JsonValue::String(text_field(message, "content")?.into())),
+                ]));
                 continue;
             }
             if !matches!(role, "user" | "assistant" | "developer" | "system") {
                 return Err(400);
             }
-            let calls = message["tool_calls"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let empty = Vec::new();
+            let calls = message
+                .get("tool_calls")
+                .and_then(JsonValue::as_array)
+                .unwrap_or(&empty);
             if let Some(items) = calls
                 .first()
-                .and_then(|v| v["id"].as_str())
+                .and_then(|v| v.get("id").and_then(JsonValue::as_str))
                 .and_then(|id| self.reasoning.get(id))
             {
                 input.extend(items.iter().cloned());
             }
-            if let Some(content) = message["content"].as_str().filter(|s| !s.is_empty()) {
-                input.push(json!({"role":if role == "system" { "developer" } else { role }, "content":content}));
+            if let Some(content) = message
+                .get("content")
+                .and_then(JsonValue::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                input.push(object(vec![
+                    (
+                        "role",
+                        JsonValue::String(if role == "system" { "developer" } else { role }.into()),
+                    ),
+                    ("content", JsonValue::String(content.into())),
+                ]));
             }
             for call in calls {
-                input.push(json!({"type":"function_call","call_id":text(call,"id")?, "namespace":NAMESPACE,
-                    "name":text(&call["function"],"name")?, "arguments":text(&call["function"],"arguments")?}));
+                let function = field(call, "function")?;
+                input.push(object(vec![
+                    ("type", JsonValue::String("function_call".into())),
+                    ("call_id", JsonValue::String(text_field(call, "id")?.into())),
+                    ("namespace", JsonValue::String(NAMESPACE.into())),
+                    ("name", JsonValue::String(text_field(function, "name")?.into())),
+                    ("arguments", JsonValue::String(text_field(function, "arguments")?.into())),
+                ]));
             }
         }
-        let mut request = json!({"model":text(worker,"model")?,"input":input,"stream":true,"store":false,
-            "include":["reasoning.encrypted_content"]});
-        if let Some(limit) = worker
-            .get("max_tokens")
-            .or_else(|| worker.get("max_completion_tokens"))
-        {
-            request["max_output_tokens"] = json!(
-                limit
-                    .as_u64()
-                    .filter(|v| *v > 0 && *v <= 12000)
-                    .ok_or(400u16)?
-            );
-        }
+        let mut request = object(vec![
+            ("model", JsonValue::String(text_field(worker, "model")?.into())),
+            ("input", JsonValue::Array(input)),
+            ("stream", JsonValue::Bool(true)),
+            ("store", JsonValue::Bool(false)),
+            (
+                "include",
+                JsonValue::Array(vec![JsonValue::String("reasoning.encrypted_content".into())]),
+            ),
+        ]);
         let mut tools = Vec::new();
-        for tool in worker["tools"].as_array().ok_or(400u16)? {
-            if tool["type"] != "function" {
+        for tool in field(worker, "tools")?.as_array().ok_or(400u16)? {
+            if tool.get("type").and_then(JsonValue::as_str) != Some("function") {
                 return Err(400);
             }
-            let mut function = tool["function"].as_object().ok_or(400u16)?.clone();
-            function.insert("type".into(), json!("function"));
-            function.insert("strict".into(), json!(false));
-            tools.push(function);
+            let function = field(tool, "function")?;
+            let JsonValue::Object(rows) = function.clone() else {
+                return Err(400);
+            };
+            let mut rows: Vec<(String, JsonValue)> = rows;
+            rows.retain(|(key, _)| key != "type" && key != "strict");
+            rows.push(("type".into(), JsonValue::String("function".into())));
+            rows.push(("strict".into(), JsonValue::Bool(false)));
+            tools.push(JsonValue::Object(rows));
         }
         if !tools.is_empty() {
-            request["tools"] = json!([{"type":"namespace","name":NAMESPACE,
-                "description":"Tools governed by the Sky task contract.","tools":tools}]);
+            set(
+                &mut request,
+                "tools",
+                JsonValue::Array(vec![object(vec![
+                    ("type", JsonValue::String("namespace".into())),
+                    ("name", JsonValue::String(NAMESPACE.into())),
+                    (
+                        "description",
+                        JsonValue::String("Tools governed by the Sky task contract.".into()),
+                    ),
+                    ("tools", JsonValue::Array(tools)),
+                ])]),
+            );
         }
-        if let Some(effort) = worker["reasoning_effort"].as_str() {
-            request["reasoning"] = json!({"effort":effort});
+        if let Some(effort) = worker.get("reasoning_effort").and_then(JsonValue::as_str) {
+            set(
+                &mut request,
+                "reasoning",
+                object(vec![("effort", JsonValue::String(effort.into()))]),
+            );
         }
         Ok(request)
     }
 
-    fn completion(&mut self, result: &Value, length: bool) -> Result<Vec<u8>, u16> {
+    fn completion(&mut self, result: &JsonValue, length: bool) -> Result<Vec<u8>, u16> {
         let mut content = String::new();
         let mut calls = Vec::new();
         let mut items = Vec::new();
         if !length {
-            for item in result["output"].as_array().ok_or(502u16)? {
-                match item["type"].as_str() {
+            for item in field(result, "output")?.as_array().ok_or(502u16)? {
+                match item.get("type").and_then(JsonValue::as_str) {
                     Some("reasoning") => {
-                        if item["encrypted_content"].is_string() {
+                        if item.get("encrypted_content").is_some_and(|v| v.as_str().is_some()) {
                             items.push(item.clone());
                         }
                     }
                     Some("message") => {
-                        for part in item["content"].as_array().ok_or(502u16)? {
-                            match part["type"].as_str() {
+                        for part in field(item, "content")?.as_array().ok_or(502u16)? {
+                            match part.get("type").and_then(JsonValue::as_str) {
                                 Some("refusal") => return Err(422),
                                 Some("output_text") => {
-                                    content.push_str(part["text"].as_str().ok_or(502u16)?)
+                                    content.push_str(
+                                        part.get("text").and_then(JsonValue::as_str).ok_or(502u16)?,
+                                    );
                                 }
                                 _ => return Err(502),
                             }
                         }
                     }
                     Some("function_call") => {
-                        if !item["namespace"].is_null() && item["namespace"] != NAMESPACE {
+                        if !is_null_missing(item, "namespace")
+                            && item.get("namespace").and_then(JsonValue::as_str) != Some(NAMESPACE)
+                        {
                             return Err(502);
                         }
-                        calls.push(json!({"index":calls.len(),"id":text(item,"call_id")?,"type":"function",
-                            "function":{"name":text(item,"name")?,"arguments":text(item,"arguments")?}}));
+                        let index = calls.len();
+                        calls.push(object(vec![
+                            ("index", JsonValue::Number(index.to_string())),
+                            ("id", JsonValue::String(text_field(item, "call_id").map_err(|_| 502u16)?.into())),
+                            ("type", JsonValue::String("function".into())),
+                            (
+                                "function",
+                                object(vec![
+                                    ("name", JsonValue::String(text_field(item, "name").map_err(|_| 502u16)?.into())),
+                                    (
+                                        "arguments",
+                                        JsonValue::String(text_field(item, "arguments").map_err(|_| 502u16)?.into()),
+                                    ),
+                                ]),
+                            ),
+                        ]));
                     }
                     _ => return Err(502),
                 }
@@ -128,23 +203,41 @@ impl Conversation {
         } else {
             "tool_calls"
         };
-        let mut delta = json!({"role":"assistant","content":content});
+        let mut delta = object(vec![
+            ("role", JsonValue::String("assistant".into())),
+            ("content", JsonValue::String(content)),
+        ]);
         if let Some(first) = calls.first() {
             if !items.is_empty() {
-                let bytes = serde_json::to_vec(&items).map_err(|_| 502u16)?.len();
+                let bytes = items.iter().map(|v| json::stringify(v).len()).sum::<usize>();
                 if self.retained + bytes > MAX_WIRE {
                     return Err(502);
                 }
                 self.retained += bytes;
-                self.reasoning.insert(text(first, "id")?.to_owned(), items);
+                let id = first
+                    .get("id")
+                    .and_then(JsonValue::as_str)
+                    .ok_or(502u16)?
+                    .to_owned();
+                self.reasoning.insert(id, items);
             }
-            delta["tool_calls"] = json!(calls);
+            set(&mut delta, "tool_calls", JsonValue::Array(calls));
         }
-        let event = json!({"choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
-        let mut wire = format!("data: {event}\n\n");
-        if result["usage"].is_object() {
-            let usage = json!({"choices":[],"usage":result["usage"]});
-            wire.push_str(&format!("data: {usage}\n\n"));
+        let event = object(vec![(
+            "choices",
+            JsonValue::Array(vec![object(vec![
+                ("index", JsonValue::Number("0".into())),
+                ("delta", delta),
+                ("finish_reason", JsonValue::String(finish.into())),
+            ])]),
+        )]);
+        let mut wire = format!("data: {}\n\n", json::stringify(&event));
+        if let Some(usage) = result.get("usage").filter(|v| v.as_object().is_some()) {
+            let row = object(vec![
+                ("choices", JsonValue::Array(vec![])),
+                ("usage", usage.clone()),
+            ]);
+            wire.push_str(&format!("data: {}\n\n", json::stringify(&row)));
         }
         wire.push_str("data: [DONE]\n\n");
         if wire.len() > MAX_REPLY {
@@ -153,29 +246,42 @@ impl Conversation {
         Ok(wire.into_bytes())
     }
 
-    pub async fn turn(&mut self, http: &Client, base: &Path, body: &[u8]) -> Result<Vec<u8>, u16> {
-        let worker: Value = serde_json::from_slice(body).map_err(|_| 400u16)?;
-        let data = serde_json::to_vec(&self.request(&worker)?).map_err(|_| 400u16)?;
+    pub fn turn(
+        &mut self,
+        base: &Path,
+        body: &[u8],
+        deadline: Instant,
+    ) -> Result<(u16, Vec<u8>), u16> {
+        let worker: JsonValue = json::parse_control(std::str::from_utf8(body).map_err(|_| 400u16)?)
+            .map_err(|_| 400u16)?;
+        let request = self.request(&worker)?;
+        let data = json::stringify(&request).into_bytes();
         if data.len() > MAX_WIRE {
             return Err(400);
         }
-        let key = super::oauth::access_token(base).await.map_err(|_| 401u16)?;
-        let mut response = http
-            .post("https://api.openai.com/v1/responses")
-            .bearer_auth(&key)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-            .body(data)
-            .send()
-            .await
-            .map_err(|_| 502u16)?;
-        if !response.status().is_success() {
-            return Err(response.status().as_u16());
+        let key = super::oauth::access_token_sync(base).map_err(|_| 401u16)?;
+        let url = super::net::parse_url("https://api.openai.com/v1/responses").map_err(|_| 500u16)?;
+        let headers = vec![
+            ("authorization".to_string(), format!("Bearer {key}")),
+            ("content-type".to_string(), "application/json".to_string()),
+            ("accept".to_string(), "text/event-stream".to_string()),
+        ];
+        let mut response = super::net::exchange("POST", &url, &headers, &data, deadline)
+            .map_err(|e| match e.fault {
+                super::net::Fault::Timeout => 504u16,
+                super::net::Fault::Connect => 503u16,
+                super::net::Fault::Protocol => 502u16,
+            })?;
+        if !(200..300).contains(&response.status) {
+            return Err(match response.status {
+                400 | 401 | 403 | 429 => response.status,
+                _ => 502,
+            });
         }
-        let mut total = 0;
+        let mut total = 0usize;
         let mut line = Vec::new();
         let mut event = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| 502u16)? {
+        while let Some(chunk) = response.read_chunk().map_err(|_| 502u16)? {
             total += chunk.len();
             if total > MAX_WIRE {
                 return Err(502);
@@ -192,13 +298,24 @@ impl Conversation {
                     event.extend_from_slice(data);
                     event.push(b'\n');
                 } else if line.is_empty() && !event.is_empty() {
-                    let msg: Value = serde_json::from_slice(&event).map_err(|_| 502u16)?;
+                    let msg: JsonValue = json::parse_control(
+                        std::str::from_utf8(&event).map_err(|_| 502u16)?,
+                    )
+                    .map_err(|_| 502u16)?;
                     event.clear();
-                    let result = &msg["response"];
-                    let length = match msg["type"].as_str() {
-                        Some("response.completed") if result["status"] == "completed" => false,
+                    let result = msg.get("response").cloned().unwrap_or(JsonValue::Null);
+                    let length = match msg.get("type").and_then(JsonValue::as_str) {
+                        Some("response.completed")
+                            if result.get("status").and_then(JsonValue::as_str) == Some("completed") =>
+                        {
+                            false
+                        }
                         Some("response.incomplete")
-                            if result["incomplete_details"]["reason"] == "max_output_tokens" =>
+                            if result
+                                .get("incomplete_details")
+                                .and_then(|v| v.get("reason"))
+                                .and_then(JsonValue::as_str)
+                                == Some("max_output_tokens") =>
                         {
                             true
                         }
@@ -209,27 +326,32 @@ impl Conversation {
                             | "response.incomplete"
                             | "response.completed",
                         ) => {
-                            return Err(
-                                match result["error"]["code"]
-                                    .as_str()
-                                    .or(msg["error"]["code"].as_str())
-                                {
-                                    Some("subscription_sharing_usage_limit_exceeded") => 429,
-                                    Some("subscription_sharing_usage_unavailable") => 403,
-                                    _ => 502,
-                                },
-                            );
+                            let code = result
+                                .get("error")
+                                .and_then(|v| v.get("code"))
+                                .and_then(JsonValue::as_str)
+                                .or_else(|| {
+                                    msg.get("error")
+                                        .and_then(|v| v.get("code"))
+                                        .and_then(JsonValue::as_str)
+                                })
+                                .or_else(|| msg.get("code").and_then(JsonValue::as_str));
+                            return Err(match code {
+                                Some("subscription_sharing_usage_limit_exceeded") => 429,
+                                Some("subscription_sharing_usage_unavailable") => 403,
+                                _ => 502,
+                            });
                         }
                         _ => {
                             line.clear();
                             continue;
                         }
                     };
-                    let out = self.completion(result, length)?;
-                    if out.windows(key.len()).any(|w| w == key.as_bytes()) {
+                    let out = self.completion(&result, length)?;
+                    if !sky::secutil::SecretMatcher::new(key.as_bytes()).feed(&out) {
                         return Err(502);
                     }
-                    return Ok(out);
+                    return Ok((200, out));
                 }
                 line.clear();
             }

@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use crate::command::{CommandPaths, CommandReceipt};
 use crate::model_client::Deadline;
 use crate::sealed::PolicyRow;
-use serde_json::{Value, json};
 
 const OUT_LIMIT: usize = 16 * 1024 * 1024;
 const CHECK: &str = r#"set -eu
@@ -44,6 +43,40 @@ fn valid_image(image: &str) -> bool {
     })
 }
 
+fn object(fields: Vec<(&str, crate::json::JsonValue)>) -> crate::json::JsonValue {
+    crate::json::JsonValue::Object(
+        fields
+            .into_iter()
+            .map(|(key, value)| (key.into(), value))
+            .collect(),
+    )
+}
+
+fn set_field(object: &mut crate::json::JsonValue, key: &str, value: crate::json::JsonValue) {
+    let crate::json::JsonValue::Object(fields) = object else {
+        unreachable!("OCI profile document must be an object");
+    };
+    if let Some((_, slot)) = fields.iter_mut().find(|(name, _)| name == key) {
+        *slot = value;
+    } else {
+        fields.push((key.into(), value));
+    }
+}
+
+fn field<'a>(
+    value: Option<&'a crate::json::JsonValue>,
+    key: &str,
+) -> Option<&'a crate::json::JsonValue> {
+    value.and_then(|value| value.get(key))
+}
+
+fn index<'a>(
+    value: &'a crate::json::JsonValue,
+    index: usize,
+) -> Option<&'a crate::json::JsonValue> {
+    value.as_array().and_then(|items| items.get(index))
+}
+
 pub struct Engine {
     binary: PathBuf,
     endpoint: String,
@@ -75,16 +108,26 @@ impl Engine {
         cmd
     }
 
-    pub fn load(doc: &Value) -> Result<Self, String> {
-        let kind = doc["engine"].as_str().ok_or("Invalid OCI kind")?;
+    pub fn load(doc: &crate::json::JsonValue) -> Result<Self, String> {
+        let kind = doc
+            .get("engine")
+            .and_then(|v| v.as_str())
+            .ok_or("Invalid OCI kind")?;
         if !matches!(kind, "docker" | "podman") {
             return Err("Invalid OCI kind".into());
         }
-        let binary = PathBuf::from(doc["binary"].as_str().ok_or("Invalid OCI binary")?);
+        let binary = PathBuf::from(
+            doc.get("binary")
+                .and_then(|v| v.as_str())
+                .ok_or("Invalid OCI binary")?,
+        );
         if !binary.is_absolute() || !binary.is_file() {
             return Err("Missing pinned engine CLI".into());
         }
-        let endpoint = doc["endpoint"].as_str().ok_or("Missing engine endpoint")?;
+        let endpoint = doc
+            .get("endpoint")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing engine endpoint")?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -199,11 +242,24 @@ pub fn provision(
     endpoint: &str,
     image: &str,
     pull: bool,
-) -> Result<Value, String> {
+) -> Result<crate::json::JsonValue, String> {
     if !valid_image(image) {
         return Err("Use an immutable image ID or repository@sha256:digest".into());
     }
-    let mut doc = json!({"engine":kind,"binary":binary,"endpoint":endpoint,"image":image});
+    let mut doc = object(vec![
+        ("engine", crate::json::JsonValue::String(kind.into())),
+        (
+            "binary",
+            crate::json::JsonValue::String(
+                binary
+                    .to_str()
+                    .expect("path contains invalid UTF-8 characters")
+                    .into(),
+            ),
+        ),
+        ("endpoint", crate::json::JsonValue::String(endpoint.into())),
+        ("image", crate::json::JsonValue::String(image.into())),
+    ]);
     let engine = Engine::load(&doc)?;
     let cancel = AtomicBool::new(false);
     let end = Instant::now() + Duration::from_secs(600);
@@ -234,21 +290,28 @@ pub fn provision(
     if !inspected.status.success() {
         return Err("Pinned image not installed".into());
     }
-    let rows: Value =
-        serde_json::from_slice(&inspected.out).map_err(|_| "Invalid image inspection")?;
-    let img = &rows[0];
-    if img["Os"] != "linux"
-        || img["Config"]["Volumes"]
-            .as_object()
+    let text = std::str::from_utf8(&inspected.out).map_err(|_| "Invalid image inspection")?;
+    let rows: crate::json::JsonValue =
+        crate::json::parse_control(text).map_err(|_| "Invalid image inspection")?;
+    let img = index(&rows, 0);
+    if field(img, "Os").and_then(|v| v.as_str()) != Some("linux")
+        || field(field(img, "Config"), "Volumes")
+            .and_then(|v| v.as_object())
             .is_some_and(|v| !v.is_empty())
     {
         return Err("Expected a Linux image without implicit volumes".into());
     }
-    let id = img["Id"].as_str().ok_or("Missing image ID")?;
+    let id = field(img, "Id")
+        .and_then(|v| v.as_str())
+        .ok_or("Missing image ID")?;
     if !id.strip_prefix("sha256:").is_some_and(hash) {
         return Err("Invalid image ID".into());
     }
-    doc["image_id"] = json!(id);
+    set_field(
+        &mut doc,
+        "image_id",
+        crate::json::JsonValue::String(id.into()),
+    );
     Ok(doc)
 }
 
@@ -277,10 +340,12 @@ pub fn execute_profile(
         return Err("Invalid OCI command".into());
     }
     let profile = crate::contract::read_control_file(file)?;
-    let doc: Value = serde_json::from_str(&profile).map_err(|_| "Invalid OCI profile")?;
+    let doc: crate::json::JsonValue =
+        crate::json::parse_control(&profile).map_err(|_| "Invalid OCI profile")?;
     let engine = Engine::load(&doc)?;
-    let id = doc["image_id"]
-        .as_str()
+    let id = doc
+        .get("image_id")
+        .and_then(|v| v.as_str())
         .filter(|id| id.strip_prefix("sha256:").is_some_and(hash))
         .ok_or("Invalid image ID")?;
     let start = Instant::now();
@@ -291,7 +356,7 @@ pub fn execute_profile(
     };
     let archive = crate::container_input::archive(&paths.workspace)?;
     let mut random = [0; 32];
-    getrandom::getrandom(&mut random).map_err(|_| "Cannot allocate OCI identity")?;
+    crate::secutil::fill_random(&mut random).map_err(|_| "Cannot allocate OCI identity")?;
     let owner = crate::sha256::hex(&random);
     let name = format!("sky-{}", &owner[..24]);
     let mut create = args(&[
@@ -354,42 +419,60 @@ pub fn execute_profile(
             end,
             cancel,
         )?;
-        let inspect: Value =
-            serde_json::from_slice(&result.out).map_err(|_| "Container attestation failed")?;
-        let spec = &inspect[0];
-        let host = &spec["HostConfig"];
+        let text = std::str::from_utf8(&result.out).map_err(|_| "Container attestation failed")?;
+        let inspect: crate::json::JsonValue =
+            crate::json::parse_control(text).map_err(|_| "Container attestation failed")?;
+        let spec = index(&inspect, 0);
+        let host = field(spec, "HostConfig");
         if !result.status.success()
-            || spec["Id"] != cid
-            || spec["Image"] != id
-            || spec["Config"]["Labels"]["sky.owner"] != owner
-            || spec["Config"]["User"] != "65534:65534"
-            || host["NetworkMode"] != "none"
-            || host["Privileged"] != false
-            || host["ReadonlyRootfs"] != true
-            || !host["CapDrop"].as_array().is_some_and(|v| {
-                v.iter()
-                    .any(|x| x.as_str().is_some_and(|c| c.eq_ignore_ascii_case("ALL")))
-            })
-            || !host["SecurityOpt"].as_array().is_some_and(|v| {
-                v.iter().any(|x| {
-                    matches!(
-                        x.as_str(),
-                        Some("no-new-privileges" | "no-new-privileges:true")
-                    )
+            || field(spec, "Id").and_then(|v| v.as_str()) != Some(cid)
+            || field(spec, "Image").and_then(|v| v.as_str()) != Some(id)
+            || field(field(field(spec, "Config"), "Labels"), "sky.owner")
+                .and_then(|v| v.as_str())
+                != Some(owner.as_str())
+            || field(field(spec, "Config"), "User").and_then(|v| v.as_str())
+                != Some("65534:65534")
+            || field(host, "NetworkMode").and_then(|v| v.as_str()) != Some("none")
+            || field(host, "Privileged").and_then(|v| v.as_bool()) != Some(false)
+            || field(host, "ReadonlyRootfs").and_then(|v| v.as_bool()) != Some(true)
+            || !field(host, "CapDrop")
+                .and_then(|v| v.as_array())
+                .is_some_and(|v| {
+                    v.iter()
+                        .any(|x| x.as_str().is_some_and(|c| c.eq_ignore_ascii_case("ALL")))
                 })
-            })
-            || host["PidsLimit"] != 128
-            || host["Memory"] != 2_147_483_648_i64
-            || host["MemorySwap"] != 2_147_483_648_i64
-            || host["CapAdd"].as_array().is_some_and(|v| !v.is_empty())
-            || host["Devices"].as_array().is_some_and(|v| !v.is_empty())
-            || host["PidMode"] == "host"
-            || host["IpcMode"] == "host"
-            || host["UTSMode"] == "host"
-            || host["Binds"].as_array().is_some_and(|v| !v.is_empty())
-            || spec["Mounts"]
-                .as_array()
-                .is_some_and(|v| v.iter().any(|m| m["Type"] != "tmpfs"))
+            || !field(host, "SecurityOpt")
+                .and_then(|v| v.as_array())
+                .is_some_and(|v| {
+                    v.iter().any(|x| {
+                        matches!(
+                            x.as_str(),
+                            Some("no-new-privileges" | "no-new-privileges:true")
+                        )
+                    })
+                })
+            || field(host, "PidsLimit").and_then(|v| v.as_i64()) != Some(128)
+            || field(host, "Memory").and_then(|v| v.as_i64()) != Some(2_147_483_648)
+            || field(host, "MemorySwap").and_then(|v| v.as_i64()) != Some(2_147_483_648)
+            || field(host, "CapAdd")
+                .and_then(|v| v.as_array())
+                .is_some_and(|v| !v.is_empty())
+            || field(host, "Devices")
+                .and_then(|v| v.as_array())
+                .is_some_and(|v| !v.is_empty())
+            || field(host, "PidMode").and_then(|v| v.as_str()) == Some("host")
+            || field(host, "IpcMode").and_then(|v| v.as_str()) == Some("host")
+            || field(host, "UTSMode").and_then(|v| v.as_str()) == Some("host")
+            || field(host, "Binds")
+                .and_then(|v| v.as_array())
+                .is_some_and(|v| !v.is_empty())
+            || field(spec, "Mounts")
+                .and_then(|v| v.as_array())
+                .is_some_and(|v| {
+                    v.iter().any(|m| {
+                        m.get("Type").and_then(|v| v.as_str()) != Some("tmpfs")
+                    })
+                })
         {
             return Err("OCI isolation attestation failed".into());
         }
@@ -407,20 +490,23 @@ pub fn execute_profile(
             end,
             cancel,
         )?;
-        let observed: Value =
-            serde_json::from_slice(&state.out).map_err(|_| "Missing OCI exit receipt")?;
-        let container = &observed[0];
-        let status = &container["State"];
+        let text = std::str::from_utf8(&state.out).map_err(|_| "Missing OCI exit receipt")?;
+        let observed: crate::json::JsonValue =
+            crate::json::parse_control(text).map_err(|_| "Missing OCI exit receipt")?;
+        let container = index(&observed, 0);
+        let status = field(container, "State");
         if !state.status.success()
-            || container["Id"] != cid
-            || status["Status"] != "exited"
-            || status["OOMKilled"] != false
-            || status["Error"].as_str().is_some_and(|e| !e.is_empty())
+            || field(container, "Id").and_then(|v| v.as_str()) != Some(cid)
+            || field(status, "Status").and_then(|v| v.as_str()) != Some("exited")
+            || field(status, "OOMKilled").and_then(|v| v.as_bool()) != Some(false)
+            || field(status, "Error")
+                .and_then(|v| v.as_str())
+                .is_some_and(|e| !e.is_empty())
         {
             return Err("Container did not exit cleanly".into());
         }
-        let code = status["ExitCode"]
-            .as_i64()
+        let code = field(status, "ExitCode")
+            .and_then(|v| v.as_i64())
             .and_then(|n| i32::try_from(n).ok())
             .ok_or("Missing OCI exit code")?;
         if !io.status.success() && code == 0 {

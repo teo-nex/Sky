@@ -340,13 +340,31 @@ mod study_impl {
     }
 
     pub(crate) fn truncate_unicode_lossy(bytes: &[u8], max_chars: usize) -> (String, bool) {
-        let s = String::from_utf8_lossy(bytes);
-        let char_count = s.chars().count();
-        if char_count <= max_chars {
-            (s.into_owned(), false)
-        } else {
-            let truncated_s: String = s.chars().take(max_chars).collect();
+        // One lossy output character consumes at most four input bytes: a
+        // valid scalar is at most four UTF-8 bytes, and an invalid maximal
+        // subpart is never longer. Scanning enough bytes for max_chars plus
+        // one sentinel character is therefore sufficient to decide whether
+        // truncation occurs. Add at most three lookahead bytes so a multibyte
+        // sequence crossing that byte budget is decoded by the standard lossy
+        // conversion exactly as it would be in the complete input.
+        let scan_len = max_chars
+            .saturating_add(1)
+            .saturating_mul(4)
+            .saturating_add(3)
+            .min(bytes.len());
+        let s = String::from_utf8_lossy(&bytes[..scan_len]);
+        let mut chars = s.chars();
+        let mut truncated_s = String::new();
+        for _ in 0..max_chars {
+            let Some(ch) = chars.next() else {
+                break;
+            };
+            truncated_s.push(ch);
+        }
+        if chars.next().is_some() {
             (truncated_s, true)
+        } else {
+            (s.into_owned(), false)
         }
     }
 
@@ -1429,6 +1447,132 @@ mod tests {
             let (res_u, trunc_u) = truncate_unicode_lossy(unicode_sample, 7);
             assert_eq!(res_u, "Привет,");
             assert!(trunc_u);
+        }
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod truncate_unicode_lossy_tests {
+    use super::study_impl::truncate_unicode_lossy;
+
+    // Byte-for-byte copy of the pre-optimization implementation. Keeping the
+    // oracle in the test makes the bounded scan prove exact output equality
+    // instead of merely approximating it.
+    fn legacy_truncate_unicode_lossy(bytes: &[u8], max_chars: usize) -> (String, bool) {
+        let s = String::from_utf8_lossy(bytes);
+        let char_count = s.chars().count();
+        if char_count <= max_chars {
+            (s.into_owned(), false)
+        } else {
+            let truncated_s: String = s.chars().take(max_chars).collect();
+            (truncated_s, true)
+        }
+    }
+
+    fn assert_matches_legacy(bytes: &[u8], cap: usize) {
+        assert_eq!(
+            truncate_unicode_lossy(bytes, cap),
+            legacy_truncate_unicode_lossy(bytes, cap),
+            "cap {cap}, bytes {bytes:02x?}",
+        );
+    }
+
+    fn assert_cap_matrix(bytes: &[u8], highest_cap: usize) {
+        for cap in 0..=highest_cap {
+            assert_matches_legacy(bytes, cap);
+        }
+    }
+
+    #[test]
+    fn ascii_shorter_exact_and_over_cap_match_legacy() {
+        for input in [
+            &b""[..],
+            &b"a"[..],
+            &b"hello world"[..],
+            &b"ascii exact"[..],
+        ] {
+            assert_cap_matrix(input, input.len() + 2);
+        }
+
+        let long_ascii = vec![b'x'; 100_000];
+        for cap in [0, 1, 11, 12, 999, 12_000] {
+            assert_matches_legacy(&long_ascii, cap);
+        }
+    }
+
+    #[test]
+    fn multibyte_boundary_positions_match_legacy() {
+        let mixed = "aé€😀bъ漢🦀e\u{301}".repeat(24);
+        assert_cap_matrix(mixed.as_bytes(), mixed.chars().count() + 2);
+
+        for input in [
+            "é".repeat(80),
+            "€".repeat(80),
+            "😀".repeat(80),
+            "Привет, мир! 🚀".repeat(8),
+        ] {
+            assert_cap_matrix(input.as_bytes(), input.chars().count() + 2);
+        }
+
+        let long_four_byte = "😀".repeat(20_000);
+        for cap in [0, 1, 2, 999, 12_000] {
+            assert_matches_legacy(long_four_byte.as_bytes(), cap);
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_and_truncated_sequences_match_legacy() {
+        let atoms: &[&[u8]] = &[
+            &[0xff],
+            &[0x80],
+            &[0xc2],
+            &[0xc2, b'a'],
+            &[0xe0, 0x80, b'a'],
+            &[0xe1, 0x80],
+            &[0xe1, 0x80, b'a'],
+            &[0xed, 0xa0, 0x80],
+            &[0xf0, 0x9f, 0x9a],
+            &[0xf0, 0x9f, 0x9a, b'a'],
+            &[0xf4, 0x90, 0x80, 0x80],
+            b"hello\xfffeworld",
+        ];
+        for atom in atoms {
+            let mut repeated = Vec::new();
+            for _ in 0..24 {
+                repeated.extend_from_slice(atom);
+            }
+            assert_cap_matrix(atom, 16);
+            assert_cap_matrix(&repeated, 32);
+        }
+    }
+
+    #[test]
+    fn deterministic_byte_matrix_matches_legacy() {
+        let mut seed = 0x1234_5678_9abc_defu64;
+        let mut next_byte = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let selector = (seed % 100) as u8;
+            let value = match selector {
+                0..=39 => b'a' + (seed % 26) as u8,
+                40..=59 => 0x80 + (seed % 0x40) as u8,
+                60..=74 => 0xc0 + (seed % 0x40) as u8,
+                75..=89 => 0xe0 + (seed % 0x10) as u8,
+                90..=97 => 0xf0 + (seed % 0x08) as u8,
+                _ => seed as u8,
+            };
+            seed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(1);
+            value
+        };
+
+        for len in [0usize, 1, 2, 3, 4, 5, 8, 16, 32, 64, 128, 256] {
+            for _case in 0..64 {
+                let bytes: Vec<u8> = (0..len).map(|_| next_byte()).collect();
+                for cap in [0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 31] {
+                    assert_matches_legacy(&bytes, cap);
+                }
+            }
         }
     }
 }

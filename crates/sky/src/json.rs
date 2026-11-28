@@ -570,6 +570,15 @@ pub fn parse_control(input: &str) -> Result<JsonValue, String> {
     Parser::bounded(input, MAX_CONTROL_JSON_BYTES)?.parse()
 }
 
+/// Terminal worker responses only. The worker-side emit contract caps its own
+/// output at 4 MiB (model_cli encode budget); the runner must be able to parse
+/// up to that exact boundary — everything the worker can legally emit.
+/// Raw model output and tool arguments must still use `parse`.
+pub const MAX_WORKER_OUTPUT_JSON_BYTES: usize = 4_194_304 + 2;
+pub fn parse_worker_output(input: &str) -> Result<JsonValue, String> {
+    Parser::bounded(input, MAX_WORKER_OUTPUT_JSON_BYTES)?.parse()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

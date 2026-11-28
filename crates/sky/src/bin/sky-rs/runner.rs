@@ -862,15 +862,14 @@ fn terminate(child: &mut std::process::Child, cancel: &Path) {
 }
 
 fn read_response(run: &Path) -> Result<JsonValue, String> {
-    // The worker emits at most 4 MiB of JSON plus one trailing newline. The
-    // shared control parser rejects inputs above MAX_CONTROL_JSON_BYTES, so an
-    // output in that band is reported with the same OUTPUT_LIMIT semantics the
-    // worker uses for its own overflow instead of NATIVE_OUTPUT_UNAVAILABLE.
+    // The worker emits at most 4 MiB of JSON plus one trailing newline; the
+    // dedicated parser budget covers exactly the legal emit contract, so a
+    // well-formed large response is parsed rather than misclassified.
     let text = util::read_text(&run.join("stdout.json"), 4_194_304 + 1)?;
-    if text.len() > sky::json::MAX_CONTROL_JSON_BYTES {
+    if text.len() > sky::json::MAX_WORKER_OUTPUT_JSON_BYTES {
         return Err("OUTPUT_LIMIT".into());
     }
-    util::parse_json(&text)
+    sky::json::parse_worker_output(&text)
 }
 
 fn json_truthy(value: &JsonValue) -> bool {

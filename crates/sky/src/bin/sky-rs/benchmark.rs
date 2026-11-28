@@ -210,7 +210,19 @@ fn arm(
     ]))
 }
 
+/// Same set the core model configuration parser accepts
+/// (`model_client::Config::parse`); rejected before any model-backed arm starts.
+const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
+    if let Some(effort) = opts.one("reasoning-effort") {
+        if !EFFORTS.contains(&effort) {
+            return Err(format!(
+                "Invalid reasoning effort; use one of {}",
+                EFFORTS.join(", ")
+            ));
+        }
+    }
     if opts.one("against") != Some("codex") || !opts.flag("allow-model-calls") {
         return Err(
             "Use --against codex --allow-model-calls: two Codex runs and up to one Sky job".into(),

@@ -5,6 +5,77 @@ use std::fs;
 use std::path::Path;
 use std::process::Stdio;
 
+fn inspect(cli: &sky::container_engine::Engine, name: &str) -> Result<JsonValue, String> {
+    let out = cli
+        .command()
+        .args(["image", "inspect", name])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|_| "Cannot inspect image")?;
+    if !out.status.success() {
+        return Err("Image not installed".into());
+    }
+    let text = std::str::from_utf8(&out.stdout).map_err(|_| "Invalid image inspection")?;
+    let rows: JsonValue = sky::json::parse_control(text).map_err(|_| "Invalid image inspection")?;
+    Ok(rows
+        .as_array()
+        .and_then(|rows| rows.first())
+        .cloned()
+        .unwrap_or(JsonValue::Null))
+}
+
+/// Remove the random base tag this run created, without ever deleting the
+/// pinned base image itself. `image rm` on the final tag of an image deletes
+/// the image, so pruning happens only when the image carries at least one tag
+/// beyond ours and the removal is guaranteed to be a pure untag. A base image
+/// with no other tags keeps this run's tag: leftover evidence is acceptable,
+/// destroyed user content is not.
+fn prune_base_tag(cli: &sky::container_engine::Engine, tag: &str, image_id: &str) {
+    let Ok(row) = inspect(cli, tag) else { return };
+    if row.get("Id").and_then(JsonValue::as_str) != Some(image_id) {
+        return;
+    }
+    let real_tags = row
+        .get("RepoTags")
+        .and_then(JsonValue::as_array)
+        .map(|tags| {
+            tags.iter()
+                .filter_map(JsonValue::as_str)
+                .filter(|name| *name != "<none>:<none>")
+                .count()
+        })
+        .unwrap_or(0);
+    if real_tags < 2 {
+        return;
+    }
+    let _ = cli
+        .command()
+        .args(["image", "rm", tag])
+        .stdin(Stdio::null())
+        .output();
+}
+
+/// Unwind for resources this run creates: the random base tag is pruned on
+/// every exit path where that is provably a pure untag, and the partial
+/// output tree is removed unless the run completed and published it.
+struct Cleanup<'a> {
+    cli: &'a sky::container_engine::Engine,
+    out: &'a Path,
+    image_id: &'a str,
+    tag: Option<String>,
+    keep: bool,
+}
+impl Drop for Cleanup<'_> {
+    fn drop(&mut self) {
+        if let Some(tag) = self.tag.take() {
+            prune_base_tag(self.cli, &tag, self.image_id);
+        }
+        if !self.keep {
+            let _ = fs::remove_dir_all(self.out);
+        }
+    }
+}
+
 pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
     let text = sky::contract::read_control_file(&base.join("runtime/engine.json"))?;
     let cfg: JsonValue =
@@ -69,6 +140,15 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
     }
     fs::create_dir(&out).map_err(|e| e.to_string())?;
     util::set_mode(&out, 0o700)?;
+    // create_dir is exclusive, so everything under `out` belongs to this run
+    // and the unwind may remove the whole tree on failure.
+    let mut cleanup = Cleanup {
+        cli: &cli,
+        out: &out,
+        image_id,
+        tag: None,
+        keep: false,
+    };
     let src = out.join("source");
     util::ensure_dir(&src, 0o700)?;
     for (name, snap) in files {
@@ -76,26 +156,7 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         util::ensure_dir(path.parent().ok_or("Invalid source")?, 0o700)?;
         util::write_new(&path, &snap.bytes, 0o644)?;
     }
-    let inspect = |name: &str| -> Result<JsonValue, String> {
-        let out = cli
-            .command()
-            .args(["image", "inspect", name])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|_| "Cannot inspect image")?;
-        if !out.status.success() {
-            return Err("Image not installed".into());
-        }
-        let text = std::str::from_utf8(&out.stdout).map_err(|_| "Invalid image inspection")?;
-        let rows: JsonValue =
-            sky::json::parse_control(text).map_err(|_| "Invalid image inspection")?;
-        Ok(rows
-            .as_array()
-            .and_then(|rows| rows.first())
-            .cloned()
-            .unwrap_or(JsonValue::Null))
-    };
-    if inspect(image)?.get("Id").and_then(JsonValue::as_str) != Some(image_id) {
+    if inspect(&cli, image)?.get("Id").and_then(JsonValue::as_str) != Some(image_id) {
         return Err("Pinned base image changed".into());
     }
     let reference = if image.starts_with("sha256:") {
@@ -109,6 +170,7 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         {
             return Err("Cannot pin local build base".into());
         }
+        cleanup.tag = Some(refname.clone());
         refname
     } else {
         image.to_owned()
@@ -180,11 +242,11 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         .status()
         .map_err(|_| "Cannot execute image build")?;
     if !status.success()
-        || inspect(&reference)?.get("Id").and_then(JsonValue::as_str) != Some(image_id)
+        || inspect(&cli, &reference)?.get("Id").and_then(JsonValue::as_str) != Some(image_id)
     {
         return Err("Build failed or base changed; inspect build.log".into());
     }
-    let result = inspect(tag)?;
+    let result = inspect(&cli, tag)?;
     if result
         .get("Config")
         .and_then(|config| config.get("Volumes"))
@@ -200,6 +262,9 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
     )?;
     let result_id = result.get("Id").cloned().unwrap_or(JsonValue::Null);
     let evidence = out.to_str().expect("path contains invalid UTF-8 characters");
+    // The evidence directory is published from here on; the unwind below only
+    // prunes the random base tag once it is no longer needed by anything.
+    cleanup.keep = true;
     println!(
         "{}",
         util::obj(vec![

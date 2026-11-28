@@ -423,6 +423,98 @@ fn projected_pair_len(
     Ok(total)
 }
 
+// Construct and admit the assistant/tool history pair without deep-cloning
+// the committed history. `projected_pair_len` must already have measured the
+// same committed history, turn, projections and budget. The committed items
+// are moved only after that fallible pre-measurement has succeeded; the
+// post-construction canonical measurement remains the authoritative budget
+// check. If it fails or disagrees with the exact projection, the appended
+// suffix is removed and the original committed items are restored before the
+// error is returned.
+fn append_projected_history(
+    committed: &mut JsonValue,
+    turn: &one_turn::Outcome,
+    results: Vec<JsonValue>,
+    budget: usize,
+    projected_len: usize,
+) -> Result<(), &'static str> {
+    let mut tool_calls_arr = Vec::with_capacity(turn.tool_calls.len());
+    for call in &turn.tool_calls {
+        let args_canonical = json::stringify(&call.arguments);
+        let func_obj = JsonValue::Object(vec![
+            ("name".to_string(), JsonValue::String(call.name.clone())),
+            ("arguments".to_string(), JsonValue::String(args_canonical)),
+        ]);
+        let tc_obj = JsonValue::Object(vec![
+            ("id".to_string(), JsonValue::String(call.id.clone())),
+            ("type".to_string(), JsonValue::String("function".to_string())),
+            ("function".to_string(), func_obj),
+        ]);
+        tool_calls_arr.push(tc_obj);
+    }
+
+    let assistant_content = match &turn.content {
+        Some(c) => JsonValue::String(c.clone()),
+        None => JsonValue::Null,
+    };
+
+    let mut assistant_msg = JsonValue::Object(vec![
+        ("role".to_string(), JsonValue::String("assistant".to_string())),
+        ("content".to_string(), assistant_content),
+        ("tool_calls".to_string(), JsonValue::Array(tool_calls_arr)),
+    ]);
+
+    if let Some(reasoning) = &turn.reasoning_content {
+        if let JsonValue::Object(fields) = &mut assistant_msg {
+            fields.push(("reasoning_content".to_string(), JsonValue::String(committed_reasoning(reasoning).into_owned())));
+        }
+    }
+
+    let mut tool_msgs = Vec::with_capacity(turn.tool_results.len());
+    for (call, projected) in turn.tool_calls.iter().zip(results) {
+        let res_canonical = json::stringify(&projected);
+        let tool_msg = JsonValue::Object(vec![
+            ("role".to_string(), JsonValue::String("tool".to_string())),
+            ("tool_call_id".to_string(), JsonValue::String(call.id.clone())),
+            ("content".to_string(), JsonValue::String(res_canonical)),
+        ]);
+        tool_msgs.push(tool_msg);
+    }
+
+    let previous = std::mem::replace(committed, JsonValue::Null);
+    let mut candidate_msgs = match previous {
+        JsonValue::Array(arr) => arr,
+        other => {
+            // projected_pair_len rejects a non-array committed history before
+            // this helper can normally be reached. Fail closed without
+            // discarding the value if that invariant is ever broken.
+            *committed = other;
+            return Err(CONTEXT_LIMIT);
+        }
+    };
+    let old_count = candidate_msgs.len();
+    candidate_msgs.push(assistant_msg);
+    candidate_msgs.extend(tool_msgs);
+    let candidate_val = JsonValue::Array(candidate_msgs);
+    let post_len = canonical_json_len(&candidate_val, 0, budget);
+
+    let JsonValue::Array(mut candidate_msgs) = candidate_val else {
+        unreachable!("candidate history was constructed as an array")
+    };
+    let outcome = match post_len {
+        Ok(actual_len) if actual_len == projected_len => Ok(()),
+        Ok(_) => Err(PROTOCOL_ERROR),
+        Err(error) => Err(error),
+    };
+    if outcome.is_ok() {
+        *committed = JsonValue::Array(candidate_msgs);
+    } else {
+        candidate_msgs.truncate(old_count);
+        *committed = JsonValue::Array(candidate_msgs);
+    }
+    outcome
+}
+
 const SELECTIVE_INPUT_GUIDANCE: &str = "\nThe task contract inputs list readable permissions, not a required reading list. Read TASK.md first, then choose the relevant source files, tests and referenced specifications. Batch only reads whose relevance is already established. A path being listed as readable is not by itself a reason to read it.";
 const MAX_INLINE_INPUT_BYTES: usize = 16_384;
 
@@ -1219,12 +1311,12 @@ pub fn run_with_feedback(
         }
 
         // Budget and append the same projections. Keep the raw turn for audit.
-        let results = match project_history_results(&committed, &turn_outcome, &tools.prepared().authority().draft.checks, limits.max_context_bytes)
+        let (results, projected_len) = match project_history_results(&committed, &turn_outcome, &tools.prepared().authority().draft.checks, limits.max_context_bytes)
             .and_then(|results| {
-                projected_pair_len(&committed, &turn_outcome, &results, limits.max_context_bytes)?;
-                Ok(results)
+                let projected_len = projected_pair_len(&committed, &turn_outcome, &results, limits.max_context_bytes)?;
+                Ok((results, projected_len))
             }) {
-            Ok(results) => results,
+            Ok(measured) => measured,
             Err(e) => {
                 if e == CONTEXT_LIMIT {
                     report_history_limit(&committed, limits.max_context_bytes);
@@ -1238,73 +1330,19 @@ pub fn run_with_feedback(
             }
         };
 
-        // Build assistant message and tool messages
-        let mut tool_calls_arr = Vec::with_capacity(turn_outcome.tool_calls.len());
-        for call in &turn_outcome.tool_calls {
-            let args_canonical = json::stringify(&call.arguments);
-            let func_obj = JsonValue::Object(vec![
-                ("name".to_string(), JsonValue::String(call.name.clone())),
-                ("arguments".to_string(), JsonValue::String(args_canonical)),
-            ]);
-            let tc_obj = JsonValue::Object(vec![
-                ("id".to_string(), JsonValue::String(call.id.clone())),
-                ("type".to_string(), JsonValue::String("function".to_string())),
-                ("function".to_string(), func_obj),
-            ]);
-            tool_calls_arr.push(tc_obj);
-        }
-
-        let assistant_content = match &turn_outcome.content {
-            Some(c) => JsonValue::String(c.clone()),
-            None => JsonValue::Null,
-        };
-
-        let mut assistant_msg = JsonValue::Object(vec![
-            ("role".to_string(), JsonValue::String("assistant".to_string())),
-            ("content".to_string(), assistant_content),
-            ("tool_calls".to_string(), JsonValue::Array(tool_calls_arr)),
-        ]);
-
-        if let Some(reasoning) = &turn_outcome.reasoning_content {
-            if let JsonValue::Object(fields) = &mut assistant_msg {
-                fields.push(("reasoning_content".to_string(), JsonValue::String(committed_reasoning(reasoning).into_owned())));
-            }
-        }
-
-        let mut tool_msgs = Vec::with_capacity(turn_outcome.tool_results.len());
-        for (call, projected) in turn_outcome.tool_calls.iter().zip(results) {
-            let res_canonical = json::stringify(&projected);
-            let tool_msg = JsonValue::Object(vec![
-                ("role".to_string(), JsonValue::String("tool".to_string())),
-                ("tool_call_id".to_string(), JsonValue::String(call.id.clone())),
-                ("content".to_string(), JsonValue::String(res_canonical)),
-            ]);
-            tool_msgs.push(tool_msg);
-        }
-
-        // Construct candidate messages array
-        let mut candidate_msgs = match &committed {
-            JsonValue::Array(arr) => arr.clone(),
-            _ => Vec::new(),
-        };
-        candidate_msgs.push(assistant_msg);
-        for tm in tool_msgs {
-            candidate_msgs.push(tm);
-        }
-        let candidate_val = JsonValue::Array(candidate_msgs);
-
-        match canonical_json_len(&candidate_val, 0, limits.max_context_bytes) {
-            Ok(_) => {
-                committed = candidate_val;
-            }
-            Err(e) => {
-                turns_record.push(turn_outcome);
-                return Outcome {
-                    messages: committed,
-                    turns: turns_record,
-                    error: Some(e.to_string()),
-                };
-            }
+        if let Err(e) = append_projected_history(
+            &mut committed,
+            &turn_outcome,
+            results,
+            limits.max_context_bytes,
+            projected_len,
+        ) {
+            turns_record.push(turn_outcome);
+            return Outcome {
+                messages: committed,
+                turns: turns_record,
+                error: Some(e.to_string()),
+            };
         }
 
         let complete = crate::model_completion::verified(&turn_outcome, &tools.prepared().authority().draft.checks)
@@ -1761,12 +1799,12 @@ pub fn run_resume(
         }
 
         // Budget and append the same projections. Keep the raw turn for audit.
-        let results = match project_history_results(&committed, &turn_outcome, &session.tools().prepared().authority().draft.checks, max_context_bytes)
+        let (results, projected_len) = match project_history_results(&committed, &turn_outcome, &session.tools().prepared().authority().draft.checks, max_context_bytes)
             .and_then(|results| {
-                projected_pair_len(&committed, &turn_outcome, &results, max_context_bytes)?;
-                Ok(results)
+                let projected_len = projected_pair_len(&committed, &turn_outcome, &results, max_context_bytes)?;
+                Ok((results, projected_len))
             }) {
-            Ok(results) => results,
+            Ok(measured) => measured,
             Err(e) => {
                 session.close();
                 if e == CONTEXT_LIMIT {
@@ -1781,73 +1819,20 @@ pub fn run_resume(
             }
         };
 
-        // Build assistant message and tool messages
-        let mut tool_calls_arr = Vec::with_capacity(turn_outcome.tool_calls.len());
-        for call in &turn_outcome.tool_calls {
-            let args_canonical = json::stringify(&call.arguments);
-            let func_obj = JsonValue::Object(vec![
-                ("name".to_string(), JsonValue::String(call.name.clone())),
-                ("arguments".to_string(), JsonValue::String(args_canonical)),
-            ]);
-            let tc_obj = JsonValue::Object(vec![
-                ("id".to_string(), JsonValue::String(call.id.clone())),
-                ("type".to_string(), JsonValue::String("function".to_string())),
-                ("function".to_string(), func_obj),
-            ]);
-            tool_calls_arr.push(tc_obj);
-        }
-
-        let assistant_content = match &turn_outcome.content {
-            Some(c) => JsonValue::String(c.clone()),
-            None => JsonValue::Null,
-        };
-
-        let mut assistant_msg = JsonValue::Object(vec![
-            ("role".to_string(), JsonValue::String("assistant".to_string())),
-            ("content".to_string(), assistant_content),
-            ("tool_calls".to_string(), JsonValue::Array(tool_calls_arr)),
-        ]);
-
-        if let Some(reasoning) = &turn_outcome.reasoning_content {
-            if let JsonValue::Object(fields) = &mut assistant_msg {
-                fields.push(("reasoning_content".to_string(), JsonValue::String(committed_reasoning(reasoning).into_owned())));
-            }
-        }
-
-        let mut tool_msgs = Vec::with_capacity(turn_outcome.tool_results.len());
-        for (call, projected) in turn_outcome.tool_calls.iter().zip(results) {
-            let res_canonical = json::stringify(&projected);
-            let tool_msg = JsonValue::Object(vec![
-                ("role".to_string(), JsonValue::String("tool".to_string())),
-                ("tool_call_id".to_string(), JsonValue::String(call.id.clone())),
-                ("content".to_string(), JsonValue::String(res_canonical)),
-            ]);
-            tool_msgs.push(tool_msg);
-        }
-
-        let mut candidate_msgs = match &committed {
-            JsonValue::Array(arr) => arr.clone(),
-            _ => Vec::new(),
-        };
-        candidate_msgs.push(assistant_msg);
-        for tm in tool_msgs {
-            candidate_msgs.push(tm);
-        }
-        let candidate_val = JsonValue::Array(candidate_msgs);
-
-        match canonical_json_len(&candidate_val, 0, max_context_bytes) {
-            Ok(_) => {
-                committed = candidate_val;
-            }
-            Err(e) => {
-                session.close();
-                turns_record.push(turn_outcome);
-                return Outcome {
-                    messages: committed,
-                    turns: turns_record,
-                    error: Some(e.to_string()),
-                };
-            }
+        if let Err(e) = append_projected_history(
+            &mut committed,
+            &turn_outcome,
+            results,
+            max_context_bytes,
+            projected_len,
+        ) {
+            session.close();
+            turns_record.push(turn_outcome);
+            return Outcome {
+                messages: committed,
+                turns: turns_record,
+                error: Some(e.to_string()),
+            };
         }
 
         let complete = crate::model_completion::verified(&turn_outcome, &session.tools().prepared().authority().draft.checks)

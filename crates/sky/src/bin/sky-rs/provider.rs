@@ -349,6 +349,95 @@ enum StreamId {
     ToolId(u64),
     ToolName(u64),
     ToolArguments(u64),
+    ToolArgumentsDecoded(u64),
+}
+
+#[derive(Clone, Copy)]
+enum EscapeState {
+    Normal,
+    Escape,
+    Unicode { value: u32, remaining: usize },
+}
+
+// Incrementally applies JSON string escapes in tool-argument text. The worker
+// parses that text as a second JSON document, so the outer SSE decode alone is
+// not the layer at which an escaped credential becomes contiguous. Non-ASCII
+// scalar values collapse to one non-ASCII sentinel: provider keys are ASCII,
+// and the exact multi-byte shape of non-key text cannot affect that match.
+struct JsonEscapeDecoder {
+    state: EscapeState,
+}
+
+impl JsonEscapeDecoder {
+    fn new() -> Self {
+        JsonEscapeDecoder { state: EscapeState::Normal }
+    }
+
+    fn feed(&mut self, input: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(input.len());
+        let mut index = 0usize;
+        while index < input.len() {
+            let byte = input[index];
+            index += 1;
+            match self.state {
+                EscapeState::Normal => {
+                    if byte == b'\\' {
+                        self.state = EscapeState::Escape;
+                    } else {
+                        out.push(byte);
+                    }
+                }
+                EscapeState::Escape => {
+                    self.state = EscapeState::Normal;
+                    match byte {
+                        b'"' | b'\\' | b'/' => out.push(byte),
+                        b'b' => out.push(0x08),
+                        b'f' => out.push(0x0c),
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'u' => {
+                            self.state = EscapeState::Unicode { value: 0, remaining: 4 };
+                        }
+                        _ => {
+                            out.push(b'\\');
+                            out.push(byte);
+                        }
+                    }
+                }
+                EscapeState::Unicode { mut value, mut remaining } => {
+                    let digit = match byte {
+                        b'0'..=b'9' => Some((byte - b'0') as u32),
+                        b'a'..=b'f' => Some((byte - b'a' + 10) as u32),
+                        b'A'..=b'F' => Some((byte - b'A' + 10) as u32),
+                        _ => None,
+                    };
+                    if let Some(digit) = digit {
+                        value = (value << 4) | digit;
+                        remaining -= 1;
+                        if remaining == 0 {
+                            if value < 0x80 {
+                                out.push(value as u8);
+                            } else {
+                                out.push(0xff);
+                            }
+                            self.state = EscapeState::Normal;
+                        } else {
+                            self.state = EscapeState::Unicode { value, remaining };
+                        }
+                    } else {
+                        // Invalid argument JSON cannot produce a decoded
+                        // successful tool call. Keep a non-ASCII barrier here;
+                        // the unmodified argument stream is still scanned.
+                        out.push(0xff);
+                        self.state = EscapeState::Normal;
+                        index -= 1;
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 struct LogicalStream<'a> {
@@ -377,9 +466,10 @@ struct PendingSegment {
 // string fields alike. Object keys are keys, not values, and [DONE] is a
 // control sentinel rather than model content. In addition to that all-values
 // stream, fields the worker concatenates are scanned as independent channels:
-// delta content, reasoning/reasoning_content, and per-tool-call id, name and
-// arguments. The independent channels keep ignorable noise strings inserted
-// between two content or argument fragments from breaking the semantic match.
+// delta content, reasoning/reasoning_content, per-tool-call id/name, raw tool
+// arguments, and tool arguments after their second JSON-string decode. The
+// independent channels keep ignorable noise strings inserted between two
+// content or argument fragments from breaking the semantic match.
 // Pending segments and the current partial segment partition unreleased input,
 // so retained SSE bytes stay within the same MAX_RESPONSE cap as before; only
 // one bounded event is materialized as JSON at a time.
@@ -387,10 +477,14 @@ struct SseSecretScanner<'a> {
     key: &'a str,
     raw_matcher: sky::secutil::SecretMatcher<'a>,
     logical: BTreeMap<StreamId, LogicalStream<'a>>,
+    argument_decoders: BTreeMap<u64, JsonEscapeDecoder>,
     decoder: sky::sse::Decoder,
     pending: VecDeque<PendingSegment>,
     current: Vec<u8>,
     blank_line: bool,
+    line_bytes: usize,
+    bom_done: bool,
+    bom_matched: usize,
     received: usize,
     holdback: usize,
 }
@@ -403,10 +497,14 @@ impl<'a> SseSecretScanner<'a> {
             key,
             raw_matcher: sky::secutil::SecretMatcher::new(key.as_bytes()),
             logical,
+            argument_decoders: BTreeMap::new(),
             decoder: sky::sse::Decoder::new(),
             pending: VecDeque::new(),
             current: Vec::new(),
             blank_line: true,
+            line_bytes: 0,
+            bom_done: false,
+            bom_matched: 0,
             received: 0,
             holdback: key.len().saturating_sub(1),
         }
@@ -430,13 +528,38 @@ impl<'a> SseSecretScanner<'a> {
         for &byte in chunk {
             self.received += 1;
             self.current.push(byte);
+            if !self.bom_done {
+                const BOM: [u8; 3] = [0xef, 0xbb, 0xbf];
+                if byte == BOM[self.bom_matched] {
+                    self.bom_matched += 1;
+                    if self.bom_matched == BOM.len() {
+                        self.bom_done = true;
+                    }
+                    continue;
+                }
+                for _ in 0..self.bom_matched {
+                    if self.line_bytes >= sky::sse::MAX_LINE_BYTES {
+                        return Err(());
+                    }
+                    self.line_bytes += 1;
+                }
+                if self.bom_matched != 0 {
+                    self.blank_line = false;
+                }
+                self.bom_done = true;
+            }
             if byte == b'\n' {
                 if self.blank_line {
                     let segment = std::mem::take(&mut self.current);
                     self.complete_segment(segment, false)?;
                 }
                 self.blank_line = true;
+                self.line_bytes = 0;
             } else if byte != b'\r' {
+                if self.line_bytes >= sky::sse::MAX_LINE_BYTES {
+                    return Err(());
+                }
+                self.line_bytes += 1;
                 self.blank_line = false;
             }
         }
@@ -517,19 +640,19 @@ impl<'a> SseSecretScanner<'a> {
     fn feed_stream(
         &mut self,
         stream: StreamId,
-        text: &str,
+        bytes: &[u8],
         touched: &mut BTreeMap<StreamId, usize>,
     ) -> bool {
-        if text.is_empty() {
+        if bytes.is_empty() {
             return true;
         }
         if !self.logical.contains_key(&stream) {
             self.logical.insert(stream, LogicalStream::new(self.key));
         }
         let state = self.logical.get_mut(&stream).expect("logical stream");
-        state.bytes += text.len();
-        *touched.entry(stream).or_insert(0) += text.len();
-        state.matcher.feed(text.as_bytes())
+        state.bytes += bytes.len();
+        *touched.entry(stream).or_insert(0) += bytes.len();
+        state.matcher.feed(bytes)
     }
 
     fn drain_cleared(&mut self) -> Vec<Vec<u8>> {
@@ -557,7 +680,7 @@ fn scan_strings(
     touched: &mut BTreeMap<StreamId, usize>,
 ) -> bool {
     match value {
-        JsonValue::String(text) => scanner.feed_stream(StreamId::All, text, touched),
+        JsonValue::String(text) => scanner.feed_stream(StreamId::All, text.as_bytes(), touched),
         JsonValue::Array(items) => {
             for item in items {
                 if !scan_strings(item, scanner, touched) {
@@ -593,17 +716,17 @@ fn scan_delta_channels(
         for (field, value) in delta {
             match field.as_str() {
                 "content" => {
-                    if let Some(text) = value.as_str()
-                        && !scanner.feed_stream(StreamId::Content, text, touched)
-                    {
-                        return false;
+                    if let Some(text) = value.as_str() {
+                        if !scanner.feed_stream(StreamId::Content, text.as_bytes(), touched) {
+                            return false;
+                        }
                     }
                 }
                 "reasoning" | "reasoning_content" => {
-                    if let Some(text) = value.as_str()
-                        && !scanner.feed_stream(StreamId::Reasoning, text, touched)
-                    {
-                        return false;
+                    if let Some(text) = value.as_str() {
+                        if !scanner.feed_stream(StreamId::Reasoning, text.as_bytes(), touched) {
+                            return false;
+                        }
                     }
                 }
                 "tool_calls" => {
@@ -634,10 +757,10 @@ fn scan_tool_call_channels(
     else {
         return true;
     };
-    if let Some(text) = call.get("id").and_then(JsonValue::as_str)
-        && !scanner.feed_stream(StreamId::ToolId(index), text, touched)
-    {
-        return false;
+    if let Some(text) = call.get("id").and_then(JsonValue::as_str) {
+        if !scanner.feed_stream(StreamId::ToolId(index), text.as_bytes(), touched) {
+            return false;
+        }
     }
     if let Some(function) = call.get("function").and_then(JsonValue::as_object) {
         for (field, value) in function {
@@ -646,10 +769,26 @@ fn scan_tool_call_channels(
                 "arguments" => StreamId::ToolArguments(index),
                 _ => continue,
             };
-            if let Some(text) = value.as_str()
-                && !scanner.feed_stream(stream, text, touched)
-            {
-                return false;
+            if let Some(text) = value.as_str() {
+                if !scanner.feed_stream(stream, text.as_bytes(), touched) {
+                    return false;
+                }
+                if stream == StreamId::ToolArguments(index) {
+                    let decoded = {
+                        let decoder = scanner
+                            .argument_decoders
+                            .entry(index)
+                            .or_insert_with(JsonEscapeDecoder::new);
+                        decoder.feed(text.as_bytes())
+                    };
+                    if !scanner.feed_stream(
+                        StreamId::ToolArgumentsDecoded(index),
+                        &decoded,
+                        touched,
+                    ) {
+                        return false;
+                    }
+                }
             }
         }
     }
@@ -810,6 +949,19 @@ mod tests {
     }
 
     #[test]
+    fn tool_argument_scan_decodes_nested_unicode_escape_across_fragments() {
+        let first = br#"data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","id":"call_1","function":{"name":"code_write","arguments":"{\"token\":\"sk-live-SECRE\\u00"}}]},"finish_reason":null}]}
+
+"#;
+        let second = br#"data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"54123456789\"}"}}]},"finish_reason":"tool_calls"}]}
+
+"#;
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(first).unwrap().is_empty());
+        assert!(scanner.push(second).is_err());
+    }
+
+    #[test]
     fn content_channel_is_not_broken_by_ignorable_noise_strings() {
         let first = br#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"sk-live-SECRET","pad":"aa"},"finish_reason":null}]}
 
@@ -824,7 +976,8 @@ mod tests {
 
     #[test]
     fn crlf_events_pass_byte_for_byte() {
-        let wire = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n".to_vec();
+        let mut wire = b"\xef\xbb\xbf".to_vec();
+        wire.extend_from_slice(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n");
         let mut scanner = SseSecretScanner::new(KEY);
         assert_eq!(collect_scanner_output(&mut scanner, &wire, 4), Ok(wire));
     }
@@ -843,6 +996,10 @@ mod tests {
         .into_bytes();
         let mut scanner = SseSecretScanner::new(KEY);
         assert!(scanner.push(&oversized).is_err());
+
+        let unterminated_line = vec![b'x'; sky::sse::MAX_LINE_BYTES + 1];
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(&unterminated_line).is_err());
     }
 
     #[test]
@@ -857,6 +1014,13 @@ data: {"message":"sk-live-SECRE\u0054123456789"}
 "#;
         let mut scanner = SseSecretScanner::new(KEY);
         assert!(scanner.push(escaped_json).is_err());
+    }
+
+    #[test]
+    fn raw_scan_still_catches_contiguous_key_outside_json_values() {
+        let wire = format!(": {KEY}\n\n").into_bytes();
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(&wire).is_err());
     }
 
     #[test]

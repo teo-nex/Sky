@@ -24,12 +24,15 @@ const LOCAL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn endpoint(base: &str) -> Result<net::Url, String> {
     let invalid = "Expected an HTTPS provider base URL without userinfo, query or fragment";
-    if !base.starts_with("https://") {
+    // Python parity (beta/custom_provider.py:40-42): plain HTTP upstreams are
+    // allowed only for loopback hosts; everything remote requires HTTPS.
+    let loopback = base.starts_with("http://127.0.0.1") || base.starts_with("http://localhost");
+    if !base.starts_with("https://") && !loopback {
         return Err(invalid.into());
     }
     let url = net::parse_url(&format!("{}/chat/completions", base.trim_end_matches('/')))
         .map_err(|_| invalid)?;
-    if !url.https {
+    if !url.https && !url.is_loopback() {
         return Err(invalid.into());
     }
     Ok(url)

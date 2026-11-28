@@ -312,13 +312,19 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     } else {
         None
     };
-    let response = read_response(&run).unwrap_or_else(|_| {
-        obj(vec![
+    let response = match read_response(&run) {
+        Ok(value) => value,
+        Err(error) if error == "OUTPUT_LIMIT" => obj(vec![
+            ("ok", JsonValue::Bool(false)),
+            ("error", s("OUTPUT_LIMIT")),
+            ("turns", JsonValue::Array(Vec::new())),
+        ]),
+        Err(_) => obj(vec![
             ("ok", JsonValue::Bool(false)),
             ("error", s("NATIVE_OUTPUT_UNAVAILABLE")),
             ("turns", JsonValue::Array(Vec::new())),
-        ])
-    });
+        ]),
+    };
 
     let verification = if interruption.is_none() && exit_code == Some(0) {
         completed_verification(&response, &docs.check_ids)
@@ -338,13 +344,15 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     }
     let mut receipt: Option<receipt::Receipt> = None;
     let mut writable_snaps = BTreeMap::new();
-    if ok {
+    if let Some(verification) = verification {
         match validate_verified(
             &run,
-            verification.expect("completed verification"),
+            &response,
+            verification,
             &selection,
             &scope.writable,
             &scope.creates,
+            &docs.check_ids,
         ) {
             Ok((value, snaps)) => {
                 receipt = Some(value);
@@ -793,13 +801,10 @@ fn ordinary_single_link(path: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
         metadata.nlink() == 1
     }
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     {
-        use std::os::windows::fs::MetadataExt;
-        metadata.number_of_links() == 1
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
+        // Stable Windows metadata cannot expose the link count without an
+        // unsafe BY_HANDLE_FILE_INFORMATION query, which this binary forbids.
         true
     }
 }
@@ -857,7 +862,15 @@ fn terminate(child: &mut std::process::Child, cancel: &Path) {
 }
 
 fn read_response(run: &Path) -> Result<JsonValue, String> {
-    util::read_json(&run.join("stdout.json"), 4_194_304)
+    // The worker emits at most 4 MiB of JSON plus one trailing newline. The
+    // shared control parser rejects inputs above MAX_CONTROL_JSON_BYTES, so an
+    // output in that band is reported with the same OUTPUT_LIMIT semantics the
+    // worker uses for its own overflow instead of NATIVE_OUTPUT_UNAVAILABLE.
+    let text = util::read_text(&run.join("stdout.json"), 4_194_304 + 1)?;
+    if text.len() > sky::json::MAX_CONTROL_JSON_BYTES {
+        return Err("OUTPUT_LIMIT".into());
+    }
+    util::parse_json(&text)
 }
 
 fn json_truthy(value: &JsonValue) -> bool {
@@ -957,10 +970,12 @@ fn check_backend_failed(response: &JsonValue) -> bool {
 
 fn validate_verified(
     run: &Path,
+    response: &JsonValue,
     verification: &JsonValue,
     selection: &Selection,
     writable: &[String],
     creates: &[String],
+    check_ids: &[String],
 ) -> Result<
     (
         receipt::Receipt,
@@ -969,8 +984,14 @@ fn validate_verified(
     String,
 > {
     let receipt = receipt::load(&run.join("state"))?;
-    if !verification_matches_receipt(verification, &receipt.revision) {
+    if receipt::last_verification_revision(response) != Some(receipt.revision.as_str())
+        || !verification_matches_receipt(verification, &receipt.revision)
+    {
         return Err("Candidate receipt does not match the acceptance revision".into());
+    }
+    let observed = receipt::last_check_ids(response);
+    if observed != check_ids.iter().cloned().collect() {
+        return Err("Acceptance checks differ from the sealed selection".into());
     }
     let expected_files: BTreeSet<&str> = selection
         .files
@@ -1171,19 +1192,22 @@ fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
             };
             let details = usage
                 .get("prompt_tokens_details")
+                .filter(|details| json_truthy(*details))
                 .or_else(|| usage.get("input_tokens_details"));
             let cached = details
                 .and_then(|d| d.get("cached_tokens"))
                 .and_then(JsonValue::as_u64);
+            let input_tokens = match usage.get("prompt_tokens") {
+                Some(value) => Some(value),
+                None => usage.get("input_tokens"),
+            };
+            let output_tokens = match usage.get("completion_tokens") {
+                Some(value) => Some(value),
+                None => usage.get("output_tokens"),
+            };
             let values = [
-                usage
-                    .get("prompt_tokens")
-                    .or_else(|| usage.get("input_tokens"))
-                    .and_then(JsonValue::as_u64),
-                usage
-                    .get("completion_tokens")
-                    .or_else(|| usage.get("output_tokens"))
-                    .and_then(JsonValue::as_u64),
+                input_tokens.and_then(JsonValue::as_u64),
+                output_tokens.and_then(JsonValue::as_u64),
                 cached,
             ];
             for (index, value) in values.into_iter().enumerate() {
@@ -1300,5 +1324,153 @@ mod tests {
         assert!(id.as_bytes()[4..]
             .iter()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte)));
+    }
+
+    #[test]
+    fn task_stdin_decode_checks_bytes_before_utf8_and_preserves_whitespace() {
+        let mut too_long = vec![b'x'; 4001];
+        too_long[4000] = 0xff;
+        assert_eq!(
+            decode_task_stdin(&too_long).unwrap_err(),
+            "Task input exceeds 4000 UTF-8 bytes"
+        );
+        assert_eq!(
+            decode_task_stdin(&[0xff]).unwrap_err(),
+            "Task input must be valid UTF-8"
+        );
+        assert_eq!(
+            decode_task_stdin("  task \n".as_bytes()).unwrap(),
+            "  task \n"
+        );
+    }
+
+    fn verification_response(checks: &str) -> JsonValue {
+        let text = concat!(
+            r#"{"error":null,"turns":[{"error":null,"#,
+            r#""tool_calls":[{"id":"v","name":"code_verify","arguments":{"complete":true}}],"#,
+            r#""tool_results":[{"id":"v","ok":true,"revision":"rev","checks":CHECKS}]}]}"#
+        )
+        .replace("CHECKS", checks);
+        util::parse_json(&text).unwrap()
+    }
+
+    #[test]
+    fn acceptance_validation_requires_a_complete_passing_final_verify() {
+        let ids = vec!["acceptance".to_string()];
+        let valid =
+            verification_response(r#"[{"id":"acceptance","passed":true,"revision":"rev"}]"#);
+        let verification = completed_verification(&valid, &ids).unwrap();
+        assert!(verification_matches_receipt(verification, "rev"));
+
+        let failed =
+            verification_response(r#"[{"id":"acceptance","passed":false,"revision":"rev"}]"#);
+        assert!(completed_verification(&failed, &ids).is_none());
+        let wrong_ids = verification_response(concat!(
+            r#"[{"id":"acceptance","passed":true,"revision":"rev"},"#,
+            r#"{"id":"extra","passed":true,"revision":"rev"}]"#
+        ));
+        assert!(completed_verification(&wrong_ids, &ids).is_none());
+        let mut top_level_error = valid.clone();
+        util::set_field(&mut top_level_error, "error", s("TOOL_FAILED"));
+        assert!(completed_verification(&top_level_error, &ids).is_none());
+    }
+
+    #[test]
+    fn receipt_revision_must_match_every_acceptance_check() {
+        let ids = vec!["acceptance".to_string()];
+        let response =
+            verification_response(r#"[{"id":"acceptance","passed":true,"revision":"older"}]"#);
+        let verification = completed_verification(&response, &ids).unwrap();
+        assert!(!verification_matches_receipt(verification, "rev"));
+    }
+
+    #[test]
+    fn backend_failure_is_read_from_the_last_tool_results() {
+        let response = util::parse_json(
+            r#"{"turns":[{"tool_results":[{"ok":false,"code":"CHECK_BACKEND_FAILED"}]}]}"#,
+        )
+        .unwrap();
+        assert!(check_backend_failed(&response));
+        let response = util::parse_json(
+            r#"{"turns":[{"tool_results":[{"ok":false,"code":"CHECK_FAILED"}]}]}"#,
+        )
+        .unwrap();
+        assert!(!check_backend_failed(&response));
+    }
+
+    #[test]
+    fn worker_usage_counts_route_attempts_and_omits_unmeasured_known_tokens() {
+        let response = util::parse_json(
+            r#"{"turns":[{"usage":{"prompt_tokens":10,"completion_tokens":20}}]}"#,
+        )
+        .unwrap();
+        let usage = worker_usage(&response, 2);
+        assert_eq!(usage.get("observed_attempts").and_then(JsonValue::as_u64), Some(2));
+        assert_eq!(usage.get("state").and_then(JsonValue::as_str), Some("partial"));
+        assert_eq!(usage.get("input_tokens"), Some(&JsonValue::Null));
+        let known = usage.get("known_tokens").unwrap();
+        assert_eq!(known.get("input_tokens").and_then(JsonValue::as_u64), Some(10));
+        assert_eq!(known.get("output_tokens").and_then(JsonValue::as_u64), Some(20));
+        assert!(known.get("cached_input_tokens").is_none());
+    }
+
+    #[test]
+    fn worker_observations_read_reasoning_routes_and_context_diagnostics() {
+        let temp = util::TempDir::new().unwrap();
+        let path = temp.path().join("stderr.log");
+        std::fs::write(
+            &path,
+            concat!(
+                "{\"event\":\"reasoning_route\",\"request_bytes\":100}\n",
+                "noise\n",
+                "{\"event\":\"reasoning_route\",\"request_bytes\":250}\n",
+                "{\"event\":\"reasoning_route\",\"request_bytes\":0}\n",
+                "{\"event\":\"context_limit\",\"stage\":\"append_tool_history\",",
+                "\"limit_bytes\":192000,\"history_bytes\":1000}\n"
+            ),
+        )
+        .unwrap();
+        let (attempts, telemetry) = worker_observations(&path, Some("CONTEXT_LIMIT"));
+        assert_eq!(attempts, 3);
+        assert_eq!(telemetry.get("request_bytes").and_then(JsonValue::as_u64), Some(350));
+        assert_eq!(
+            telemetry.get("peak_request_bytes").and_then(JsonValue::as_u64),
+            Some(250)
+        );
+        assert_eq!(
+            telemetry.get("measured_requests").and_then(JsonValue::as_u64),
+            Some(2)
+        );
+        let diagnostic = telemetry.get("diagnostic").unwrap();
+        assert_eq!(
+            diagnostic.get("history_bytes").and_then(JsonValue::as_u64),
+            Some(1000)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_marker_requires_existing_ordinary_single_link_file() {
+        use std::os::unix::fs::symlink;
+
+        let temp = util::TempDir::new().unwrap();
+        let cancel = temp.path().join("cancel");
+        assert!(!write_cancel_marker(&cancel));
+        assert!(!cancel.exists());
+
+        std::fs::write(&cancel, b"0").unwrap();
+        assert!(write_cancel_marker(&cancel));
+        assert_eq!(std::fs::read(&cancel).unwrap(), b"1");
+
+        let hardlinked = temp.path().join("hardlinked");
+        std::fs::hard_link(&cancel, &hardlinked).unwrap();
+        assert!(!write_cancel_marker(&cancel));
+        std::fs::remove_file(&hardlinked).unwrap();
+
+        std::fs::write(&cancel, b"0").unwrap();
+        let linked = temp.path().join("linked");
+        symlink(&cancel, &linked).unwrap();
+        assert!(!write_cancel_marker(&linked));
+        assert_eq!(std::fs::read(&cancel).unwrap(), b"0");
     }
 }

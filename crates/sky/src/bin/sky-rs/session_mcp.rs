@@ -34,6 +34,108 @@ fn read(reader: &mut impl BufRead, max: usize) -> Result<Option<JsonValue>, Stri
         .map_err(|_| "Invalid MCP JSON".into())
 }
 
+// ---- Client-facing JSON-RPC framing, validation, and response writing.
+// Mirrors the fixed-policy server: malformed frames are answered per the
+// protocol and never terminate the process, and stdout carries only
+// JSON-RPC response objects.
+
+struct RpcRequest {
+    id: Option<JsonValue>,
+    method: String,
+    params: JsonValue,
+}
+
+fn validate_envelope(value: &JsonValue) -> Result<RpcRequest, String> {
+    if value.as_object().is_none() {
+        return Err("Invalid JSON-RPC request".into());
+    }
+    if value.get("jsonrpc").and_then(JsonValue::as_str) != Some("2.0") {
+        return Err("Invalid JSON-RPC request".into());
+    }
+    let method = value
+        .get("method")
+        .and_then(JsonValue::as_str)
+        .ok_or("Invalid JSON-RPC request")?
+        .to_string();
+    let params = match value.get("params") {
+        None => JsonValue::Object(vec![]),
+        Some(params) if params.as_object().is_some() => params.clone(),
+        Some(_) => return Err("Expected object params".into()),
+    };
+    let id = match value.get("id") {
+        None | Some(JsonValue::Null) => None,
+        Some(id @ JsonValue::String(_)) => Some(id.clone()),
+        Some(id @ JsonValue::Number(_)) if id.as_integer_lexeme().is_some() => Some(id.clone()),
+        Some(_) => return Err("Invalid JSON-RPC id".into()),
+    };
+    Ok(RpcRequest { id, method, params })
+}
+
+struct Frame {
+    bytes: Vec<u8>,
+    oversized: bool,
+}
+
+fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Frame>> {
+    let mut bytes = Vec::new();
+    let n = reader
+        .take(MAX_RPC as u64 + 1)
+        .read_until(b'\n', &mut bytes)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    Ok(Some(Frame {
+        oversized: bytes.len() > MAX_RPC,
+        bytes,
+    }))
+}
+
+fn error_response(id: JsonValue, code: i32, message: &str) -> JsonValue {
+    util::obj(vec![
+        ("jsonrpc", util::s("2.0")),
+        ("id", id),
+        (
+            "error",
+            util::obj(vec![
+                ("code", JsonValue::Number(code.to_string())),
+                ("message", util::s(message)),
+            ]),
+        ),
+    ])
+}
+
+fn result_response(id: JsonValue, result: JsonValue) -> JsonValue {
+    util::obj(vec![
+        ("jsonrpc", util::s("2.0")),
+        ("id", id),
+        ("result", result),
+    ])
+}
+
+/// One raw client frame becomes either a validated request or the exact
+/// JSON-RPC error response the client is owed; malformed input is never fatal.
+fn parse_frame(frame: &Frame) -> Result<RpcRequest, JsonValue> {
+    if frame.oversized || frame.bytes.last() != Some(&b'\n') {
+        return Err(error_response(
+            JsonValue::Null,
+            -32700,
+            "MCP message exceeds the framing limit",
+        ));
+    }
+    let text = std::str::from_utf8(&frame.bytes)
+        .map_err(|_| error_response(JsonValue::Null, -32700, "Parse error"))?;
+    let value = json::parse_control(text)
+        .map_err(|_| error_response(JsonValue::Null, -32700, "Parse error"))?;
+    validate_envelope(&value).map_err(|message| error_response(JsonValue::Null, -32600, &message))
+}
+
+fn write_response(response: &JsonValue) -> Result<(), ()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{}", json::stringify(response))
+        .and_then(|_| out.flush())
+        .map_err(|_| ())
+}
+
 struct Connection {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -309,15 +411,10 @@ struct Job {
     connection: Arc<Mutex<Connection>>,
     active: Arc<AtomicBool>,
 }
+/// Asynchronous waiter completions ignore a broken pipe: the client is gone
+/// and the final receipt is already durable on disk.
 fn send(id: &JsonValue, result: JsonValue) {
-    let response = util::obj(vec![
-        ("jsonrpc", util::s("2.0")),
-        ("id", id.clone()),
-        ("result", result),
-    ]);
-    let mut out = io::stdout().lock();
-    let _ = writeln!(out, "{}", json::stringify(&response));
-    let _ = out.flush();
+    let _ = write_response(&result_response(id.clone(), result));
 }
 fn content(result: Result<JsonValue, String>) -> JsonValue {
     let (text, is_error) = match result {
@@ -342,166 +439,167 @@ pub fn serve(base: &Path) -> Result<i32, String> {
     let mut jobs = BTreeMap::<String, Job>::new();
     let mut waiters = Vec::new();
     let closed = Arc::new(AtomicBool::new(false));
-    let outcome = (|| -> Result<(), String> {
-        while let Some(req) = read(&mut reader, MAX_RPC)? {
-            let Some(id) = req.get("id") else { continue };
-            let null = JsonValue::Null;
-            let params = req.get("params").unwrap_or(&null);
-            match req.get("method").and_then(JsonValue::as_str) {
-                Some("initialize") => {
-                    initialized = true;
-                    send(
-                        id,
-                        util::obj(vec![
-                            (
-                                "serverInfo",
-                                util::obj(vec![
-                                    ("name", util::s("sky")),
-                                    ("version", util::s(super::VERSION)),
-                                ]),
-                            ),
-                            ("protocolVersion", util::s("2025-11-25")),
-                            (
-                                "capabilities",
-                                util::obj(vec![("tools", util::obj(vec![]))]),
-                            ),
-                            ("instructions", util::s(GUIDE)),
-                        ]),
-                    );
+    loop {
+        let frame = match read_frame(&mut reader) {
+            Ok(None) => break,
+            Ok(Some(frame)) => frame,
+            Err(_) => break,
+        };
+        let request = match parse_frame(&frame) {
+            Ok(request) => request,
+            Err(response) => {
+                if write_response(&response).is_err() {
+                    break;
                 }
-                Some("ping") if initialized => send(id, util::obj(vec![])),
-                Some("tools/list") if initialized => send(id, tools()),
-                Some("tools/call") if initialized => {
-                    let action = (|| -> Result<Option<JsonValue>, String> {
-                        let name = params
-                            .get("name")
-                            .and_then(JsonValue::as_str)
-                            .ok_or("Missing tool name")?;
-                        let args = params.get("arguments").unwrap_or(&null);
-                        let ident = args
-                            .get("request_id")
-                            .and_then(JsonValue::as_str)
-                            .filter(|s| {
-                                !s.is_empty()
-                                    && s.len() <= 64
-                                    && s.bytes()
-                                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                            })
-                            .ok_or("Invalid request ID")?;
-                        if name != "sky_delegate" {
-                            if !matches!(name, "sky_result" | "sky_status" | "sky_cancel") {
-                                return Err("Unknown tool".into());
-                            }
-                            let job = jobs.get(ident).ok_or("Unknown request ID")?;
-                            return job
-                                .connection
-                                .lock()
-                                .map_err(|_| "Worker stopped")?
-                                .tool(name, args.clone())
-                                .map(Some);
-                        }
-                        let task = args
-                            .get("task")
-                            .and_then(JsonValue::as_str)
-                            .ok_or("Missing task")?;
-                        selection::validate_task(task)?;
-                        if let Some(job) = jobs.get(ident) {
-                            // Canonical serialization keeps retries independent of input key order.
-                            if json::stringify(&job.args) != json::stringify(args) {
-                                return Err("Request ID reused with different scope or task".into());
-                            }
-                            return job
-                                .connection
-                                .lock()
-                                .map_err(|_| "Worker stopped")?
-                                .tool(
-                                    "sky_result",
-                                    util::obj(vec![("request_id", util::s(ident))]),
-                                )
-                                .map(Some);
-                        }
-                        if jobs.len() >= 64
-                            || jobs.values().any(|j| j.active.load(Ordering::Acquire))
-                        {
-                            return Err("Session job budget exhausted".into());
-                        }
-                        let reg = agent::init(&base, &scope(&base, args)?)?;
-                        let mut conn = Connection::start(&reg)?;
-                        conn.tool(
-                            "sky_submit",
-                            util::obj(vec![
-                                ("request_id", util::s(ident)),
-                                ("task", util::s(task)),
-                            ]),
-                        )?;
-                        let conn = Arc::new(Mutex::new(conn));
-                        let active = Arc::new(AtomicBool::new(true));
-                        jobs.insert(
-                            ident.into(),
-                            Job {
-                                args: args.clone(),
-                                connection: conn.clone(),
-                                active: active.clone(),
-                            },
-                        );
-                        let (id, ident, closed) = (id.clone(), ident.to_owned(), closed.clone());
-                        waiters.push(thread::spawn(move || {
-                            let result = loop {
-                                let result = conn
-                                    .lock()
-                                    .map_err(|_| "Worker stopped".to_owned())
-                                    .and_then(|mut c| {
-                                        c.tool(
-                                            "sky_result",
-                                            util::obj(vec![
-                                                ("request_id", util::s(ident.as_str())),
-                                            ]),
-                                        )
-                                    });
-                                match result {
-                                    Ok(r)
-                                        if r.get("state").and_then(JsonValue::as_str)
-                                            == Some("RUNNING")
-                                            && !closed.load(Ordering::Acquire) =>
-                                    {
-                                        thread::sleep(Duration::from_millis(250))
-                                    }
-                                    other => break other,
-                                }
-                            };
-                            active.store(false, Ordering::Release);
-                            send(&id, content(result));
-                        }));
-                        Ok(None)
-                    })();
-                    match action {
-                        Ok(None) => {}
-                        Ok(Some(v)) => send(id, content(Ok(v))),
-                        Err(e) => send(id, content(Err(e))),
-                    }
-                }
-                _ => {
-                    let response = util::obj(vec![
-                        ("jsonrpc", util::s("2.0")),
-                        ("id", id.clone()),
+                // Only the capped prefix of an oversized message was consumed,
+                // so the surviving loop discards/responds to the remaining fragments.
+                continue;
+            }
+        };
+        // Notifications never receive a response.
+        let Some(id) = request.id else { continue };
+        let null = JsonValue::Null;
+        let params = request.params;
+        let response = match request.method.as_str() {
+            "initialize" => {
+                initialized = true;
+                result_response(
+                    id,
+                    util::obj(vec![
                         (
-                            "error",
+                            "serverInfo",
                             util::obj(vec![
-                                ("code", JsonValue::Number((-32600).to_string())),
-                                (
-                                    "message",
-                                    util::s("Invalid request or missing initialization"),
-                                ),
+                                ("name", util::s("sky")),
+                                ("version", util::s(super::VERSION)),
                             ]),
                         ),
-                    ]);
-                    let mut out = io::stdout().lock();
-                    let _ = writeln!(out, "{}", json::stringify(&response));
+                        ("protocolVersion", util::s("2025-11-25")),
+                        (
+                            "capabilities",
+                            util::obj(vec![("tools", util::obj(vec![]))]),
+                        ),
+                        ("instructions", util::s(GUIDE)),
+                    ]),
+                )
+            }
+            _ if !initialized => error_response(id, -32600, "Initialize before using tools"),
+            "ping" => result_response(id, util::obj(vec![])),
+            "tools/list" => result_response(id, tools()),
+            "tools/call" => {
+                let action = (|| -> Result<Option<JsonValue>, String> {
+                    let name = params
+                        .get("name")
+                        .and_then(JsonValue::as_str)
+                        .ok_or("Missing tool name")?;
+                    let args = params.get("arguments").unwrap_or(&null);
+                    let ident = args
+                        .get("request_id")
+                        .and_then(JsonValue::as_str)
+                        .filter(|s| {
+                            !s.is_empty()
+                                && s.len() <= 64
+                                && s.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                        })
+                        .ok_or("Invalid request ID")?;
+                    if name != "sky_delegate" {
+                        if !matches!(name, "sky_result" | "sky_status" | "sky_cancel") {
+                            return Err("Unknown tool".into());
+                        }
+                        let job = jobs.get(ident).ok_or("Unknown request ID")?;
+                        return job
+                            .connection
+                            .lock()
+                            .map_err(|_| "Worker stopped")?
+                            .tool(name, args.clone())
+                            .map(Some);
+                    }
+                    let task = args
+                        .get("task")
+                        .and_then(JsonValue::as_str)
+                        .ok_or("Missing task")?;
+                    selection::validate_task(task)?;
+                    if let Some(job) = jobs.get(ident) {
+                        // Canonical serialization keeps retries independent of input key order.
+                        if json::stringify(&job.args) != json::stringify(args) {
+                            return Err("Request ID reused with different scope or task".into());
+                        }
+                        return job
+                            .connection
+                            .lock()
+                            .map_err(|_| "Worker stopped")?
+                            .tool(
+                                "sky_result",
+                                util::obj(vec![("request_id", util::s(ident))]),
+                            )
+                            .map(Some);
+                    }
+                    if jobs.len() >= 64
+                        || jobs.values().any(|j| j.active.load(Ordering::Acquire))
+                    {
+                        return Err("Session job budget exhausted".into());
+                    }
+                    let reg = agent::init(&base, &scope(&base, args)?)?;
+                    let mut conn = Connection::start(&reg)?;
+                    conn.tool(
+                        "sky_submit",
+                        util::obj(vec![
+                            ("request_id", util::s(ident)),
+                            ("task", util::s(task)),
+                        ]),
+                    )?;
+                    let conn = Arc::new(Mutex::new(conn));
+                    let active = Arc::new(AtomicBool::new(true));
+                    jobs.insert(
+                        ident.into(),
+                        Job {
+                            args: args.clone(),
+                            connection: conn.clone(),
+                            active: active.clone(),
+                        },
+                    );
+                    let (id, ident, closed) = (id.clone(), ident.to_owned(), closed.clone());
+                    waiters.push(thread::spawn(move || {
+                        let result = loop {
+                            let result = conn
+                                .lock()
+                                .map_err(|_| "Worker stopped".to_owned())
+                                .and_then(|mut c| {
+                                    c.tool(
+                                        "sky_result",
+                                        util::obj(vec![
+                                            ("request_id", util::s(ident.as_str())),
+                                        ]),
+                                    )
+                                });
+                            match result {
+                                Ok(r)
+                                    if r.get("state").and_then(JsonValue::as_str)
+                                        == Some("RUNNING")
+                                        && !closed.load(Ordering::Acquire) =>
+                                {
+                                    thread::sleep(Duration::from_millis(250))
+                                }
+                                other => break other,
+                            }
+                        };
+                        active.store(false, Ordering::Release);
+                        send(&id, content(result));
+                    }));
+                    Ok(None)
+                })();
+                match action {
+                    Ok(None) => continue,
+                    Ok(Some(v)) => result_response(id, content(Ok(v))),
+                    Err(e) => result_response(id, content(Err(e))),
                 }
             }
+            _ => error_response(id, -32601, "Method not found"),
+        };
+        if write_response(&response).is_err() {
+            break;
         }
-        Ok(())
-    })();
+    }
     closed.store(true, Ordering::Release);
     for (ident, job) in &jobs {
         if job.active.load(Ordering::Acquire) {
@@ -516,5 +614,207 @@ pub fn serve(base: &Path) -> Result<i32, String> {
     for thread in waiters {
         let _ = thread.join();
     }
-    outcome.map(|_| 0)
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn frame(bytes: Vec<u8>) -> Frame {
+        let mut cursor = Cursor::new(bytes);
+        read_frame(&mut cursor).unwrap().expect("frame")
+    }
+
+    fn error_code(response: &JsonValue) -> Option<i64> {
+        response
+            .get("error")
+            .and_then(|error| error.get("code"))
+            .and_then(JsonValue::as_i64)
+    }
+
+    fn error_message(response: &JsonValue) -> Option<&str> {
+        response
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(JsonValue::as_str)
+    }
+
+    fn request_frame(text: &str) -> Frame {
+        frame(format!("{text}\n").into_bytes())
+    }
+
+    fn rejection(frame: &Frame) -> JsonValue {
+        match parse_frame(frame) {
+            Ok(_) => panic!("frame must be rejected"),
+            Err(response) => response,
+        }
+    }
+
+    #[test]
+    fn read_frame_reports_eof_limit_and_fragments() {
+        assert!(read_frame(&mut Cursor::new(Vec::new())).unwrap().is_none());
+        let boundary = {
+            let mut bytes = vec![b'a'; MAX_RPC - 1];
+            bytes.push(b'\n');
+            bytes
+        };
+        let accepted = frame(boundary.clone());
+        assert!(!accepted.oversized);
+        assert_eq!(accepted.bytes, boundary);
+        let mut oversized = vec![b'a'; MAX_RPC + 1];
+        oversized.push(b'\n');
+        let mut cursor = Cursor::new(oversized);
+        let first = read_frame(&mut cursor).unwrap().unwrap();
+        assert!(first.oversized);
+        assert_eq!(first.bytes.len(), MAX_RPC + 1);
+        // Only the capped prefix was consumed; the tail survives as a fragment.
+        let tail = read_frame(&mut cursor).unwrap().unwrap();
+        assert!(!tail.oversized);
+        assert_eq!(tail.bytes, vec![b'\n']);
+    }
+
+    #[test]
+    fn malformed_frames_are_parse_errors_never_fatal() {
+        let invalid_utf8 = frame(vec![0xff, 0xfe, b'\n']);
+        let response = rejection(&invalid_utf8);
+        assert_eq!(error_code(&response), Some(-32700));
+        assert_eq!(error_message(&response), Some("Parse error"));
+        let malformed_json = request_frame("{\"jsonrpc\":");
+        let response = rejection(&malformed_json);
+        assert_eq!(error_code(&response), Some(-32700));
+        let mut oversized_bytes = vec![b' '; MAX_RPC + 1];
+        oversized_bytes.push(b'\n');
+        let response = rejection(&frame(oversized_bytes));
+        assert_eq!(error_code(&response), Some(-32700));
+        assert_eq!(
+            error_message(&response),
+            Some("MCP message exceeds the framing limit")
+        );
+        let unterminated = Frame {
+            bytes: b"{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}".to_vec(),
+            oversized: false,
+        };
+        let response = rejection(&unterminated);
+        assert_eq!(error_code(&response), Some(-32700));
+        assert_eq!(
+            error_message(&response),
+            Some("MCP message exceeds the framing limit")
+        );
+        for response in [
+            rejection(&invalid_utf8),
+            rejection(&malformed_json),
+        ] {
+            assert_eq!(
+                response.get("jsonrpc").and_then(JsonValue::as_str),
+                Some("2.0")
+            );
+            assert!(matches!(response.get("id"), Some(JsonValue::Null)));
+        }
+    }
+
+    #[test]
+    fn envelope_validation_rejects_nonconforming_requests() {
+        for (input, message) in [
+            ("[]", "Invalid JSON-RPC request"),
+            (
+                "[{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}]",
+                "Invalid JSON-RPC request",
+            ),
+            ("42", "Invalid JSON-RPC request"),
+            (
+                "{\"method\":\"ping\",\"id\":1}",
+                "Invalid JSON-RPC request",
+            ),
+            (
+                "{\"jsonrpc\":\"1.0\",\"method\":\"ping\",\"id\":1}",
+                "Invalid JSON-RPC request",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"id\":1}",
+                "Invalid JSON-RPC request",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"method\":42,\"id\":1}",
+                "Invalid JSON-RPC request",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":[],\"id\":1}",
+                "Expected object params",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1.5}",
+                "Invalid JSON-RPC id",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":true}",
+                "Invalid JSON-RPC id",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":{}}",
+                "Invalid JSON-RPC id",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":[]}",
+                "Invalid JSON-RPC id",
+            ),
+        ] {
+            let response = rejection(&request_frame(input));
+            assert_eq!(error_code(&response), Some(-32600), "{input}");
+            assert_eq!(error_message(&response), Some(message), "{input}");
+        }
+    }
+
+    #[test]
+    fn envelope_validation_accepts_legal_id_and_params_forms() {
+        let request = parse_frame(&request_frame(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":7}",
+        ))
+        .unwrap();
+        assert_eq!(request.id.and_then(|id| id.as_i64()), Some(7));
+        assert!(request.params.as_object().unwrap().is_empty());
+        let request = parse_frame(&request_frame(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":-3}",
+        ))
+        .unwrap();
+        assert_eq!(request.id.and_then(|id| id.as_i64()), Some(-3));
+        let request = parse_frame(&request_frame(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"abc\"}",
+        ))
+        .unwrap();
+        assert_eq!(
+            request.id.as_ref().and_then(JsonValue::as_str),
+            Some("abc")
+        );
+        let request = parse_frame(&request_frame(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":{\"a\":1},\"id\":1}",
+        ))
+        .unwrap();
+        assert_eq!(request.params.get("a").and_then(JsonValue::as_i64), Some(1));
+    }
+
+    #[test]
+    fn absent_and_null_ids_are_notifications() {
+        for input in [
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":null}",
+        ] {
+            let request = parse_frame(&request_frame(input)).unwrap();
+            assert!(request.id.is_none(), "{input}");
+        }
+    }
+
+    #[test]
+    fn valid_request_at_the_exact_boundary_is_accepted() {
+        let padding = MAX_RPC - "{\"jsonrpc\":\"2.0\",\"method\":\"\",\"id\":1}\n".len();
+        let method = "x".repeat(padding);
+        let text = format!("{{\"jsonrpc\":\"2.0\",\"method\":\"{method}\",\"id\":1}}");
+        let request = parse_frame(&request_frame(&text)).unwrap();
+        assert_eq!(request.method.len(), padding);
+        let mut beyond = format!("{text}x").into_bytes();
+        beyond.push(b'\n');
+        let response = rejection(&frame(beyond));
+        assert_eq!(error_code(&response), Some(-32700));
+    }
 }

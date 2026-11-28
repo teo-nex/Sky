@@ -294,6 +294,41 @@ fn report_history_limit(history: &JsonValue, limit: usize) {
     }
 }
 
+// Exact serialized-length accounting for the correction history without
+// cloning it. Appending one element to a JSON array adds exactly the element's
+// canonical length plus one separator comma when the array is non-empty, so
+// measuring the array that would result from appending `partial` to
+// `committed` can be done by reference with identical arithmetic. Mirrors the
+// legacy clone-then-measure path exactly, including its quirks: the partial is
+// appended only when committed is an array (committed always is one here), and
+// any length above the budget is CONTEXT_LIMIT. Returns the combined canonical
+// length and the resulting element count.
+fn correction_committed_len(
+    committed: &JsonValue,
+    partial: Option<&JsonValue>,
+    budget: usize,
+) -> Result<(usize, usize), &'static str> {
+    let base_len = canonical_json_len(committed, 0, budget)?;
+    let base_count = match committed {
+        JsonValue::Array(a) => a.len(),
+        _ => 0,
+    };
+    let Some(partial) = partial else {
+        return Ok((base_len, base_count));
+    };
+    if !matches!(committed, JsonValue::Array(_)) {
+        return Ok((base_len, base_count));
+    }
+    let partial_len = canonical_json_len(partial, 0, budget)?;
+    let comma = if base_count > 0 { 1usize } else { 0usize };
+    let combined = base_len
+        .checked_add(comma)
+        .and_then(|l| l.checked_add(partial_len))
+        .filter(|&l| l <= budget)
+        .ok_or(CONTEXT_LIMIT)?;
+    Ok((combined, base_count + 1))
+}
+
 #[cfg(test)]
 fn history_pair_len(
     committed: &JsonValue,
@@ -655,6 +690,9 @@ mod rejected_json_history_tests {
         let schema = json::parse(r#"[{"function":{"name":"read"}}]"#).unwrap();
         let record = crate::tool_json_recovery::RejectedTurn::from_wire(assistant, usage, &schema).unwrap();
         let messages = json::parse(r#"[{"role":"user","content":"task"}]"#).unwrap();
+        // Test-only immutability snapshot. A snapshot is a copy by definition,
+        // and the deep clone is the strongest form: a serialized snapshot would
+        // be weaker because json::stringify sorts object keys. No production cost.
         let before = messages.clone();
         let full = append_rejected_json(&messages, &record, 192000).unwrap();
         let bytes = json::stringify(&full).len();
@@ -893,8 +931,9 @@ pub fn run_with_feedback(
                     ("content".to_string(), JsonValue::String(feedback_text.to_string())),
                 ]);
 
-                let mut pending = committed.clone();
-                if is_output_limit {
+                // Build the optional truncated-turn partial without touching
+                // committed; error paths below still return it unmodified.
+                let partial_msg = if is_output_limit {
                     let previous = turns_record.last().expect("recorded truncated turn");
                     let mut partial = vec![
                         ("role".into(), JsonValue::String("assistant".into())),
@@ -908,12 +947,12 @@ pub fn run_with_feedback(
                     if let Some(reasoning) = &previous.reasoning_content {
                         partial.push(("reasoning_content".into(), JsonValue::String(committed_reasoning(reasoning).into_owned())));
                     }
-                    if let JsonValue::Array(items) = &mut pending {
-                        items.push(JsonValue::Object(partial));
-                    }
-                }
-                let committed_len = match canonical_json_len(&pending, 0, limits.max_context_bytes) {
-                    Ok(l) => l,
+                    Some(JsonValue::Object(partial))
+                } else {
+                    None
+                };
+                let (committed_len, old_count) = match correction_committed_len(&committed, partial_msg.as_ref(), limits.max_context_bytes) {
+                    Ok(v) => v,
                     Err(e) => {
                         return Outcome {
                             messages: committed,
@@ -932,10 +971,6 @@ pub fn run_with_feedback(
                         };
                     }
                 };
-                let old_count = match &pending {
-                    JsonValue::Array(a) => a.len(),
-                    _ => 0,
-                };
                 let sep_len = if old_count > 0 { 1usize } else { 0usize };
 
                 let total_len = match committed_len
@@ -953,10 +988,19 @@ pub fn run_with_feedback(
                 };
                 let _ = total_len;
 
-                let mut next_committed = match pending {
-                    JsonValue::Array(arr) => arr,
+                // Every fallible check has passed, so the original committed
+                // is no longer returned anywhere below: move its items into
+                // the next history instead of deep-cloning the whole tree.
+                let committed_was_array = matches!(committed, JsonValue::Array(_));
+                let mut next_committed = match &mut committed {
+                    JsonValue::Array(arr) => std::mem::take(arr),
                     _ => Vec::new(),
                 };
+                if committed_was_array {
+                    if let Some(partial) = partial_msg {
+                        next_committed.push(partial);
+                    }
+                }
                 next_committed.push(feedback_msg);
                 committed = JsonValue::Array(next_committed);
                 invalid_turn_corrections += 1;
@@ -2107,5 +2151,150 @@ mod exact_context_budget_tests {
         let controls=committed_reasoning(&control_raw);
         assert!(controls.len()<COMMITTED_REASONING_MAX_BYTES / 2);
         assert!(json::stringify(&JsonValue::String(controls.to_string())).len()<=COMMITTED_REASONING_MAX_BYTES);
+    }
+}
+
+#[cfg(test)]
+mod correction_accounting_tests {
+    use super::*;
+
+    // The pre-optimization measurement: deep-clone committed, append the
+    // partial into the clone when possible, then measure the clone. Kept as
+    // the oracle proving the by-reference arithmetic is byte-exact.
+    fn legacy_correction_measure(
+        committed: &JsonValue,
+        partial: Option<&JsonValue>,
+        budget: usize,
+    ) -> Result<(usize, usize), &'static str> {
+        let mut pending = committed.clone();
+        if let Some(p) = partial {
+            if let JsonValue::Array(items) = &mut pending {
+                items.push(p.clone());
+            }
+        }
+        let len = canonical_json_len(&pending, 0, budget)?;
+        let count = match &pending {
+            JsonValue::Array(a) => a.len(),
+            _ => 0,
+        };
+        Ok((len, count))
+    }
+
+    fn sample_partial() -> JsonValue {
+        JsonValue::Object(vec![
+            ("role".into(), JsonValue::String("assistant".into())),
+            ("content".into(), JsonValue::String("partial \"quoted\" é😀 \u{0001}".into())),
+            ("reasoning_content".into(), JsonValue::String("tail\nreasoning".into())),
+        ])
+    }
+
+    fn sample_committed() -> Vec<JsonValue> {
+        vec![
+            JsonValue::Array(vec![]),
+            JsonValue::Array(vec![JsonValue::Object(vec![
+                ("role".into(), JsonValue::String("user".into())),
+                ("content".into(), JsonValue::String("task".into())),
+            ])]),
+            JsonValue::Array(vec![
+                JsonValue::Object(vec![
+                    ("role".into(), JsonValue::String("system".into())),
+                    ("content".into(), JsonValue::String("sys\n\t\u{0000} café".into())),
+                ]),
+                JsonValue::Object(vec![
+                    ("role".into(), JsonValue::String("user".into())),
+                    ("content".into(), JsonValue::String("x".repeat(500).into())),
+                ]),
+                JsonValue::Object(vec![
+                    ("role".into(), JsonValue::String("assistant".into())),
+                    ("content".into(), JsonValue::Null),
+                    ("tool_calls".into(), JsonValue::Array(vec![])),
+                ]),
+            ]),
+            // Never produced by the loop; the legacy quirk is pinned anyway.
+            JsonValue::Object(vec![("role".into(), JsonValue::String("user".into()))]),
+        ]
+    }
+
+    #[test]
+    fn correction_measure_matches_clone_based_legacy_exactly() {
+        let partial = sample_partial();
+        for committed in sample_committed() {
+            for partial_arg in [None, Some(&partial)] {
+                // Loose budget: exact value and element count must agree.
+                assert_eq!(
+                    correction_committed_len(&committed, partial_arg, 192000),
+                    legacy_correction_measure(&committed, partial_arg, 192000),
+                    "loose budget divergence"
+                );
+                // Tight budgets: scan the boundary so both sides cross
+                // CONTEXT_LIMIT at exactly the same byte.
+                if let Ok((len, _)) = legacy_correction_measure(&committed, partial_arg, 192000) {
+                    for budget in [len, len + 1] {
+                        assert_eq!(
+                            correction_committed_len(&committed, partial_arg, budget),
+                            legacy_correction_measure(&committed, partial_arg, budget),
+                            "boundary budget {budget} divergence"
+                        );
+                    }
+                    if len > 0 {
+                        assert_eq!(
+                            correction_committed_len(&committed, partial_arg, len - 1),
+                            legacy_correction_measure(&committed, partial_arg, len - 1),
+                            "below-boundary divergence"
+                        );
+                        assert_eq!(
+                            correction_committed_len(&committed, partial_arg, len - 1),
+                            Err(CONTEXT_LIMIT),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn correction_measure_matches_constructed_array_wire_length() {
+        // The invariant the enforcement relies on: when the accounting says
+        // the correction fits, the actual constructed array's canonical length
+        // equals the accounted total exactly.
+        let partial = sample_partial();
+        let feedback = JsonValue::Object(vec![
+            ("role".into(), JsonValue::String("user".into())),
+            ("content".into(), JsonValue::String("feedback text".into())),
+        ]);
+        for committed in sample_committed() {
+            // The constructed-array invariant only applies when committed is
+            // an array, which the loop invariant guarantees; the non-array
+            // fixture exists above only to pin the legacy measurement quirk.
+            if !matches!(committed, JsonValue::Array(_)) {
+                continue;
+            }
+            for partial_arg in [None, Some(&partial)] {
+                let budget = 192000;
+                let Ok((committed_len, old_count)) = correction_committed_len(&committed, partial_arg, budget) else {
+                    continue;
+                };
+                let feedback_len = canonical_json_len(&feedback, 0, budget).unwrap();
+                let sep_len = if old_count > 0 { 1usize } else { 0usize };
+                let total = committed_len + sep_len + feedback_len;
+                if total > budget {
+                    continue;
+                }
+                // Construct exactly as the loop does: committed items, then
+                // the partial when committed is an array, then the feedback.
+                let mut items = match &committed {
+                    JsonValue::Array(arr) => arr.clone(),
+                    _ => Vec::new(),
+                };
+                if matches!(committed, JsonValue::Array(_)) {
+                    if let Some(p) = partial_arg {
+                        items.push(p.clone());
+                    }
+                }
+                items.push(feedback.clone());
+                let final_len = canonical_json_len(&JsonValue::Array(items), 0, budget).unwrap();
+                assert_eq!(final_len, total, "constructed wire length diverged from accounting");
+            }
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! One authenticated loopback route per worker. Only this process holds the upstream key.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -340,6 +341,321 @@ fn reject(socket: &mut TcpStream, code: u16) {
     let _ = socket.write_all(headers.as_bytes());
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum StreamId {
+    All,
+    Content,
+    Reasoning,
+    ToolId(u64),
+    ToolName(u64),
+    ToolArguments(u64),
+}
+
+struct LogicalStream<'a> {
+    matcher: sky::secutil::SecretMatcher<'a>,
+    bytes: usize,
+}
+
+impl<'a> LogicalStream<'a> {
+    fn new(key: &'a str) -> Self {
+        LogicalStream {
+            matcher: sky::secutil::SecretMatcher::new(key.as_bytes()),
+            bytes: 0,
+        }
+    }
+}
+
+struct PendingSegment {
+    bytes: Vec<u8>,
+    raw_end: usize,
+    stream_ends: BTreeMap<StreamId, usize>,
+}
+
+// The semantic scan covers every string value in every data-event JSON object,
+// recursively in document order: delta content and role, reasoning fields,
+// tool-call ids/names/arguments, finish reasons, usage metadata and unknown
+// string fields alike. Object keys are keys, not values, and [DONE] is a
+// control sentinel rather than model content. In addition to that all-values
+// stream, fields the worker concatenates are scanned as independent channels:
+// delta content, reasoning/reasoning_content, and per-tool-call id, name and
+// arguments. The independent channels keep ignorable noise strings inserted
+// between two content or argument fragments from breaking the semantic match.
+// Pending segments and the current partial segment partition unreleased input,
+// so retained SSE bytes stay within the same MAX_RESPONSE cap as before; only
+// one bounded event is materialized as JSON at a time.
+struct SseSecretScanner<'a> {
+    key: &'a str,
+    raw_matcher: sky::secutil::SecretMatcher<'a>,
+    logical: BTreeMap<StreamId, LogicalStream<'a>>,
+    decoder: sky::sse::Decoder,
+    pending: VecDeque<PendingSegment>,
+    current: Vec<u8>,
+    blank_line: bool,
+    received: usize,
+    holdback: usize,
+}
+
+impl<'a> SseSecretScanner<'a> {
+    fn new(key: &'a str) -> Self {
+        let mut logical = BTreeMap::new();
+        logical.insert(StreamId::All, LogicalStream::new(key));
+        SseSecretScanner {
+            key,
+            raw_matcher: sky::secutil::SecretMatcher::new(key.as_bytes()),
+            logical,
+            decoder: sky::sse::Decoder::new(),
+            pending: VecDeque::new(),
+            current: Vec::new(),
+            blank_line: true,
+            received: 0,
+            holdback: key.len().saturating_sub(1),
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Result<Vec<Vec<u8>>, ()> {
+        if self
+            .received
+            .checked_add(chunk.len())
+            .is_none_or(|total| total > MAX_RESPONSE)
+        {
+            return Err(());
+        }
+        // Keep the wire-format scan as a second layer: it catches the key in
+        // comments, field names, framing or other non-value positions. Bytes
+        // are not released until both this scan and every affected decoded
+        // stream have enough lookahead to rule out a boundary-crossing match.
+        if !self.raw_matcher.feed(chunk) {
+            return Err(());
+        }
+        for &byte in chunk {
+            self.received += 1;
+            self.current.push(byte);
+            if byte == b'\n' {
+                if self.blank_line {
+                    let segment = std::mem::take(&mut self.current);
+                    self.complete_segment(segment, false)?;
+                }
+                self.blank_line = true;
+            } else if byte != b'\r' {
+                self.blank_line = false;
+            }
+        }
+        Ok(self.drain_cleared())
+    }
+
+    fn finish(&mut self) -> Result<Vec<Vec<u8>>, ()> {
+        if !self.current.is_empty() {
+            let segment = std::mem::take(&mut self.current);
+            self.complete_segment(segment, true)?;
+        } else {
+            self.decoder.finish().map_err(|_| ())?;
+        }
+        // No later byte can complete any matcher now. If no scan fired, the
+        // retained suffix is safe to release.
+        let pending = std::mem::take(&mut self.pending);
+        Ok(pending.into_iter().map(|segment| segment.bytes).collect())
+    }
+
+    fn complete_segment(&mut self, bytes: Vec<u8>, finalize: bool) -> Result<(), ()> {
+        let raw_end = self.received;
+        let stream_ends = self.scan_segment(&bytes, finalize)?;
+        self.pending.push_back(PendingSegment {
+            bytes,
+            raw_end,
+            stream_ends,
+        });
+        Ok(())
+    }
+
+    fn scan_segment(&mut self, bytes: &[u8], finalize: bool) -> Result<BTreeMap<StreamId, usize>, ()> {
+        // A complete segment ends at the first blank SSE line, so it can
+        // contain at most one dispatch. Feeding complete segments to one
+        // persistent decoder preserves the worker's BOM, line-ending, data
+        // cap and truncation semantics without copying its event parser.
+        let events = self.decoder.push(bytes).map_err(|_| ())?;
+        if finalize {
+            self.decoder.finish().map_err(|_| ())?;
+        }
+        if events.len() > 1 {
+            return Err(());
+        }
+        let mut touched = BTreeMap::new();
+        if let Some(event) = events.first() {
+            if event.data != "[DONE]" {
+                let error_frame = event.event.as_deref() == Some("error");
+                let document = json::parse(&event.data);
+                // The worker treats a named SSE error frame as terminal control
+                // plane and never JSON-assembles its payload. Preserve that
+                // behavior for opaque payloads, but still scan a payload that
+                // does happen to be a JSON object.
+                if !error_frame && document.is_err() {
+                    return Err(());
+                }
+                if let Ok(document) = document {
+                    if document.as_object().is_none() {
+                        if !error_frame {
+                            return Err(());
+                        }
+                    } else if !scan_strings(&document, self, &mut touched)
+                        || !scan_delta_channels(&document, self, &mut touched)
+                    {
+                        return Err(());
+                    }
+                }
+            }
+        }
+        let mut ends = BTreeMap::new();
+        for (stream, bytes) in touched {
+            if bytes != 0 {
+                let end = self.logical.get(&stream).ok_or(())?.bytes;
+                ends.insert(stream, end);
+            }
+        }
+        Ok(ends)
+    }
+
+    fn feed_stream(
+        &mut self,
+        stream: StreamId,
+        text: &str,
+        touched: &mut BTreeMap<StreamId, usize>,
+    ) -> bool {
+        if text.is_empty() {
+            return true;
+        }
+        if !self.logical.contains_key(&stream) {
+            self.logical.insert(stream, LogicalStream::new(self.key));
+        }
+        let state = self.logical.get_mut(&stream).expect("logical stream");
+        state.bytes += text.len();
+        *touched.entry(stream).or_insert(0) += text.len();
+        state.matcher.feed(text.as_bytes())
+    }
+
+    fn drain_cleared(&mut self) -> Vec<Vec<u8>> {
+        let mut cleared = Vec::new();
+        while let Some(segment) = self.pending.front() {
+            let raw_clear = self.received - segment.raw_end >= self.holdback;
+            let logical_clear = segment.stream_ends.iter().all(|(stream, end)| {
+                self.logical
+                    .get(stream)
+                    .is_some_and(|state| state.bytes - end >= self.holdback)
+            });
+            if !raw_clear || !logical_clear {
+                break;
+            }
+            let segment = self.pending.pop_front().expect("front segment");
+            cleared.push(segment.bytes);
+        }
+        cleared
+    }
+}
+
+fn scan_strings(
+    value: &JsonValue,
+    scanner: &mut SseSecretScanner<'_>,
+    touched: &mut BTreeMap<StreamId, usize>,
+) -> bool {
+    match value {
+        JsonValue::String(text) => scanner.feed_stream(StreamId::All, text, touched),
+        JsonValue::Array(items) => {
+            for item in items {
+                if !scan_strings(item, scanner, touched) {
+                    return false;
+                }
+            }
+            true
+        }
+        JsonValue::Object(fields) => {
+            for (_, value) in fields {
+                if !scan_strings(value, scanner, touched) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => true,
+    }
+}
+
+fn scan_delta_channels(
+    document: &JsonValue,
+    scanner: &mut SseSecretScanner<'_>,
+    touched: &mut BTreeMap<StreamId, usize>,
+) -> bool {
+    let Some(choices) = document.get("choices").and_then(JsonValue::as_array) else {
+        return true;
+    };
+    for choice in choices {
+        let Some(delta) = choice.get("delta").and_then(JsonValue::as_object) else {
+            continue;
+        };
+        for (field, value) in delta {
+            match field.as_str() {
+                "content" => {
+                    if let Some(text) = value.as_str()
+                        && !scanner.feed_stream(StreamId::Content, text, touched)
+                    {
+                        return false;
+                    }
+                }
+                "reasoning" | "reasoning_content" => {
+                    if let Some(text) = value.as_str()
+                        && !scanner.feed_stream(StreamId::Reasoning, text, touched)
+                    {
+                        return false;
+                    }
+                }
+                "tool_calls" => {
+                    if let Some(calls) = value.as_array() {
+                        for call in calls {
+                            if !scan_tool_call_channels(call, scanner, touched) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    true
+}
+
+fn scan_tool_call_channels(
+    call: &JsonValue,
+    scanner: &mut SseSecretScanner<'_>,
+    touched: &mut BTreeMap<StreamId, usize>,
+) -> bool {
+    let Some(index) = call
+        .get("index")
+        .and_then(JsonValue::as_u64)
+        .filter(|index| *index < sky::stream_turn::MAX_TOOL_CALLS as u64)
+    else {
+        return true;
+    };
+    if let Some(text) = call.get("id").and_then(JsonValue::as_str)
+        && !scanner.feed_stream(StreamId::ToolId(index), text, touched)
+    {
+        return false;
+    }
+    if let Some(function) = call.get("function").and_then(JsonValue::as_object) {
+        for (field, value) in function {
+            let stream = match field.as_str() {
+                "name" => StreamId::ToolName(index),
+                "arguments" => StreamId::ToolArguments(index),
+                _ => continue,
+            };
+            if let Some(text) = value.as_str()
+                && !scanner.feed_stream(stream, text, touched)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn forward(
     endpoint: &net::Url,
     key: &str,
@@ -378,29 +694,20 @@ fn forward(
         return Err(());
     }
     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").map_err(|_| ())?;
-    let mut received = 0usize;
-    let mut matcher = sky::secutil::SecretMatcher::new(key.as_bytes());
-    // Retain a suffix so an echoed upstream key cannot escape across chunk boundaries.
-    let mut pending = Vec::new();
+    let mut scanner = SseSecretScanner::new(key);
     loop {
         let chunk = match response.read_chunk() {
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
             Err(_) => return Err(()),
         };
-        received += chunk.len();
-        if received > MAX_RESPONSE {
-            return Err(());
+        for segment in scanner.push(&chunk)? {
+            write_chunk(socket, &segment)?;
         }
-        if !matcher.feed(&chunk) {
-            return Err(());
-        }
-        pending.extend_from_slice(&chunk);
-        let send = pending.len().saturating_sub(key.len() - 1);
-        write_chunk(socket, &pending[..send])?;
-        pending.drain(..send);
     }
-    write_chunk(socket, &pending)?;
+    for segment in scanner.finish()? {
+        write_chunk(socket, &segment)?;
+    }
     socket.write_all(b"0\r\n\r\n").map_err(|_| ())
 }
 
@@ -413,4 +720,156 @@ fn write_chunk(socket: &mut TcpStream, bytes: &[u8]) -> Result<(), ()> {
             .map_err(|_| ())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "sk-live-SECRET123456789";
+
+    fn collect_scanner_output(
+        scanner: &mut SseSecretScanner<'_>,
+        wire: &[u8],
+        chunk_size: usize,
+    ) -> Result<Vec<u8>, ()> {
+        let mut out = Vec::new();
+        for chunk in wire.chunks(chunk_size) {
+            for segment in scanner.push(chunk)? {
+                out.extend_from_slice(&segment);
+            }
+        }
+        for segment in scanner.finish()? {
+            out.extend_from_slice(&segment);
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn decoded_scan_catches_key_split_across_deltas_before_forwarding() {
+        let first = br#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"sk-live-SECRET"},"finish_reason":null}]}
+
+"#;
+        let second = br#"data: {"choices":[{"index":0,"delta":{"content":"123456789"},"finish_reason":"stop"}]}
+
+"#;
+        let mut scanner = SseSecretScanner::new(KEY);
+        for chunk in first.chunks(5) {
+            assert!(scanner.push(chunk).unwrap().is_empty());
+        }
+        let mut detected = false;
+        for chunk in second.chunks(5) {
+            if scanner.push(chunk).is_err() {
+                detected = true;
+                break;
+            }
+        }
+        assert!(detected);
+    }
+
+    #[test]
+    fn decoded_scan_catches_unicode_escaped_key() {
+        let event = br#"data: {"choices":[{"index":0,"delta":{"content":"sk-live-SECRE\u0054123456789"},"finish_reason":"stop"}]}
+
+"#;
+        assert!(!event.windows(KEY.len()).any(|window| window == KEY.as_bytes()));
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(event).is_err());
+    }
+
+    #[test]
+    fn benign_events_pass_byte_for_byte() {
+        let first = br#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"benign "},"finish_reason":null}]}
+
+"#;
+        let second = br#"data: {"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}
+
+"#;
+        let done = b"data: [DONE]\n\n";
+        let comment = b": keepalive\n\n";
+        let mut wire = Vec::new();
+        wire.extend_from_slice(comment);
+        wire.extend_from_slice(first);
+        wire.extend_from_slice(second);
+        wire.extend_from_slice(done);
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert_eq!(collect_scanner_output(&mut scanner, &wire, 7), Ok(wire));
+    }
+
+    #[test]
+    fn decoded_scan_catches_key_spanning_tool_argument_boundary() {
+        let first = br#"data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","id":"call_1","function":{"name":"code_write","arguments":"{\"token\":\"sk-live-SECRET","pad":"aa"}}]},"finish_reason":null}]}
+
+"#;
+        let second = br#"data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"pad":"bb","arguments":"123456789\"}"}}]},"finish_reason":"tool_calls"}]}
+
+"#;
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(first).unwrap().is_empty());
+        assert!(scanner.push(second).is_err());
+    }
+
+    #[test]
+    fn content_channel_is_not_broken_by_ignorable_noise_strings() {
+        let first = br#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"sk-live-SECRET","pad":"aa"},"finish_reason":null}]}
+
+"#;
+        let second = br#"data: {"choices":[{"index":0,"delta":{"pad":"bb","content":"123456789"},"finish_reason":"stop"}]}
+
+"#;
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(first).unwrap().is_empty());
+        assert!(scanner.push(second).is_err());
+    }
+
+    #[test]
+    fn crlf_events_pass_byte_for_byte() {
+        let wire = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n".to_vec();
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert_eq!(collect_scanner_output(&mut scanner, &wire, 4), Ok(wire));
+    }
+
+    #[test]
+    fn truncated_and_oversized_events_fail_closed() {
+        let truncated = br#"data: {"x":"ok"}"#;
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(truncated).is_ok());
+        assert!(scanner.finish().is_err());
+
+        let oversized = format!(
+            "data: {{\"x\":\"{}\"}}\n\n",
+            "x".repeat(sky::sse::MAX_DATA_BYTES + 1)
+        )
+        .into_bytes();
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(&oversized).is_err());
+    }
+
+    #[test]
+    fn error_control_payloads_keep_their_worker_semantics() {
+        let opaque = b"event: error\ndata: provider exploded\n\n";
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert_eq!(collect_scanner_output(&mut scanner, opaque, 5), Ok(opaque.to_vec()));
+
+        let escaped_json = br#"event: error
+data: {"message":"sk-live-SECRE\u0054123456789"}
+
+"#;
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(escaped_json).is_err());
+    }
+
+    #[test]
+    fn malformed_events_fail_closed() {
+        let mut invalid_utf8 = b"data: {\"x\":\"ok".to_vec();
+        invalid_utf8.push(0xff);
+        invalid_utf8.extend_from_slice(b"\"}\n\n");
+        let invalid_json = br#"data: {"x":"oops"
+
+"#.to_vec();
+        for wire in [invalid_utf8, invalid_json] {
+            let mut scanner = SseSecretScanner::new(KEY);
+            assert!(scanner.push(&wire).is_err());
+        }
+    }
 }

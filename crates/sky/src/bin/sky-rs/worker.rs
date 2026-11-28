@@ -18,7 +18,13 @@ use super::util::{n, obj, opt_s, s};
 use super::Opts;
 
 const WORKER_OUTPUT_LIMIT: usize = 4_194_304;
-const OUTPUT_LIMIT_JSON: &str = "{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}";
+const OUTPUT_LIMIT_JSON: &str = concat!(
+    "{\"ok\":false,",
+    "\"error\":\"OUTPUT_LIMIT\",",
+    "\"turns\":[],",
+    "\"tools_used\":0,",
+    "\"terminal\":false}"
+);
 
 fn escaped_char_len(ch: char) -> usize {
     match ch {
@@ -176,7 +182,9 @@ fn prepare(run: &Path) -> Result<
         &validated.draft.budgets,
         &policy.budgets,
     )
-    .map_err(|error| sky::model_cli_runtime::report_startup_failure("load_route_and_request", error))?;
+    .map_err(|error| {
+        sky::model_cli_runtime::report_startup_failure("load_route_and_request", error)
+    })?;
     Ok((project, contract_text, policy, inputs))
 }
 
@@ -199,5 +207,44 @@ pub fn run(opts: &Opts) -> i32 {
             print_output(result.outcome, result.tools_used, result.terminal, code)
         }
         Err(error) => print_output(startup_outcome(error), 0, false, 2),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoded_len_matches_the_json_writer() {
+        let value = obj(vec![
+            ("text", s("unicode 😀 escapes \"\\\"\n\u{0001}")),
+            ("nested", JsonValue::Array(vec![
+                JsonValue::Null,
+                JsonValue::Bool(false),
+                JsonValue::Number("123".into()),
+            ])),
+        ]);
+        assert_eq!(json_encoded_len(&value), sky::json::stringify(&value).len());
+    }
+
+    #[test]
+    fn worker_output_uses_the_core_byte_cap() {
+        let small = startup_outcome("INVALID_INPUT");
+        assert!(encode_limited(small, 0, false).is_ok());
+        let large = startup_outcome(&"x".repeat(WORKER_OUTPUT_LIMIT));
+        assert!(encode_limited(large, 0, false).is_err());
+    }
+
+    #[test]
+    fn prepare_errors_are_sanitized_before_stdout() {
+        let missing = std::env::temp_dir().join(format!(
+            "sky-rs-worker-missing-{}",
+            std::process::id()
+        ));
+        let error = match prepare(&missing) {
+            Ok(_) => panic!("missing run unexpectedly prepared"),
+            Err(error) => error,
+        };
+        assert_eq!(error, sky::model_cli_runtime::INVALID_INPUT);
     }
 }

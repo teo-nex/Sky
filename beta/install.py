@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Install a verified beta package into a new owned directory and optionally prepare the local engine."""
-import argparse,hashlib,json,os,platform,shutil,subprocess,sys,time,uuid
+import argparse,hashlib,json,os,platform,shlex,shutil,subprocess,sys,time,uuid
 from pathlib import Path
 
 def interpreter(prefix):
@@ -123,17 +123,27 @@ def onboard(source, args):
         print('Connecting your ChatGPT account…', file=sys.stderr, flush=True)
         subprocess.run([*command,'chatgpt-login'],check=True)
         return
+    config_file = prefix / 'config.json'
+    if config_file.exists():
+        native = json.loads(config_file.read_text()).get('check_backend') == 'macos-seatbelt'
+        if native and (args.container or args.install_engine):
+            raise ValueError('Use a fresh prefix to configure the container backend')
+    else:
+        native = sys.platform == 'darwin' and not (args.container or args.install_engine)
     setup_started = time.monotonic()
-    sys.path.insert(0, str(prefix/'runtime'))
-    sys.path.insert(0, str(prefix))
-    from engine_install import ensure
-    engine = ensure(args.install_engine)
+    if native:
+        engine = 'macos-seatbelt'
+    else:
+        sys.path.insert(0, str(prefix/'runtime'))
+        sys.path.insert(0, str(prefix))
+        from engine_install import ensure
+        engine = ensure(args.install_engine)
     print(json.dumps({'stage': 'engine_ready', 'engine': engine,
                       'engine_seconds': round(time.monotonic()-setup_started, 3)}), flush=True)
     setup_started = time.monotonic()
-    if not (prefix/'config.json').exists():
-        print('Configuring your ChatGPT account and worker image…', file=sys.stderr, flush=True)
-        setup=['setup','--chatgpt','--pull-image']
+    if not config_file.exists():
+        print('Configuring ChatGPT and the local check backend…', file=sys.stderr, flush=True)
+        setup=['setup','--chatgpt', '--native-sandbox' if native else '--pull-image']
         if args.model:
             setup.extend(['--model',args.model])
         subprocess.run([*command,*setup],check=True)
@@ -142,13 +152,24 @@ def onboard(source, args):
         if config.get('provider')!='chatgpt' or (args.model and args.model!=config.get('model')):
             raise ValueError('This installation already uses another provider or model. Choose a new --prefix.')
     doctor_started = time.monotonic()
-    print('Checking worker isolation and container cleanup…', file=sys.stderr, flush=True)
+    print('Checking worker isolation, available disk space and ChatGPT access…', file=sys.stderr, flush=True)
     subprocess.run([*command,'doctor'],check=True)
-    ready = time.monotonic()
+    doctor_finished = time.monotonic()
+    if not (args.project or args.guided):
+        registration = [*command, 'agent-config']
+        if args.codex:
+            subprocess.run([*registration, '--codex'], check=True)
+        else:
+            if os.name == 'nt':
+                registration = '& ' + ' '.join("'" + token.replace("'", "''") + "'" for token in registration)
+            else:
+                registration = shlex.join(registration)
+            print(f'Connect Sky once in your coding client. Open any project and ask the agent to use Sky.\n'
+                  f'Codex: {registration} --codex\nOther MCP clients: {registration}', file=sys.stderr, flush=True)
     print(json.dumps({'stage':'worker_ready', 'version':manifest['version'],
                       'setup_seconds':round(doctor_started-setup_started, 3),
-                      'doctor_seconds':round(ready-doctor_started, 3),
-                      'launcher_to_ready_seconds':round(ready-started, 3)}),flush=True)
+                      'doctor_seconds':round(doctor_finished-doctor_started, 3),
+                      'launcher_to_ready_seconds':round(time.monotonic()-started, 3)}),flush=True)
     if args.project:
         agent=['agent-init','--project',args.project]
         if args.scoped:
@@ -162,7 +183,7 @@ def onboard(source, args):
         if args.codex:
             agent.append('--codex')
         subprocess.run([*command,*agent],check=True)
-    elif args.guided or sys.stdin.isatty():
+    elif args.guided:
         subprocess.run([*command,'onboard'],check=True)
 
 if __name__=='__main__':
@@ -173,6 +194,7 @@ if __name__=='__main__':
     mode.add_argument('--install-only',action='store_true',help='Install and verify binaries without account or engine access')
     mode.add_argument('--login-only',action='store_true',help='Install and connect ChatGPT before setting up the container engine')
     mode.add_argument('--guided',action='store_true',help='Open the onboarding menu, also with redirected input')
+    p.add_argument('--container', action='store_true', help='Select container checks on macOS')
     p.add_argument('--install-engine', action='store_true',
                    help='Authorize official Docker installation and necessary OS setup if no engine is ready')
     p.add_argument('--model',help='Choose a model available on your ChatGPT plan')
@@ -181,7 +203,7 @@ if __name__=='__main__':
     p.add_argument('--scoped', action='store_true', help='Snapshot only declared input files')
     p.add_argument('--read', action='append', default=[], help='Additional exact input path (requires --scoped)')
     p.add_argument('--check',action='append',default=[])
-    p.add_argument('--codex',action='store_true',help='Add project-local Codex MCP configuration')
+    p.add_argument('--codex',action='store_true',help='Register in the current Codex profile (only the given project with --project)')
     a=p.parse_args()
     if not a.onboard and not a.prefix:
         p.error('--prefix is required for manual installations')
@@ -189,8 +211,10 @@ if __name__=='__main__':
         p.error('--install-engine requires full onboarding')
     if a.project and (not a.onboard or not a.check or a.install_only or a.login_only or a.guided):
         p.error('--project requires onboarding and at least one --check')
-    if not a.project and (a.codex or a.write or a.check or a.scoped or a.read):
-        p.error('--codex, --write, --check, --scoped and --read require --project')
+    if not a.project and (a.write or a.check or a.scoped or a.read):
+        p.error('--write, --check, --scoped and --read require --project')
+    if a.codex and (not a.onboard or a.install_only or a.login_only or a.guided):
+        p.error('--codex requires full onboarding')
     if a.read and not a.scoped:
         p.error('--read requires --scoped')
     source=Path(__file__).resolve().parent

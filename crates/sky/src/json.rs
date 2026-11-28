@@ -430,20 +430,16 @@ impl<'a> Parser<'a> {
             } else if b < 0x20 {
                 return Err(format!("unescaped control character {:02x} in string", b));
             } else {
-                let rest = &self.chars[self.pos..];
-                let ch_str = match std::str::from_utf8(rest) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        if e.valid_up_to() > 0 {
-                            std::str::from_utf8(&rest[..e.valid_up_to()]).unwrap()
-                        } else {
-                            return Err(format!("invalid UTF-8 sequence in string at offset {}", self.pos));
-                        }
+                let start = self.pos;
+                while let Some(&next) = self.chars.get(self.pos) {
+                    if next < 0x20 || matches!(next, b'"' | b'\\') {
+                        break;
                     }
-                };
-                let ch = ch_str.chars().next().ok_or_else(|| "unexpected end of UTF-8 string".to_string())?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
+                    self.pos += 1;
+                }
+                let text = std::str::from_utf8(&self.chars[start..self.pos])
+                    .map_err(|e| format!("invalid UTF-8 sequence in string at offset {}", start + e.valid_up_to()))?;
+                out.push_str(text);
             }
         }
         Err("unterminated string".to_string())
@@ -664,6 +660,15 @@ mod tests {
             stringify(&val),
             r#"{"a":[{"x":1,"y":2}],"z":{"a":true,"b":false}}"#
         );
+    }
+
+    #[test]
+    fn parses_literal_utf8_across_escape_boundaries() {
+        assert_eq!(
+            parse(r#""До\u0020🌍\\後\"конец""#).unwrap(),
+            JsonValue::String("До 🌍\\後\"конец".into()),
+        );
+        assert!(parse("\"до\nпосле\"").unwrap_err().contains("unescaped control"));
     }
 
     #[test]

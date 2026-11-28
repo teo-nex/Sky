@@ -24,14 +24,34 @@ PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 MARKER = '<!-- SKY AGENT POLICY v1 -->'
 MAX_MESSAGE = 131072
 MAX_TASK_CHARS = 1000
+MAX_PLAN_STEPS = 8
 MAX_WRITABLE_PATHS = 64
 MAX_CHECKS = 16
 SKY_RUN_TIMEOUT_SECONDS = 720
 SKY_RUN_INSTRUCTION = (
-    'Call sky_run once and await its terminal result. '
+    'For one task call sky_run once. For related fixes use sky_run_plan once. Await the terminal result. '
     f'In Codex Code Mode start the call with // @exec: {{"yield_time_ms": {SKY_RUN_TIMEOUT_SECONDS * 1000}}} '
     'on its own first line. Keep the await in that call.'
 )
+HANDOFF_INSTRUCTION = (
+    'Submit the ordered plan with sky_run_plan and wait for its terminal result. '
+    'In Codex Code Mode, call tools.mcp__sky__sky_run_plan directly with await. '
+    f'Start that exec call with // @exec: {{"yield_time_ms": {SKY_RUN_TIMEOUT_SECONDS * 1000}}} '
+    'on its own first line. '
+    'Report the status and candidate. If the job fails, report the failure without retrying.'
+)
+HANDOFF_TOOLS = frozenset(('sky_run_plan', 'sky_status', 'sky_result', 'sky_cancel'))
+PROJECT_INSTRUCTION = (
+    'For coding tasks the user delegates to Sky, use sky_delegate once for the related changes. '
+    'Pass the absolute path of the currently open project and exact relative read, write and create paths. '
+    'Select the project’s relevant acceptance commands and include their required files. '
+    f'In Codex Code Mode use // @exec: {{"yield_time_ms": {SKY_RUN_TIMEOUT_SECONDS * 1000}}} '
+    'on the first line of the call and await sky_delegate in that call. '
+    'Wait for the terminal result and review the candidate before applying anything. '
+    'If Sky is unavailable or fails, report the reason and ask before switching execution modes.'
+)
+INSTALLATION_FILES = {'manifest_sha256': 'MANIFEST.json', 'config_sha256': 'config.json',
+                      'profile_sha256': 'runtime/profile.json'}
 
 
 def sha(path):
@@ -48,6 +68,76 @@ def mcp_entry(sky, policy_path, policy_sha, parent_feedback=False):
         'startup_timeout_sec': 20,
         'tool_timeout_sec': 60 if parent_feedback else SKY_RUN_TIMEOUT_SECONDS,
     }
+
+
+def registration(sky, args):
+    sky.verify()
+    config = sky.read(sky.BASE / 'config.json')
+    entry = {
+        'command': str(Path(sys.executable).resolve()),
+        'args': ['-I', '-B', str(sky.BASE / 'sky.py'), 'serve', '--session-projects'],
+        'env_vars': [] if config.get('provider') == 'chatgpt' else [config['api_key_env']],
+        'startup_timeout_sec': 20,
+        'tool_timeout_sec': SKY_RUN_TIMEOUT_SECONDS,
+    }
+    block = '[mcp_servers.sky]\n' + ''.join(
+        key + ' = ' + json.dumps(value, ensure_ascii=False) + '\n' for key, value in entry.items()
+    )
+    result = {'mcp': entry, 'codex_toml': block, 'client_loaded': 'unverified',
+              'prompt': 'Use Sky for all coding changes in my active project. ' + PROJECT_INSTRUCTION}
+    if args.codex:
+        home = Path(os.environ.get('CODEX_HOME') or (Path.home() / '.codex')).expanduser().resolve()
+        home.mkdir(parents=True, exist_ok=True)
+        path = home / 'config.toml'
+        original = ordinary(path).read_bytes() if path.exists() or path.is_symlink() else None
+        parsed = tomllib.loads((original or b'').decode('utf-8'))
+        current = parsed.get('mcp_servers', {}).get('sky')
+        if current != entry:
+            if current is not None:
+                raise ValueError('This Codex profile already has a Sky server. Choose a separate profile or merge agent-config output.')
+            updated = (original or b'') + (b'\n\n' if original else b'') + block.encode('utf-8')
+            tomllib.loads(updated.decode('utf-8'))
+            mode = path.stat().st_mode & 0o777 if original is not None else 0o600
+            temporary = stage(path, updated, mode)
+            try:
+                if original is None:
+                    publish_new(temporary, path)
+                else:
+                    if ordinary(path).read_bytes() != original:
+                        raise ValueError('Codex settings changed during registration. Run agent-config again.')
+                    os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+        result['configured_path'] = str(path)
+    return result
+
+
+def request_scope(sky, args):
+    from general_project import MAX_FILES
+
+    supplied = args.get('project')
+    if not isinstance(supplied, str) or not Path(supplied).is_absolute():
+        raise ValueError('Pass the absolute path of the active project')
+    project = Path(supplied).resolve(strict=True)
+    if (not project.is_dir() or project in (Path(project.anchor), Path.home().resolve())
+            or project.is_relative_to(sky.BASE) or sky.BASE.is_relative_to(project)):
+        raise ValueError('Choose a project directory outside the Sky installation and below the home or drive root')
+
+    limits = {'read': MAX_FILES, 'write': MAX_WRITABLE_PATHS, 'create': MAX_WRITABLE_PATHS,
+              'checks': MAX_CHECKS, 'check_inputs': MAX_FILES}
+    for key, limit in limits.items():
+        value = args.get(key, [])
+        if not isinstance(value, list) or len(value) > limit or not all(isinstance(item, str) for item in value):
+            raise ValueError(f'{key} must be a list of at most {limit} strings')
+    writes, creates = args.get('write', []), args.get('create', [])
+    if any({'agents.md', '.codex', '.sky-agent'}.intersection(name.casefold().split('/'))
+           for name in writes + creates):
+        raise ValueError('Coding jobs cannot edit agent instructions or integration settings')
+    check_inputs = args.get('check_inputs', [])
+    if set(check_inputs).intersection(writes + creates):
+        raise ValueError('Acceptance inputs must be read-only')
+    return {'project': str(project), 'write': writes, 'create': creates, 'checks': args['checks'],
+            'check_timeout': 120, 'scoped_inputs': sorted(set(args.get('read', []) + writes + check_inputs))}
 
 
 def write(path, data):
@@ -72,6 +162,32 @@ def validate_task(task):
     return task
 
 
+def read_task(stream):
+    limit = MAX_TASK_CHARS * 4
+    raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f'Task input exceeds {limit} UTF-8 bytes')
+    try:
+        task = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        raise ValueError('Task input must be valid UTF-8') from None
+    return validate_task(task)
+
+
+def plan_submission(args):
+    if set(args) != {'request_id', 'steps'}:
+        raise ValueError('Only request_id and steps are accepted; scope/model/checks cannot be overridden')
+    steps = args['steps']
+    if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_PLAN_STEPS:
+        raise ValueError(f'Plan must contain 1–{MAX_PLAN_STEPS} ordered steps')
+    task = '\n'.join(f'{index}. {validate_task(step).strip()}' for index, step in enumerate(steps, 1))
+    return {'request_id': args['request_id'], 'task': validate_task(task)}
+
+
+def under_build(name):
+    return any(part.casefold() == 'build' for part in name.split('/')[:-1])
+
+
 def validate_scope(project, files, write_paths, create_paths, checks, *, scoped=False):
     from check_runner import parse_command, wrapper
     from general_project import MAX_FILES, canonical, relative
@@ -80,6 +196,8 @@ def validate_scope(project, files, write_paths, create_paths, checks, *, scoped=
     creates = sorted({relative(path) for path in create_paths})
     if not 1 <= len(writes) + len(creates) <= MAX_WRITABLE_PATHS or set(writes) & set(creates):
         raise ValueError(f'Declare 1–{MAX_WRITABLE_PATHS} distinct writable paths across --write and --create')
+    if any(under_build(name) for name in writes + creates):
+        raise ValueError('Explicitly selected build files are read-only')
     if any(path not in files for path in writes):
         raise ValueError('Writable paths must already exist and be selected')
     occupied = {path.casefold() for path in files}
@@ -142,6 +260,9 @@ def init(sky, args):
     """Install only explicit project-local files; never edits home/global config."""
     sky.verify()
     parent_feedback = bool(getattr(args, 'parent_feedback', False))
+    handoff_only = bool(getattr(args, 'codex_handoff_only', False))
+    if handoff_only and (not args.codex or parent_feedback):
+        raise ValueError('--codex-handoff-only requires --codex and conflicts with --parent-feedback')
     if parent_feedback:
         sky.require_parent_feedback()
     project = Path(args.project).resolve(strict=True)
@@ -150,8 +271,10 @@ def init(sky, args):
     from general_project import MAX_FILE, MAX_FILES, MAX_TOTAL, relative
 
     check_input_names = sorted(set(getattr(args, 'check_input', ())))
-    input_names = sky.scoped_inputs(args, check_input_names)
-    files = sky.selected(project, input_names)
+    include_build = sorted(set(getattr(args, 'include_build_file', ())))
+    input_names = sky.scoped_inputs(args, [*check_input_names, *include_build])
+    exclude_media = getattr(args, 'exclude_media', False)
+    files = sky.selected(project, input_names, exclude_media=exclude_media, include_build=include_build)
     writes, creates, commands = validate_scope(project, files, args.write, args.create, args.check,
                                                scoped=input_names is not None)
     if input_names is None and 'AGENTS.md' not in files and len(files) + len(creates) >= MAX_FILES:
@@ -164,9 +287,8 @@ def init(sky, args):
         check_inputs[name] = sha(files[name])
     if any(x == 'AGENTS.md' or x.startswith(('.sky-agent/', '.codex/')) for x in writes + creates):
         raise ValueError('The agent integration policy is not a worker-editable input')
-    if input_names is not None:
-        sky.validate_scoped_contract(project, files, sorted(writes + creates), commands, args.check_timeout,
-                                     'Validate the operator input scope.')
+    sky.validate_contract(project, files, sorted(writes + creates), commands, args.check_timeout,
+                          'Validate the operator input scope.')
     owned = project / '.sky-agent'
     if owned.exists() or owned.is_symlink():
         raise ValueError('Agent integration already exists; inspect agent-doctor')
@@ -192,17 +314,25 @@ def init(sky, args):
               'native_subagents_disabled_in_project_config': bool(args.codex),
               'parent_bypass_prevention': False, 'nested_workers': False,
               'parent_feedback': parent_feedback}
+    if handoff_only:
+        policy['handoff_only'] = True
     if input_names is not None:
         policy['scoped_inputs'] = input_names
+    if exclude_media:
+        policy['exclude_media'] = True
+    if include_build:
+        policy['include_build_files'] = include_build
     policy_data = json_bytes(policy)
     policy_sha = hashlib.sha256(policy_data).hexdigest()
     workflow = (
-        'Use sky_submit, sky_status, sky_review, sky_feedback and sky_result. '
+        'Use sky_submit, sky_status, sky_review, sky_feedback and sky_result with summary_only=true. '
         if policy['parent_feedback'] else
         SKY_RUN_INSTRUCTION + ' '
         'Use sky_policy if you need to inspect the configured scope. '
         'The asynchronous tools remain available for explicit lifecycle control. '
     )
+    if handoff_only:
+        workflow = HANDOFF_INSTRUCTION + ' '
     text = ('\n\n' + MARKER + '\n## Sky delegation\n'
             'These instructions govern the parent agent. Delegate additional coding agents only through the Sky MCP tools.\n'
             + workflow + 'Never launch native subagents, nested agent CLIs,\n'
@@ -220,10 +350,20 @@ def init(sky, args):
     entry = mcp_entry(sky, owned / 'policy.json', policy_sha, parent_feedback)
     new_config = None
     if args.codex:
-        block = ('\n\n# Sky project-local integration; disable both native multi-agent backends.\n'
-                 '[features]\nmulti_agent = false\nmulti_agent_v2 = false\n\n[mcp_servers.sky]\n')
+        features = ['multi_agent', 'multi_agent_v2']
+        top_level = ''
+        agent_config = ''
+        if handoff_only:
+            features = ['multi_agent_v2', 'shell_tool', 'unified_exec', 'apps', 'plugins', 'code_mode']
+            if set(config) & {'web_search', 'sandbox_mode', 'approval_policy', 'agents'}:
+                raise ValueError('Existing Codex permissions or agent settings require a manual merge; unchanged')
+            top_level = 'web_search = "disabled"\nsandbox_mode = "read-only"\napproval_policy = "never"\n\n'
+            agent_config = '[agents]\nenabled = false\n\n'
+            entry['enabled_tools'] = sorted(HANDOFF_TOOLS)
+        block = ('\n\n# Sky project-local integration.\n' + agent_config + '[features]\n'
+                 + ''.join(f'{name} = false\n' for name in features) + '\n[mcp_servers.sky]\n')
         block += ''.join(key + ' = ' + json.dumps(value, ensure_ascii=False) + '\n' for key, value in entry.items())
-        new_config = (original_config or b'') + block.encode()
+        new_config = top_level.encode() + (original_config or b'') + block.encode()
         tomllib.loads(new_config.decode())
     # All conflict and scope checks precede project writes. Save exact originals.
     mkdir_private(owned)
@@ -295,7 +435,9 @@ def init(sky, args):
             codex.rmdir()
     return {'ok': True, 'project': str(project), 'policy_sha256': policy_sha,
             'headless': True, 'global_changes': False, 'parent_bypass_prevention': False, 'mcp': entry,
-            'next': 'Restart/reload the trusted project in the client, then call sky_policy. Client loading is not yet verified.'}
+            'next': ('Restart/reload the trusted project in Codex, then call sky_run_plan.'
+                     if handoff_only else
+                     'Restart/reload the trusted project in the client, then call sky_policy. Client loading is not yet verified.')}
 
 
 def doctor(sky, args):
@@ -350,7 +492,7 @@ class Manager:
         p = sky.read(path)
         if p.get('schema') != 1 or p.get('installation') != str(sky.BASE):
             raise ValueError('Invalid policy installation')
-        for field, name in [('manifest_sha256', 'MANIFEST.json'), ('config_sha256', 'config.json'), ('profile_sha256', 'runtime/profile.json')]:
+        for field, name in INSTALLATION_FILES.items():
             if p.get(field) != sha(ordinary(sky.BASE / name)):
                 raise ValueError('Pinned installation configuration changed')
         if not 1 <= p['max_jobs'] <= 64 or not 1 <= p['max_parallel'] <= 8 or p.get('allow_apply') is not False or p.get('nested_workers') is not False:
@@ -359,15 +501,31 @@ class Manager:
             raise ValueError(f'Policy must declare 1–{MAX_WRITABLE_PATHS} writable paths')
         if not 1 <= len(p['checks']) <= MAX_CHECKS or not 1 <= p['check_timeout'] <= 120:
             raise ValueError(f'Policy must declare 1–{MAX_CHECKS} checks and a timeout of 1–120 seconds')
+        if 'exclude_media' in p and (p['exclude_media'] is not True or 'scoped_inputs' in p):
+            raise ValueError('Invalid media exclusion policy')
         if 'scoped_inputs' in p:
             paths = p['scoped_inputs']
             if (not isinstance(paths, list) or not all(isinstance(name, str) for name in paths)
                     or not set(p['write']).union(p.get('check_inputs', {})).issubset(paths)):
                 raise ValueError('Invalid scoped input policy')
+        build_files = p.get('include_build_files', [])
+        if not isinstance(build_files, list) or not all(isinstance(name, str) for name in build_files):
+            raise ValueError('Invalid exact build input policy')
         return p
 
-    def __init__(self, sky, path, expected):
-        self.sky, self.path, self.expected = sky, Path(path), expected
+    def __init__(self, sky, path=None, expected=None):
+        self.sky, self.path, self.expected = sky, Path(path) if path is not None else None, expected
+        self.mutex = threading.Lock()
+        self.jobs = {}
+        self.threads = []
+        self.closing = False
+        self.lock = None
+        if self.path is None:
+            sky.verify()
+            self.session_pins = {name: sha(ordinary(sky.BASE / name)) for name in INSTALLATION_FILES.values()}
+            self.policy = {'max_jobs': 64, 'max_parallel': 1}
+            self.root = sky.BASE / 'runs' / ('agent-session-' + uuid.uuid4().hex)
+            return
         self.policy = self.check_policy(sky, self.path, expected)
         self.root = sky.BASE / 'runs' / ('agent-' + expected[:24])
         self.root.mkdir(mode=0o700, exist_ok=True)
@@ -378,15 +536,19 @@ class Manager:
             if error.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
                 raise FileExistsError('Another Sky MCP server is serving this policy') from error
             raise
-        self.mutex = threading.Lock()
-        self.jobs = {}
-        self.threads = []
-        self.closing = False
         try:
             self.recover_jobs()
         except BaseException:
             self.lock.close()
             raise
+
+    def ensure_policy(self):
+        if self.path is None:
+            self.sky.verify()
+            if any(sha(ordinary(self.sky.BASE / name)) != digest for name, digest in self.session_pins.items()):
+                raise ValueError('Sky installation settings changed. Reopen the coding client.')
+        else:
+            self.check_policy(self.sky, self.path, self.expected)
 
     def recover_jobs(self):
         for folder in sorted(self.root.glob('job-*')):
@@ -411,18 +573,26 @@ class Manager:
             self.jobs[ident] = {'folder': folder, 'request': req, 'final': final}
 
     def submit(self, args):
-        if set(args) != {'request_id', 'task'}:
+        dynamic = self.path is None
+        core_fields = {'request_id', 'task'}
+        if dynamic:
+            required = core_fields | {'project', 'checks'}
+            if not required <= args.keys() or args.keys() - required - {'read', 'write', 'create', 'check_inputs'}:
+                raise ValueError('Provide request_id, task, project, checks and the exact file scope for this task')
+        elif set(args) != core_fields:
             raise ValueError('Only request_id and task are accepted; scope/model/checks cannot be overridden')
         ident, task = args['request_id'], args['task']
         if not isinstance(ident, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', ident):
             raise ValueError('Invalid request identity')
         validate_task(task)
+        scope = {key: value for key, value in args.items() if key not in core_fields}
         with self.mutex:
-            self.check_policy(self.sky, self.path, self.expected)
+            self.ensure_policy()
             if self.closing:
                 raise ValueError('Server is closing')
             if ident in self.jobs:
-                if self.jobs[ident]['request']['task'] != task:
+                previous = self.jobs[ident]['request']
+                if previous['task'] != task or previous.get('scope', {}) != scope:
                     raise ValueError('Request identity reused for a different task')
                 return self.status({'request_id': ident})
             if len(self.jobs) >= self.policy['max_jobs']:
@@ -430,23 +600,31 @@ class Manager:
             if sum('final' not in j for j in self.jobs.values()) >= self.policy['max_parallel']:
                 raise ValueError('Parallel job limit reached; no hidden queue')
             self.sky.require_run_space(self.sky.BASE)
-            project = Path(self.policy['project'])
-            input_names = self.policy.get('scoped_inputs')
-            files = self.sky.selected(project, input_names)
-            writes, creates, commands = validate_scope(project, files, self.policy['write'], self.policy['create'],
-                                                       self.policy['checks'], scoped=input_names is not None)
-            check_inputs = self.policy.get('check_inputs', {})
+            policy = request_scope(self.sky, args) if dynamic else self.policy
+            project = Path(policy['project'])
+            input_names = policy.get('scoped_inputs')
+            files = self.sky.selected(project, input_names, exclude_media=policy.get('exclude_media', False),
+                                      include_build=policy.get('include_build_files', ()))
+            writes, creates, commands = validate_scope(project, files, policy['write'], policy['create'],
+                                                       policy['checks'], scoped=input_names is not None)
+            check_inputs = ({name: sha(files[name]) for name in set(args.get('check_inputs', []))}
+                            if dynamic else policy.get('check_inputs', {}))
+            if dynamic:
+                policy.update(write=writes, create=creates, check_inputs=check_inputs)
             if any(name not in files or sha(files[name]) != digest for name, digest in check_inputs.items()):
                 raise ValueError('Pinned acceptance inputs have changed; review the project configuration')
-            if input_names is not None:
-                self.sky.validate_scoped_contract(project, files, sorted(writes + creates), commands,
-                                                  self.policy['check_timeout'], task)
+            self.sky.validate_contract(project, files, sorted(writes + creates), commands,
+                                       policy['check_timeout'], task)
+            if dynamic:
+                self.root.mkdir(mode=0o700, exist_ok=True)
             folder = self.root / ('job-' + uuid.uuid4().hex)
             folder.mkdir(mode=0o700)
             req = {'request_id': ident, 'task': task, 'policy_sha256': self.expected,
                    'started_at': time.time(), 'retries': 0}
+            if dynamic:
+                req['scope'] = scope
             write(folder / 'REQUEST.json', json_bytes(req))
-            self.jobs[ident] = {'folder': folder, 'request': req}
+            self.jobs[ident] = {'folder': folder, 'request': req, 'policy': policy}
             thread = threading.Thread(target=self.execute, args=(ident,), daemon=False)
             self.threads.append(thread)
             thread.start()
@@ -482,8 +660,8 @@ class Manager:
                 raise ValueError('Invalid delivery revision')
         except (ValueError, OSError, TypeError, KeyError):
             failure = {'ok': False, 'error': 'CANDIDATE_INVALIDATED: verified candidate changed or is missing'}
-            if 'usage' in result:
-                failure['usage'] = result['usage']
+            failure.update((name, result[name]) for name in ('usage', 'run_id', 'worker_telemetry')
+                           if name in result)
             return final | {'state': 'FAILED', 'result': failure}
         return final
 
@@ -493,16 +671,17 @@ class Manager:
                  'evidence_directory': str(job['folder'])}
         details = final.get('result', final)
         value['usage'] = details.get('usage', {'state': 'unknown'})
-        names = (('candidate', 'candidate_revision', 'candidate_receipt_sha256', 'changed_file_count')
-                 if final['state'] == 'SUCCEEDED' else ('error', 'next_step'))
-        value.update((name, details[name]) for name in names if name in details)
+        names = (('candidate', 'candidate_revision', 'candidate_receipt_sha256', 'changed_file_count', 'checks')
+                 if final['state'] == 'SUCCEEDED' else ('status', 'error', 'error_code', 'next_step', 'timed_out_checks'))
+        value.update((name, details[name]) for name in (*names, 'run_id', 'worker_telemetry') if name in details)
+        value['summary_json_bytes'] = len(json.dumps(value, ensure_ascii=True, separators=(',', ':')).encode())
         return value
 
     def execute(self, ident):
         j = self.jobs[ident]
-        p, folder = self.policy, j['folder']
+        p, folder = j['policy'], j['folder']
         command = [sys.executable, '-I', '-B', str(self.sky.BASE / 'sky.py'), 'run',
-                   '--project', p['project'], '--task=' + j['request']['task'],
+                   '--project', p['project'], '--task-stdin',
                    '--check-timeout', str(p['check_timeout']), '--cancel-file', str(folder / 'CANCEL')]
         for key in ('write', 'create'):
             for name in p[key]:
@@ -513,17 +692,23 @@ class Manager:
             command.append('--pinned-check-inputs=' + json.dumps(p['check_inputs']))
         if p.get('parent_feedback'):
             command.extend(['--parent-feedback-control', str(folder)])
+        if p.get('exclude_media'):
+            command.append('--exclude-media')
+        for name in p.get('include_build_files', ()):
+            command.append('--include-build-file=' + name)
         try:
             if 'scoped_inputs' in p:
                 manifest = folder / 'SCOPED-INPUTS.json'
                 write(manifest, json_bytes(p['scoped_inputs']))
                 command.extend(['--scoped', '--scoped-input-manifest', str(manifest)])
             with (folder / 'stdout.json').open('xb') as out, (folder / 'stderr.log').open('xb') as err:
-                proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=err, shell=False)
+                proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=out, stderr=err, shell=False)
                 j['process'] = proc
-                rc = proc.wait()  # sky.run owns deadline, cooperative cancellation and cleanup.
+                proc.communicate(j['request']['task'].encode('utf-8'))
+                rc = proc.returncode  # sky.run owns deadline, cooperative cancellation and cleanup.
             result = child_result(folder, rc, self.sky.read(self.sky.BASE / 'config.json')['api_key_env'])
-            cancelled = (folder / 'CANCEL').exists()
+            status = result.get('status')
+            cancelled = status == 'CANCELLED' or (status is None and (folder / 'CANCEL').exists())
             final = {'state': 'SUCCEEDED' if rc == 0 and result.get('ok') is True else 'CANCELLED' if cancelled else 'FAILED',
                      'exit_code': rc, 'result': result, 'finished_at': time.time(), 'retries': 0}
         except Exception as e:
@@ -610,8 +795,8 @@ class Manager:
                  'cancel_requested': (j['folder'] / 'CANCEL').exists(), 'retries': 0}
         if final is not None and state != 'SUCCEEDED':
             details = final.get('result', final)
-            if 'error' in details:
-                value['error'] = details['error']
+            value.update((name, details[name]) for name in ('status', 'error', 'error_code', 'timed_out_checks')
+                         if name in details)
         return value
 
     def status(self, args):
@@ -619,8 +804,13 @@ class Manager:
         return self.job_status(j, self.delivered_final(j.get('final')))
 
     def result(self, args):
-        j = self.job(args)
-        final = self.delivered_final(j.get('final'))
+        if not isinstance(args.get('summary_only', False), bool):
+            raise ValueError('summary_only must be a boolean')
+        j = self.job({key: value for key, value in args.items() if key != 'summary_only'})
+        final = j.get('final')
+        if args.get('summary_only') and final is not None:
+            return self.terminal_result(j, final)
+        final = self.delivered_final(final)
         return self.job_status(j, final) | {'evidence_directory': str(j['folder']), 'final': final}
 
     def cancel(self, args):
@@ -635,22 +825,36 @@ class Manager:
             self.cancel({'request_id': ident})
         for thread in self.threads:
             thread.join()
-        self.lock.close()
+        if self.lock is not None:
+            self.lock.close()
 
 
-def tools(parent_feedback=False):
+def tools(parent_feedback=False, handoff_only=False, session_projects=False):
     ident = {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{1,64}$'}
     submission = {'request_id': ident, 'task': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TASK_CHARS}}
     def tool(name, description, properties, required):
         return {'name': name, 'description': description, 'inputSchema': {
             'type': 'object', 'properties': properties, 'required': required, 'additionalProperties': False}}
-    result = [tool('sky_policy', 'Read operator scope, limits and enforcement limitations. No inference.', {}, []),
-            tool('sky_submit', 'Submit one coding worker through Sky; fixed operator scope/model/checks. Idempotent request_id; no retries or auto-apply.',
-                 submission, ['request_id', 'task']),
-            *[tool('sky_' + name, description, {'request_id': ident}, ['request_id']) for name, description in [
+    lifecycle = [tool('sky_' + name, description, {'request_id': ident}, ['request_id']) for name, description in [
                 ('status', 'Read job lifecycle state; RUNNING is not a successful solution.'),
-                ('cancel', 'Request cooperative cancellation; poll until terminal, retain all evidence.'),
-                ('result', 'Read terminal result and evidence/candidate paths. Does not apply changes or hide failures.')]]]
+                ('cancel', 'Request cooperative cancellation; poll until terminal, retain all evidence.')]]
+    lifecycle.append(tool('sky_result', 'Read terminal result and evidence paths. Use summary_only for compact status.',
+                          {'request_id': ident, 'summary_only': {'type': 'boolean'}}, ['request_id']))
+    if session_projects:
+        paths = {'type': 'array', 'items': {'type': 'string'}}
+        scope = {**submission, 'project': {'type': 'string', 'description': 'Absolute path of the active project'},
+                 'read': {**paths, 'description': 'Exact existing paths, relative to project'},
+                 'write': {**paths, 'description': 'Exact existing paths the worker can edit'},
+                 'create': {**paths, 'description': 'Exact new paths the worker can create'},
+                 'check_inputs': {**paths, 'description': 'Existing read-only acceptance files, pinned before execution'},
+                 'checks': {**paths, 'minItems': 1, 'maxItems': MAX_CHECKS,
+                            'description': 'Acceptance commands run without network inside the configured isolation backend'}}
+        return [tool('sky_delegate', PROJECT_INSTRUCTION + ' Declare one or more writable paths. '
+                     'Returns a verified candidate without applying it. The request_id is idempotent in this server session.',
+                     scope, ['request_id', 'task', 'project', 'checks']), *lifecycle]
+    result = [tool('sky_policy', 'Read operator scope, limits and enforcement limitations. No inference.', {}, []),
+              tool('sky_submit', 'Submit one coding worker through Sky; fixed operator scope/model/checks. Idempotent request_id; no retries or auto-apply.',
+                   submission, ['request_id', 'task']), *lifecycle]
     if parent_feedback:
         result.extend([
             tool('sky_review','Read verified candidate and current review identity. No inference.',{'request_id':ident},['request_id']),
@@ -663,11 +867,24 @@ def tools(parent_feedback=False):
                            'Use this single call for routine delegation; request_id is idempotent. '
                            'The candidate is never applied automatically.',
                            submission, ['request_id', 'task']))
-    return result
+        result.append(tool('sky_run_plan',
+                           'Delegate a related set of fixes in one call and wait for one verified candidate. '
+                           'Provide ordered steps on the same project. A single worker follows them in one workspace '
+                           'with the configured scope and checks. Combined steps including numbering must fit '
+                           '1000 characters. Use this for related fixes and stop after the terminal result. '
+                           'The candidate is never applied automatically.',
+                           {'request_id': ident, 'steps': {'type': 'array', 'minItems': 1,
+                             'maxItems': MAX_PLAN_STEPS, 'items': submission['task']}},
+                           ['request_id', 'steps']))
+    return [tool for tool in result if tool['name'] in HANDOFF_TOOLS] if handoff_only else result
 
 
 def serve(sky, args):
+    session_projects = getattr(args, 'session_projects', False)
+    if (not session_projects and not args.policy_sha256) or (session_projects and args.policy_sha256):
+        raise ValueError('Supply both --policy and --policy-sha256 for a fixed project, or --session-projects alone')
     manager = Manager(sky, args.policy, args.policy_sha256)
+    handoff_only = bool(manager.policy.get('handoff_only'))
     initialized = False
     stdout_mutex = threading.Lock()
 
@@ -710,25 +927,37 @@ def serve(sky, args):
                     protocol = requested if requested in PROTOCOLS else PROTOCOLS[0]
                     workflow = ('Read sky_policy.' if manager.policy.get('parent_feedback') else
                                 SKY_RUN_INSTRUCTION)
+                    if handoff_only:
+                        workflow = HANDOFF_INSTRUCTION
+                    if session_projects:
+                        workflow = PROJECT_INSTRUCTION
                     value = {'protocolVersion': protocol, 'capabilities': {'tools': {'listChanged': False}},
                              'serverInfo': {'name': 'sky', 'version': sky.VERSION},
-                             'instructions': 'Delegate only through Sky. ' + workflow + ' No hidden retries. '
-                                             'Parent bypass prevention is not established.'}
+                             'instructions': (workflow if session_projects else
+                                              'Delegate only through Sky. ' + workflow + ' No hidden retries. '
+                                              'Parent bypass prevention is not established.')}
                     initialized = True
                 elif not initialized:
                     raise ValueError('Initialize before using tools')
                 elif method == 'ping':
                     value = {}
                 elif method == 'tools/list':
-                    value = {'tools': tools(bool(manager.policy.get('parent_feedback')))}
+                    value = {'tools': tools(bool(manager.policy.get('parent_feedback')), handoff_only, session_projects)}
                 elif method == 'tools/call':
                     try:
-                        manager.check_policy(sky, manager.path, manager.expected)
+                        if not session_projects:
+                            manager.ensure_policy()
                         name, arguments = params.get('name'), params.get('arguments', {})
+                        if handoff_only and name not in HANDOFF_TOOLS:
+                            raise ValueError('Tool is unavailable in the handoff-only profile')
                         if not isinstance(arguments, dict):
                             raise ValueError('Expected object tool arguments')
-                        if name == 'sky_run':
-                            manager.submit_and_notify(arguments, lambda result, ident=ident: complete(ident, result))
+                        if session_projects and name not in ('sky_delegate', 'sky_status', 'sky_cancel', 'sky_result'):
+                            raise ValueError('Unknown session project tool')
+                        terminal = ('sky_delegate',) if session_projects else ('sky_run', 'sky_run_plan')
+                        if name in terminal:
+                            submission = plan_submission(arguments) if name == 'sky_run_plan' else arguments
+                            manager.submit_and_notify(submission, lambda result, ident=ident: complete(ident, result))
                             continue
                         if name == 'sky_policy' and not arguments:
                             result = manager.policy
@@ -762,13 +991,23 @@ def serve(sky, args):
         signal.signal(signal.SIGTERM, previous)
 
 
+def snapshot_options(parser):
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--scoped', action='store_true', help='Snapshot only declared input files')
+    modes.add_argument('--exclude-media', action='store_true', help='Omit files with common image, audio and video extensions')
+
+
 def parsers(sub):
+    registration_parser = sub.add_parser('agent-config', help='Configure Sky once in a coding client, for any active project')
+    registration_parser.add_argument('--codex', action='store_true', help='Register Sky in this Codex profile')
     init_parser = sub.add_parser('agent-init', help='Install project-local parent instructions and optional Codex MCP settings')
     init_parser.add_argument('--project', required=True)
     init_parser.add_argument('--write', action='append', default=[])
     init_parser.add_argument('--create', action='append', default=[])
-    init_parser.add_argument('--scoped', action='store_true', help='Snapshot only declared input files')
+    snapshot_options(init_parser)
     init_parser.add_argument('--read', action='append', default=[], help='Additional exact input path (requires --scoped)')
+    init_parser.add_argument('--include-build-file', action='append', default=[],
+                             help='Include an exact read-only file under build/')
     init_parser.add_argument('--check', action='append', required=True)
     init_parser.add_argument('--check-input', action='append', default=[],
                              help='Pin an existing read-only acceptance file for every delegated job')
@@ -777,9 +1016,13 @@ def parsers(sub):
     init_parser.add_argument('--max-parallel', type=int, choices=range(1, 9), default=2)
     init_parser.add_argument('--parent-feedback',action='store_true',help='Wait for parent review before accepting each verified candidate; continue the same worker for comments')
     init_parser.add_argument('--codex', action='store_true', help='Add project config; disables native subagent tools, not parent shell/network')
+    init_parser.add_argument('--codex-handoff-only', action='store_true',
+                             help='With --codex, use a read-only project profile for terminal plan delegation')
     for name in ('agent-doctor', 'agent-remove'):
         parser = sub.add_parser(name)
         parser.add_argument('--project', required=True)
     server = sub.add_parser('serve', help='Headless MCP stdio server; stdout contains only protocol messages')
-    server.add_argument('--policy', required=True)
-    server.add_argument('--policy-sha256', required=True)
+    mode = server.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--policy')
+    mode.add_argument('--session-projects', action='store_true')
+    server.add_argument('--policy-sha256')

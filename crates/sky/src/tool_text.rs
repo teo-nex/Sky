@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 const MAX_INPUT_BYTES: usize = 4_194_304;
-const MAX_CHAR_CAP: usize = 12_000;
+pub(crate) const MAX_CHAR_CAP: usize = 12_000;
 const MAX_SEARCH_MATCHES: usize = 128;
 const MAX_QUERY_CHARS: usize = 4_000;
 const MAX_PATH_BYTES: usize = 240;
@@ -14,6 +14,7 @@ pub const INVALID_RANGE: &str = "INVALID_RANGE";
 pub const INVALID_QUERY: &str = "INVALID_QUERY";
 pub const INVALID_PATH: &str = "INVALID_PATH";
 pub(crate) const STALE_CURSOR_MESSAGE: &str = "Read cursor does not match the current file. Copy path and cursor exactly from the prior read and its next value; if the file changed, read again without cursor. No file content was returned.";
+pub(crate) const DENIED_READ_MESSAGE: &str = "This path is not admitted by the task contract, so no file content was returned. Use code_search on an admitted directory or consult the provided file list; do not guess paths.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadView {
@@ -81,6 +82,12 @@ pub fn read_view(bytes: &[u8], start: Option<u64>, end: Option<u64>) -> Result<R
 }
 
 pub fn read_page(bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Option<&str>) -> Result<ReadView, String> {
+    read_page_with_limit(bytes, start, end, cursor, MAX_CHAR_CAP)
+}
+
+pub(crate) fn read_page_with_limit(
+    bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Option<&str>, max_chars: usize,
+) -> Result<ReadView, String> {
     if bytes.len() > MAX_INPUT_BYTES { return Err(INPUT_TOO_LARGE.into()); }
     let s = std::str::from_utf8(bytes).map_err(|_| ENCODING_ERROR.to_string())?;
     let lines = split_lines(s);
@@ -111,7 +118,7 @@ pub fn read_page(bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Opt
         let prefix = format!("{}: ", line_num);
         let prefix_len = prefix.chars().count();
         // Never clip a display prefix or emit a prefix without making progress.
-        if MAX_CHAR_CAP-used <= prefix_len {
+        if max_chars-used <= prefix_len {
             let next = ReadCursor { sha256: crate::sha256::hex(bytes), line: line_num,
                 column: skip+1, end: en }.encode();
             return Ok(ReadView { text: out, truncated: true, next: Some(next) });
@@ -119,10 +126,10 @@ pub fn read_page(bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Opt
         out.push_str(&prefix);
         used += prefix_len;
         let remaining = (count-skip) as usize;
-        let take = remaining.min(MAX_CHAR_CAP-used);
+        let take = remaining.min(max_chars-used);
         out.extend(line.chars().skip(skip as usize).take(take));
         used += take;
-        if take < remaining || used == MAX_CHAR_CAP {
+        if take < remaining || used == max_chars {
             let next = ReadCursor { sha256: crate::sha256::hex(bytes), line: line_num,
                 column: skip+take as u64+1, end: en }.encode();
             return Ok(ReadView { text: out, truncated: true, next: Some(next) });
@@ -251,6 +258,21 @@ mod tests {
 
         let bad_utf8 = b"\xff\xfe";
         assert_eq!(read_view(bad_utf8, None, None).unwrap_err(), ENCODING_ERROR);
+    }
+
+    #[test]
+    fn reduced_model_page_preserves_unicode_cursor_and_stale_check() {
+        let source = "🙂".repeat(300);
+        let first = read_page_with_limit(source.as_bytes(), None, None, None, 120).unwrap();
+        let next = first.next.as_deref().unwrap();
+        let second = read_page_with_limit(source.as_bytes(), None, None, Some(next), 120).unwrap();
+        let last = read_page(source.as_bytes(), None, None, second.next.as_deref()).unwrap();
+        assert_eq!(first.text.chars().count(), 120);
+        assert_eq!(second.text.chars().count(), 120);
+        assert!(!last.truncated);
+        assert_eq!([&first, &second, &last].iter().map(|page| page.text.matches('🙂').count()).sum::<usize>(), 300);
+        let changed = format!("{source}!");
+        assert!(matches!(read_page(changed.as_bytes(), None, None, Some(next)), Err(e) if e == "STALE_READ"));
     }
 
     #[test]

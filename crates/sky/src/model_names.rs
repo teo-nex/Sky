@@ -167,14 +167,15 @@ mod tests {
         assert!(description.contains("batch_replace"));
         let properties = edit.get("parameters").unwrap().get("properties").unwrap();
         assert!(properties.get("edits").is_some());
+        assert!(properties.get("sha256").is_none());
         assert!(properties.get("complete").is_some());
         let write = schema.as_array().unwrap().iter().filter_map(|t| t.get("function"))
             .find(|f| f.get("name").and_then(J::as_str) == Some("write")).unwrap();
         assert!(!write.get("description").unwrap().as_str().unwrap().contains("consume the read freshness"));
         assert!(write.get("description").unwrap().as_str().unwrap().contains("Empty content cannot erase an existing nonempty file"));
         let mut actual = turn(&["edit"]);
-        actual.tool_calls[0].arguments = json::parse(&format!(
-            r#"{{"action":"batch_replace","path":"a","sha256":"{}","edits":[{{"old":"A","new":"B"}}],"complete":true}}"#, "a".repeat(64))).unwrap();
+        actual.tool_calls[0].arguments = json::parse(
+            r#"{"action":"batch_replace","path":"a","edits":[{"old":"A","new":"B"}],"complete":true}"#).unwrap();
         restore(&mut actual, &schema).unwrap();
         assert_eq!(actual.tool_calls.len(), 2);
         assert_eq!(actual.tool_calls[0].name, "code_change");

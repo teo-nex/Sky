@@ -1,4 +1,4 @@
-# Sky 0.1.0-beta.4 — repository beta candidate
+# Sky 0.1.0-beta.4.6 — repository beta candidate
 
 For guided installation with bundled Python and ChatGPT sign-in, use the [installer guide](CHATGPT-INSTALL.md). This page describes manual setup with a local gateway.
 
@@ -152,6 +152,10 @@ Captured check logs are retained as `CHECK-OUTPUT.txt` with a SHA256 receipt. Lo
 
 ## Boundaries and evidence
 
+Use `sky watch [RUN_ID]` to view structured events for a run. Add `--follow` to watch new events while it runs. Events include model requests, token counts when reported, tools, checks, and the final status.
+
+For a new ChatGPT-plan installation, `sky setup --chatgpt --model-turn-seconds 300` sets the provider's per-turn streaming budget. The allowed range is 30–900 seconds, subject to the overall run deadline.
+
 For a task in a large repository, pass `--scoped --write README.md` to `run`
 or `agent-init`. Repeat `--read path/to/file` for additional exact input files.
 Existing writable files, pinned `agent-init --check-input` files and a CLI
@@ -159,6 +163,11 @@ Existing writable files, pinned `agent-init --check-input` files and a CLI
 so include their dependency files explicitly. In scoped mode the MCP policy pins
 the file list and validates it with the native core before allocating a job.
 Without `--scoped`, Sky selects files from the repository as usual.
+Use `--include-build-file build/spec.txt` in `run` or `agent-init` to include one exact read-only
+file from a normally excluded build directory. In a scoped CLI or MCP task you can also name it
+in the explicit read list. The same exclusions and snapshot limits still apply.
+
+Use `--exclude-media` in `run` or `agent-init` to omit common image, audio and video files by extension. The same selection applies during delegation and apply. Use `--scoped` with explicit paths when your checks need those assets. Both modes keep the existing snapshot limits.
 Read-only inputs can include `.editorconfig` and exact Next.js route directories
 such as `app/[lang]/page.tsx`. Quote bracket paths when passing them in a shell.
 
@@ -181,6 +190,15 @@ are backed up in `runs/*/originals`. An apply failure triggers rollback of files
 already published and records the outcome in `RESULT.json` and `APPLY-STATUS.json`.
 A process kill, power loss or concurrent edits can require manual recovery.
 Use `APPLY-PLAN.json` and the backups to verify source state in that case.
+
+When a run ends, `RESULT.json` records `status: CANCELLED` for cooperative
+cancellation, `status: TIMEOUT` with `error: DEADLINE_EXCEEDED` for a worker
+deadline, or `status: TIMEOUT` with `error: CHECK_TIMEOUT` and
+`timed_out_checks` if the latest attempt at an acceptance check timed out.
+An unfinished submission without a more specific error records
+`status: INCOMPLETE_SUBMISSION`. These outcomes retain available usage and
+evidence and return a nonzero exit code. MCP reports timeout with
+`state: FAILED` and includes the status and error from the run.
 
 Each run keeps its selection hashes, sealed checks, native response, candidate,
 check receipts, RESULT.json and logs. Keep these private. HTTP 200 is not success;

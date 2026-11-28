@@ -12,7 +12,12 @@ class Tests(unittest.TestCase):
   (self.base/'sky.py').write_text(r"""import hashlib,json,time,sys
 from pathlib import Path
 cancel=Path(sys.argv[sys.argv.index('--cancel-file')+1])
-if '--task=wait' in sys.argv:
+assert '--task-stdin' in sys.argv
+task=sys.stdin.buffer.read().decode('utf-8')
+(cancel.parent/'worker-task.sha256').write_text(hashlib.sha256(task.encode()).hexdigest())
+if task == 'media':
+ assert '--exclude-media' in sys.argv
+if task == 'wait':
  while not cancel.exists():time.sleep(.02)
  print(json.dumps({'ok':False,'error':'CANCELLED'}));sys.exit(1)
 run=Path(__file__).parent/'runs'/'run-fixture'
@@ -30,7 +35,7 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   self.stub=argparse.Namespace(BASE=self.base,VERSION='fixture',verify=lambda:None,selected=sky.selected,read=sky.read,require_run_space=sky.require_run_space,
                                 require_parent_feedback=lambda:None,candidate_receipt=sky.candidate_receipt,
                                 scoped_inputs=sky.scoped_inputs,
-                                validate_scoped_contract=lambda *args:None)
+                                validate_contract=lambda *args:None)
   self.args=argparse.Namespace(project=str(self.project),write=['code.py'],create=[],check=['python3 code.py'],check_timeout=10,max_jobs=2,max_parallel=1,codex=True)
   self.manager=None
  def tearDown(self):
@@ -40,6 +45,59 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   r=agent.init(self.stub,self.args);self.policy=self.project/'.sky-agent/policy.json';return r
  def manager_open(self):
   self.manager=agent.Manager(self.stub,self.policy,agent.sha(self.policy));return self.manager
+
+ def test_single_registration_preserves_existing_codex_settings(self):
+  home=self.root/'codex-home'
+  home.mkdir()
+  config=home/'config.toml'
+  original=b'model = "example"\n\n[features]\nmulti_agent_v2 = true\n'
+  config.write_bytes(original)
+  with patch.dict(os.environ,{'CODEX_HOME':str(home)}):
+   args=argparse.Namespace(codex=True)
+   result=agent.registration(self.stub,args)
+   updated=config.read_bytes()
+   self.assertTrue(updated.startswith(original))
+   parsed=agent.tomllib.loads(updated.decode())
+   self.assertTrue(parsed['features']['multi_agent_v2'])
+   self.assertEqual(parsed['mcp_servers']['sky'],result['mcp'])
+   self.assertEqual(result['mcp']['args'][-1],'--session-projects')
+   self.assertEqual(agent.registration(self.stub,args),result)
+   self.assertEqual(config.read_bytes(),updated)
+   config.write_bytes(original+b'\n[mcp_servers.sky]\ncommand = "existing"\n')
+   existing=config.read_bytes()
+   with self.assertRaisesRegex(ValueError,'already has a Sky server'):
+    agent.registration(self.stub,args)
+   self.assertEqual(config.read_bytes(),existing)
+
+ def test_session_delegation_accepts_two_unregistered_projects_and_rejects_scope_drift(self):
+  self.manager=agent.Manager(self.stub)
+  other=self.root/'other'
+  other.mkdir()
+  (other/'code.py').write_bytes(b'print(2)\n')
+  for project in (self.project,other):
+   (project/'acceptance.py').write_bytes(b'assert True\n')
+  with patch.object(self.manager,'execute') as execute:
+   for project in (self.project,other):
+    request={'project':str(project),'request_id':project.name,'task':'Use the active project.',
+             'write':['code.py'],'checks':['python3 acceptance.py'],'check_inputs':['acceptance.py']}
+    state=self.manager.submit(request)
+    self.manager.threads[-1].join(timeout=10)
+    job=self.manager.jobs[project.name]
+    job['final']={'state':'FAILED'}
+    self.assertEqual(state['state'],'RUNNING')
+    self.assertEqual(job['policy']['project'],str(project))
+    self.assertEqual(job['policy']['scoped_inputs'],['acceptance.py','code.py'])
+    self.assertEqual(job['policy']['check_inputs']['acceptance.py'],agent.sha(project/'acceptance.py'))
+    self.assertEqual(self.manager.submit(request)['state'],'FAILED')
+    with self.assertRaisesRegex(ValueError,'identity reused'):
+     self.manager.submit(request | {'project':str(self.root)})
+    self.assertEqual(sorted(path.name for path in project.iterdir()),['acceptance.py','code.py'])
+   self.assertEqual(execute.call_count,2)
+  with self.assertRaisesRegex(ValueError,'absolute path'):
+   self.manager.submit(request | {'project':'relative','request_id':'invalid'})
+  with self.assertRaisesRegex(ValueError,'agent instructions'):
+   self.manager.submit(request | {'write':['AGENTS.md'],'request_id':'invalid'})
+  self.assertNotIn('invalid',self.manager.jobs)
 
  def test_scoped_job_uses_pinned_inputs_before_spending_a_slot(self):
   (self.project/'acceptance.py').write_text('assert True\n')
@@ -51,7 +109,7 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   with unrelated.open('wb') as stream:stream.truncate(5*1024**2)
   manager=self.manager_open()
   self.assertEqual(manager.policy['scoped_inputs'],['acceptance.py','code.py'])
-  with patch.object(self.stub,'validate_scoped_contract',side_effect=ValueError('Rejected by core')):
+  with patch.object(self.stub,'validate_contract',side_effect=ValueError('Rejected by core')):
    with self.assertRaisesRegex(ValueError,'Rejected by core'):
     manager.submit({'request_id':'scoped','task':'Edit the selected file'})
   self.assertEqual(manager.jobs,{})
@@ -61,6 +119,35 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   folder=manager.jobs['scoped']['folder']
   self.assertEqual(sky.read(folder/'SCOPED-INPUTS.json'),['acceptance.py','code.py'])
   self.assertEqual(manager.result({'request_id':'scoped'})['state'],'SUCCEEDED')
+ def test_full_project_admission_rejects_before_reserving_job_and_returns_compact_result(self):
+  self.args.max_jobs=1
+  self.install()
+  manager=self.manager_open()
+  request={'request_id':'first','task':'Change the code.'}
+  with patch.object(self.stub,'validate_contract',side_effect=ValueError('Rejected by core')):
+   with self.assertRaisesRegex(ValueError,'Rejected by core'):
+    manager.submit(request)
+  self.assertEqual(manager.jobs,{})
+  manager.submit(request)
+  manager.threads[-1].join(timeout=10)
+  self.assertEqual(manager.result({'request_id':'first'})['final']['state'],'SUCCEEDED')
+  compact=manager.result({'request_id':'first','summary_only':True})
+  self.assertEqual(compact['state'],'SUCCEEDED')
+  self.assertNotIn('final',compact)
+  self.assertGreater(compact['summary_json_bytes'],0)
+
+ def test_media_exclusion_preserves_policy_between_preflight_and_worker(self):
+  image=self.project/'large.PNG'
+  with image.open('wb') as stream:stream.truncate(5*1024**2)
+  with self.assertRaisesRegex(ValueError,'per-file limit'):
+   self.install()
+  self.args.exclude_media=True
+  self.install()
+  manager=self.manager_open()
+  self.assertTrue(manager.policy['exclude_media'])
+  manager.submit({'request_id':'media','task':'media'})
+  manager.threads[0].join(timeout=10)
+  self.assertEqual(manager.result({'request_id':'media'})['state'],'SUCCEEDED')
  def test_roundtrip_exact_existing_files(self):
   (self.project/'AGENTS.md').write_bytes(b'Original\r\n');(self.project/'.codex').mkdir();(self.project/'.codex/config.toml').write_bytes(b'model = "example"\n')
   self.install();agent.doctor(self.stub,self.args);agent.remove(self.stub,self.args)
@@ -184,6 +271,19 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   self.install();m=self.manager_open();m.submit({'request_id':'a','task':'wait'})
   with self.assertRaises(ValueError):m.submit({'request_id':'b','task':'task'})
   m.cancel({'request_id':'a'});m.threads[0].join(10);self.assertEqual(m.status({'request_id':'a'})['state'],'CANCELLED')
+ def test_cli_timeout_is_failed_even_with_late_cancel_flag(self):
+  (self.base/'sky.py').write_text(
+   "import json,sys\nfrom pathlib import Path\n"
+   "Path(sys.argv[sys.argv.index('--cancel-file')+1]).touch()\n"
+   "print(json.dumps({'ok':False,'status':'TIMEOUT','error':'CHECK_TIMEOUT','timed_out_checks':['acceptance']}));sys.exit(1)\n")
+  self.install();m=self.manager_open();results=[]
+  m.submit_and_notify({'request_id':'a','task':'wait'},results.append)
+  m.threads[0].join(10)
+  status=m.status({'request_id':'a'})
+  self.assertTrue(status['cancel_requested'])
+  for result in (status, results[0]):
+   self.assertEqual((result['state'],result['status'],result['error']),('FAILED','TIMEOUT','CHECK_TIMEOUT'))
+   self.assertEqual(result['timed_out_checks'],['acceptance'])
  def test_run_defers_result_and_allows_cancellation(self):
   self.install();m=self.manager_open();results=[]
   args={'request_id':'a','task':'wait'}
@@ -295,10 +395,61 @@ os._exit(41)
  def test_tools_feedback_is_explicit_opt_in(self):
   self.assertIn('sky_run',{t['name'] for t in agent.tools()})
   self.assertNotIn('sky_run',{t['name'] for t in agent.tools(True)})
+  self.assertNotIn('sky_run_plan',{t['name'] for t in agent.tools(True)})
   self.assertEqual(len(agent.tools(True)),7)
  def test_tools_expose_no_authority_overrides(self):
-  tools={t['name']:t['inputSchema'] for t in agent.tools()};self.assertEqual(len(tools),6)
+  tools={t['name']:t['inputSchema'] for t in agent.tools()};self.assertEqual(len(tools),7)
   for name in ('sky_submit','sky_run'):
    self.assertEqual(set(tools[name]['properties']),{'request_id','task'});self.assertFalse(tools[name]['additionalProperties'])
    self.assertEqual(tools[name]['properties']['task']['maxLength'],1000)
+  self.assertEqual(set(tools['sky_run_plan']['properties']), {'request_id', 'steps'})
+  self.assertFalse(tools['sky_run_plan']['additionalProperties'])
+ def test_utf8_task_survives_real_worker_process(self):
+  self.install();m=self.manager_open()
+  task='Исправь "разбор" 🛠\nОставь буквальный \\u0410 и \\n. '
+  m.submit({'request_id':'utf8','task':task})
+  m.threads[0].join(10)
+  self.assertEqual(m.status({'request_id':'utf8'})['state'],'SUCCEEDED')
+  digest=m.jobs['utf8']['folder']/'worker-task.sha256'
+  self.assertEqual(digest.read_text(),hashlib.sha256(task.encode()).hexdigest())
+ def test_utf8_task_reader_validates_bytes_and_character_count(self):
+  task='🛠'*1000
+  self.assertEqual(agent.read_task(io.BytesIO(task.encode())),task)
+  for raw in ('🛠'.encode()*1001,'я'.encode()*1001,b'a\x00',b'\xff',b'\n'):
+   with self.assertRaises(ValueError):
+    agent.read_task(io.BytesIO(raw))
+ def test_run_rejects_malformed_stdin_before_installation_checks(self):
+  cmd=[sys.executable,'-I','-B',str(HERE/'sky.py'),'run','--project',str(self.project),
+       '--check','python3 code.py','--task-stdin']
+  result=subprocess.run(cmd,input=b'\xff',capture_output=True,timeout=10)
+  self.assertEqual(result.returncode,2,result.stderr)
+  self.assertIn('valid UTF-8',json.loads(result.stderr)['error'])
+ def test_handoff_profile_is_local_and_narrows_mcp_tools(self):
+  self.args.codex_handoff_only=True
+  entry=self.install()['mcp']
+  import tomllib
+  config=tomllib.loads((self.project/'.codex/config.toml').read_text())
+  self.assertEqual(config['sandbox_mode'],'read-only')
+  self.assertEqual(config['web_search'],'disabled')
+  self.assertFalse(config['agents']['enabled'])
+  self.assertNotIn('multi_agent',config['features'])
+  self.assertFalse(config['features']['shell_tool'])
+  self.assertFalse(config['features']['unified_exec'])
+  self.assertEqual(config['mcp_servers']['sky']['enabled_tools'],entry['enabled_tools'])
+  self.assertEqual({t['name'] for t in agent.tools(handoff_only=True)},agent.HANDOFF_TOOLS)
+  self.assertTrue(self.manager_open().policy['handoff_only'])
+ def test_plan_uses_one_job_and_rejects_invalid_steps_without_spending_budget(self):
+  self.args.max_jobs=1;self.install();m=self.manager_open()
+  args={'request_id':'plan','steps':['Fix option parsing','Preserve current environment behavior']}
+  for bad in (args|{'steps':[]}, args|{'steps':['a'*500]*2}, args|{'steps':['valid',42]}, args|{'write':['x.py']}):
+   with self.assertRaises(ValueError):
+    agent.plan_submission(bad)
+  self.assertEqual(len(m.jobs),0)
+  submission=agent.plan_submission(args)
+  self.assertEqual(submission['task'],'1. Fix option parsing\n2. Preserve current environment behavior')
+  result=m.submit(submission)
+  self.assertEqual(m.submit(submission)['request_id'],result['request_id'])
+  self.assertEqual(len(m.jobs),1)
+  with self.assertRaises(ValueError):
+   m.submit(agent.plan_submission(args|{'steps':['Different instructions']}))
 if __name__=='__main__':unittest.main()

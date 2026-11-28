@@ -8,18 +8,31 @@ pub const ERR_MODEL_PROVIDER_UNAVAILABLE: &str = "MODEL_PROVIDER_UNAVAILABLE";
 pub const ERR_MODEL_HTTP_ERROR: &str = "MODEL_HTTP_ERROR";
 pub const ERR_MODEL_PROVIDER_ERROR: &str = "MODEL_PROVIDER_ERROR";
 
+fn protocol_failure(stage: &str, reason: &str) -> String {
+    // Decoder errors are symbolic codes. Keep raw response text out of the receipt.
+    let reason = if !reason.is_empty() && reason.len() <= 64
+        && reason.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
+        reason
+    } else {
+        "UNKNOWN"
+    };
+    eprintln!("{{\"event\":\"model_protocol_failure\",\"stage\":\"{stage}\",\"reason\":\"{reason}\"}}");
+    ERR_PROTOCOL_ERROR.to_string()
+}
+
 fn map_stream_turn_error(error: &str) -> String {
-    match error {
-        "MODEL_ERROR" => ERR_MODEL_PROVIDER_ERROR,
-        _ => ERR_PROTOCOL_ERROR,
-    }.to_string()
+    if error == "MODEL_ERROR" {
+        ERR_MODEL_PROVIDER_ERROR.to_string()
+    } else {
+        protocol_failure("stream_event", error)
+    }
 }
 
 fn map_http_decode_error(decoder: &crate::http_body::Decoder, error: &str) -> String {
     // status() is set before header validation. Only HTTP_STATUS_ERROR proves
     // that the status line, headers and declared framing passed that validation.
     if error != crate::http_body::HTTP_STATUS_ERROR {
-        return ERR_PROTOCOL_ERROR.to_string();
+        return protocol_failure("http_framing", error);
     }
     match decoder.status() {
         Some(401 | 403) => ERR_MODEL_AUTH_ERROR,
@@ -112,7 +125,13 @@ pub(crate) fn complete_with_rejected_json(&self,messages:&JsonValue,tools:&JsonV
 *rejected = None;
 let deadline = deadline.into();check_cancel_and_deadline(cancel,deadline)?; let msgs_arr = messages.as_array().ok_or_else(|| ERR_INVALID_ARGUMENT.to_string())?;if msgs_arr.is_empty(){return Err(ERR_INVALID_ARGUMENT.to_string());}let _tools_arr = tools.as_array().ok_or_else(|| ERR_INVALID_ARGUMENT.to_string())?;   let (requested_effort,routing_rule)=crate::reasoning_routing::choose(self.config.reasoning_routing,self.config.reasoning_effort.as_deref(),reasoning_history);let resolved=crate::reasoning_routing::resolve(requested_effort,self.config.reasoning_profile.as_ref());let effective_effort=resolved.effort;/*R0_BEGIN*/
     validate_request_input(&self.config.model, messages, tools, self.config.max_output_tokens, effective_effort, &self.api_key)?;
-/*R0_END*/  let mut root_fields:Vec<(String,JsonValue)> = Vec::new();root_fields.push(("model".to_string(),JsonValue::String(self.config.model.clone())));root_fields.push(("messages".to_string(),messages.clone()));root_fields.push(("tools".to_string(),tools.clone()));root_fields.push(("stream".to_string(),JsonValue::Bool(true)));let mut stream_options:Vec<(String,JsonValue)> = Vec::new();stream_options.push(("include_usage".to_string(),JsonValue::Bool(true)));root_fields.push(("stream_options".to_string(),JsonValue::Object(stream_options)));root_fields.push(("max_tokens".to_string(),JsonValue::Number(self.config.max_output_tokens.to_string())));if let Some(effort)=effective_effort{root_fields.push(("reasoning_effort".to_string(),JsonValue::String(effort.to_string())));}let body_json = JsonValue::Object(root_fields);let serialized_body = serialize_request(&body_json);if serialized_body.len()> 256_000{return Err(ERR_REQUEST_OVERSIZE.to_string());} if serialized_body.contains(&self.api_key){return Err(ERR_SECRET_LEAK.to_string());}  let routing_receipt=JsonValue::Object(vec![("event".into(),JsonValue::String("reasoning_route".into())),("model".into(),JsonValue::String(self.config.model.clone())),("requested_effort".into(),requested_effort.map(|v|JsonValue::String(v.into())).unwrap_or(JsonValue::Null)),("effective_effort".into(),effective_effort.map(|v|JsonValue::String(v.into())).unwrap_or(JsonValue::Null)),("status".into(),JsonValue::String(resolved.status.into())),("source".into(),JsonValue::String(resolved.source.into())),("rule".into(),JsonValue::String(routing_rule.into()))]);eprintln!("{}",serialize_request(&routing_receipt));let request_headers = format!("POST /v1/chat/completions HTTP/1.1\r\n\
+/*R0_END*/  let mut root_fields:Vec<(String,JsonValue)> = Vec::new();root_fields.push(("model".to_string(),JsonValue::String(self.config.model.clone())));root_fields.push(("messages".to_string(),messages.clone()));root_fields.push(("tools".to_string(),tools.clone()));root_fields.push(("stream".to_string(),JsonValue::Bool(true)));let mut stream_options:Vec<(String,JsonValue)> = Vec::new();stream_options.push(("include_usage".to_string(),JsonValue::Bool(true)));root_fields.push(("stream_options".to_string(),JsonValue::Object(stream_options)));root_fields.push(("max_tokens".to_string(),JsonValue::Number(self.config.max_output_tokens.to_string())));if let Some(effort)=effective_effort{root_fields.push(("reasoning_effort".to_string(),JsonValue::String(effort.to_string())));}let body_json = JsonValue::Object(root_fields);let serialized_body = serialize_request(&body_json);if serialized_body.len()> 256_000{return Err(ERR_REQUEST_OVERSIZE.to_string());} if serialized_body.contains(&self.api_key){return Err(ERR_SECRET_LEAK.to_string());}  let routing_receipt=JsonValue::Object(vec![("event".into(),JsonValue::String("reasoning_route".into())),("request_bytes".into(),JsonValue::Number(serialized_body.len().to_string())),("model".into(),JsonValue::String(self.config.model.clone())),("requested_effort".into(),requested_effort.map(|v|JsonValue::String(v.into())).unwrap_or(JsonValue::Null)),("effective_effort".into(),effective_effort.map(|v|JsonValue::String(v.into())).unwrap_or(JsonValue::Null)),("status".into(),JsonValue::String(resolved.status.into())),("source".into(),JsonValue::String(resolved.source.into())),("rule".into(),JsonValue::String(routing_rule.into()))]);eprintln!("{}",serialize_request(&routing_receipt));
+        crate::telemetry::emit("model_request", &[
+            ("model", JsonValue::String(self.config.model.clone())),
+            ("request_bytes", crate::telemetry::number(serialized_body.len())),
+            ("effort", effective_effort.map(|v| JsonValue::String(v.into())).unwrap_or(JsonValue::Null)),
+        ]);
+        let request_headers = format!("POST /v1/chat/completions HTTP/1.1\r\n\
              Host: 127.0.0.1:{}\r\n\
              Authorization: Bearer {}\r\n\
              Content-Type: application/json\r\n\
@@ -166,7 +185,7 @@ check_cancel_and_deadline(cancel, deadline)?;
 let body_bytes = http_decoder.push(&read_buf[..n])
     .map_err(|error| map_http_decode_error(&http_decoder, &error))?;
 key_matcher.feed(&body_bytes)?;
-/*R7_END*/ if !body_bytes.is_empty(){let events = sse_decoder.push(&body_bytes).map_err(|_| ERR_PROTOCOL_ERROR.to_string())?;for ev in events{assembler.accept(ev).map_err(|error| map_stream_turn_error(&error))?;}}/*R8_BEGIN*/
+/*R7_END*/ if !body_bytes.is_empty(){let events = sse_decoder.push(&body_bytes).map_err(|e| protocol_failure("sse_decode", &e))?;for ev in events{assembler.accept(ev).map_err(|error| map_stream_turn_error(&error))?;}}/*R8_BEGIN*/
 check_cancel_and_deadline(cancel, deadline)?;
 if http_decoder.is_complete() {
     break;
@@ -182,7 +201,7 @@ Err(e) => {
         _ => return Err(ERR_NETWORK_ERROR.to_string()),
     }
 }
-/*R3_END*/}} match http_decoder.status(){Some(200)=>{}_ => return Err(ERR_PROTOCOL_ERROR.to_string()),}if !http_decoder.is_complete(){ return Err(ERR_PROTOCOL_ERROR.to_string());} sse_decoder.finish().map_err(|_| ERR_PROTOCOL_ERROR.to_string())?;#[cfg(feature = "study-json-recovery")]
+/*R3_END*/}} match http_decoder.status(){Some(200)=>{}_ => return Err(ERR_PROTOCOL_ERROR.to_string()),}if !http_decoder.is_complete(){ return Err(ERR_PROTOCOL_ERROR.to_string());} sse_decoder.finish().map_err(|e| protocol_failure("sse_finish", &e))?;#[cfg(feature = "study-json-recovery")]
 if let Some(record) = assembler.rejected_json(tools) {
     check_for_credential(record.raw_assistant(), &self.api_key)?;
     check_for_credential(&record.usage, &self.api_key)?;
@@ -191,14 +210,14 @@ if let Some(record) = assembler.rejected_json(tools) {
     return Err(crate::tool_json_recovery::INVALID_TOOL_JSON.to_string());
 }
 #[cfg(all(feature = "study-json-recovery", feature = "study-fused-verify", feature = "study-batch-complete"))]
-if let Some(record) = assembler.rejected_completion(tools).map_err(|_| ERR_PROTOCOL_ERROR.to_string())? {
+if let Some(record) = assembler.rejected_completion(tools).map_err(|e| protocol_failure("stream_finish", &e))? {
     check_for_credential(record.raw_assistant(), &self.api_key)?;
     check_for_credential(&record.usage, &self.api_key)?;
     check_cancel_and_deadline(cancel, deadline)?;
     *rejected = Some(record);
     return Err(crate::tool_json_recovery::INVALID_COMPLETE_POSITION.to_string());
 }
-let turn = assembler.finish().map_err(|_| ERR_PROTOCOL_ERROR.to_string())?; /*R9_BEGIN*/
+let turn = assembler.finish().map_err(|e| protocol_failure("stream_finish", &e))?; /*R9_BEGIN*/
 check_turn_for_secret(&turn, &self.api_key)?;
 check_cancel_and_deadline(cancel, deadline)?;
 return Ok(turn);

@@ -9,7 +9,7 @@ use crate::file_state::State;
 use crate::json::JsonValue;
 use crate::sealed::Policy;
 use crate::tool_protocol::{error_response, ok_response, Gate};
-use crate::tool_text::{read_page, ReadCursor, ReadView, SearchBuilder};
+use crate::tool_text::{read_page_with_limit, MAX_CHAR_CAP, ReadCursor, ReadView, SearchBuilder};
 
 pub const INTEGRITY_ERROR: &str = "INTEGRITY_ERROR";
 pub const TOOL_UNAVAILABLE: &str = "TOOL_UNAVAILABLE";
@@ -166,6 +166,10 @@ impl Session {
     }
 
     pub fn dispatch(&mut self, line: &str) -> JsonValue {
+        self.dispatch_with_read_limit(line, MAX_CHAR_CAP)
+    }
+
+    pub(crate) fn dispatch_with_read_limit(&mut self, line: &str, read_limit: usize) -> JsonValue {
         let req = match self.gate.enter(line) {
             Ok(r) => r,
             Err(resp) => return resp,
@@ -185,7 +189,7 @@ impl Session {
 
         match req.tool.as_str() {
             "code_task" => self.dispatch_code_task(&req.id, &req.arguments),
-            "code_read" => self.dispatch_code_read(&req.id, &req.arguments),
+            "code_read" => self.dispatch_code_read(&req.id, &req.arguments, read_limit),
             "code_search" => self.dispatch_code_search(&req.id, &req.arguments),
             "code_change" => crate::session_change::dispatch(self, &req.id, &req.arguments),
             "code_write" => crate::session_change::dispatch_write(self, &req.id, &req.arguments),
@@ -199,7 +203,7 @@ impl Session {
         }
     }
 
-    fn dispatch_code_read(&mut self, id: &str, args: &JsonValue) -> JsonValue {
+    fn dispatch_code_read(&mut self, id: &str, args: &JsonValue, read_limit: usize) -> JsonValue {
         let (path_str, start_opt, end_opt, cursor) = match self.parse_read_args(args) {
             Ok(parsed) => parsed,
             Err((opt_p, err_code)) => {
@@ -210,7 +214,7 @@ impl Session {
             }
         };
 
-        let result = self.execute_code_read(&path_str, start_opt, end_opt, cursor.as_deref());
+        let result = self.execute_code_read(&path_str, start_opt, end_opt, cursor.as_deref(), read_limit);
         match result {
             Ok((view, full_sha, rev)) => {
                 self.fresh_reads.insert(path_str.clone(), full_sha.clone());
@@ -315,6 +319,7 @@ impl Session {
         start: Option<u64>,
         end: Option<u64>,
         cursor: Option<&str>,
+        read_limit: usize,
     ) -> Result<(ReadView, String, String), ReadFailure> {
         if !self.state.selected().iter().any(|p| p == path) {
             return Err(ReadFailure::UserError(DENIED));
@@ -332,7 +337,7 @@ impl Session {
             None => return Err(ReadFailure::UserError(FILE_NOT_FOUND)),
         };
 
-        let view = match read_page(&snap.bytes, start, end, cursor) {
+        let view = match read_page_with_limit(&snap.bytes, start, end, cursor, read_limit) {
             Ok(v) => v,
             Err(e) if e == "STALE_READ" => return Err(ReadFailure::UserError("STALE_READ")),
             Err(_) => return Err(ReadFailure::UserError(INVALID_ARGUMENTS)),
@@ -345,7 +350,7 @@ impl Session {
     }
 
     fn dispatch_code_search(&mut self, id: &str, args: &JsonValue) -> JsonValue {
-        let (query, search_scope) = match self.parse_search_args(args) {
+        let (query, search_scope, paths_only) = match self.parse_search_args(args) {
             Ok(parsed) => parsed,
             Err(err_code) => return error_response(Some(id), err_code),
         };
@@ -355,32 +360,34 @@ impl Session {
             Err(err_code) => return error_response(Some(id), err_code),
         };
 
+        if paths_only {
+            let mut text = String::new();
+            let mut truncated = false;
+            for path in matching_paths.iter().filter(|path| path.contains(&query)) {
+                if text.len() + path.len() + 1 > 12_000 {
+                    truncated = true;
+                    break;
+                }
+                text.push_str(path);
+                text.push('\n');
+            }
+            return ok_response(id, vec![
+                ("text".into(), JsonValue::String(text)),
+                ("truncated".into(), JsonValue::Bool(truncated)),
+                ("revision".into(), JsonValue::String(self.state.revision().to_string())),
+            ]);
+        }
+
         let mut builder = match SearchBuilder::new(&query) {
             Ok(b) => b,
             Err(_) => return error_response(Some(id), INVALID_ARGUMENTS),
         };
 
-        for path in &matching_paths {
-            let snap_opt = match self.state.read(path) {
-                Ok(snap) => snap,
-                Err(_) => {
-                    self.gate.close();
-                    return error_response(Some(id), INTEGRITY_ERROR);
-                }
-            };
-
-            if let Some(snap) = snap_opt {
-                match builder.push(path, &snap.bytes) {
-                    Ok(is_truncated) => {
-                        if is_truncated {
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        continue;
-                    }
-                }
-            }
+        if self.state.scan_selected(&matching_paths, |path, bytes| {
+            matches!(builder.push(path, bytes), Ok(true))
+        }).is_err() {
+            self.gate.close();
+            return error_response(Some(id), INTEGRITY_ERROR);
         }
 
         let view = builder.finish();
@@ -395,7 +402,7 @@ impl Session {
         ok_response(id, fields)
     }
 
-    fn parse_search_args(&self, args: &JsonValue) -> Result<(String, String), &'static str> {
+    fn parse_search_args(&self, args: &JsonValue) -> Result<(String, String, bool), &'static str> {
         let map = match args.as_object() {
             Some(m) => m,
             None => return Err(INVALID_ARGUMENTS),
@@ -403,6 +410,7 @@ impl Session {
 
         let mut query_val: Option<String> = None;
         let mut path_val: Option<String> = None;
+        let mut paths_only = false;
 
         for (k, v) in map {
             match k.as_str() {
@@ -424,6 +432,7 @@ impl Session {
                         None => return Err(INVALID_ARGUMENTS),
                     }
                 }
+                "paths_only" => paths_only = v.as_bool().ok_or(INVALID_ARGUMENTS)?,
                 _ => return Err(INVALID_ARGUMENTS),
             }
         }
@@ -434,7 +443,7 @@ impl Session {
         };
 
         let p = path_val.unwrap_or_else(|| ".".to_string());
-        Ok((q, p))
+        Ok((q, p, paths_only))
     }
 
     fn dispatch_code_task(&mut self, id: &str, args: &JsonValue) -> JsonValue {

@@ -297,6 +297,39 @@ impl State {
         Ok(())
     }
 
+    pub(crate) fn scan_selected(
+        &mut self,
+        paths: &[String],
+        mut stop: impl FnMut(&str, &[u8]) -> bool,
+    ) -> Result<(), String> {
+        self.refresh()?;
+        let revision = self.revision.clone();
+        let result = (|| {
+            for path in paths {
+                let expected = self.hashes.get(path)
+                    .ok_or_else(|| format!("path '{path}' not in selected paths"))?;
+                let snapshot = self.source.read(path, MAX_CAPTURE_PER_FILE)?;
+                if snapshot.as_ref().map(|s| &s.sha256) != expected.as_ref() {
+                    return Err(format!("path '{path}' changed during search"));
+                }
+                if let Some(snapshot) = snapshot {
+                    if stop(path, &snapshot.bytes) {
+                        break;
+                    }
+                }
+            }
+            self.internal_refresh()?;
+            if self.revision != revision {
+                return Err("workspace revision changed during search".into());
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        result
+    }
+
     pub fn read(&mut self, path: &str) -> Result<Option<FileSnapshot>, String> {
         // read checks exact selected grant BEFORE filesystem access;
         // unknown path returns Err without poisoning a healthy State.

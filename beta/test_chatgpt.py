@@ -128,6 +128,7 @@ class ChatGPTTests(unittest.TestCase):
         with patch.object(provider, "open_request", return_value=io.BytesIO(wire)) as request:
             returns = provider.request_turn(payload, "test", "fixture", remembered)
         self.assertEqual(request.call_args[0][0], auth.API + "/responses")
+        self.assertEqual(request.call_args.kwargs["timeout"], provider.DEFAULT_TURN_SECONDS - 10)
         outgoing = json.loads(request.call_args.kwargs["body"])
         self.assertNotIn("max_output_tokens", outgoing)
         self.assertEqual(outgoing["input"], [{"role": "developer", "content": "Scope"}])
@@ -149,9 +150,27 @@ class ChatGPTTests(unittest.TestCase):
         with self.assertRaisesRegex(provider.ProviderError, "plan usage limit") as limited:
             provider.terminal_response(io.BytesIO(nested), time.monotonic() + 2)
         self.assertEqual(limited.exception.status, 429)
-        with self.assertRaisesRegex(provider.ProviderError, "before a final response"):
+        self.assertEqual(limited.exception.code, "PROVIDER_RATE_LIMIT")
+        with self.assertRaisesRegex(provider.ProviderError, "before a final response") as interrupted:
             provider.terminal_response(io.BytesIO(b'data: {"type":"response.output_text.delta"}\n\n'),
                                        time.monotonic() + 2)
+        self.assertEqual(interrupted.exception.code, "PROVIDER_STREAM_INCOMPLETE")
+        with self.assertRaises(provider.ProviderError) as timed_out:
+            provider.terminal_response(io.BytesIO(), time.monotonic() - 1)
+        self.assertEqual(timed_out.exception.code, "PROVIDER_TIMEOUT")
+        with self.assertRaisesRegex(provider.ProviderError, "did not finish.*30 seconds") as timed:
+            provider.terminal_response(io.BytesIO(b""), time.monotonic() - 1, 30)
+        self.assertEqual(timed.exception.status, 504)
+
+    def test_turn_budget_is_validated_and_applied(self):
+        with self.assertRaisesRegex(ValueError, "between 30 and 900"):
+            provider.request_turn({}, "test", "fixture", {}, turn_seconds=29)
+        with self.assertRaisesRegex(ValueError, "between 30 and 900"):
+            provider.Bridge(None, "test", 901)
+        wire = sse({"status": "completed", "output": [], "usage": {}})
+        with patch.object(provider, "open_request", return_value=io.BytesIO(wire)) as request:
+            provider.request_turn({"model": "test", "messages": []}, "test", "fixture", {}, turn_seconds=45)
+        self.assertEqual(request.call_args.kwargs["timeout"], 35)
 
     def test_bridge_requires_ephemeral_token(self):
         bridge = provider.Bridge(None, "test")

@@ -30,9 +30,9 @@ def verify(archive, root, source_commit):
         script = 'Install Sky.command' if sys.platform == 'darwin' else 'install-sky.sh'
         launcher = [str(package / script), '--install-only', '--prefix', str(prefix)]
 
-    def run(argv, inputs='', code=0):
+    def run(argv, inputs='', code=0, env=None):
         result = subprocess.run(argv, input=inputs, capture_output=True, encoding='utf-8',
-                                errors='replace', timeout=100)
+                                errors='replace', timeout=100, env=env)
         assert result.returncode == code, (argv, result.returncode, result.stdout, result.stderr)
         return result.stdout
 
@@ -63,6 +63,29 @@ def verify(archive, root, source_commit):
     assert 'sample task' in run([*sky, 'onboard'], '2\nn\n')
     run([*sky, 'demo'], code=2)
     run([*sky, 'benchmark', '--against', 'codex', '--codex-home', 'unused', '--model', 'unused'], code=2)
+
+    home = root / 'codex-profile'
+    home.mkdir()
+    registered = json.loads(run([*sky, 'agent-config', '--codex'], env={**os.environ, 'CODEX_HOME': str(home)}))
+    entry = tomllib.loads((home / 'config.toml').read_text(encoding='utf-8'))['mcp_servers']['sky']
+    assert registered['configured_path'] == str(home / 'config.toml')
+    assert entry['args'][-1] == '--session-projects'
+    probe = root / 'admission-project'
+    probe.mkdir()
+    (probe / 'sample.py').write_bytes(b'VALUE = 1\n')
+    (probe / 'dummy-secret.txt').write_bytes(b'fixture only\n')
+    requests = [('initialize', {}), ('tools/list', {}), ('tools/call', {
+        'name': 'sky_delegate', 'arguments': {'project': str(probe), 'request_id': 'invalid',
+        'task': 'Change VALUE', 'write': ['sample.py'], 'read': ['dummy-secret.txt'],
+        'checks': ['python3 sample.py']}})]
+    wire = ''.join(json.dumps({'jsonrpc': '2.0', 'id': index, 'method': method, 'params': params}) + '\n'
+                   for index, (method, params) in enumerate(requests, 1))
+    init, listed, rejected = (json.loads(line)['result'] for line in
+                             run([entry['command'], *entry['args']], wire).splitlines())
+    assert init['serverInfo']['version'] == version
+    assert 'sky_delegate' in {tool['name'] for tool in listed['tools']}
+    assert rejected['isError'] and 'Contract rejected during preflight' in rejected['content'][0]['text'], rejected
+    assert not list((prefix / 'runs').glob('agent-session-*/job-*'))
 
     checked = {}
     for mode in ('1', '2'):
@@ -108,6 +131,7 @@ def verify(archive, root, source_commit):
             'sha256': digest, 'source_commit': source_commit, 'version': version,
             'platform': sys.platform, 'installer_and_resume': 'verified',
             'mcp_handshake': 'verified', 'decline_and_restore': 'verified',
+            'session_registration_and_preflight': 'verified',
             'local_gateway_probe': 'verified_503_heartbeat_and_usage',
             'archive_verification_to_install_seconds': unpack_to_install,
             'launcher_install_seconds': installed['install_seconds'],

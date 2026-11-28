@@ -5,11 +5,19 @@ SPDX-License-Identifier: MPL-2.0
 from __future__ import annotations
 import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, tempfile, time, uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from itertools import chain
 from pathlib import Path
 
-VERSION='0.1.0-beta.4'
+VERSION='0.1.0-beta.4.6'
 MIN_RUN_DISK_BYTES=5*1024**3
+WORKER_TIMEOUT_SECONDS = 630
+WORKER_CANCEL_GRACE_SECONDS = 25
+TERMINAL_FAILURE_STATUS = {
+    'CANCELLED': 'CANCELLED',
+    'DEADLINE_EXCEEDED': 'TIMEOUT',
+    'CHECK_TIMEOUT': 'TIMEOUT',
+}
 REASONING_EFFORTS=('none','minimal','low','medium','high','xhigh','max')
 sys.dont_write_bytecode=True
 BASE=Path(__file__).resolve().parent
@@ -20,6 +28,25 @@ IMAGE=('python@sha256:281d39ff02e3b389401586134ff9e6572954687822a58055ec07a60ded
        'python@sha256:47f36929d95852c8aa959380eeeea761ba7411ebe793d090da4cd518ac3af237')
 def save(path,value):
     write_new(Path(path), (json.dumps(value,ensure_ascii=False,indent=2)+'\n').encode('utf-8'))
+def run_event(trace, event, **fields):
+    row = {'schema': 1, 'ts_ms': time.time_ns() // 1_000_000, 'event': event, **fields}
+    try:
+        with trace.open('ab') as log:
+            log.write((json.dumps(row, separators=(',', ':')) + '\n').encode('utf-8'))
+    except OSError:
+        pass
+
+@contextmanager
+def run_phase(trace, phase, **fields):
+    start = time.monotonic_ns()
+    run_event(trace, phase + '_start', **fields)
+    ok = False
+    try:
+        yield
+        ok = True
+    finally:
+        run_event(trace, phase + '_done', ok=ok, elapsed_ms=(time.monotonic_ns() - start) // 1_000_000)
+
 def read(path):return json.loads(Path(path).read_text(encoding='utf-8'))
 def digest(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def require_run_space(prefix):
@@ -56,8 +83,18 @@ def docker(*args, windows_executable=None):
 def model_config(a):
     effort=getattr(a,'reasoning_effort','high')
     if effort not in REASONING_EFFORTS:raise ValueError('Invalid reasoning effort')
-    return {'base_url':a.base_url,'model':a.model,'api_key_env':a.key_env,'max_output_tokens':12000,'reasoning_effort':effort,
-            'economy':{'selective_inputs':True,'prefill_sources':False,'prefill_references':False}}
+    config = {'base_url':a.base_url,'model':a.model,'api_key_env':a.key_env,'max_output_tokens':12000,'reasoning_effort':effort,
+              'economy':{'selective_inputs':True,'prefill_sources':False,'prefill_references':False}}
+    turn_seconds = getattr(a, 'model_turn_seconds', None)
+    if getattr(a, 'chatgpt', False):
+        from chatgpt_provider import DEFAULT_TURN_SECONDS, validate_turn_seconds
+        turn_seconds = DEFAULT_TURN_SECONDS if turn_seconds is None else turn_seconds
+        validate_turn_seconds(turn_seconds)
+        config['model_turn_seconds'] = turn_seconds
+    elif turn_seconds is not None:
+        raise ValueError('--model-turn-seconds requires --chatgpt')
+    return config
+
 
 
 def pull_toolchain(image, docker_options):
@@ -113,6 +150,20 @@ def prepare_setup(args, config, chatgpt, docker_options):
     }
 
 
+def probe_native_sandbox(root):
+    workspace = root / 'workspace'
+    mkdir_private(workspace)
+    mkdir_private(root / 'scratch')
+    write_new(workspace / 'input', b'sky')
+    result = subprocess.run(
+        [str(core()), '--check-macos-sandbox', str(root)],
+        capture_output=True, encoding='utf-8', timeout=35,
+        env=worker_environment('') | {'SKY_NATIVE_SANDBOX': '1'},
+    )
+    if result.returncode != 0 or result.stdout.strip() != 'sky::macos-seatbelt::v1':
+        raise ValueError('Native macOS sandbox self-test failed: ' + result.stderr.strip())
+
+
 def setup(a):
     verify()
     if (BASE/'config.json').exists():raise ValueError('Already configured; use a fresh installation to change the beta configuration.')
@@ -126,14 +177,27 @@ def setup(a):
     if not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1',a.base_url) or not 1<=int(a.base_url.split(':')[-1].split('/')[0])<=65535:raise ValueError('Use a local OpenAI-compatible HTTP gateway: http://127.0.0.1:PORT/v1')
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}',a.key_env):raise ValueError('Invalid API-key environment variable name')
     if not re.fullmatch(r'(?:sha256:[0-9a-f]{64}|[a-z0-9./:_-]+@sha256:[0-9a-f]{64})',a.image):raise ValueError('--image requires an exact image digest; mutable tags are forbidden')
-    docker_options={}
-    if sys.platform=='win32':
-        from oci_windows import DOCKER_PATH_FILE, discover_docker
-        docker_options['windows_executable']=discover_docker()
-    image,timing=prepare_setup(a,config,chatgpt,docker_options)
-    from platform import machine
-    architecture='arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'amd64'
-    if image['Architecture']!=architecture or image['Os']!='linux' or image['Config'].get('Volumes'):raise ValueError('Expected volume-free linux/'+architecture+' toolchain image')
+    native = getattr(a, 'native_sandbox', False)
+    docker_options = {}
+    if native:
+        if sys.platform != 'darwin':
+            raise ValueError('--native-sandbox is available on macOS only')
+        if a.pull_image or a.image != IMAGE:
+            raise ValueError('--native-sandbox cannot be combined with container image settings')
+        with tempfile.TemporaryDirectory(prefix='native-probe-', dir=BASE) as probe:
+            probe_native_sandbox(Path(probe).resolve())
+        config['check_backend'] = 'macos-seatbelt'
+        timing = {'engine_probe': 0, 'image_download': None,
+                  'account': configure_chatgpt(a, config) if chatgpt else None,
+                  'download_and_account_can_overlap': False}
+    else:
+        if sys.platform=='win32':
+            from oci_windows import DOCKER_PATH_FILE, discover_docker
+            docker_options['windows_executable']=discover_docker()
+        image,timing=prepare_setup(a,config,chatgpt,docker_options)
+        from platform import machine
+        architecture='arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'amd64'
+        if image['Architecture']!=architecture or image['Os']!='linux' or image['Config'].get('Volumes'):raise ValueError('Expected volume-free linux/'+architecture+' toolchain image')
     lock=exclusive_lock(BASE/'.setup-guard')
     runs=BASE/'runs'
     created_runs=False
@@ -149,13 +213,16 @@ def setup(a):
             if not runs.is_dir() or any(runs.iterdir()):
                 raise ValueError('Existing runs directory is not empty; preserve it and use a fresh installation')
         items=[]
-        if sys.platform=='darwin':
-            from image_profile_macos import make_profile
-            from macos_engine import CONFIG, discover, load_engine
-            items.append((BASE/'runtime/engine.json', load_engine() if CONFIG.exists() else discover()))
+        if native:
+            profile = {'mode': 'macos-seatbelt', 'image_id': None}
         else:
-            from image_profile import make_profile
-        profile=make_profile(image,runs)
+            if sys.platform=='darwin':
+                from image_profile_macos import make_profile
+                from macos_engine import CONFIG, discover, load_engine
+                items.append((BASE/'runtime/engine.json', load_engine() if CONFIG.exists() else discover()))
+            else:
+                from image_profile import make_profile
+            profile=make_profile(image,runs)
         items.extend([(BASE/'runtime/profile.json',profile),
                       (BASE/'runtime/python.path',str(Path(sys.executable).resolve())+'\n')])
         if docker_options:
@@ -182,12 +249,21 @@ def setup(a):
     finally:
         lock.close()
     print(json.dumps({'ok':True,'version':VERSION,'configured':True,'image':profile['image_id'],
-                      'credentials_saved':chatgpt,'setup_timing':timing,'model_route':'not_checked'}))
+                      'credentials_saved':chatgpt,'setup_timing':timing,'model_route':'not_checked',
+                      'check_backend':config.get('check_backend', 'oci')}))
 
 def check_model_route():
     try:
-        proc = subprocess.run([str(core()), '--check-model-route', str(BASE/'config.json')],
-                              capture_output=True, encoding='utf-8', timeout=55)
+        config_path = BASE/'config.json'
+        config = read(config_path)
+        with ExitStack() as cleanup:
+            if 'check_backend' in config:
+                config.pop('check_backend')
+                directory = cleanup.enter_context(tempfile.TemporaryDirectory(dir=BASE/'runs'))
+                config_path = Path(directory)/'config.json'
+                save(config_path, config)
+            proc = subprocess.run([str(core()), '--check-model-route', str(config_path)],
+                                  capture_output=True, encoding='utf-8', timeout=55)
         result = json.loads(proc.stdout)
         if proc.returncode == 0 and result.get('ok') is True:
             return 'ok', None
@@ -208,34 +284,55 @@ def doctor(a):
         raise ValueError('Sky setup is incomplete. Re-run the same installer or finish sky setup before sky doctor.') from error
     probe_model = getattr(a, 'check_model', False)
     chatgpt = config.get('provider') == 'chatgpt'
-    if probe_model and chatgpt:
-        raise ValueError('doctor --check-model checks a configured local gateway. Use the Sky sample task to check ChatGPT sign-in.')
-    from oci_environment import OCIEnvironment
-    run=BASE/'runs'/('doctor-'+uuid.uuid4().hex);run.mkdir(mode=0o700);project=run/'project';project.mkdir()
-    (project/'probe.py').write_text("print('SKY_OCI_OK')\n")
-    env=None
-    try:
-        env=OCIEnvironment(project,run/'oci',profile=BASE/'runtime/profile.json',readonly=True,root_seconds=60)
-        result=env.execute_argv(['python3','-I','-B','-c',"print('SKY_OCI_OK')"],timeout=30)
-        if result['returncode']!=0 or 'SKY_OCI_OK' not in result['output'] or not env.scope_valid:raise ValueError('OCI self-test failed')
-    except RuntimeError as error:
-        if sys.platform == 'darwin' and 'no_network_interface' in str(error):
-            raise ValueError('The engine failed the networkless worker check. On macOS, '
-                             'try a compatible rootless Podman machine with a fresh Sky prefix. '
-                             f'Engine details: {error}') from error
-        raise
-    finally:
-        if env:env.close()
+    native = config.get('check_backend') == 'macos-seatbelt'
+    run=BASE/'runs'/('doctor-'+uuid.uuid4().hex)
+    mkdir_private(run)
+    if native:
+        probe_native_sandbox(run)
+    else:
+        from oci_environment import OCIEnvironment
+        project=run/'project';project.mkdir()
+        (project/'probe.py').write_text("print('SKY_OCI_OK')\n")
+        env=None
+        try:
+            env=OCIEnvironment(project,run/'oci',profile=BASE/'runtime/profile.json',readonly=True,root_seconds=60)
+            result=env.execute_argv(['python3','-I','-B','-c',"print('SKY_OCI_OK')"],timeout=30)
+            if result['returncode']!=0 or 'SKY_OCI_OK' not in result['output'] or not env.scope_valid:raise ValueError('OCI self-test failed')
+        except RuntimeError as error:
+            if sys.platform == 'darwin' and 'no_network_interface' in str(error):
+                raise ValueError('The engine failed the networkless worker check. On macOS, '
+                                 'try a compatible rootless Podman machine with a fresh Sky prefix. '
+                                 f'Engine details: {error}') from error
+            raise
+        finally:
+            if env:env.close()
     free=shutil.disk_usage(BASE).free
-    available = bool(os.environ.get(config['api_key_env']))
+    out={'ok':free>=MIN_RUN_DISK_BYTES,'version':VERSION,'native_core':subprocess.check_output([str(core()),'--version'],encoding='utf-8').strip(),
+         'oci':None if native else 'networkless Linux container','model':config['model'],
+         'key_available':bool(os.environ.get(config['api_key_env'])) if not chatgpt else False,
+         'check_backend':'macos-seatbelt' if native else 'oci',
+         'model_route':'not_checked','model_probe_attempts':0,'container_cleanup_verified':None if native else True,
+         'run_disk_ready':free>=MIN_RUN_DISK_BYTES,'run_disk_free_bytes':free,'run_disk_min_bytes':MIN_RUN_DISK_BYTES}
+    if not out['run_disk_ready']:
+        out['disk_hint'] = f'Free up at least {MIN_RUN_DISK_BYTES / 1024**3:g} GiB on the drive containing Sky.'
     if chatgpt:
         from chatgpt_auth import Session
-        available = bool(Session(BASE).read().get('refresh_token'))
-    out={'ok':True,'version':VERSION,'native_core':subprocess.check_output([str(core()),'--version'],encoding='utf-8').strip(),
-         'oci':'networkless Linux container','model':config['model'],'key_available':available,
-         'model_route':'not_checked','model_probe_attempts':0,'container_cleanup_verified':True,
-         'run_disk_ready':free>=MIN_RUN_DISK_BYTES,'run_disk_free_bytes':free,'run_disk_min_bytes':MIN_RUN_DISK_BYTES}
-    if probe_model:
+
+        out['model_calls'] = 0
+        try:
+            models = Session(BASE).models()
+        except (ValueError, OSError, KeyError) as error:
+            out.update(ok=False, model_route='failed', model_error='CHATGPT_CATALOG_UNAVAILABLE',
+                       model_hint=str(error) + ' Check your network and run chatgpt-login if the session has expired.')
+        else:
+            out['key_available'] = True
+            if config['model'] in models:
+                out['model_route'] = 'catalog_verified'
+            else:
+                out.update(ok=False, model_route='failed', model_error='CHATGPT_MODEL_UNLISTED',
+                           model_hint='The configured model is absent from your ChatGPT catalog. '
+                                      'Use a fresh installer prefix with --model set to an available model.')
+    elif probe_model:
         out['model_route'], code = check_model_route()
         out['model_probe_attempts'] = 1
         if code:
@@ -246,8 +343,53 @@ def doctor(a):
     else:
         out['model_calls'] = 0
     save(run/'RESULT.json',out);print(json.dumps(out))
+    for key in ('disk_hint', 'model_hint'):
+        if key in out:
+            print(out[key], file=sys.stderr)
+    if out['ok'] and chatgpt:
+        print('Sky is ready. Isolation passed and the selected model is listed for this ChatGPT session. '
+              'No task or model completion was run.', file=sys.stderr)
     return 0 if out['ok'] else 1
-def project_file_names(project):
+
+
+def work(a):
+    from general_project import canonical
+
+    requested = Path(a.workspace).expanduser().absolute() if a.workspace else Path.home() / 'Sky'
+    project = canonical(requested.parent.resolve(strict=True) / requested.name, existing=False)
+    if project == Path.home().resolve() or project.is_relative_to(BASE) or BASE.is_relative_to(project):
+        raise ValueError('Choose a dedicated Sky workspace outside the installation directory')
+    inputs = canonical(project / 'Inputs', existing=False)
+    task = canonical(project / 'TASK.md', existing=False)
+    if a.prepare:
+        project.mkdir(mode=0o700, exist_ok=True)
+        inputs.mkdir(mode=0o700, exist_ok=True)
+        print(json.dumps({'workspace': str(project), 'inputs': str(inputs), 'task': str(task)}))
+        return 0
+    if not inputs.is_dir() or not task.is_file():
+        raise ValueError(f'Save your task as UTF-8 in {task}. Run work --prepare to create the workspace.')
+    report = 'Result-' + uuid.uuid4().hex[:12] + '.md'
+    check = 'from pathlib import Path; text=Path(' + repr(report) + ').read_text(encoding="utf-8"); assert text.strip() and chr(0) not in text'
+    args = argparse.Namespace(
+        project=str(project), task=None, task_file='TASK.md',
+        scoped=True, read=['Inputs/' + name for name in project_file_names(inputs)],
+        write=[], create=[report], check=[shlex.join(['python3', '-I', '-B', '-c', check])],
+        check_timeout=30, apply=True, stdio=False, workspace_report=report,
+    )
+    code = run(args)
+    if code == 0:
+        print(f'Report saved to {project / report}', file=sys.stderr)
+    return code
+
+
+MEDIA_SUFFIXES = frozenset({
+    '.aac', '.avif', '.bmp', '.flac', '.gif', '.ico', '.jpeg', '.jpg', '.m4a', '.m4v',
+    '.mkv', '.mov', '.mp3', '.mp4', '.ogg', '.ogv', '.png', '.tif', '.tiff', '.wav',
+    '.webm', '.webp',
+})
+
+
+def project_file_names(project, *, exclude_media=False):
     from general_project import canonical, excluded
 
     for root, dirs, names in os.walk(project, topdown=True, followlinks=False):
@@ -255,7 +397,7 @@ def project_file_names(project):
         for name in dirs:
             canonical(Path(root) / name)
         for name in sorted(names):
-            if not excluded(name):
+            if not excluded(name) and not (exclude_media and Path(name).suffix.lower() in MEDIA_SUFFIXES):
                 yield (Path(root) / name).relative_to(project).as_posix()
 
 
@@ -273,18 +415,33 @@ def scoped_inputs(args, extra=()):
     return sorted(set(reads) | set(args.write) | set(extra))
 
 
-def selected(project, input_names=None):
+def selected(project, input_names=None, *, exclude_media=False, include_build=()):
+    from agent import under_build
     from general_project import MAX_FILE, MAX_FILES, MAX_TOTAL, canonical, excluded, relative
 
+    if input_names is not None and exclude_media:
+        raise ValueError('--exclude-media cannot be combined with --scoped')
     canonical(project)
     files = {}
     sizes = {}
     folded = set()
     total = 0
-    for name in project_file_names(project) if input_names is None else input_names:
+    build_names = set()
+    for name in include_build:
+        parts = relative(name).split('/')
+        if (not under_build(name) or excluded(parts[-1])
+                or any(excluded(part) and part.casefold() != 'build' for part in parts[:-1])):
+            raise ValueError('--include-build-file requires an exact file under a build directory: ' + name)
+        build_names.add(name)
+    names = project_file_names(project, exclude_media=exclude_media) if input_names is None else input_names
+    if build_names:
+        names = chain((name for name in names if name not in build_names), sorted(build_names))
+    for name in names:
         relative_name = relative(name)
-        if input_names is not None:
-            if any(excluded(part) for part in name.split('/')):
+        if input_names is not None or name in build_names:
+            parts = name.split('/')
+            if name not in build_names and (excluded(parts[-1]) or
+                    any(excluded(part) and part.casefold() != 'build' for part in parts[:-1])):
                 raise ValueError('Scoped input is excluded by project policy: ' + name)
             if not (project / name).exists():
                 raise ValueError('Scoped input file is missing: ' + name)
@@ -305,7 +462,7 @@ def selected(project, input_names=None):
         if count > MAX_FILES:
             raise ValueError(
                 f'Repository snapshot file-count limit exceeded: at least {count:,} selected files '
-                f'(limit: {MAX_FILES:,}).'
+                f'(limit: {MAX_FILES:,}). Select explicit inputs with --scoped and --read.'
             )
         total += size
         sizes[relative_name] = size
@@ -335,6 +492,19 @@ def verified(response,check_ids=None):
             and {r.get('id') for r in results[-1].get('checks',[])}==check_ids
             and all(r.get('passed') is True for r in results[-1]['checks']))
 
+def timed_out_checks(response, check_ids):
+    latest = {}
+    for turn in response.get('turns') or []:
+        for call, result in zip(turn.get('tool_calls') or [], turn.get('tool_results') or []):
+            if (call.get('name') != 'code_verify' or call.get('id') != result.get('id')
+                    or result.get('ok') is not True):
+                continue
+            for check in result.get('checks', []):
+                latest[check.get('id')] = check
+    return [check_id for check_id in check_ids if check_id in latest
+            and latest[check_id].get('passed') is False
+            and (latest[check_id].get('command') or {}).get('timed_out') is True]
+
 def task_file_goal(name, project, baseline, writable):
     from general_project import canonical, relative
     name = relative(name)
@@ -359,12 +529,12 @@ VERIFY_CANDIDATE = (
 )
 
 
-def contract_documents(files, writable, commands, timeout, requirement, goal):
+def contract_documents(files, writable, commands, timeout, requirement, goal, *, native=False):
     from check_runner import wrapper
 
     budget = {'model_calls': 32, 'tool_calls': 96, 'seconds': 600, 'context_chars': 192000}
     checks = [{'id': 'acceptance' if len(commands) == 1 else 'check' + str(i + 1),
-               'argv': wrapper(command), 'cwd': '.', 'timeout': timeout} for i, command in enumerate(commands)]
+               'argv': command if native else wrapper(command), 'cwd': '.', 'timeout': timeout} for i, command in enumerate(commands)]
     check_ids = [check['id'] for check in checks]
     command_ids = ['run_' + check for check in check_ids]
     draft = {'schema_version': 2, 'task_id': 'beta-project', 'goal': goal, 'inputs': sorted(files),
@@ -376,8 +546,10 @@ def contract_documents(files, writable, commands, timeout, requirement, goal):
     return draft, operator
 
 
-def validate_scoped_contract(project, files, writable, commands, timeout, task):
-    draft, operator = contract_documents(files, writable, commands, timeout, task, task)
+def validate_contract(project, files, writable, commands, timeout, task):
+    config = read(BASE/'config.json')
+    draft, operator = contract_documents(files, writable, commands, timeout, task, task,
+                                         native=config.get('check_backend') == 'macos-seatbelt')
     with tempfile.TemporaryDirectory(prefix='preflight-', dir=BASE/'runs') as directory:
         folder = Path(directory)
         save(folder/'draft.json', draft)
@@ -387,14 +559,14 @@ def validate_scoped_contract(project, files, writable, commands, timeout, task):
                                      '--contract', str(folder/'draft.json'), '--operator', str(folder/'operator.json')],
                                     capture_output=True, encoding='utf-8', timeout=30)
         except subprocess.TimeoutExpired as error:
-            raise ValueError('Scoped contract preflight did not finish in 30 seconds') from error
+            raise ValueError('Contract preflight did not finish in 30 seconds') from error
     if result.returncode != 0:
         try:
             report = json.loads(result.stdout)
         except ValueError:
             report = {}
         detail = report.get('message') or report.get('error') or f'core exited with status {result.returncode}'
-        raise ValueError(f'Scoped contract rejected during preflight: {detail}')
+        raise ValueError(f'Contract rejected during preflight: {detail}')
 
 
 def snapshot_file(source, target):
@@ -449,15 +621,47 @@ def worker_environment(key_env, research=False):
             if key == key_env or key.upper() in platform_vars or (research and key.startswith('SKY_STUDY_'))}
 
 
-def worker_usage(response, stderr):
+def worker_observations(stderr, error):
     attempts = 0
+    measured = total = peak = 0
+    diagnostic = None
     with stderr.open('rb') as stream:
         for line in stream:
-            if b'"reasoning_route"' in line:
-                try:
-                    attempts += json.loads(line).get('event') == 'reasoning_route'
-                except (ValueError, AttributeError):
-                    pass
+            if not line.startswith(b'{') or len(line) > 2048:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            kind, stage = event.get('event'), event.get('stage')
+            if kind == 'reasoning_route':
+                attempts += 1
+                size = event.get('request_bytes')
+                if type(size) is int and 0 < size <= 256_000:
+                    measured += 1
+                    total += size
+                    peak = max(peak, size)
+            elif error == 'CONTEXT_LIMIT' and kind == 'context_limit' and stage == 'append_tool_history':
+                limit, history = event.get('limit_bytes'), event.get('history_bytes')
+                if type(limit) is int and type(history) is int and 0 <= history <= limit <= 192_000:
+                    diagnostic = {'stage': stage, 'limit_bytes': limit, 'history_bytes': history}
+            elif error == 'PROTOCOL_ERROR' and kind == 'model_protocol_failure' and stage in (
+                    'http_framing', 'sse_decode', 'sse_finish', 'stream_event', 'stream_finish'):
+                reason = event.get('reason')
+                if isinstance(reason, str) and re.fullmatch(r'[A-Z_]{1,64}', reason):
+                    diagnostic = {'stage': stage, 'reason': reason}
+    telemetry = {'request_bytes': total if measured else None, 'peak_request_bytes': peak if measured else None,
+                 'measured_requests': measured}
+    if diagnostic:
+        telemetry['diagnostic'] = diagnostic
+    return attempts, telemetry
+
+
+def worker_usage(response, stderr, *, attempts=None):
+    if attempts is None:
+        attempts, _ = worker_observations(stderr, None)
     wanted = ('input_tokens', 'output_tokens', 'cached_input_tokens')
     known = {name: 0 for name in wanted}
     counts = {name: 0 for name in wanted}
@@ -484,7 +688,45 @@ def worker_usage(response, stderr):
             'known_tokens': {name: known[name] for name in wanted if counts[name]},
             'usage_counts': counts}
 
-def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates, verified_files, *, input_names=None):
+def wait_for_worker(process, run, cancel_file, started):
+    interruption = None
+    try:
+        while process.poll() is None:
+            if cancel_file is not None and cancel_file.exists():
+                interruption = 'CANCELLED'
+                break
+            if time.monotonic() - started > WORKER_TIMEOUT_SECONDS:
+                interruption = 'DEADLINE_EXCEEDED'
+                break
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        interruption = 'CANCELLED'
+    if interruption is None:
+        return None
+
+    cancel = run / 'state' / 'cancel'
+    grace_deadline = time.monotonic() + WORKER_CANCEL_GRACE_SECONDS
+    signalled = False
+    while process.poll() is None and time.monotonic() < grace_deadline:
+        if not signalled:
+            try:
+                if cancel.is_file() and not cancel.is_symlink() and cancel.stat().st_nlink == 1:
+                    cancel.write_bytes(b'1')
+                    signalled = True
+            except OSError:
+                pass  # The worker may still be starting or may have exited.
+        time.sleep(0.05)
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+    return interruption
+
+def apply_candidate(project, candidate, run_dir, baseline, modes, writable, creates, verified_files, *,
+                    input_names=None, exclude_media=False, include_build=()):
     from general_project import canonical
     originals=run_dir/'originals'
     originals.mkdir()
@@ -519,7 +761,7 @@ def apply_candidate(project, candidate, run_dir, baseline, modes, writable, crea
         save(run_dir/'APPLY-PLAN.json',{'source':str(project),'created':sorted(creates),'paths':{
             name:{'before_sha256':baseline.get(name),'before_mode':modes.get(name),
                   'candidate_sha256':sha} for name,_,_,_,sha in entries}})
-        current=selected(project, input_names)
+        current=selected(project, input_names, exclude_media=exclude_media, include_build=include_build)
         if set(current)!=baseline.keys() or any(
             digest(p)!=baseline[n] or stat.S_IMODE(p.stat().st_mode)!=modes[n]
             for n,p in current.items()
@@ -562,16 +804,24 @@ def apply_candidate(project, candidate, run_dir, baseline, modes, writable, crea
             temporary.unlink(missing_ok=True)
 
 def run(a):
+    from agent import read_task, validate_scope, validate_task
+
+    inline_task = a.task
+    if getattr(a, 'task_stdin', False):
+        if a.stdio:
+            raise ValueError('--task-stdin conflicts with --stdio')
+        inline_task = read_task(sys.stdin.buffer)
     manifest=verify();config=read(BASE/'config.json');project=Path(a.project).resolve(strict=True)
     if project==BASE or project.is_relative_to(BASE) or BASE.is_relative_to(project):raise ValueError('Project and installation must be disjoint')
     require_run_space(BASE)
-    from agent import validate_scope, validate_task
     task_file=getattr(a,'task_file',None)
     pinned=json.loads(getattr(a, 'pinned_check_inputs', '{}'))
     if not isinstance(pinned,dict):
         raise ValueError('Invalid pinned acceptance inputs')
-    input_names=scoped_inputs(a, [*pinned, *([task_file] if task_file else [])])
-    files=selected(project, input_names)
+    include_build=getattr(a, 'include_build_file', ())
+    input_names=scoped_inputs(a, [*pinned, *include_build, *([task_file] if task_file else [])])
+    exclude_media=getattr(a, 'exclude_media', False)
+    files=selected(project, input_names, exclude_media=exclude_media, include_build=include_build)
     writes,create_paths,commands=validate_scope(project,files,a.write,a.create,a.check,scoped=input_names is not None)
     writable=sorted(writes+create_paths)
     creates=set(create_paths)
@@ -581,34 +831,46 @@ def run(a):
     modes={n:stat.S_IMODE(p.stat().st_mode) for n,p in files.items()} if a.apply else {}
     if task_file is not None:
         goal=task_file_goal(task_file,project,baseline,writable)
+        if getattr(a, 'workspace_report', None):
+            goal += f' Deliver the answer as one UTF-8 Markdown file at {a.workspace_report}.'
         requirement=goal
     else:
-        requirement=validate_task(a.task)
-        goal = a.task + '\nRead selected files yourself. Only edit within the sealed writable scope. ' + VERIFY_CANDIDATE
-    draft, operator = contract_documents(files, writable, commands, a.check_timeout, requirement, goal)
+        requirement=validate_task(inline_task)
+        goal = requirement + '\nRead selected files yourself. Only edit within the sealed writable scope. ' + VERIFY_CANDIDATE
+    native = config.pop('check_backend', None) == 'macos-seatbelt'
+    if native and sys.platform != 'darwin':
+        raise ValueError('Configured macOS sandbox is unavailable on this host')
+    draft, operator = contract_documents(files, writable, commands, a.check_timeout, requirement, goal, native=native)
     check_ids = draft['checks']
     run=BASE/'runs'/('run-'+uuid.uuid4().hex);run.mkdir(mode=0o700);public=run/'project';public.mkdir()
-    for n,p in files.items():
-        d=public/n;d.parent.mkdir(parents=True,exist_ok=True);snapshot_file(p,d)
-        if digest(d)!=baseline[n]:
-            raise ValueError('Source file changed during snapshot: '+n)
+    trace = run/'events.jsonl'
+    write_new(trace, b'')
+    run_event(trace, 'run_start', check_backend='macos-seatbelt' if native else 'oci',
+              apply_requested=a.apply, checks=len(check_ids))
+    with run_phase(trace, 'snapshot', selected_files=len(files), writable_files=len(writable)):
+        for n,p in files.items():
+            d=public/n;d.parent.mkdir(parents=True,exist_ok=True);snapshot_file(p,d)
+            if digest(d)!=baseline[n]:
+                raise ValueError('Source file changed during snapshot: '+n)
     if task_file is not None:
         if digest(public/task_file)!=baseline[task_file]:
             raise ValueError('Task file changed during snapshot')
         save(run/'TASK-INPUT.json',{'path':task_file,'sha256':baseline[task_file]})
-    save(run/'SELECTION.json',{'source':str(project),'selected_files':baseline,'snapshot_scope':'explicit' if input_names is not None else 'project','checks':commands,'dependency_source':'operator-pinned image; offline at runtime','build_workspace':'disposable /scratch/check-project','preload_sources':False})
+    snapshot_scope = 'explicit' if input_names is not None else 'project-without-media' if exclude_media else 'project'
+    save(run/'SELECTION.json',{'source':str(project),'selected_files':baseline,'snapshot_scope':snapshot_scope,'checks':commands,'dependency_source':'local macOS toolchain' if native else 'operator-pinned image; offline at runtime','build_workspace':'disposable macOS scratch' if native else 'disposable /scratch/check-project','preload_sources':False})
     save(run/'draft.json',draft);save(run/'operator.json',operator)
-    seal=subprocess.run([str(core()),'contract','seal','--project',str(public),'--contract',str(run/'draft.json'),'--operator',str(run/'operator.json')],capture_output=True,encoding='utf-8',timeout=30)
-    (run/'seal.stdout').write_text(seal.stdout,encoding='utf-8');(run/'seal.stderr').write_text(seal.stderr,encoding='utf-8')
-    try:
-        value=json.loads(seal.stdout)
-    except ValueError:
-        value={}
-    if seal.returncode or not value.get('ok'):
-        reason=value.get('message') or value.get('error') or value.get('code')
-        detail=': '+reason if isinstance(reason,str) else ''
-        raise ValueError('Contract seal failed'+detail+'; see '+str(run/'seal.stdout'))
-    save(run/'task.contract',value['contract'])
+    with run_phase(trace, 'seal'):
+        seal=subprocess.run([str(core()),'contract','seal','--project',str(public),'--contract',str(run/'draft.json'),'--operator',str(run/'operator.json')],capture_output=True,encoding='utf-8',timeout=30)
+        (run/'seal.stdout').write_text(seal.stdout,encoding='utf-8');(run/'seal.stderr').write_text(seal.stderr,encoding='utf-8')
+        try:
+            value=json.loads(seal.stdout)
+        except ValueError:
+            value={}
+        if seal.returncode or not value.get('ok'):
+            reason=value.get('message') or value.get('error') or value.get('code')
+            detail=': '+reason if isinstance(reason,str) else ''
+            raise ValueError('Contract seal failed'+detail+'; see '+str(run/'seal.stdout'))
+        save(run/'task.contract',value['contract'])
     request={'messages':[{'role':'user','content':goal}],'limits':{'max_turns':32,'max_tool_calls':96,'max_context_bytes':192000},'timeout_ms':600000,'cancelled':False}
     if getattr(a,'parent_feedback_control',None):
         require_parent_feedback()
@@ -619,7 +881,11 @@ def run(a):
     save(run/'request.json',request)
     bridge = provider = None
     chatgpt = config.pop('provider', None) == 'chatgpt'
-    ephemeral = {}
+    turn_seconds = config.pop('model_turn_seconds', None)
+    cancel_file = Path(a.cancel_file) if getattr(a, 'cancel_file', None) else None
+    ephemeral = {'SKY_RUN_EVENTS': str(trace)}
+    if native:
+        ephemeral['SKY_NATIVE_SANDBOX'] = '1'
     if chatgpt and a.stdio:
         raise ValueError('The ChatGPT sign-in installation uses its own local model transport.')
     with ExitStack() as cleanup:
@@ -632,8 +898,9 @@ def run(a):
             ephemeral[config['api_key_env']] = bridge.token
         elif chatgpt:
             from chatgpt_auth import Session
-            from chatgpt_provider import Bridge
-            provider = Bridge(Session(BASE), config['model'])
+            from chatgpt_provider import Bridge, DEFAULT_TURN_SECONDS
+            provider = Bridge(Session(BASE), config['model'],
+                              DEFAULT_TURN_SECONDS if turn_seconds is None else turn_seconds)
             config['base_url'] = cleanup.enter_context(provider.listen())
             config['api_key_env'] = 'SKY_EPHEMERAL_KEY'
             ephemeral[config['api_key_env']] = provider.token
@@ -641,36 +908,33 @@ def run(a):
             raise ValueError('Missing '+config['api_key_env']+' in environment; gateway credentials are never saved by Sky')
         save(run/'config.json',config)
         cmd=[str(core()),'model','--contract',str(run/'task.contract'),'--project',str(public),'--operator',str(run/'operator.json'),'--state',str(run/'state'),'--config',str(run/'config.json'),'--request',str(run/'request.json')]
-        started=time.monotonic();proc=None
+        started = time.monotonic()
         with (run/'stdout.json').open('xb') as out,(run/'stderr.log').open('xb') as err:
-            if getattr(a, 'cancel_file', None) and Path(a.cancel_file).exists():
-                raise ValueError('Run cancelled before launching the provider')
-            proc=subprocess.Popen(cmd,stdout=out,stderr=err,env=worker_environment(
-                config['api_key_env'], manifest.get('profile') == 'research') | ephemeral)
-            try:
-                while proc.poll() is None:
-                    if getattr(a,'cancel_file',None) and Path(a.cancel_file).exists():
-                        raise KeyboardInterrupt
-                    if time.monotonic()-started>630:raise subprocess.TimeoutExpired(cmd,630)
-                    time.sleep(0.05)
-                rc=proc.returncode
-            except (KeyboardInterrupt,subprocess.TimeoutExpired):
-                until=time.monotonic()+25
-                while proc.poll() is None and time.monotonic()<until:
-                    cancel=run/'state/cancel'
-                    if cancel.is_file() and not cancel.is_symlink() and cancel.stat().st_nlink==1:cancel.write_bytes(b'1')
-                    time.sleep(0.05)
-                if proc.poll() is None:proc.terminate();proc.wait(timeout=20)
-                raise ValueError('Run cancelled/timed out; partial artifacts retained at '+str(run))
+            if cancel_file is not None and cancel_file.exists():
+                interruption, rc = 'CANCELLED', None
+            else:
+                proc = subprocess.Popen(cmd, stdout=out, stderr=err, env=worker_environment(
+                    config['api_key_env'], manifest.get('profile') == 'research') | ephemeral)
+                interruption = wait_for_worker(proc, run, cancel_file, started)
+                rc = proc.returncode
         try:
             response=read(run/'stdout.json')
         except (ValueError, OSError):
             response={'error': 'NATIVE_OUTPUT_UNAVAILABLE'}
         candidate=run/'state/prepared/workspace'
-        ok=rc==0 and verified(response,check_ids)
-        error=response.get('error')
-        if not ok and provider is not None and provider.failure:
-            error = provider.failure
+        ok = interruption is None and rc == 0 and verified(response, check_ids)
+        error = interruption or response.get('error')
+        status = TERMINAL_FAILURE_STATUS.get(error)
+        checks_exceeded = []
+        error_code = None
+        if not ok and error == 'TOOL_FAILED':
+            turns = response.get('turns') or []
+            if turns and any(item.get('code') == 'CHECK_BACKEND_FAILED'
+                             for item in turns[-1].get('tool_results', [])):
+                error_code = 'CHECK_BACKEND_FAILED'
+        if not ok and status is None and error_code is None and provider is not None and provider.failure:
+            error_code = provider.failure.code
+            error = str(provider.failure)
         receipt_sha=None
         receipt=None
         if ok:
@@ -681,38 +945,104 @@ def run(a):
                     check.get('revision') != receipt['revision'] for check in verification['checks']
                 ):
                     raise ValueError('Candidate receipt does not match the acceptance revision')
-                if set(selected(candidate))!=set(files)|creates:
+                if set(receipt['files'])!=set(files)|creates:
                     raise ValueError('Candidate file set changed')
                 if any(receipt['files'].get(n)!=sha for n,sha in baseline.items() if n not in writable):
                     raise ValueError('Candidate changed read-only inputs')
             except (ValueError,OSError,KeyError,TypeError) as failure:
                 ok=False
                 error='CANDIDATE_INVALIDATED: '+str(failure)
-        elif error is None:
-            error='INCOMPLETE_SUBMISSION: worker did not complete all acceptance checks'
+        elif error in (None, 'INCOMPLETE_SUBMISSION'):
+            checks_exceeded = timed_out_checks(response, check_ids)
+            if checks_exceeded:
+                error = 'CHECK_TIMEOUT'
+                status = TERMINAL_FAILURE_STATUS[error]
+            else:
+                status = 'INCOMPLETE_SUBMISSION'
+                error = error or 'INCOMPLETE_SUBMISSION: worker did not complete all acceptance checks'
         applied=False
         apply_error=None
         if ok and a.apply:
             try:
-                apply_candidate(project,candidate,run,baseline,modes,writable,creates,receipt['files'],input_names=input_names)
+                apply_candidate(project,candidate,run,baseline,modes,writable,creates,receipt['files'],
+                                input_names=input_names,exclude_media=exclude_media,include_build=include_build)
                 applied=True
             except (ValueError,OSError,KeyboardInterrupt) as failure:
                 apply_error=str(failure)
+        attempts, telemetry = worker_observations(run/'stderr.log', error)
         result={'ok':ok and apply_error is None,'version':VERSION,'submitted':ok,'applied':applied,
                 'candidate':str(candidate) if ok else None,'artifacts':str(run),
                 'seconds':time.monotonic()-started,'error':apply_error or error,'model':config['model'],
                 'model_provider':'chatgpt_plan' if chatgpt else 'gateway',
-                'source_changed_without_apply':False,'usage':worker_usage(response,run/'stderr.log')}
+                'check_backend':'macos-seatbelt' if native else 'oci','telemetry_file':'events.jsonl',
+                'source_changed_without_apply':False,'run_id':run.name,'worker_telemetry':telemetry,
+                'usage':worker_usage(response,run/'stderr.log',attempts=attempts)}
         if ok:
             changed=sum(receipt['files'].get(name)!=baseline.get(name) for name in writable)
             result.update(candidate_revision=receipt['revision'], candidate_receipt_sha256=receipt_sha,
-                          changed_file_count=changed)
+                          changed_file_count=changed,
+                          checks=[{'id': check['id'], 'passed': check['passed']} for check in verification['checks']])
+        if checks_exceeded:
+            result['timed_out_checks'] = checks_exceeded
+        if status is not None:
+            result['status'] = status
+        if error_code is not None:
+            result['error_code'] = error_code
+        if error_code == 'CHECK_BACKEND_FAILED':
+            result['next_step'] = 'Run sky doctor and inspect check_start/check_done in the run events.'
         if task_file is not None:
-            result.update(status='DONE' if result['ok'] else 'FAILED', task_input_sha256=baseline[task_file])
+            result.setdefault('status', 'DONE' if result['ok'] else 'FAILED')
+            result['task_input_sha256'] = baseline[task_file]
         save(run/'RESULT.json',result)
+        run_event(trace, 'run_done', status=status or ('DONE' if result['ok'] else 'FAILED'),
+                  submitted=ok, applied=applied, ok=result['ok'], usage=result['usage'],
+                  elapsed_ms=round(result['seconds'] * 1_000))
         if bridge:bridge.emit({'type':'result','result':result})
         else:print(json.dumps(result))
+        if interruption is not None:
+            return 2
         return 0 if result['ok'] else 1
+def watch(a):
+    from general_project import canonical
+
+    root = canonical(BASE / 'runs')
+    run_id = re.compile(r'run-[0-9a-f]{32}')
+    if a.run_id is not None:
+        if not run_id.fullmatch(a.run_id):
+            raise ValueError('Use the run_id from your Sky result.')
+        directory = root / a.run_id
+    else:
+        candidates = [folder for folder in root.iterdir() if run_id.fullmatch(folder.name)
+                      and not folder.is_symlink() and folder.is_dir()
+                      and (folder / 'events.jsonl').is_file()]
+        directory = max(candidates, key=lambda folder: folder.stat().st_mtime_ns, default=None)
+        if directory is None:
+            raise ValueError('No runs with recorded events yet.')
+    trace = canonical(directory / 'events.jsonl')
+    metadata = trace.stat()
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        raise ValueError('Expected a regular Sky events file.')
+    try:
+        with trace.open('r', encoding='utf-8') as log:
+            while True:
+                offset = log.tell()
+                line = log.readline(8193)
+                if len(line) > 8192:
+                    raise ValueError('Sky event exceeds the log line limit.')
+                if line.endswith('\n'):
+                    row = json.loads(line)
+                    print(json.dumps(row, ensure_ascii=True, separators=(',', ':')), flush=True)
+                    if row.get('event') == 'run_done':
+                        return 0
+                    continue
+                if not a.follow or (directory / 'RESULT.json').is_file():
+                    return 0
+                log.seek(offset)
+                time.sleep(0.25)
+    except KeyboardInterrupt:
+        return 130
+
+
 def uninstall(a):
     if not a.yes:raise ValueError('Use uninstall --yes [--purge] after saving any run artifacts')
     if os.name=='nt' and Path(sys.executable).resolve().is_relative_to(BASE):
@@ -731,28 +1061,38 @@ def uninstall(a):
             print('Remote session revocation not confirmed. Disconnect Sky in ChatGPT Settings.', file=sys.stderr)
     shutil.rmtree(BASE);print(json.dumps({'ok':True,'removed':str(BASE),'global_settings_changed':False}))
 def main():
+    import agent, benchmark, onboarding
     p=argparse.ArgumentParser(description='Sky closed beta — bounded repository work. Installer includes Python and can set up a local container engine.');p.add_argument('--version',action='version',version=VERSION)
     sub=p.add_subparsers(dest='command',required=True)
     s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model');s.add_argument('--chatgpt',action='store_true',help='Use your ChatGPT plan without an external model gateway');s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
+    s.add_argument('--native-sandbox', action='store_true', help='Use native macOS checks without a container engine')
     s.add_argument('--reasoning-effort',choices=REASONING_EFFORTS,default='high',help='Fixed model reasoning effort for this fresh installation; default: high. Must be supported by the selected provider/model.')
+    s.add_argument('--model-turn-seconds',type=int,metavar='30..900',help='ChatGPT stream budget per turn (default: 300 seconds), subject to the overall run limit.')
     d=sub.add_parser('doctor')
     d.add_argument('--check-model',action='store_true',
                    help='also send one bounded streaming completion to the configured local gateway (may use quota)')
+    w = sub.add_parser('work', help='Run TASK.md with files from Inputs and save a Markdown report')
+    w.add_argument('--workspace', help='Folder containing TASK.md and Inputs (default: ~/Sky)')
+    w.add_argument('--prepare', action='store_true', help='Create the workspace and Inputs folder without running a task')
+    events = sub.add_parser('watch', help='Read structured events for a Sky run')
+    events.add_argument('run_id', nargs='?', help='Run ID from the result (default: the latest recorded run)')
+    events.add_argument('--follow', action='store_true', help='Continue showing new events until the run finishes')
     login = sub.add_parser('chatgpt-login', help='Open official browser sign-in for this installation')
     login.add_argument('--new-account', action='store_true', help='Register a different account after signing out')
     sub.add_parser('chatgpt-logout', help='Clear this installation’s ChatGPT session')
     r=sub.add_parser('run');r.add_argument('--project',required=True);r.add_argument('--write',action='append',default=[]);r.add_argument('--create',action='append',default=[]);r.add_argument('--check',action='append',required=True);r.add_argument('--check-timeout',type=int,choices=range(1,121),default=120,metavar='1..120');r.add_argument('--apply',action='store_true');r.add_argument('--stdio',action='store_true',help='Use framed SSH stdio relay; gateway key stays on the parent')
     task=r.add_mutually_exclusive_group(required=True)
     task.add_argument('--task',help='Short inline task')
+    task.add_argument('--task-stdin',action='store_true',help='Read a short UTF-8 task from standard input')
     task.add_argument('--task-file',help='Selected read-only UTF-8 task file relative to --project (up to 16000 bytes)')
     r.add_argument('--cancel-file',help=argparse.SUPPRESS)
-    r.add_argument('--scoped', action='store_true', help='Snapshot only declared input files')
+    agent.snapshot_options(r)
     r.add_argument('--read', action='append', default=[], help='Additional exact input path (requires --scoped)')
+    r.add_argument('--include-build-file', action='append', default=[], help='Include an exact read-only file under build/')
     r.add_argument('--scoped-input-manifest', help=argparse.SUPPRESS)
     r.add_argument('--pinned-check-inputs',default='{}',help=argparse.SUPPRESS)
     r.add_argument('--parent-feedback-control',help=argparse.SUPPRESS)
     u=sub.add_parser('uninstall');u.add_argument('--yes',action='store_true');u.add_argument('--purge',action='store_true')
-    import agent, benchmark, onboarding
     agent.parsers(sub)
     onboarding.parsers(sub)
     benchmark.parser(sub, REASONING_EFFORTS)
@@ -772,12 +1112,13 @@ def main():
             else:
                 print(json.dumps({'ok': True, 'remote_revocation_confirmed': session.sign_out()}))
             return 0
-        if a.command in ('agent-init','agent-doctor','agent-remove','serve'):
-            handler={'agent-init':agent.init,'agent-doctor':agent.doctor,'agent-remove':agent.remove,'serve':agent.serve}[a.command]
+        if a.command in ('agent-config','agent-init','agent-doctor','agent-remove','serve'):
+            handler={'agent-config':agent.registration,'agent-init':agent.init,'agent-doctor':agent.doctor,
+                     'agent-remove':agent.remove,'serve':agent.serve}[a.command]
             value=handler(sys.modules[__name__],a)
             if value is not None:print(json.dumps(value,ensure_ascii=True))
             return 0
-        return {'setup':setup,'doctor':doctor,'run':run,'uninstall':uninstall}[a.command](a) or 0
+        return {'setup':setup,'doctor':doctor,'work':work,'run':run,'watch':watch,'uninstall':uninstall}[a.command](a) or 0
     except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as e:
         next_step = ('Resolve the reported failure and rerun the same installer or setup step.'
                      if a.command in ('setup', 'doctor')

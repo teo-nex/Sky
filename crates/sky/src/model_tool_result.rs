@@ -1202,6 +1202,7 @@ fn rv_code(code: &str) -> bool {
             | "CHANGE_FAILED"
             | "COMMAND_DENIED"
             | "COMMAND_FAILED"
+            | crate::checks::CHECK_BACKEND_FAILED
             | "UNSUPPORTED_COMMAND_CAPABILITY"
             | "CANCELLED"
             | "INTERNAL_ERROR"
@@ -1802,6 +1803,7 @@ fn trusted_error_hint(call: &crate::stream_turn::ToolCall, code: &str, message: 
     }
     match (call.name.as_str(), code) {
         ("code_read", "STALE_READ") => Some(crate::tool_text::STALE_CURSOR_MESSAGE),
+        ("code_read" | "code_search", "DENIED") => Some(crate::tool_text::DENIED_READ_MESSAGE),
         ("code_write", "INVALID_ARGUMENTS")
             if call.arguments.get("content").and_then(PPJ::as_str) == Some("")
                 && message == Some(crate::session_change::EMPTY_WRITE_MESSAGE) =>
@@ -2343,11 +2345,14 @@ mod recovery_hint_tests {
         let hint = crate::tool_text::STALE_CURSOR_MESSAGE;
         for (name, code, message) in [
             ("code_write", "STALE_READ", hint),
-            ("code_read", "DENIED", hint),
             ("code_read", "STALE_READ", "untrusted correction"),
         ] {
             assert!(ph_public_result(&call(name), &failure(code, message), &["qa".into()], 128000).is_err());
         }
+        let read_call = call("code_read");
+        let denied = project(&read_call, &failure("DENIED", "untrusted correction"), &["qa".into()], 128000).unwrap();
+        assert_eq!(denied.get("message").and_then(J::as_str), Some(crate::tool_text::DENIED_READ_MESSAGE));
+        ph_public_result(&read_call, &denied, &["qa".into()], 128000).unwrap();
         let call = call("code_read");
         let projected = project(&call, &failure("STALE_READ", "ignored"), &["qa".into()], 128000).unwrap();
         assert!(ph_public_result(&call, &projected, &["qa".into()], json::stringify(&projected).len()-1).is_err());
@@ -2417,7 +2422,15 @@ mod recovery_hint_tests {
 
     #[test]
     fn unrelated_errors_stay_compact_and_old_histories_remain_valid() {
-        for name in ["code_read", "code_write", "code_change"] {
+        for name in ["code_read", "code_search"] {
+            let call = call(name);
+            let projected = project(&call, &failure("DENIED", "PRIVATE"), &["qa".into()], 128000).unwrap();
+            assert_eq!(projected.as_object().unwrap().len(), 4);
+            assert_eq!(projected.get("message").and_then(J::as_str),
+                       Some(crate::tool_text::DENIED_READ_MESSAGE));
+            ph_public_result(&call, &projected, &["qa".into()], 128000).unwrap();
+        }
+        for name in ["code_write", "code_change"] {
             let call = call(name);
             let projected = project(&call, &failure("DENIED", "PRIVATE"), &["qa".into()], 128000).unwrap();
             assert_eq!(projected.as_object().unwrap().len(), 3);

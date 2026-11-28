@@ -178,6 +178,27 @@ fn dependent_edits_commit_once_with_valid_receipt_and_canonical_history() {
 
 #[cfg(feature="study-atomic-edits")]
 #[test]
+fn batch_without_explicit_sha_still_requires_fresh_scoped_source() {
+    let mut fixture = Fixture::new();
+    let original = fixture.bytes();
+    let arguments = json::parse(r#"{"action":"batch_replace","path":"a.txt","edits":[{"old":"OLD","new":"FIRST"},{"old":"FIRST","new":"FINAL"}]}"#).unwrap();
+    assert_eq!(code(&fixture.call("code_change", arguments.clone()).1), Some("STALE_READ"));
+    assert_eq!(fixture.bytes(), original);
+
+    fixture.read();
+    fs::write(fixture.source.join("a.txt"), b"OLD\nexternal change\n").unwrap();
+    assert_eq!(code(&fixture.call("code_change", arguments.clone()).1), Some("STALE_READ"));
+    assert_eq!(fixture.bytes(), b"OLD\nexternal change\n");
+
+    fixture.read();
+    let (call, result) = fixture.call("code_change", arguments);
+    assert_eq!(result.get("ok"), Some(&J::Bool(true)));
+    assert_eq!(fixture.bytes(), b"FINAL\nexternal change\n");
+    model_history::validate_resume_arguments("code_change", &json::stringify(&call.arguments), 192000).unwrap();
+}
+
+#[cfg(feature="study-atomic-edits")]
+#[test]
 fn late_patch_failure_keeps_original_bytes_and_freshness() {
     let mut f=Fixture::new();let sha=f.read();let original=f.bytes();
     let (_,v)=f.batch("a.txt",&sha,&[("OLD","FIRST"),("absent","BROKEN")]);

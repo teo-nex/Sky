@@ -1,4 +1,4 @@
-# Sky Agent First 0.1.0-beta.4 — headless integration
+# Sky Agent First 0.1.0-beta.4.6 — headless integration
 
 On macOS Apple Silicon the native core uses an existing local Linux arm64 OCI VM. On Windows x86-64, checks run through Docker Desktop. On Linux x86-64, they use Docker.
 
@@ -21,9 +21,14 @@ Repeat `--check-input` for acceptance files that must remain unchanged across jo
 
 Successful results carry a revision and the SHA-256 of `state/VERIFIED-CANDIDATE.json`. Sky checks the candidate again on retrieval. A missing or modified candidate returns `CANDIDATE_INVALIDATED`. Following an interrupted server, saved unfinished jobs report `INTERRUPTED` and keep their evidence and consumed slots.
 
-The terminal result summarizes worker usage as complete, partial, or unknown. Parent-client usage is recorded by the client.
+The terminal result reports worker token usage as complete, partial, or unknown. The parent client records its own usage.
+`worker_telemetry` reports measured request-body bytes and a bounded context or stream diagnostic when available.
+Match `request_id` from MCP with `run_id` in the launcher receipt. Use `summary_only: true`
+with `sky_result` for routine follow-up. `summary_json_bytes` measures that compact JSON before the size field itself.
 
 `agent-init` writes a bounded `.sky-agent/policy.json` and appends parent instructions to `AGENTS.md`, retaining exact originals for removal. `--codex` also adds `.codex/config.toml`: a stdio `sky` MCP server and both `features.multi_agent = false` and `features.multi_agent_v2 = false`. Existing `[features]` settings or an existing Sky server cause an explicit merge conflict before any write. Home/global configuration, PATH, auth and services are never edited. Trust/reload the project in the client, then call `sky_policy`; a file written or a successful doctor is not proof that the client loaded it. Client policies and command-line overrides may take precedence.
+
+For a dedicated planning project, add `--codex-handoff-only` to `agent-init --codex`. Codex gets a project-local read-only profile with shell tools disabled. Sky exposes `sky_run_plan`, `sky_status`, `sky_result` and `sky_cancel`. The operator defines the same limits and checks. Use a single plan for related steps. Managed client configuration and launch overrides can affect parent permissions.
 
 ### Project snapshot limits
 
@@ -37,6 +42,7 @@ If file selection exceeds a cap, Sky reports the limit and the measured count or
 | --- | --- |
 | `sky_policy` | Inspect the operator-fixed model/configuration hashes, writable scope, checks and limits. |
 | `sky_run` | Submit once and receive the terminal state, candidate and evidence location when the worker finishes. The candidate is never applied automatically. Available unless parent feedback is enabled. |
+| `sky_run_plan` | Submit up to eight ordered steps as one job for a single worker. The steps and numbering must fit 1,000 characters. Scope and checks come from project policy. Review and apply the verified candidate through the ordinary workflow. |
 | `sky_submit` | Submit `{request_id, task}`; no authority overrides. |
 | `sky_status` | Poll RUNNING, SUCCEEDED, FAILED or CANCELLED. |
 | `sky_cancel` | Request cooperative cancellation; poll to a terminal receipt. |

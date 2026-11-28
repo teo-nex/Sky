@@ -13,6 +13,8 @@ from chatgpt_auth import API, OpenAIConnectionError, open_request
 
 MAX_REQUEST = 256_000
 MAX_RESPONSE = 4 * 1024 * 1024
+DEFAULT_TURN_SECONDS = 300
+MAX_TURN_SECONDS = 900
 NAMESPACE = "sky"
 ERROR_CODES = {
     "subscription_sharing_usage_limit_exceeded": (
@@ -26,11 +28,26 @@ HTTP_ERRORS = {
     429: "ChatGPT plan usage limit reached. See chatgpt.com/settings/usage.",
 }
 
+FAILURE_CODES = {
+    400: "PROVIDER_REQUEST_REJECTED",
+    401: "PROVIDER_AUTH_REQUIRED",
+    403: "PROVIDER_ACCESS_DENIED",
+    429: "PROVIDER_RATE_LIMIT",
+    503: "PROVIDER_UNAVAILABLE",
+    504: "PROVIDER_TIMEOUT",
+}
+
 
 class ProviderError(ValueError):
-    def __init__(self, status, message):
+    def __init__(self, status, message, code=None):
         super().__init__(message)
         self.status = status
+        self.code = code or FAILURE_CODES.get(status, "PROVIDER_REQUEST_FAILED")
+
+
+def validate_turn_seconds(turn_seconds):
+    if type(turn_seconds) is not int or not 30 <= turn_seconds <= MAX_TURN_SECONDS:
+        raise ValueError(f"Model turn budget must be an integer between 30 and {MAX_TURN_SECONDS} seconds.")
 
 
 def make_request(payload, model, reasoning):
@@ -69,12 +86,12 @@ def make_request(payload, model, reasoning):
     return body
 
 
-def terminal_response(stream, deadline):
+def terminal_response(stream, deadline, turn_seconds=None):
     total = 0
     pending = []
     while time.monotonic() < deadline:
         line = stream.readline(MAX_RESPONSE + 1)
-        if not line:
+        if not line or time.monotonic() >= deadline:
             break
         total += len(line)
         if total > MAX_RESPONSE:
@@ -96,7 +113,11 @@ def terminal_response(stream, deadline):
             code = error.get("code")
             status, message = ERROR_CODES.get(code, (502, "ChatGPT did not complete the model turn."))
             raise ProviderError(status, message)
-    raise ProviderError(502, "ChatGPT stream ended before a final response.")
+    if time.monotonic() >= deadline:
+        if turn_seconds is None:
+            raise ProviderError(504, "ChatGPT stream timed out before the final response.")
+        raise ProviderError(504, f"ChatGPT did not finish the model turn within {turn_seconds} seconds.")
+    raise ProviderError(502, "ChatGPT stream ended before a final response.", "PROVIDER_STREAM_INCOMPLETE")
 
 
 def completion_wire(response, length, reasoning):
@@ -137,15 +158,16 @@ def completion_wire(response, length, reasoning):
     return output
 
 
-def request_turn(payload, model, token, reasoning):
+def request_turn(payload, model, token, reasoning, turn_seconds=DEFAULT_TURN_SECONDS):
+    validate_turn_seconds(turn_seconds)
     data = json.dumps(make_request(payload, model, reasoning)).encode("utf-8")
     if len(data) > MAX_RESPONSE:
         raise ProviderError(400, "ChatGPT tool history exceeded the request limit.")
     try:
-        deadline = time.monotonic() + 95
+        deadline = time.monotonic() + turn_seconds
         with open_request(API + "/responses", token=token, body=data,
-                          content_type="application/json", timeout=85) as stream:
-            response, length = terminal_response(stream, deadline)
+                          content_type="application/json", timeout=turn_seconds - 10) as stream:
+            response, length = terminal_response(stream, deadline, turn_seconds)
     except HTTPError as exc:
         status = exc.code if exc.code in HTTP_ERRORS else 502
         raise ProviderError(status, HTTP_ERRORS.get(status, "ChatGPT could not serve this request.")) from None
@@ -158,9 +180,11 @@ def request_turn(payload, model, token, reasoning):
 
 class Bridge:
     """An ephemeral loopback listener for one already scoped native worker."""
-    def __init__(self, session, model):
+    def __init__(self, session, model, turn_seconds=DEFAULT_TURN_SECONDS):
+        validate_turn_seconds(turn_seconds)
         self.session = session
         self.model = model
+        self.turn_seconds = turn_seconds
         self.token = secrets.token_urlsafe(32)
         self.failure = None
         self.reasoning = {}
@@ -199,12 +223,12 @@ class Bridge:
                             token = bridge.session.access_token()
                         except (ValueError, OSError) as exc:
                             raise ProviderError(401, "ChatGPT session unavailable. Run chatgpt-login again.") from exc
-                        reply = request_turn(payload, bridge.model, token, bridge.reasoning)
+                        reply = request_turn(payload, bridge.model, token, bridge.reasoning, bridge.turn_seconds)
                     except ProviderError as exc:
-                        bridge.failure = str(exc)
+                        bridge.failure = exc
                         self.respond(exc.status, b"")
                     except (KeyError, TypeError, ValueError, OSError):
-                        bridge.failure = "ChatGPT model request failed or the stream was interrupted."
+                        bridge.failure = ProviderError(502, "ChatGPT returned an invalid model response.")
                         self.respond(502, b"")
                     else:
                         bridge.failure = None

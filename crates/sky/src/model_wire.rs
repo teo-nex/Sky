@@ -1,6 +1,8 @@
 // Sky by NEXCORE - Created by Teo
 // SPDX-License-Identifier: MPL-2.0
 
+use std::collections::HashMap;
+
 use crate::json::{self, JsonValue as J};
 
 const CONTRACT_COPY: &str = "[Content already present verbatim in contract requirements for this path.]";
@@ -181,12 +183,12 @@ fn contract_copies(messages: &J) -> Vec<(String, String, String)> {
 
 // Keep canonical, validated JSON history for checkpoints and receipts. Only the
 // outbound model view omits internal receipt metadata and avoids nesting file
-// text in another JSON string. Atomic edits need the current file SHA from a
-// validated read/write receipt, so that is actionable data rather than noise.
-// Runtime authority and freshness checks never come from this view.
+// text in another JSON string. Runtime authority and freshness checks never
+// come from this view.
 pub(crate) fn render(messages: &J) -> J {
     let copies = contract_copies(messages);
     let mut view = messages.clone();
+    let mut first_read = HashMap::new();
     #[cfg(feature = "study-task-dedup")]
     deduplicate_task(&mut view);
     let J::Array(items) = &mut view else {
@@ -217,13 +219,8 @@ pub(crate) fn render(messages: &J) -> J {
                     continue;
                 }
                 let Some(fields) = result.as_object() else { continue };
-                let needs_file_sha = cfg!(feature = "study-atomic-edits")
-                    && matches!(name.as_str(), "code_read" | "code_change" | "code_write")
-                    && result.get("sha256").and_then(J::as_str).is_some_and(|hash|
-                        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
                 let fields: Vec<_> = fields.iter()
-                    .filter(|(key, _)| !matches!(key.as_str(), "id" | "revision")
-                        && (key != "sha256" || needs_file_sha))
+                    .filter(|(key, _)| !matches!(key.as_str(), "id" | "revision" | "sha256"))
                     .cloned().collect();
                 let rendered = if name == "code_read" {
                     let Some(text) = result.get("text").and_then(J::as_str) else { continue };
@@ -231,10 +228,28 @@ pub(crate) fn render(messages: &J) -> J {
                         result.get("path").and_then(J::as_str) == Some(path.as_str()) &&
                         result.get("sha256").and_then(J::as_str) == Some(hash.as_str()) && text == view);
                     let mut header: Vec<_> = fields.into_iter().filter(|(key, _)| key != "text").collect();
-                    if duplicate {
+                    let body = if duplicate {
                         header.push(("same_as_contract_requirements".into(), J::Bool(true)));
-                    }
-                    format!("{}\n{}", json::stringify(&J::Object(header)), if duplicate { CONTRACT_COPY } else { text })
+                        CONTRACT_COPY.to_string()
+                    } else if let (Some(path), Some(hash)) =
+                        (result.get("path").and_then(J::as_str), result.get("sha256").and_then(J::as_str))
+                    {
+                        if hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                            let page = (path.to_owned(), hash.to_owned(), crate::sha256::digest(text.as_bytes()));
+                            if let Some(previous_id) = first_read.get(&page) {
+                                let reference = format!("[Same page as earlier code_read {previous_id:?}. See its text above.]");
+                                if reference.len() < text.len() { reference } else { text.to_string() }
+                            } else {
+                                first_read.insert(page, id.to_owned());
+                                text.to_string()
+                            }
+                        } else {
+                            text.to_string()
+                        }
+                    } else {
+                        text.to_string()
+                    };
+                    format!("{}\n{body}", json::stringify(&J::Object(header)))
                 } else {
                     json::stringify(&J::Object(fields))
                 };
@@ -278,7 +293,7 @@ mod tests {
 
     #[cfg(feature = "study-atomic-edits")]
     #[test]
-    fn model_visible_current_receipt_hash_can_drive_atomic_edits() {
+    fn batch_edits_do_not_require_copying_an_internal_receipt_hash() {
         let initial = b"alpha = 1\nbeta = 2\n";
         let initial_hash = crate::sha256::hex(initial);
         for name in ["code_read", "code_write", "code_change"] {
@@ -300,12 +315,12 @@ mod tests {
             let rendered = render(&original);
             let content = rendered.as_array().unwrap()[2].get("content").unwrap().as_str().unwrap();
             let header = json::parse(content.split('\n').next().unwrap()).unwrap();
-            let hash = header.get("sha256").and_then(J::as_str).expect("batch_replace requires a model-visible current receipt SHA");
-            assert_eq!(hash, initial_hash);
+            assert!(header.get("sha256").is_none());
             assert!(header.get("id").is_none());
             assert!(header.get("revision").is_none());
-            let args = json::parse(&format!(r#"{{"action":"batch_replace","path":"x.py","sha256":"{hash}","edits":[{{"old":"alpha = 1","new":"alpha = 3"}},{{"old":"beta = 2","new":"beta = 4"}}]}}"#)).unwrap();
+            let args = json::parse(r#"{"action":"batch_replace","path":"x.py","edits":[{"old":"alpha = 1","new":"alpha = 3"},{"old":"beta = 2","new":"beta = 4"}]}"#).unwrap();
             let batch = crate::atomic_edits::parse(&args).unwrap();
+            assert!(batch.sha256.is_none());
             assert_eq!(crate::atomic_edits::apply(initial, &batch).unwrap(), b"alpha = 3\nbeta = 4\n");
             assert_eq!(json::stringify(&original), before);
             assert!(json::stringify(&rendered).len() <= before.len());
@@ -359,11 +374,7 @@ mod tests {
             assert_eq!(actual, text);
             assert_eq!(json::parse(header).unwrap().get("ok"), Some(&J::Bool(true)));
             let header = json::parse(header).unwrap();
-            if cfg!(feature = "study-atomic-edits") {
-                assert_eq!(header.get("sha256").and_then(J::as_str), Some("a".repeat(64).as_str()));
-            } else {
-                assert!(header.get("sha256").is_none());
-            }
+            assert!(header.get("sha256").is_none());
             assert!(header.get("id").is_none());
             assert_eq!(json::stringify(&original), before);
             assert!(json::stringify(&rendered).len() <= before.len());
@@ -461,6 +472,45 @@ mod tests {
             assert!(!content.ends_with(CONTRACT_COPY));
             assert!(content.ends_with(&crate::tool_text::read_view(actual.as_bytes(), None, None).unwrap().text));
         }
+    }
+
+    #[test]
+    fn repeated_pages_refer_to_the_first_literal_without_losing_cursor_or_other_reads() {
+        let page = "1: a line with enough content for a useful history reference\n".repeat(5);
+        let later_page = page.replace("1: ", "2: ");
+        let mut combined = Vec::new();
+        for (index, (path, hash, text)) in [
+            ("src.py", "a", page.as_str()),
+            ("src.py", "a", page.as_str()),
+            ("src.py", "b", page.as_str()),
+            ("src.py", "a", later_page.as_str()),
+            ("other.py", "a", page.as_str()),
+        ].into_iter().enumerate() {
+            let result = J::Object(vec![
+                ("ok".into(), J::Bool(true)),
+                ("path".into(), J::String(path.into())),
+                ("sha256".into(), J::String(hash.repeat(64))),
+                ("truncated".into(), J::Bool(true)),
+                ("next".into(), J::String("continuation".into())),
+                ("text".into(), J::String(text.into())),
+            ]);
+            let turn = messages("code_read", result);
+            for item in turn.as_array().unwrap().iter().skip(1) {
+                let unique = json::stringify(item).replace("read-1", &format!("read-{index}"));
+                combined.push(json::parse(&unique).unwrap());
+            }
+        }
+        let original = J::Array(combined);
+        let rendered = render(&original);
+        let content = |i: usize| rendered.as_array().unwrap()[i].get("content").unwrap().as_str().unwrap();
+        assert!(content(1).ends_with(&page));
+        assert!(content(3).contains("earlier code_read \"read-0\""));
+        assert!(content(3).contains("continuation"));
+        assert!(!content(3).contains(&page));
+        assert!(content(5).ends_with(&page));
+        assert!(content(7).ends_with(&later_page));
+        assert!(content(9).ends_with(&page));
+        assert!(original.as_array().unwrap()[3].get("content").unwrap().as_str().unwrap().contains("a line"));
     }
 
     #[test]

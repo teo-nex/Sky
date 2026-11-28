@@ -293,9 +293,20 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
         // Arbitrary password-bearing paths and data remain forbidden.
         let is_password_validation_source = !is_write && is_terminal
             && seg.is_ascii() && seg.eq_ignore_ascii_case("password_validation.py");
+        // A read-only React password component is ordinary UI source, not a
+        // credential file. Keep the exception narrow: PascalCase component,
+        // tsx/jsx, read-only. Writes and lowercase/data secret-looking names
+        // retain the lexical policy (token.py, secrets.ts, tokenizer-password.ts).
+        let is_component_password_source = !is_write && is_terminal && seg.is_ascii()
+            && seg.rsplit_once('.').map_or(false, |(stem, ext)| {
+                matches!(ext, "tsx" | "jsx")
+                    && stem.as_bytes().first().is_some_and(|c| c.is_ascii_uppercase())
+                    && stem.contains("Password")
+            });
         let is_forbidden_keyword = seg_lower.contains("secret")
             || seg_lower.contains("credential")
-            || (seg_lower.contains("password") && !is_password_validation_source)
+            || (seg_lower.contains("password")
+                && !is_password_validation_source && !is_component_password_source)
             || (seg_lower.contains("token") && !is_lexical_source);
 
         let has_config = seg_lower.contains("config");
@@ -433,21 +444,7 @@ pub fn parse_contract(json_str: &str) -> Result<Contract, String> {
             all_selected.push(w.clone());
         }
     }
-    for i in 0..all_selected.len() {
-        for j in 0..all_selected.len() {
-            if i != j {
-                let p1 = &all_selected[i];
-                let p2 = &all_selected[j];
-                let prefix = format!("{}/", p1);
-                if p2.starts_with(&prefix) {
-                    return Err(format!(
-                        "file-parent conflict between '{}' and '{}'",
-                        p1, p2
-                    ));
-                }
-            }
-        }
-    }
+    check_file_parent_conflicts(&all_selected)?;
 
     Ok(Contract {
         schema_version: 1,
@@ -520,6 +517,37 @@ pub fn validate_operator_caps(contract: &Contract, operator: &OperatorCaps) -> R
     }
 
     Ok(())
+}
+
+pub(crate) fn check_file_parent_conflicts(paths: &[String]) -> Result<(), String> {
+    let mut indices = std::collections::HashMap::with_capacity(paths.len());
+    for (index, path) in paths.iter().enumerate() {
+        indices.entry(path.as_str()).or_insert(index);
+    }
+    let mut first = None;
+    for (child, path) in paths.iter().enumerate() {
+        for (offset, _) in path.match_indices('/') {
+            if let Some(&parent) = indices.get(&path[..offset]) {
+                let pair = (parent, child);
+                first = Some(first.map_or(pair, |previous| std::cmp::min(previous, pair)));
+            }
+        }
+    }
+    if let Some((parent, child)) = first {
+        return Err(format!("file-parent conflict between '{}' and '{}'", paths[parent], paths[child]));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn file_parent_conflicts_preserve_path_boundaries_and_input_order() {
+    let paths = |items: &[&str]| items.iter().map(|path| path.to_string()).collect::<Vec<_>>();
+    assert!(check_file_parent_conflicts(&paths(&["a", "a-b/c", "ab/c"])).is_ok());
+    assert_eq!(
+        check_file_parent_conflicts(&paths(&["z", "a/leaf", "a", "z/deep/first", "z/second"])),
+        Err("file-parent conflict between 'z' and 'z/deep/first'".into()),
+    );
 }
 
 pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<(), String> {
@@ -671,6 +699,27 @@ mod tests {
             ".editorconfig/auth.json", "app/[lang]/auth.json", "app/[secret]/page.tsx",
             "app/[lang]/../page.tsx", "app/[lang]suffix/page.tsx", "app/[[lang]]/page.tsx",
             "app/[lang]/page?.tsx", "app/[l*]/page.tsx", "app/[]/page.tsx", "docs/[lang]/page.tsx",
+        ] {
+            assert!(validate_path_syntax(path, false).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn read_only_source_names_with_secret_words_are_inputs() {
+        for path in [
+            "app/src/components/admin/AdminResetPasswordForm.tsx",
+            "app/src/components/admin/AdminResetPasswordView.tsx",
+            "app/src/components/admin/StepUpPasswordField.tsx",
+            "app/src/components/admin/ResetPasswordForm.jsx",
+        ] {
+            assert!(validate_path_syntax(path, false).is_ok(), "{path}");
+            assert!(validate_path_syntax(path, true).is_err(), "{path}");
+        }
+        for path in [
+            "secrets.ts", "src/token-store.ts", "src/credential-helper.py",
+            "tokenizer-password.ts", "password.txt", "secrets.json", "passwordForm.tsx",
+            "src/SecretPasswordForm.tsx", "src/CredentialPasswordForm.jsx",
+            "src/TokenPasswordForm.tsx", "src/PasswordComponents/Form.tsx",
         ] {
             assert!(validate_path_syntax(path, false).is_err(), "{path}");
         }

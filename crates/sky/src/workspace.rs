@@ -44,10 +44,14 @@ fn verify_original_snapshots(
     }
 
     // Each read retains its before/after identity checks; join before the next phase.
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
         let mut spawn_error = None;
-        for chunk in entries.chunks(entries.len().div_ceil(4)) {
+        for chunk in entries.chunks(entries.len().div_ceil(workers)) {
             let verify = &verify;
             match std::thread::Builder::new().spawn_scoped(scope, move || verify(chunk)) {
                 Ok(handle) => handles.push(handle),
@@ -364,6 +368,7 @@ impl Prepared {
 
         // 3. Sum unique copied bytes <= MAX_CAPTURE_TOTAL, per-file <= MAX_CAPTURE_PER_FILE
         let mut total_copied_bytes: usize = 0;
+        let copy_started = std::time::Instant::now();
         for (path, snap) in &to_copy {
             if snap.bytes.len() > MAX_CAPTURE_PER_FILE {
                 return Err(format!(
@@ -439,14 +444,58 @@ impl Prepared {
         }
 
         // 5. For each present file call native_create::copy_selected(&self.state.source, &self.workspace, path, &expected).
-        for (path, snap) in &to_copy {
-            let _dest_snap = crate::native_create::copy_selected(
-                &prepared.state.source,
-                &prepared.workspace,
-                path,
-                snap,
-            )?;
+        let copy_entries: Vec<(&String, &FileSnapshot)> = to_copy.iter().collect();
+        if copy_entries.len() < 16 {
+            for (path, snap) in &copy_entries {
+                let _dest_snap = crate::native_create::copy_selected(
+                    &prepared.state.source,
+                    &prepared.workspace,
+                    path,
+                    snap,
+                )?;
+            }
+        } else {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(1, 8);
+            let source = &prepared.state.source;
+            let workspace = &prepared.workspace;
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for chunk in copy_entries.chunks(copy_entries.len().div_ceil(workers)) {
+                    handles.push(scope.spawn(move || {
+                        for (path, snap) in chunk {
+                            let _dest_snap = crate::native_create::copy_selected(
+                                source,
+                                workspace,
+                                path,
+                                snap,
+                            )?;
+                        }
+                        Ok::<(), String>(())
+                    }));
+                }
+                let mut first_err: Option<String> = None;
+                for handle in handles {
+                    match handle.join() {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            if first_err.is_none() {
+                                first_err = Some(e);
+                            }
+                        }
+                        Err(_) => {
+                            if first_err.is_none() {
+                                first_err = Some("workspace copy worker panicked".to_string());
+                            }
+                        }
+                    }
+                }
+                first_err.map_or(Ok(()), Err)
+            })?;
         }
+        eprintln!("sky prepare_copy_ms {}", copy_started.elapsed().as_millis());
 
         prepared.rules = rules_map;
 
@@ -464,6 +513,7 @@ impl Prepared {
             .insert("policy.json".to_string(), policy_snap);
 
         // 7. Run self.verify(), then envelope::validate(workspace, sealed, policy), verify again; only then set self.ready=true.
+        let verify_started = std::time::Instant::now();
         prepared.verify()?;
         crate::envelope::validate(&prepared.workspace.path, sealed, policy)?;
         prepared.verify()?;
@@ -474,6 +524,7 @@ impl Prepared {
             &sorted_parents.iter().cloned().collect(),
         )?;
         prepared.verify()?;
+        eprintln!("sky prepare_verify_ms {}", verify_started.elapsed().as_millis());
 
         prepared.ready = true;
         Ok(prepared)

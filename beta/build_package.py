@@ -2,11 +2,11 @@
 """Package an already built native binary. Never downloads dependencies or keys."""
 import argparse,gzip,hashlib,io,json,os,shutil,struct,subprocess,tarfile,tempfile,tomllib,zipfile
 from pathlib import Path
-FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery,study-json-recovery,study-parent-feedback'
+FEATURES='study-source-prefill,study-identity-home-stability,study-fused-verify,study-post-write-receipt,study-stream-budget,study-batch-complete,study-denied-read-recovery,study-json-recovery,study-parent-feedback,study-atomic-edits'
 PROFILES={'beta':FEATURES,'research':FEATURES+',study-public-inputs'}
 ROOT=Path(__file__).resolve().parent.parent
 NATIVE_VERSION=tomllib.loads((ROOT/'crates/sky/Cargo.toml').read_text())['package']['version']
-VERSION='0.1.0-beta.4'
+VERSION='0.1.0-beta.4.6'
 INSTALLERS={
     'windows-x86_64':'Install Sky.cmd',
     'macos-arm64':'Install Sky.command',

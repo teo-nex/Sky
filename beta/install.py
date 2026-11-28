@@ -156,16 +156,16 @@ def onboard(source, args):
     subprocess.run([*command,'doctor'],check=True)
     doctor_finished = time.monotonic()
     if not (args.project or args.guided):
-        workspace = Path.home() / 'Sky'
-        subprocess.run([*command, 'work', '--prepare'], check=True)
-        if os.name == 'nt':
-            work_command = '& ' + ' '.join("'" + token.replace("'", "''") + "'" for token in [*command, 'work'])
-            shell = 'PowerShell'
+        registration = [*command, 'agent-config']
+        if args.codex:
+            subprocess.run([*registration, '--codex'], check=True)
         else:
-            work_command = shlex.join([*command, 'work'])
-            shell = 'a terminal'
-        print(f'Workspace: {workspace}\nWrite your task in TASK.md and put any input files in Inputs.\n'
-              f'To run it, paste this in {shell}:\n{work_command}', file=sys.stderr, flush=True)
+            if os.name == 'nt':
+                registration = '& ' + ' '.join("'" + token.replace("'", "''") + "'" for token in registration)
+            else:
+                registration = shlex.join(registration)
+            print(f'Connect Sky once in your coding client. Open any project and ask the agent to use Sky.\n'
+                  f'Codex: {registration} --codex\nOther MCP clients: {registration}', file=sys.stderr, flush=True)
     print(json.dumps({'stage':'worker_ready', 'version':manifest['version'],
                       'setup_seconds':round(doctor_started-setup_started, 3),
                       'doctor_seconds':round(doctor_finished-doctor_started, 3),
@@ -203,7 +203,7 @@ if __name__=='__main__':
     p.add_argument('--scoped', action='store_true', help='Snapshot only declared input files')
     p.add_argument('--read', action='append', default=[], help='Additional exact input path (requires --scoped)')
     p.add_argument('--check',action='append',default=[])
-    p.add_argument('--codex',action='store_true',help='Add project-local Codex MCP configuration')
+    p.add_argument('--codex',action='store_true',help='Register in the current Codex profile (only the given project with --project)')
     a=p.parse_args()
     if not a.onboard and not a.prefix:
         p.error('--prefix is required for manual installations')
@@ -211,8 +211,10 @@ if __name__=='__main__':
         p.error('--install-engine requires full onboarding')
     if a.project and (not a.onboard or not a.check or a.install_only or a.login_only or a.guided):
         p.error('--project requires onboarding and at least one --check')
-    if not a.project and (a.codex or a.write or a.check or a.scoped or a.read):
-        p.error('--codex, --write, --check, --scoped and --read require --project')
+    if not a.project and (a.write or a.check or a.scoped or a.read):
+        p.error('--write, --check, --scoped and --read require --project')
+    if a.codex and (not a.onboard or a.install_only or a.login_only or a.guided):
+        p.error('--codex requires full onboarding')
     if a.read and not a.scoped:
         p.error('--read requires --scoped')
     source=Path(__file__).resolve().parent

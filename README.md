@@ -6,9 +6,9 @@ Sky is an experimental execution layer for AI coding agents. A parent delegates 
 
 **Sky 0.1.0-beta.4.6** is a local beta build for macOS Apple Silicon, Windows x64 and Linux x64. [Installation and first task](beta/CHATGPT-INSTALL.md).
 
-Sign in with ChatGPT and wait for `doctor` to confirm readiness. For a standalone report, put a task in `~/Sky/TASK.md` and supporting files in `~/Sky/Inputs`, then use the printed `work` command.
+Sign in with ChatGPT and wait for `doctor` to confirm readiness. Register Sky once in your coding client with `agent-config --codex`, or use `agent-config` for another MCP client. Open your normal project and ask the agent to use Sky. Keep the generated prompt in your agent's instructions when you want Sky for every coding change.
 
-Use `--guided` to configure MCP for a repository. For a focused change in a large repository, choose the scoped snapshot option or use `--scoped` with `run` or `agent-init`. [Snapshot limits and examples](beta/README.en.md#boundaries-and-evidence).
+Use `--guided` when you need a fixed per-repository policy. The shared client registration selects the exact files for each task. [Snapshot limits and examples](beta/README.en.md#boundaries-and-evidence).
 
 For a local gateway, follow the manual guide in [English](beta/README.en.md) or [Russian](beta/README.ru.md). Run `doctor --check-model` to check an already configured gateway.
 
@@ -16,7 +16,7 @@ The beta supports bounded repositories with explicit writable paths and operator
 
 ## Agent First · headless
 
-The package includes [Agent First](beta/AGENT-FIRST.en.md) ([Русский](beta/AGENT-FIRST.ru.md)) for project-local MCP onboarding. The operator fixes writable files, checks and budgets. The parent calls `sky_run` for ordinary delegation or the lifecycle tools for asynchronous jobs. Sky returns a candidate for explicit review. The optional Codex project configuration disables native subagents where the client honors it. Parent shell and network access remain under the host client policy.
+With shared registration, the parent calls `sky_delegate` with the active project and task scope. Sky returns a candidate for explicit review. The [project-local MCP setup](beta/AGENT-FIRST.en.md) ([Русский](beta/AGENT-FIRST.ru.md)) lets the operator pin scope, checks and budgets ahead of time.
 
 ## How it works
 

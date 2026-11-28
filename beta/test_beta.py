@@ -40,7 +40,7 @@ class BetaTests(unittest.TestCase):
                 self.assertEqual(receipt['model_calls'], 0)
                 self.assertEqual(rc, int(error is not None or free < sky.MIN_RUN_DISK_BYTES))
 
-    def test_default_onboarding_prepares_workspace_without_guided_task(self):
+    def test_onboarding_offers_client_registration_without_project_or_task(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             prefix = root / 'installation'
@@ -56,13 +56,13 @@ class BetaTests(unittest.TestCase):
             python.parent.mkdir(parents=True)
             python.touch()
             args = SimpleNamespace(prefix=str(prefix), install_only=False, login_only=False, container=False,
-                                   install_engine=False, model=None, project=None, guided=False)
+                                   install_engine=False, model=None, project=None, guided=False, codex=False)
             with patch.object(installer, 'verify_launch'), patch.object(installer.sys.stdin, 'isatty', return_value=True), \
                  patch.object(installer.subprocess, 'run') as command, \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 installer.onboard(source, args)
             self.assertEqual([call.args[0][4:] for call in command.call_args_list],
-                             [['doctor'], ['work', '--prepare']])
+                             [['doctor']])
 
     def test_work_selects_explicit_inputs_and_one_new_report(self):
         with tempfile.TemporaryDirectory() as tmp:

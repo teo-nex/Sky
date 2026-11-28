@@ -997,8 +997,9 @@ def main():
             else:
                 print(json.dumps({'ok': True, 'remote_revocation_confirmed': session.sign_out()}))
             return 0
-        if a.command in ('agent-init','agent-doctor','agent-remove','serve'):
-            handler={'agent-init':agent.init,'agent-doctor':agent.doctor,'agent-remove':agent.remove,'serve':agent.serve}[a.command]
+        if a.command in ('agent-config','agent-init','agent-doctor','agent-remove','serve'):
+            handler={'agent-config':agent.registration,'agent-init':agent.init,'agent-doctor':agent.doctor,
+                     'agent-remove':agent.remove,'serve':agent.serve}[a.command]
             value=handler(sys.modules[__name__],a)
             if value is not None:print(json.dumps(value,ensure_ascii=True))
             return 0

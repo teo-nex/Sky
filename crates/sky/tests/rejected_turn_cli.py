@@ -18,7 +18,7 @@ def main():
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--heartbeat', action='store_true', help='Also check empty SSE events after terminal finish')
-    parser.add_argument('--denied-read-recovery', action='store_true', help='Check the existing opt-in study-denied-read-recovery behavior')
+    parser.add_argument('--denied-read-recovery', action='store_true', help='Deprecated no-op: denied read/search recovery is always enabled')
     parser.add_argument('--reasoning-only', action='store_true', help='Check authentic reasoning-only length continuations')
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
@@ -40,7 +40,7 @@ def main():
         'incomplete_tool_response': ['incomplete_tool', 'read', 'stop'],
         'unknown_command': ['unknown_command'],
         'hidden_command_schema': ['unknown_command', 'read', 'stop'],
-        'foreign_read': ['foreign_read'],
+        'foreign_read': ['foreign_read', 'read', 'stop'],
         'pre_cancel': [],
         'zero_tool_budget': ['invalid', 'read'],
     }
@@ -51,7 +51,6 @@ def main():
         'context_limit': 'CONTEXT_LIMIT',
         'bad_finish': 'PROTOCOL_ERROR',
         'unknown_command': 'TOOL_FAILED',
-        'foreign_read': 'TOOL_FAILED',
         'pre_cancel': 'CANCELLED',
         'zero_tool_budget': 'TOOL_BUDGET_EXCEEDED',
     }
@@ -63,8 +62,9 @@ def main():
                      'reasoning_with_text':['reasoning_text','read','stop']}
         expected_error = {'reasoning_third':'OUTPUT_LIMIT'}
     if args.denied_read_recovery:
-        scenarios['foreign_read'] = ['foreign_read', 'read', 'stop']
-        expected_error.pop('foreign_read')
+        # Denied read/search recovery is now the default. Keep the flag as a
+        # no-op for older CI invocations that still pass it.
+        assert 'foreign_read' not in expected_error
     if args.heartbeat:
         for suffix in ('empty', 'empty_null_usage', 'empty_multiple', 'content', 'tool', 'index',
                        'finish', 'role', 'missing_delta', 'usage', 'extra_choice', 'missing_done'):
@@ -280,11 +280,13 @@ def main():
             assert result['turns'][0]['error'] == 'INVALID_TURN', result
             assert result['turns'][0]['tool_calls'] == [] and result['turns'][0]['tool_results'] == []
             assert result['tools_used'] == 1 and len(received) == 3, result
-        if name == 'foreign_read' and args.denied_read_recovery:
+        if name == 'foreign_read':
             assert result['tools_used'] == 2 and len(received) == 3, result
-            assert result['turns'][0]['tool_results'][0]['code'] == 'DENIED', result
-            assert any(m.get('role') == 'tool' and json.loads(m['content']).get('code') == 'DENIED'
-                       for m in received[1]['messages'])
+            denied = result['turns'][0]['tool_results'][0]
+            assert denied['code'] == 'DENIED', result
+            projected = [json.loads(m['content']) for m in received[1]['messages']
+                         if m.get('role') == 'tool' and json.loads(m['content']).get('code') == 'DENIED']
+            assert projected and 'not admitted by the task contract' in projected[0].get('message', ''), result
         if name in ('incomplete_response', 'incomplete_tool_response'):
             assert result['tools_used'] == 1, result
             assert result['turns'][0]['error'] == 'OUTPUT_LIMIT', result

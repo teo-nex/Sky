@@ -797,8 +797,10 @@ pub fn run_with_feedback(
                             // Scope rejection remains enforced. Only denied reads/searches
                             // may return feedback so the model can choose an admitted input.
                             // Writes, commands, UI actions and malformed replies stay terminal.
-                            let is_denied_read = cfg!(feature = "study-denied-read-recovery")
-                                && matches!(call.name.as_str(), "code_read" | "code_search")
+                            // A denied read/search returns no project bytes and cannot
+                            // expand the scope. Keep the session alive so the model can
+                            // correct its path instead of losing the whole turn.
+                            let is_denied_read = matches!(call.name.as_str(), "code_read" | "code_search")
                                 && code == Some("DENIED");
                             (is_official && is_inv) || is_edit_precondition || is_read_precondition || is_denied_read
                         } else if n == 7 {
@@ -1388,8 +1390,10 @@ pub fn run_resume(
                             // Scope rejection remains enforced. Only denied reads/searches
                             // may return feedback so the model can choose an admitted input.
                             // Writes, commands, UI actions and malformed replies stay terminal.
-                            let is_denied_read = cfg!(feature = "study-denied-read-recovery")
-                                && matches!(call.name.as_str(), "code_read" | "code_search")
+                            // A denied read/search returns no project bytes and cannot
+                            // expand the scope. Keep the session alive so the model can
+                            // correct its path instead of losing the whole turn.
+                            let is_denied_read = matches!(call.name.as_str(), "code_read" | "code_search")
                                 && code == Some("DENIED");
                             (is_official && is_inv) || is_edit_precondition || is_read_precondition || is_denied_read
                         } else if n == 7 {

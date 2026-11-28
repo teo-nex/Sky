@@ -20,17 +20,49 @@ pub const MAX_CHECKS: usize = 16;
 pub const MAX_TASK_CHARS: usize = 1000;
 
 const FORBIDDEN: &[&str] = &[
-    "private", "reference", ".git", ".hg", ".svn", "__pycache__", ".env", "credentials",
-    "secrets", ".ssh", ".aws", ".azure", ".gnupg", ".npmrc", ".pypirc", ".netrc",
+    "private",
+    "reference",
+    ".git",
+    ".hg",
+    ".svn",
+    "__pycache__",
+    ".env",
+    "credentials",
+    "secrets",
+    ".ssh",
+    ".aws",
+    ".azure",
+    ".gnupg",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
     ".git-credentials",
 ];
 const PUBLIC_DOT: &[&str] = &[
-    ".github", ".cargo", ".gitignore", ".gitattributes", ".editorconfig", ".clippy.toml",
-    ".eslintrc.json", ".eslintrc", ".prettierrc", ".prettierrc.json", ".npmignore",
+    ".github",
+    ".cargo",
+    ".gitignore",
+    ".gitattributes",
+    ".editorconfig",
+    ".clippy.toml",
+    ".eslintrc.json",
+    ".eslintrc",
+    ".prettierrc",
+    ".prettierrc.json",
+    ".npmignore",
 ];
 const IGNORED: &[&str] = &[
-    "node_modules", "target", "vendor", ".venv", "venv", ".next", ".cache", "dist", "build",
-    ".tox", ".pytest_cache",
+    "node_modules",
+    "target",
+    "vendor",
+    ".venv",
+    "venv",
+    ".next",
+    ".cache",
+    "dist",
+    "build",
+    ".tox",
+    ".pytest_cache",
 ];
 
 pub struct Selection {
@@ -53,7 +85,8 @@ impl Selection {
         }
         for (name, before) in &self.files {
             let current = root.read(name, MAX_FILE as usize)?;
-            if !current.is_some_and(|file| file.sha256 == before.sha256 && file.mode == before.mode) {
+            if !current.is_some_and(|file| file.sha256 == before.sha256 && file.mode == before.mode)
+            {
                 return Err(format!("Source changed during run; refusing apply: {name}"));
             }
         }
@@ -91,11 +124,14 @@ pub fn excluded_component(component: &str) -> bool {
 
 /// Mirrors the portable `relative()` boundary in `general_project.py`.
 pub fn validate_relative(name: &str) -> Result<(), String> {
-    validate_input(name,false)
+    validate_input(name, false)
 }
 
-fn validate_input(name:&str, allow_build:bool) -> Result<(),String> {
-    if name.is_empty() || name.len() > 240 || name.contains('\\') || name.contains(':')
+fn validate_input(name: &str, allow_build: bool) -> Result<(), String> {
+    if name.is_empty()
+        || name.len() > 240
+        || name.contains('\\')
+        || name.contains(':')
         || name.chars().any(|c| (c as u32) < 32)
     {
         return Err(format!("Invalid portable relative path: {name}"));
@@ -109,7 +145,10 @@ fn validate_input(name:&str, allow_build:bool) -> Result<(),String> {
             || component == "."
             || component == ".."
             || component.trim_end_matches([' ', '.']) != component
-            || (excluded_component(component) && !(allow_build && component.eq_ignore_ascii_case("build") && parts.peek().is_some()))
+            || (excluded_component(component)
+                && !(allow_build
+                    && component.eq_ignore_ascii_case("build")
+                    && parts.peek().is_some()))
             || is_windows_reserved(component)
         {
             return Err(format!("Invalid portable relative path: {name}"));
@@ -125,7 +164,11 @@ fn validate_input(name:&str, allow_build:bool) -> Result<(),String> {
 }
 
 fn is_windows_reserved(component: &str) -> bool {
-    let stem = component.split('.').next().unwrap_or(component).to_lowercase();
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or(component)
+        .to_lowercase();
     matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
         || (stem.len() == 4
             && (stem.starts_with("com") || stem.starts_with("lpt"))
@@ -133,11 +176,22 @@ fn is_windows_reserved(component: &str) -> bool {
             && stem.as_bytes()[3] != b'0')
 }
 
-pub(super) fn walk(project: &Path, relative: &str, out: &mut Vec<String>, depth: usize) -> Result<(), String> {
-    walk_filtered(project,relative,out,depth,false)
+pub(super) fn walk(
+    project: &Path,
+    relative: &str,
+    out: &mut Vec<String>,
+    depth: usize,
+) -> Result<(), String> {
+    walk_filtered(project, relative, out, depth, false)
 }
 
-fn walk_filtered(project: &Path, relative: &str, out: &mut Vec<String>, depth: usize, media:bool) -> Result<(), String> {
+fn walk_filtered(
+    project: &Path,
+    relative: &str,
+    out: &mut Vec<String>,
+    depth: usize,
+    media: bool,
+) -> Result<(), String> {
     if depth > 64 {
         return Err("Project directory nesting exceeds 64 levels".into());
     }
@@ -167,37 +221,82 @@ fn walk_filtered(project: &Path, relative: &str, out: &mut Vec<String>, depth: u
             return Err(format!("Symlink path forbidden: {child_rel}"));
         }
         if meta.is_dir() {
-            walk_filtered(project, &child_rel, out, depth + 1,media)?;
+            walk_filtered(project, &child_rel, out, depth + 1, media)?;
         } else if meta.is_file() {
-            if media && Path::new(&name).extension().and_then(|s|s.to_str()).is_some_and(|s|
-                matches!(s.to_ascii_lowercase().as_str(),"aac"|"avif"|"bmp"|"flac"|"gif"|"ico"|"jpeg"|"jpg"|"m4a"|"m4v"|"mkv"|"mov"|"mp3"|"mp4"|"ogg"|"ogv"|"png"|"tif"|"tiff"|"wav"|"webm"|"webp")) { continue; }
+            if media
+                && Path::new(&name)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| {
+                        matches!(
+                            s.to_ascii_lowercase().as_str(),
+                            "aac"
+                                | "avif"
+                                | "bmp"
+                                | "flac"
+                                | "gif"
+                                | "ico"
+                                | "jpeg"
+                                | "jpg"
+                                | "m4a"
+                                | "m4v"
+                                | "mkv"
+                                | "mov"
+                                | "mp3"
+                                | "mp4"
+                                | "ogg"
+                                | "ogv"
+                                | "png"
+                                | "tif"
+                                | "tiff"
+                                | "wav"
+                                | "webm"
+                                | "webp"
+                        )
+                    })
+            {
+                continue;
+            }
             out.push(child_rel);
             if out.len() > MAX_FILES {
                 return Err("Repository snapshot file-count limit exceeded".into());
             }
         } else {
-            return Err(format!("Only ordinary project files are supported: {child_rel}"));
+            return Err(format!(
+                "Only ordinary project files are supported: {child_rel}"
+            ));
         }
     }
     Ok(())
 }
 
 pub fn select(project: &Path, input_names: Option<&[String]>) -> Result<Selection, String> {
-    select_with(project,input_names,false,&[])
+    select_with(project, input_names, false, &[])
 }
 
-pub fn select_with(project:&Path,input_names:Option<&[String]>,media:bool,build:&[String]) -> Result<Selection,String> {
-    if media && input_names.is_some() { return Err("--exclude-media conflicts with --scoped".into()); }
+pub fn select_with(
+    project: &Path,
+    input_names: Option<&[String]>,
+    media: bool,
+    build: &[String],
+) -> Result<Selection, String> {
+    if media && input_names.is_some() {
+        return Err("--exclude-media conflicts with --scoped".into());
+    }
     let mut build = build.to_vec();
-    build.sort(); build.dedup();
+    build.sort();
+    build.dedup();
     for name in &build {
-        validate_input(name,true)?;
-        if !name.rsplit_once('/').is_some_and(|(parent,_)|parent.split('/').any(|s|s.eq_ignore_ascii_case("build"))) {
+        validate_input(name, true)?;
+        if !name
+            .rsplit_once('/')
+            .is_some_and(|(parent, _)| parent.split('/').any(|s| s.eq_ignore_ascii_case("build")))
+        {
             return Err("--include-build-file requires an exact path below build/".into());
         }
     }
-    let project = fs::canonicalize(project)
-        .map_err(|e| format!("--project does not resolve: {e}"))?;
+    let project =
+        fs::canonicalize(project).map_err(|e| format!("--project does not resolve: {e}"))?;
     if !project.is_dir() {
         return Err("--project must be a directory".into());
     }
@@ -206,7 +305,7 @@ pub fn select_with(project:&Path,input_names:Option<&[String]>,media:bool,build:
         Some(names_in) => {
             let mut seen = BTreeSet::new();
             for name in names_in {
-                validate_input(name,build.contains(name))?;
+                validate_input(name, build.contains(name))?;
                 if !seen.insert(name.clone()) {
                     continue;
                 }
@@ -222,10 +321,11 @@ pub fn select_with(project:&Path,input_names:Option<&[String]>,media:bool,build:
             }
             names.sort();
         }
-        None => walk_filtered(&project, "", &mut names, 0,media)?,
+        None => walk_filtered(&project, "", &mut names, 0, media)?,
     }
     names.extend(build.iter().cloned());
-    names.sort(); names.dedup();
+    names.sort();
+    names.dedup();
     if names.is_empty() {
         return Err("No selected project files".into());
     }
@@ -270,7 +370,12 @@ pub fn select_with(project:&Path,input_names:Option<&[String]>,media:bool,build:
         }
         files.insert(name, snapshot);
     }
-    Ok(Selection { files, scoped: input_names.is_some(),exclude_media:media,build })
+    Ok(Selection {
+        files,
+        scoped: input_names.is_some(),
+        exclude_media: media,
+        build,
+    })
 }
 
 /// Validates `--write`/`--create` against the selected snapshot.
@@ -285,7 +390,9 @@ pub fn validate_scope(
     for path in writes_in {
         validate_relative(path)?;
         if !selection.files.contains_key(path) {
-            return Err(format!("Writable paths must already exist and be selected: {path}"));
+            return Err(format!(
+                "Writable paths must already exist and be selected: {path}"
+            ));
         }
         writes.insert(path.clone());
     }
@@ -314,11 +421,15 @@ pub fn validate_scope(
         if fs::symlink_metadata(&target).is_ok() {
             return Err(format!("Create paths must be absent: {path}"));
         }
-        let parent = target.parent().ok_or_else(|| format!("Invalid create path: {path}"))?;
+        let parent = target
+            .parent()
+            .ok_or_else(|| format!("Invalid create path: {path}"))?;
         let meta = fs::symlink_metadata(parent)
             .map_err(|_| format!("Create path parent must exist: {path}"))?;
         if !meta.is_dir() || meta.file_type().is_symlink() {
-            return Err(format!("Create path parent must be a real directory: {path}"));
+            return Err(format!(
+                "Create path parent must be a real directory: {path}"
+            ));
         }
         if scoped && !input_dirs.contains(parent) {
             return Err(format!(
@@ -332,7 +443,9 @@ pub fn validate_scope(
         return Err("Declare 1-64 distinct writable paths across --write and --create".into());
     }
     if writes.len() + creates.len() > MAX_WRITABLE {
-        return Err(format!("Declare 1-{MAX_WRITABLE} distinct writable paths across --write and --create"));
+        return Err(format!(
+            "Declare 1-{MAX_WRITABLE} distinct writable paths across --write and --create"
+        ));
     }
     if writes.iter().any(|w| creates.contains(w)) {
         return Err("A path cannot be both --write and --create".into());
@@ -414,8 +527,12 @@ pub fn parse_command(text: &str) -> Result<Vec<String>, String> {
         return Err("Check must be a bounded argv command".into());
     }
     let bin = &mut argv[0];
-    if bin.is_empty() || bin.contains('/') || bin.contains('\\')
-        || !bin.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+    if bin.is_empty()
+        || bin.contains('/')
+        || bin.contains('\\')
+        || !bin
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
     {
         return Err("Use a tool basename in the pinned image PATH".into());
     }
@@ -426,10 +543,7 @@ pub fn parse_command(text: &str) -> Result<Vec<String>, String> {
 }
 
 pub fn validate_task(task: &str) -> Result<(), String> {
-    if task.trim().is_empty()
-        || task.chars().count() > MAX_TASK_CHARS
-        || task.contains('\0')
-    {
+    if task.trim().is_empty() || task.chars().count() > MAX_TASK_CHARS || task.contains('\0') {
         return Err(format!(
             "Task must contain 1-{MAX_TASK_CHARS} Unicode characters of nonblank text, without NUL"
         ));
@@ -460,7 +574,10 @@ mod tests {
         .unwrap();
         assert_eq!(&argv[..4], ["python3", "-I", "-B", "-c"]);
         assert!(argv[4].contains("answer.md"));
-        assert_eq!(parse_command(r#"python3 -c "print('\n')""#).unwrap()[2], r"print('\n')");
+        assert_eq!(
+            parse_command(r#"python3 -c "print('\n')""#).unwrap()[2],
+            r"print('\n')"
+        );
     }
 
     #[test]

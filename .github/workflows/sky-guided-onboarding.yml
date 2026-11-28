@@ -33,6 +33,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Fetch locked Rust dependencies for subsequent offline builds
+        run: cargo fetch --manifest-path crates/sky/Cargo.toml --locked
       - name: Run source tests
         shell: bash
         run: |

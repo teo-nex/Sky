@@ -673,6 +673,9 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
 }
 
 fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>, String> {
+    if crate::command::uses_macos_sandbox() || std::env::var_os("SKY_STANDALONE_OCI").is_some() || crate::builtin_check::supported(argv) {
+        return checks::validate_and_normalize_argv(argv).map_err(|_| UNSUPPORTED_COMMAND_CAPABILITY.to_string());
+    }
     if argv.is_empty() {
         return Err(UNSUPPORTED_COMMAND_CAPABILITY.to_string());
     }

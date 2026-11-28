@@ -275,7 +275,7 @@ fn current_snapshot(prepared: &Prepared) -> Result<revision::Snapshot, String> {
     Ok(snap)
 }
 
-fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>, String> {
+pub(crate) fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>, String> {
     if crate::builtin_check::supported(argv) { return Ok(argv.to_vec()); }
     if argv.is_empty() {
         return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());

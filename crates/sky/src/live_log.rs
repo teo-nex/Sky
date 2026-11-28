@@ -235,7 +235,7 @@ pub fn run_watch(target: &Path, once: bool) -> i32 {
             eprintln!("No Sky log found at {}", target.display());
             return 1;
         }
-        if once {
+        if once || target.join("RESULT.json").is_file() {
             return 0;
         }
         std::thread::sleep(Duration::from_millis(120));

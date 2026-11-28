@@ -18,17 +18,23 @@ use super::engine::{self, Engine};
 use super::receipt;
 use super::selection::{self, Selection};
 use super::util::{self, n, obj, opt_s, s, save_json};
-use super::{unique_id, Opts, VERSION};
+use super::{Opts, VERSION, unique_id};
 
 const MAX_RUN_SECONDS: u64 = 630;
 
 pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let started = Instant::now();
     let project = PathBuf::from(opts.one("project").ok_or("--project is required")?);
-    let project = fs::canonicalize(&project).map_err(|e| format!("--project does not resolve: {e}"))?;
+    let project =
+        fs::canonicalize(&project).map_err(|e| format!("--project does not resolve: {e}"))?;
     let base = fs::canonicalize(base).map_err(|e| format!("--base does not resolve: {e}"))?;
     if project == base || project.starts_with(&base) || base.starts_with(&project) {
         return Err("Project and installation must be disjoint".into());
+    }
+    if fs2::available_space(&base).map_err(|_| "Cannot determine available run space")?
+        < 5 * 1024 * 1024 * 1024
+    {
+        return Err("At least 5 GiB must be available on the installation volume".into());
     }
     let config = config::load(&base)?;
     let engine = engine::resolve(opts.one("engine"), engine::installed(&base).as_deref())?;
@@ -37,11 +43,20 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let mut task_stdin = String::new();
     let task = if opts.flag("task-stdin") {
         use std::io::Read;
-        if opts.one("task").is_some() || opts.flag("stdio") { return Err("Conflicting task input modes".into()); }
-        std::io::stdin().take(4001).read_to_string(&mut task_stdin).map_err(|_|"Invalid UTF-8 task")?;
-        if task_stdin.len()>4000 { return Err("Task exceeds byte limit".into()); }
+        if opts.one("task").is_some() || opts.flag("stdio") {
+            return Err("Conflicting task input modes".into());
+        }
+        std::io::stdin()
+            .take(4001)
+            .read_to_string(&mut task_stdin)
+            .map_err(|_| "Invalid UTF-8 task")?;
+        if task_stdin.len() > 4000 {
+            return Err("Task exceeds byte limit".into());
+        }
         Some(task_stdin.trim())
-    } else { opts.one("task") };
+    } else {
+        opts.one("task")
+    };
     if task.is_some() == task_file.is_some() {
         return Err("Use exactly one of --task or --task-file".into());
     }
@@ -56,7 +71,10 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         return Err("--check is required".into());
     }
     if checks.len() > selection::MAX_CHECKS {
-        return Err(format!("Declare 1-{} acceptance checks", selection::MAX_CHECKS));
+        return Err(format!(
+            "Declare 1-{} acceptance checks",
+            selection::MAX_CHECKS
+        ));
     }
     let timeout: u64 = opts
         .one("check-timeout")
@@ -68,7 +86,12 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let scoped = opts.flag("scoped");
     let reads = opts.all("read");
     let input_names = scoped_names(opts, &reads, &writes, task_file, &pinned, scoped)?;
-    let selection = selection::select_with(&project, input_names.as_deref(),opts.flag("exclude-media"),&opts.all("include-build-file"))?;
+    let selection = selection::select_with(
+        &project,
+        input_names.as_deref(),
+        opts.flag("exclude-media"),
+        &opts.all("include-build-file"),
+    )?;
     let scope = selection::validate_scope(&project, &selection, &writes, &creates, scoped)?;
 
     let commands: Vec<Vec<String>> = checks
@@ -84,7 +107,11 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let (goal, requirement) = match task_file {
         Some(name) => {
             let mut goal = contract::task_file_goal(name, &selection, &scope.writable)?;
-            if let Some(report) = opts.one("workspace-report") { goal.push_str(&format!(" Deliver the answer as UTF-8 Markdown at {report}.")); }
+            if let Some(report) = opts.one("workspace-report") {
+                goal.push_str(&format!(
+                    " Deliver the answer as UTF-8 Markdown at {report}."
+                ));
+            }
             (goal.clone(), goal)
         }
         None => {
@@ -120,13 +147,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         .collect();
     save_json(
         &run.join("SELECTION.json"),
-        &contract::selection_document(
-            &project,
-            &baseline_pairs,
-            scoped,
-            &commands,
-            engine.name(),
-        ),
+        &contract::selection_document(&project, &baseline_pairs, scoped, &commands, engine.name()),
     )?;
 
     let docs = contract::build(
@@ -143,28 +164,54 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     util::write_new(&run.join("task.contract"), sealed.as_bytes(), 0o600)?;
     let mut request = contract::request(&goal);
     if let Some(control) = opts.one("parent-feedback-control") {
-        if !cfg!(feature="study-parent-feedback") { return Err("Build sky-rs with study-parent-feedback".into()); }
+        if !cfg!(feature = "study-parent-feedback") {
+            return Err("Build sky-rs with study-parent-feedback".into());
+        }
         let folder = Path::new(control);
         let held = sky::native_fs::Root::open(folder)?;
-        if !folder.starts_with(base.join("runs")) { return Err("Invalid parent feedback directory".into()); }
-        let channel = obj(vec![("schema",n(1)),("run",s(run.display().to_string())),("state",s(run.join("state").display().to_string()))]);
-        held.create("PARENT-CHANNEL.json",sky::json::stringify(&channel).as_bytes(),0o600)?;
-        util::set_field(&mut request,"parent_feedback",JsonValue::Bool(true));
+        if !folder.starts_with(base.join("runs")) {
+            return Err("Invalid parent feedback directory".into());
+        }
+        let channel = obj(vec![
+            ("schema", n(1)),
+            ("run", s(run.display().to_string())),
+            ("state", s(run.join("state").display().to_string())),
+        ]);
+        held.create(
+            "PARENT-CHANNEL.json",
+            sky::json::stringify(&channel).as_bytes(),
+            0o600,
+        )?;
+        util::set_field(&mut request, "parent_feedback", JsonValue::Bool(true));
     }
     save_json(&run.join("request.json"), &request)?;
     let (worker_config, bridge) = if opts.flag("stdio") {
-        let bridge = super::provider::Bridge::relay(run.join("relay"),&config.model)?;
+        let bridge = super::provider::Bridge::relay(run.join("relay"), &config.model)?;
         let mut worker = config.clone();
         worker.base_url = bridge.url.clone();
         worker.api_key_env = "SKY_WORKER_ROUTE_TOKEN".into();
-        (worker,Some(bridge))
-    } else { config.worker_route(&base)? };
-    util::write_new(&run.join("config.json"), worker_config.text().as_bytes(), 0o600)?;
+        (worker, Some(bridge))
+    } else {
+        config.worker_route(&base)?
+    };
+    util::write_new(
+        &run.join("config.json"),
+        worker_config.text().as_bytes(),
+        0o600,
+    )?;
 
-    let cancel_path = opts.one("cancel-file").map(PathBuf::from)
+    let cancel_path = opts
+        .one("cancel-file")
+        .map(PathBuf::from)
         .or_else(|| std::env::var_os("SKY_CANCEL_FILE").map(PathBuf::from));
-    let (exit_code, timed_out, cancelled) =
-        spawn_worker(&run, &config.api_key_env, bridge.as_ref(), engine, &base, cancel_path.as_deref())?;
+    let (exit_code, timed_out, cancelled) = spawn_worker(
+        &run,
+        &config.api_key_env,
+        bridge.as_ref(),
+        engine,
+        &base,
+        cancel_path.as_deref(),
+    )?;
     drop(bridge);
     if timed_out || cancelled {
         return Err(format!(
@@ -182,7 +229,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
 
     let mut ok = exit_code == Some(0)
         && response.get("ok") == Some(&JsonValue::Bool(true))
-        && response.get("error").is_none_or(|v| matches!(v, JsonValue::Null));
+        && response
+            .get("error")
+            .is_none_or(|v| matches!(v, JsonValue::Null));
     let mut error: Option<String> = response
         .get("error")
         .and_then(JsonValue::as_str)
@@ -190,7 +239,14 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let mut receipt: Option<receipt::Receipt> = None;
     let mut writable_snaps = BTreeMap::new();
     if ok {
-        match validate_verified(&run, &response, &selection, &scope.writable, &scope.creates, &docs.check_ids) {
+        match validate_verified(
+            &run,
+            &response,
+            &selection,
+            &scope.writable,
+            &scope.creates,
+            &docs.check_ids,
+        ) {
             Ok((value, snaps)) => {
                 receipt = Some(value);
                 writable_snaps = snaps;
@@ -232,48 +288,103 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         ("applied", JsonValue::Bool(applied)),
         (
             "candidate",
-            if ok { s(run.join("state/prepared/workspace").display().to_string()) } else { JsonValue::Null },
+            if ok {
+                s(run.join("state/prepared/workspace").display().to_string())
+            } else {
+                JsonValue::Null
+            },
         ),
         ("artifacts", s(run.display().to_string())),
         ("seconds", JsonValue::Number(format!("{seconds:.3}"))),
         ("error", opt_s(apply_error.as_deref().or(error.as_deref()))),
         ("model", s(config.model.clone())),
-        ("model_provider", s(if config.chatgpt { "chatgpt" } else if config.base_url.starts_with("https://") { "custom" } else { "gateway" })),
-        ("run_id", s(run.file_name().unwrap_or_default().to_string_lossy())),
+        (
+            "model_provider",
+            s(if config.chatgpt {
+                "chatgpt"
+            } else if config.base_url.starts_with("https://") {
+                "custom"
+            } else {
+                "gateway"
+            }),
+        ),
+        (
+            "run_id",
+            s(run.file_name().unwrap_or_default().to_string_lossy()),
+        ),
         ("source_changed_without_apply", JsonValue::Bool(false)),
         ("usage", worker_usage(&response)),
     ]);
     if ok {
         if let Some(receipt) = &receipt {
-            util::set_field(&mut result, "candidate_revision", s(receipt.revision.clone()));
-            util::set_field(&mut result, "candidate_receipt_sha256", s(receipt.sha256.clone()));
+            util::set_field(
+                &mut result,
+                "candidate_revision",
+                s(receipt.revision.clone()),
+            );
+            util::set_field(
+                &mut result,
+                "candidate_receipt_sha256",
+                s(receipt.sha256.clone()),
+            );
         }
-        let changed = writable_snaps.iter().filter(|(name, candidate)| {
-            selection.files.get(*name).is_none_or(|original| original.sha256 != candidate.sha256)
-        }).count();
+        let changed = writable_snaps
+            .iter()
+            .filter(|(name, candidate)| {
+                selection
+                    .files
+                    .get(*name)
+                    .is_none_or(|original| original.sha256 != candidate.sha256)
+            })
+            .count();
         util::set_field(&mut result, "changed_file_count", n(changed as u64));
     }
     if let Some(name) = task_file {
-        util::set_field(&mut result, "status", s(if ok && apply_error.is_none() { "DONE" } else { "FAILED" }));
+        util::set_field(
+            &mut result,
+            "status",
+            s(if ok && apply_error.is_none() {
+                "DONE"
+            } else {
+                "FAILED"
+            }),
+        );
         util::set_field(&mut result, "task_input_sha256", s(baselines[name].clone()));
     }
     save_json(&run.join("RESULT.json"), &result)?;
     if opts.flag("stdio") {
-        println!("{}",sky::json::stringify(&obj(vec![("v",n(1)),("type",s("result")),("result",result.clone())])));
-    } else { println!("{}", sky::json::stringify(&result)); }
-    let code = if result.get("ok") == Some(&JsonValue::Bool(true)) { 0 } else { 1 };
+        println!(
+            "{}",
+            sky::json::stringify(&obj(vec![
+                ("v", n(1)),
+                ("type", s("result")),
+                ("result", result.clone())
+            ]))
+        );
+    } else {
+        println!("{}", sky::json::stringify(&result));
+    }
+    let code = if result.get("ok") == Some(&JsonValue::Bool(true)) {
+        0
+    } else {
+        1
+    };
     Ok((result, code))
 }
 
 fn parse_pinned(text: &str) -> Result<BTreeMap<String, String>, String> {
     let value = util::parse_json(text)?;
-    let fields = value.as_object().ok_or("Invalid pinned acceptance inputs")?;
+    let fields = value
+        .as_object()
+        .ok_or("Invalid pinned acceptance inputs")?;
     let mut pinned = BTreeMap::new();
     for (name, hash) in fields {
         selection::validate_relative(name)?;
         pinned.insert(
             name.clone(),
-            hash.as_str().ok_or("Invalid pinned acceptance inputs")?.to_string(),
+            hash.as_str()
+                .ok_or("Invalid pinned acceptance inputs")?
+                .to_string(),
         );
     }
     Ok(pinned)
@@ -299,7 +410,11 @@ fn scoped_names(
         let value = util::read_json(Path::new(path), 1_048_576)?;
         let rows = value.as_array().ok_or("Invalid scoped input manifest")?;
         for row in rows {
-            names.push(row.as_str().ok_or("Invalid scoped input manifest")?.to_string());
+            names.push(
+                row.as_str()
+                    .ok_or("Invalid scoped input manifest")?
+                    .to_string(),
+            );
         }
     }
     if let Some(name) = task_file {
@@ -313,7 +428,9 @@ fn scoped_names(
 }
 
 pub(super) fn host_check_supported(argv: &[String]) -> Result<(), String> {
-    if sky::builtin_check::supported(argv) { return Ok(()); }
+    if sky::builtin_check::supported(argv) {
+        return Ok(());
+    }
     if argv.first().map(String::as_str) != Some("python3") {
         return Err(
             "Host checks currently support python3 -I [-B] -c ...; use --engine native on macOS \
@@ -374,7 +491,8 @@ fn spawn_worker(
     if external_cancel.is_some_and(Path::exists) {
         return Ok((None, false, true));
     }
-    let exe = std::env::current_exe().map_err(|e| format!("cannot resolve sky-rs executable: {e}"))?;
+    let exe =
+        std::env::current_exe().map_err(|e| format!("cannot resolve sky-rs executable: {e}"))?;
     let stdout = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -395,10 +513,23 @@ fn spawn_worker(
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
     for name in [
-        "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TZ",
-        "XDG_RUNTIME_DIR", "SKY_STATUS_FILE", "SKY_EVENT_LOG",
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "LANG",
+        "LC_ALL",
+        "TZ",
+        "XDG_RUNTIME_DIR",
+        "SystemRoot",
+        "USERPROFILE",
+        "SKY_STATUS_FILE",
+        "SKY_EVENT_LOG",
     ] {
-        if bridge.is_some() && name == key_env {
+        if name == key_env {
             continue;
         }
         if let Some(value) = std::env::var_os(name) {
@@ -407,8 +538,8 @@ fn spawn_worker(
     }
     if let Some(bridge) = bridge {
         command.env("SKY_WORKER_ROUTE_TOKEN", &bridge.token);
-    } else if let Some(value) = std::env::var_os(key_env) {
-        command.env(key_env, value);
+    } else {
+        return Err("Missing isolated worker route".into());
     }
     if engine == Engine::NativeMacos {
         command.env("SKY_NATIVE_SANDBOX", "1");
@@ -431,12 +562,17 @@ fn spawn_worker(
             }
         }
     }
-    let mut child = command.spawn().map_err(|e| format!("cannot start model worker: {e}"))?;
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("cannot start model worker: {e}"))?;
     let started = Instant::now();
     let cancel_file = run.join("state/cancel");
     let cancel_source = run.join("cancel");
     loop {
-        match child.try_wait().map_err(|e| format!("cannot wait for model worker: {e}"))? {
+        match child
+            .try_wait()
+            .map_err(|e| format!("cannot wait for model worker: {e}"))?
+        {
             Some(status) => return Ok((status.code(), false, false)),
             None => {}
         }
@@ -445,8 +581,7 @@ fn spawn_worker(
             terminate(&mut child, cancel_file);
             return Ok((None, true, false));
         }
-        if cancel_source.exists() || external_cancel.is_some_and(Path::exists)
-        {
+        if cancel_source.exists() || external_cancel.is_some_and(Path::exists) {
             let _ = write_cancel(&cancel_file, &cancel_source);
             terminate(&mut child, cancel_file);
             return Ok((None, false, true));
@@ -492,7 +627,13 @@ fn validate_verified(
     writable: &[String],
     creates: &[String],
     check_ids: &[String],
-) -> Result<(receipt::Receipt, BTreeMap<String, sky::native_fs::FileSnapshot>), String> {
+) -> Result<
+    (
+        receipt::Receipt,
+        BTreeMap<String, sky::native_fs::FileSnapshot>,
+    ),
+    String,
+> {
     let receipt = receipt::load(&run.join("state"))?;
     if receipt::last_verification_revision(response) != Some(receipt.revision.as_str()) {
         return Err("Candidate receipt does not match the acceptance revision".into());
@@ -512,7 +653,9 @@ fn validate_verified(
     }
     for name in receipt.files.keys() {
         if !selection.files.contains_key(name) && !creates.contains(name) {
-            return Err(format!("Candidate contains a file outside the sealed scope: {name}"));
+            return Err(format!(
+                "Candidate contains a file outside the sealed scope: {name}"
+            ));
         }
     }
     let snaps = receipt.capture(&candidate, writable)?;
@@ -531,7 +674,9 @@ fn worker_usage(response: &JsonValue) -> JsonValue {
     let mut counts = [0u64; 3];
     if let Some(turns) = turns {
         for turn in turns {
-            let Some(usage) = turn.get("usage") else { continue };
+            let Some(usage) = turn.get("usage") else {
+                continue;
+            };
             let details = usage
                 .get("prompt_tokens_details")
                 .or_else(|| usage.get("input_tokens_details"));
@@ -579,7 +724,11 @@ fn worker_usage(response: &JsonValue) -> JsonValue {
         ("output_tokens", val(1)),
         (
             "cached_input_tokens",
-            if attempts > 0 && counts[2] == attempts { n(known[2]) } else { JsonValue::Null },
+            if attempts > 0 && counts[2] == attempts {
+                n(known[2])
+            } else {
+                JsonValue::Null
+            },
         ),
         (
             "known_tokens",
@@ -607,13 +756,21 @@ mod tests {
     #[test]
     fn host_checks_require_python_shape() {
         let ok = vec![
-            "python3".into(), "-I".into(), "-B".into(), "-c".into(), "print(1)".into(),
+            "python3".into(),
+            "-I".into(),
+            "-B".into(),
+            "-c".into(),
+            "print(1)".into(),
         ];
         assert!(host_check_supported(&ok).is_ok());
         let bad = vec!["cargo".into(), "test".into()];
         assert!(host_check_supported(&bad).is_err());
         let extra = vec![
-            "python3".into(), "-I".into(), "-c".into(), "print(1)".into(), "x".into(),
+            "python3".into(),
+            "-I".into(),
+            "-c".into(),
+            "print(1)".into(),
+            "x".into(),
         ];
         assert!(host_check_supported(&extra).is_err());
     }

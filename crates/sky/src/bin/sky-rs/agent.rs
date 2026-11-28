@@ -56,7 +56,12 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         .collect();
     let names: Vec<_> = names.into_iter().collect();
     let build = opts.all("include-build-file");
-    let selected = selection::select_with(&project, scoped.then_some(names.as_slice()),opts.flag("exclude-media"),&build)?;
+    let selected = selection::select_with(
+        &project,
+        scoped.then_some(names.as_slice()),
+        opts.flag("exclude-media"),
+        &build,
+    )?;
     let scope = selection::validate_scope(&project, &selected, &writes, &creates, scoped)?;
     let mut check_inputs = Vec::new();
     for name in pinned.into_iter().collect::<BTreeSet<_>>() {
@@ -96,20 +101,32 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     if scoped {
         util::set_field(&mut policy, "scoped_inputs", strings(&names));
     }
-    if opts.flag("exclude-media") { util::set_field(&mut policy,"exclude_media",JsonValue::Bool(true)); }
-    if !build.is_empty() { util::set_field(&mut policy,"include_build_files",strings(&build)); }
+    if opts.flag("exclude-media") {
+        util::set_field(&mut policy, "exclude_media", JsonValue::Bool(true));
+    }
+    if !build.is_empty() {
+        util::set_field(&mut policy, "include_build_files", strings(&build));
+    }
     if opts.flag("parent-feedback") {
-        if !cfg!(feature="study-parent-feedback") { return Err("Build sky-rs with study-parent-feedback".into()); }
-        util::set_field(&mut policy,"parent_feedback",JsonValue::Bool(true));
+        if !cfg!(feature = "study-parent-feedback") {
+            return Err("Build sky-rs with study-parent-feedback".into());
+        }
+        util::set_field(&mut policy, "parent_feedback", JsonValue::Bool(true));
     }
     if opts.flag("codex-handoff-only") {
-        if !opts.flag("codex") || opts.flag("parent-feedback") { return Err("Handoff requires --codex without parent feedback".into()); }
-        util::set_field(&mut policy,"handoff_only",JsonValue::Bool(true));
+        if !opts.flag("codex") || opts.flag("parent-feedback") {
+            return Err("Handoff requires --codex without parent feedback".into());
+        }
+        util::set_field(&mut policy, "handoff_only", JsonValue::Bool(true));
     }
-    if let Some(session) = opts.one("session-identity") { util::set_field(&mut policy,"session",s(session)); }
+    if let Some(session) = opts.one("session-identity") {
+        util::set_field(&mut policy, "session", s(session));
+    }
     for &(key, file) in NATIVE_PINS {
-        if file=="runtime/python.path" && !base.join(file).try_exists().map_err(|e|e.to_string())? {
-            util::set_field(&mut policy,key,s("absent"));
+        if file == "runtime/python.path"
+            && !base.join(file).try_exists().map_err(|e| e.to_string())?
+        {
+            util::set_field(&mut policy, key, s("absent"));
             continue;
         }
         let text = sky::contract::read_control_file(&base.join(file))?;
@@ -125,10 +142,24 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     verify_standalone(&path, &sha, exe.clone())?;
-    registration(&path, &sha, &exe, if config.chatgpt {""} else {&config.api_key_env})
+    registration(
+        &path,
+        &sha,
+        &exe,
+        if config.chatgpt {
+            ""
+        } else {
+            &config.api_key_env
+        },
+    )
 }
 
-pub(super) fn registration(path: &Path, sha: &str, exe: &Path, key_env: &str) -> Result<JsonValue, String> {
+pub(super) fn registration(
+    path: &Path,
+    sha: &str,
+    exe: &Path,
+    key_env: &str,
+) -> Result<JsonValue, String> {
     let path = path.to_str().ok_or("Non-Unicode policy path")?;
     let args = [
         "serve",
@@ -150,8 +181,16 @@ pub(super) fn registration(path: &Path, sha: &str, exe: &Path, key_env: &str) ->
                     s(exe.to_str().ok_or("Non-Unicode executable path")?),
                 ),
                 ("args", JsonValue::Array(args.into_iter().map(s).collect())),
-                ("env_vars", JsonValue::Array(if key_env.is_empty() {vec![]} else {vec![s(key_env)]})),
-                ("startup_timeout_sec", n(20)),("tool_timeout_sec", n(720)),
+                (
+                    "env_vars",
+                    JsonValue::Array(if key_env.is_empty() {
+                        vec![]
+                    } else {
+                        vec![s(key_env)]
+                    }),
+                ),
+                ("startup_timeout_sec", n(20)),
+                ("tool_timeout_sec", n(720)),
             ]),
         ),
     ]))
@@ -161,11 +200,20 @@ pub fn remove(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     if !opts.flag("yes") {
         return Err("Revoking a registration requires --yes and --policy-sha256".into());
     }
-    let hash = opts.one("policy-sha256").ok_or("--policy-sha256 is required")?;
-    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+    let hash = opts
+        .one("policy-sha256")
+        .ok_or("--policy-sha256 is required")?;
+    if hash.len() != 64
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
         return Err("Invalid SHA-256".into());
     }
-    let folder = base.canonicalize().map_err(|err| err.to_string())?.join("policies");
+    let folder = base
+        .canonicalize()
+        .map_err(|err| err.to_string())?
+        .join("policies");
     let file = format!("{hash}.json");
     if let Some(path) = opts.one("policy") {
         if Path::new(path) != folder.join(&file) {
@@ -175,7 +223,10 @@ pub fn remove(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     // Only remove the content-addressed operator policy; retained runs belong
     // to the operator and revocation does not cancel an already running job.
     sky::native_fs::Root::open(&folder)?.remove(&file, hash)?;
-    Ok(obj(vec![("ok", JsonValue::Bool(true)), ("revoked", s(hash))]))
+    Ok(obj(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("revoked", s(hash)),
+    ]))
 }
 
 pub fn doctor(opts: &Opts) -> Result<JsonValue, String> {

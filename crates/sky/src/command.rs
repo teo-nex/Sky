@@ -34,14 +34,12 @@ pub fn probe_macos_sandbox(root: &std::path::Path) -> Result<(), String> {
     };
     let row = crate::sealed::PolicyRow {
         id: "doctor".into(),
-        argv: vec!["python3".into(), "-I".into(), "-B".into(), "-c".into(), String::from(
-            "from pathlib import Path\nimport os, socket\n"
-        ) + "assert Path('input').read_text() == 'sky'\n"
-          + "Path('input').write_text('disposable')\n"
-          + "for operation in (lambda: Path(os.environ['SKY_SEALED_WORKSPACE'], 'input').write_text('forbidden'), lambda: socket.socket().bind(('127.0.0.1', 0))):\n"
-          + " try: operation()\n"
-          + " except PermissionError: pass\n"
-          + " else: raise AssertionError('sandbox isolation failed')"],
+        argv: vec!["bash".into(), "--noprofile".into(), "--norc".into(), "-c".into(),
+            r#"IFS= read -r -n 3 value < input && [[ $value == sky ]] || exit 1
+printf disposable > input || exit 2
+if printf forbidden > "$SKY_SEALED_WORKSPACE/input"; then exit 3; fi
+if exec 3<>/dev/udp/127.0.0.1/9; then exit 4; fi
+exit 0"#.into()],
         cwd: ".".into(),
         timeout: 15,
     };

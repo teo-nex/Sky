@@ -5,8 +5,7 @@
 //! Execution-engine selection.
 //!
 //! Checks always seal the operator's raw argv. The engine only decides where
-//! that argv runs. No engine is assumed to be installed: host execution is the
-//! fallback, and container engines are reported but not silently substituted.
+//! that argv runs. Missing or unsupported engines never fall back to host.
 
 use std::path::{Path, PathBuf};
 
@@ -16,9 +15,9 @@ pub enum Engine {
     NativeMacos,
     /// Ordinary host process. On Linux this is the current non-native backend.
     Host,
-    /// Reserved for the owner's Podman direction; not implemented in this draft.
+    /// Rootless or operator-configured local Podman service.
     Podman,
-    /// Reserved; not implemented in this draft.
+    /// Local Docker Engine or Docker Desktop.
     Docker,
 }
 
@@ -37,9 +36,14 @@ impl Engine {
 pub fn resolve(requested: Option<&str>, installed: Option<&str>) -> Result<Engine, String> {
     let requested = requested.unwrap_or("auto");
     let engine = match requested {
-        "auto" => match installed.ok_or("Missing or invalid engine marker; refusing to select a fallback")? {
+        "auto" => match installed
+            .ok_or("Missing or invalid engine marker; refusing to select a fallback")?
+        {
             "native_macos" => Engine::NativeMacos,
-            "host" => return Err("Host checks are unsandboxed; explicitly select --engine host for trusted checks".into()),
+            "host" => return Err(
+                "Host checks are unsandboxed; explicitly select --engine host for trusted checks"
+                    .into(),
+            ),
             "podman" => Engine::Podman,
             "docker" => Engine::Docker,
             other => return Err(format!("unknown installed engine '{other}'")),
@@ -54,9 +58,10 @@ pub fn resolve(requested: Option<&str>, installed: Option<&str>) -> Result<Engin
         Engine::NativeMacos if !cfg!(target_os = "macos") => {
             Err("native macOS sandbox is only available on macOS".into())
         }
-        Engine::Podman | Engine::Docker if installed != Some(engine.name()) => {
-            Err(format!("Configure a pinned {} image and local endpoint with setup first", engine.name()))
-        }
+        Engine::Podman | Engine::Docker if installed != Some(engine.name()) => Err(format!(
+            "Configure a pinned {} image and local endpoint with setup first",
+            engine.name()
+        )),
         _ => Ok(engine),
     }
 }
@@ -125,7 +130,7 @@ mod tests {
     fn container_engines_fail_explicitly() {
         assert!(resolve(Some("podman"), None).is_err());
         assert!(resolve(Some("docker"), None).is_err());
-        assert_eq!(resolve(None,Some("docker")).unwrap(),Engine::Docker);
+        assert_eq!(resolve(None, Some("docker")).unwrap(), Engine::Docker);
     }
 
     #[test]

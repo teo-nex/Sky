@@ -1,0 +1,163 @@
+# sky-rs: draft Rust port of `beta/sky.py`
+
+Status: **draft**. This document is the Stage 1 blueprint for replacing the
+Python launcher with a native Rust launcher while reusing the `sky` library
+already in this repository.
+
+Base: `origin/main` `57b694e` (post-4.6) with the owner's native-runtime
+commits `f040313` (pure-Rust native macOS sandbox, MCP stdio server, live
+observability) and `8039f8e` (custom HTTPS OpenAI-compatible provider bridge
+and opencode-go preset) merged in. The merge keeps main's newer macOS sandbox
+and post-4.6 fixes while adding the MCP server, live log, native CLI, and custom
+provider bridge. The `sky-rs` port is layered on top.
+
+## Problem
+
+`beta/sky.py` is the operator launcher around the Rust core. It owns argument
+parsing, project selection/snapshot, contract drafting, sealing, the model
+invocation, candidate validation, apply, and the interactive/agent commands.
+
+The launcher wraps operator checks with `runtime/check_runner.py:wrapper()`
+before sealing except on the macOS native path. That wrapper copies the
+workspace into `/scratch/check-project`, which is correct for an OCI worker but
+wrong for host/native execution: the non-native `model` backend executes the
+sealed argv in a host process, so a wrapped argv looks for `/work` and
+`/scratch` and fails. `code_verify` then reports `INTEGRITY_ERROR`.
+
+The port fixes this by making check argv a property of the execution engine:
+
+- **Host/native engine**: seal and execute the operator's raw argv. On macOS
+  the merged core runs that raw argv inside Seatbelt (`sandbox-exec`), with a
+  disposable writable copy of the workspace.
+- **Container engine** (Podman on macOS; rootless Podman or Docker on Linux):
+  seal the raw argv too, and let the engine layer perform any
+  workspace-to-sandbox translation at execution time.
+
+The model loop, sealed envelope, workspace, checks, and apply primitives stay in
+the existing Rust core; the launcher does not reimplement them.
+
+## Architecture
+
+```
+crates/sky/src/bin/sky-rs/
+  main.rs        argument parsing + dispatch + top-level error envelope
+  engine.rs      execution-engine abstraction and detection (native/host/podman/docker)
+  config.rs      setup/doctor/config validation; ChatGPT and remote bridge stubs
+  selection.rs   project walk, scoped inputs, path and size admission
+  contract.rs    draft/operator construction, seal, model request
+  worker.rs      internal `__model-worker` entry point (model loop child)
+  runner.rs      run orchestration, model child, result assembly
+  receipt.rs     verified-candidate receipt validation and apply/rollback
+  stubs.rs       commands that are deliberately not ported yet
+```
+
+Reused core modules:
+
+- `contract` (path syntax), `sealed` (`Draft`, `Policy`, `Budgets`,
+  `PolicyRow`), `envelope::seal/validate`
+- `model_cli_input::{load, Inputs}` and `model_cli_runtime::run`
+- `json`, `native_fs::Root`, `sha256`
+- `model_client` for the optional `doctor --check-model` probe
+
+`crates/sky/src/bin/sky-rs/main.rs` carries `#![forbid(unsafe_code)]`. The
+library it links is platform code; the only launcher-driven library change is
+the opt-in host-check adapter described below.
+
+## Execution engine
+
+The launcher never assumes Docker.
+
+| Platform | Default for this draft | Future engine |
+| --- | --- | --- |
+| macOS | `native_macos` (Seatbelt, raw argv) | Podman `sky-podman` machine |
+| Linux | `host` (raw argv) | rootless Podman or Docker |
+| Windows | `host` | existing OCI helper path |
+
+`setup --native-sandbox` selects the macOS Seatbelt path; on other platforms it
+is an error. `--engine auto|native|host|podman|docker` is accepted by `run`.
+`auto` resolves to `native_macos` when the installed `runtime/engine.json` says
+so, otherwise `host`. Selecting `podman`/`docker` fails with a clear
+"engine execution not ported yet" error instead of silently running on the
+host. `doctor` reports which engines are present (including
+`/opt/homebrew/bin/podman` on macOS) but does not require one.
+
+Container image provisioning (`setup --pull-image`, image profile, OCI
+self-test) is not ported yet. `setup` records `runtime/engine.json` with the
+selected non-container engine and `container_profile: "not_ported"` so the
+limitation is visible in artifacts rather than hidden.
+
+### Draft compatibility change in the core
+
+The existing non-native `model` backend otherwise reaches the Python OCI helper,
+which is why the raw-argv fix cannot be exercised on a host without a host
+adapter. This draft adds an opt-in host adapter in
+`crates/sky/src/command.rs`, enabled only by `SKY_HOST_CHECKS=1`, on Linux and
+macOS. It:
+
+- copies the sealed workspace to a disposable scratch directory,
+- executes the sealed raw argv with no shell and no container,
+- bounds output, timeout, and process group, and
+- still relies on `Prepared::verify` / `workspace_revision` to reject mutation.
+
+The launcher sets that variable only for `--engine host` on Linux/macOS. On
+macOS the default `native_macos` engine instead sets `SKY_NATIVE_SANDBOX=1` and
+uses the merged core's Seatbelt path. This adapter is a small, explicitly gated
+library change and is the main review point against the core security boundary;
+host checks are unsandboxed by design in this draft.
+
+## Model execution
+
+The parent launcher spawns itself as an internal `__model-worker` child with a
+small allowlisted environment. That child loads `config.json` + `request.json`
+through `model_cli_input::load` and calls `model_cli_runtime::run`. This mirrors
+the Python launcher's bounded subprocess, avoids mutating the launcher's
+environment (Rust 2024 `set_var` is unsafe and this crate forbids unsafe), and
+lets the parent set `SKY_NATIVE_SANDBOX=1` only for the worker.
+
+The merged branch retains the complete Python custom-provider bridge
+(`beta/custom_provider.py`, `setup --provider`, and the run/doctor wiring).
+The Rust launcher does not yet include a TLS/SSE bridge, so `sky-rs setup
+--provider` fails with "not ported yet" and points at the Python launcher.
+Local OpenAI-compatible gateways at `http://127.0.0.1:PORT/v1` are fully
+supported by `sky-rs`.
+
+## Run pipeline (ported)
+
+1. Resolve `--base` (installation root), project, config, and engine.
+2. Admit task (`--task` or `--task-file`), writable paths, and 1..16 checks.
+3. Select the project snapshot (whole project or `--scoped` inputs), applying
+   the public boundary (no private dirs, symlinks, hard links, >4 MiB files,
+   >32 MiB total, >2048 files, case collisions).
+4. Snapshot selected files into the run's public project.
+5. Build draft and operator JSON with **raw check argv**, then call
+   `sky::envelope::seal`.
+6. Spawn the model worker; capture `stdout.json` and `stderr.log`.
+7. Require `state/VERIFIED-CANDIDATE.json`, validate the candidate workspace
+   against the receipt, and optionally apply to the source project with
+   `Root::create`/`Root::replace` plus rollback.
+8. Write `RESULT.json` and exit 0 only for a verified (and, if requested,
+   applied) result.
+
+## Command status
+
+Ported: `run` (host/native engine), `setup` (local gateway config only),
+`doctor` (config/key/engine report, optional model probe), `serve` (native MCP
+stdio server), `--version`.
+
+Stubbed with an explicit error: `setup --chatgpt`, `setup --provider`,
+`chatgpt-login`, `chatgpt-logout`, `uninstall`, `agent-init`, `agent-doctor`,
+`agent-remove`, `onboard`, `connect`, `demo`, `benchmark`, container-engine
+execution, and container/image provisioning.
+
+`setup --chatgpt` fails with `not ported yet`; a full Rust OAuth/SSE bridge is
+out of scope for this draft. The Python launcher keeps both ChatGPT and custom
+provider support.
+
+## Tests
+
+- Unit tests for command parsing, path admission, contract shape (raw argv),
+  engine resolution, and receipt validation.
+- Existing `cargo test --manifest-path crates/sky/Cargo.toml --lib` must stay
+  green.
+- End-to-end proof on a tiny project: write `OK` to `answer.md`, check with a
+  host `python3 -I -B -c ...` command, local gateway, no container.

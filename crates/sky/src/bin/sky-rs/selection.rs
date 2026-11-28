@@ -1,0 +1,432 @@
+// Sky by NEXCORE · Created by Teo
+// Copyright (c) 2026 Teo
+// SPDX-License-Identifier: MPL-2.0
+
+//! Public project selection and writable-scope admission.
+//!
+//! The launcher mirrors `beta/runtime/general_project.py` for the public
+//! boundary, then relies on the core's `Root` for race-resistant reads. Check
+//! argv stays raw; this module only splits it into an argv vector.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use sky::native_fs::{FileSnapshot, Root};
+
+pub const MAX_FILE: u64 = 4 * 1024 * 1024;
+pub const MAX_TOTAL: u64 = 32 * 1024 * 1024;
+pub const MAX_FILES: usize = 2048;
+pub const MAX_WRITABLE: usize = 64;
+pub const MAX_CHECKS: usize = 16;
+pub const MAX_TASK_CHARS: usize = 1000;
+
+const FORBIDDEN: &[&str] = &[
+    "private", "reference", ".git", ".hg", ".svn", "__pycache__", ".env", "credentials",
+    "secrets", ".ssh", ".aws", ".azure", ".gnupg", ".npmrc", ".pypirc", ".netrc",
+    ".git-credentials",
+];
+const PUBLIC_DOT: &[&str] = &[
+    ".github", ".cargo", ".gitignore", ".gitattributes", ".editorconfig", ".clippy.toml",
+    ".eslintrc.json", ".eslintrc", ".prettierrc", ".prettierrc.json", ".npmignore",
+];
+const IGNORED: &[&str] = &[
+    "node_modules", "target", "vendor", ".venv", "venv", ".next", ".cache", "dist", "build",
+    ".tox", ".pytest_cache",
+];
+
+pub struct Selection {
+    pub files: BTreeMap<String, FileSnapshot>,
+}
+
+impl Selection {
+    pub fn names(&self) -> Vec<String> {
+        self.files.keys().cloned().collect()
+    }
+
+    pub fn baselines(&self) -> BTreeMap<String, String> {
+        self.files
+            .iter()
+            .map(|(k, v)| (k.clone(), v.sha256.clone()))
+            .collect()
+    }
+}
+
+pub struct Scope {
+    pub creates: Vec<String>,
+    pub writable: Vec<String>,
+}
+
+pub fn excluded_component(component: &str) -> bool {
+    let lower = component.to_lowercase();
+    (component.starts_with('.') && !PUBLIC_DOT.contains(&component))
+        || IGNORED.contains(&lower.as_str())
+        || lower.starts_with(".env.")
+        || lower.ends_with(".pem")
+        || lower.ends_with(".key")
+        || lower.ends_with(".p12")
+        || lower.ends_with(".pfx")
+}
+
+/// Mirrors the portable `relative()` boundary in `general_project.py`.
+pub fn validate_relative(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 240 || name.contains('\\') || name.contains(':')
+        || name.chars().any(|c| (c as u32) < 32)
+    {
+        return Err(format!("Invalid portable relative path: {name}"));
+    }
+    if name.starts_with('/') {
+        return Err(format!("Invalid portable relative path: {name}"));
+    }
+    for component in name.split('/') {
+        if component.is_empty()
+            || component == "."
+            || component == ".."
+            || component.trim_end_matches([' ', '.']) != component
+            || excluded_component(component)
+            || is_windows_reserved(component)
+        {
+            return Err(format!("Invalid portable relative path: {name}"));
+        }
+        if component.starts_with('.') && !PUBLIC_DOT.contains(&component) {
+            return Err(format!("Invalid portable relative path: {name}"));
+        }
+        if FORBIDDEN.contains(&component.to_lowercase().as_str()) {
+            return Err(format!("Unsafe/private/nonportable project path: {name}"));
+        }
+    }
+    Ok(())
+}
+
+fn is_windows_reserved(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or(component).to_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4
+            && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0')
+}
+
+fn walk(project: &Path, relative: &str, out: &mut Vec<String>, depth: usize) -> Result<(), String> {
+    if depth > 64 {
+        return Err("Project directory nesting exceeds 64 levels".into());
+    }
+    let dir = if relative.is_empty() {
+        project.to_path_buf()
+    } else {
+        project.join(relative)
+    };
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(|e| format!("cannot list '{}': {e}", dir.display()))? {
+        let entry = entry.map_err(|e| format!("cannot list '{}': {e}", dir.display()))?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| format!("non-UTF-8 path under '{}'", dir.display()))?;
+        entries.push(name);
+    }
+    entries.sort();
+    for name in entries {
+        if excluded_component(&name) {
+            continue;
+        }
+        let child_rel = if relative.is_empty() {
+            name.clone()
+        } else {
+            format!("{relative}/{name}")
+        };
+        validate_relative(&child_rel)?;
+        let meta = fs::symlink_metadata(dir.join(&name))
+            .map_err(|e| format!("cannot inspect '{child_rel}': {e}"))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("Symlink path forbidden: {child_rel}"));
+        }
+        if meta.is_dir() {
+            walk(project, &child_rel, out, depth + 1)?;
+        } else if meta.is_file() {
+            out.push(child_rel);
+        } else {
+            return Err(format!("Only ordinary project files are supported: {child_rel}"));
+        }
+    }
+    Ok(())
+}
+
+pub fn select(project: &Path, input_names: Option<&[String]>) -> Result<Selection, String> {
+    let project = fs::canonicalize(project)
+        .map_err(|e| format!("--project does not resolve: {e}"))?;
+    if !project.is_dir() {
+        return Err("--project must be a directory".into());
+    }
+    let mut names = Vec::new();
+    match input_names {
+        Some(names_in) => {
+            let mut seen = BTreeSet::new();
+            for name in names_in {
+                validate_relative(name)?;
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                let meta = fs::symlink_metadata(project.join(name))
+                    .map_err(|_| format!("Scoped input file is missing: {name}"))?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!("Scoped input is a symlink: {name}"));
+                }
+                if !meta.is_file() {
+                    return Err(format!("Scoped input is not a regular file: {name}"));
+                }
+                names.push(name.clone());
+            }
+            names.sort();
+        }
+        None => walk(&project, "", &mut names, 0)?,
+    }
+    if names.is_empty() {
+        return Err("No selected project files".into());
+    }
+    if names.len() > MAX_FILES {
+        return Err(format!(
+            "Repository snapshot file-count limit exceeded: at least {} selected files (limit: {}).",
+            names.len(),
+            MAX_FILES
+        ));
+    }
+
+    let root = Root::open(&project)?;
+    let mut files = BTreeMap::new();
+    let mut folded = BTreeSet::new();
+    let mut total: u64 = 0;
+    for name in names {
+        let meta = fs::symlink_metadata(project.join(&name))
+            .map_err(|_| format!("cannot inspect scoped input '{name}'"))?;
+        if meta.len() > MAX_FILE {
+            return Err(format!(
+                "Repository snapshot per-file limit exceeded: {name:?} is {} bytes (limit: {} bytes).",
+                meta.len(),
+                MAX_FILE
+            ));
+        }
+        let fold = sky::contract::security_name_fold(&name);
+        if !folded.insert(fold) {
+            return Err("Case-colliding project paths".into());
+        }
+        let snapshot = root
+            .read(&name, MAX_FILE as usize)?
+            .ok_or_else(|| format!("Selected file disappeared: {name}"))?;
+        if snapshot.mode & 0o7000 != 0 {
+            return Err(format!("Special mode on selected file: {name}"));
+        }
+        total = total.saturating_add(snapshot.bytes.len() as u64);
+        if total > MAX_TOTAL {
+            return Err(format!(
+                "Repository snapshot total-size limit exceeded: at least {total} bytes (limit: {} bytes).",
+                MAX_TOTAL
+            ));
+        }
+        files.insert(name, snapshot);
+    }
+    Ok(Selection { files })
+}
+
+/// Validates `--write`/`--create` against the selected snapshot.
+pub fn validate_scope(
+    project: &Path,
+    selection: &Selection,
+    writes_in: &[String],
+    creates_in: &[String],
+    scoped: bool,
+) -> Result<Scope, String> {
+    let mut writes = BTreeSet::new();
+    for path in writes_in {
+        validate_relative(path)?;
+        if !selection.files.contains_key(path) {
+            return Err(format!("Writable paths must already exist and be selected: {path}"));
+        }
+        writes.insert(path.clone());
+    }
+    let mut creates = BTreeSet::new();
+    let mut occupied: BTreeSet<String> = selection
+        .files
+        .keys()
+        .map(|name| sky::contract::security_name_fold(name))
+        .collect();
+    let input_dirs: BTreeSet<PathBuf> = if scoped {
+        selection
+            .files
+            .keys()
+            .filter_map(|name| Path::new(name).parent().map(|p| project.join(p)))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    for path in creates_in {
+        validate_relative(path)?;
+        let fold = sky::contract::security_name_fold(path);
+        if occupied.contains(&fold) {
+            return Err(format!("Create paths must be absent: {path}"));
+        }
+        let target = project.join(path);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(format!("Create paths must be absent: {path}"));
+        }
+        let parent = target.parent().ok_or_else(|| format!("Invalid create path: {path}"))?;
+        let meta = fs::symlink_metadata(parent)
+            .map_err(|_| format!("Create path parent must exist: {path}"))?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err(format!("Create path parent must be a real directory: {path}"));
+        }
+        if scoped && !input_dirs.contains(parent) {
+            return Err(format!(
+                "Select an input under the create path parent directory: {path}"
+            ));
+        }
+        occupied.insert(fold);
+        creates.insert(path.clone());
+    }
+    if writes.is_empty() && creates.is_empty() {
+        return Err("Declare 1-64 distinct writable paths across --write and --create".into());
+    }
+    if writes.len() + creates.len() > MAX_WRITABLE {
+        return Err(format!("Declare 1-{MAX_WRITABLE} distinct writable paths across --write and --create"));
+    }
+    if writes.iter().any(|w| creates.contains(w)) {
+        return Err("A path cannot be both --write and --create".into());
+    }
+    let writes: Vec<String> = writes.into_iter().collect();
+    let creates: Vec<String> = creates.into_iter().collect();
+    let mut writable: Vec<String> = writes.iter().chain(creates.iter()).cloned().collect();
+    writable.sort();
+    Ok(Scope { creates, writable })
+}
+
+/// Splits a check with POSIX shell quoting rules, matching `shlex.split`.
+pub fn parse_command(text: &str) -> Result<Vec<String>, String> {
+    let mut argv = Vec::new();
+    let mut token = String::new();
+    let mut started = false;
+    let mut single = false;
+    let mut double = false;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if ch == '\0' {
+            return Err("Check must be a bounded argv command".into());
+        }
+        if escaped {
+            token.push(ch);
+            started = true;
+            escaped = false;
+            continue;
+        }
+        if single {
+            if ch == '\'' {
+                single = false;
+            } else {
+                token.push(ch);
+            }
+            continue;
+        }
+        if double {
+            match ch {
+                '"' => double = false,
+                '\\' => escaped = true,
+                _ => token.push(ch),
+            }
+            continue;
+        }
+        match ch {
+            '\\' => {
+                escaped = true;
+                started = true;
+            }
+            '\'' => {
+                single = true;
+                started = true;
+            }
+            '"' => {
+                double = true;
+                started = true;
+            }
+            c if c.is_whitespace() => {
+                if started {
+                    argv.push(std::mem::take(&mut token));
+                    started = false;
+                }
+            }
+            c => {
+                token.push(c);
+                started = true;
+            }
+        }
+    }
+    if escaped || single || double {
+        return Err("Check has an unterminated quote or escape".into());
+    }
+    if started {
+        argv.push(token);
+    }
+    if argv.is_empty() || argv.len() > 48 || argv.iter().map(String::len).sum::<usize>() > 2000 {
+        return Err("Check must be a bounded argv command".into());
+    }
+    let bin = &mut argv[0];
+    if bin.is_empty() || bin.contains('/') || bin.contains('\\')
+        || !bin.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+    {
+        return Err("Use a tool basename in the pinned image PATH".into());
+    }
+    if bin == "python" {
+        *bin = "python3".to_string();
+    }
+    Ok(argv)
+}
+
+pub fn validate_task(task: &str) -> Result<(), String> {
+    if task.trim().is_empty()
+        || task.chars().count() > MAX_TASK_CHARS
+        || task.contains('\0')
+    {
+        return Err(format!(
+            "Task must contain 1-{MAX_TASK_CHARS} Unicode characters of nonblank text, without NUL"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_boundary_matches_public_rules() {
+        assert!(validate_relative("answer.md").is_ok());
+        assert!(validate_relative("src/main.rs").is_ok());
+        assert!(validate_relative("../secret").is_err());
+        assert!(validate_relative(".env").is_err());
+        assert!(validate_relative("node_modules/x.js").is_err());
+        assert!(validate_relative("C:evil.txt").is_err());
+        assert!(validate_relative("trailing. ").is_err());
+    }
+
+    #[test]
+    fn command_split_preserves_raw_argv() {
+        let argv = parse_command(
+            r#"python3 -I -B -c "from pathlib import Path; assert Path('answer.md').read_text().strip()=='OK'""#,
+        )
+        .unwrap();
+        assert_eq!(&argv[..4], ["python3", "-I", "-B", "-c"]);
+        assert!(argv[4].contains("answer.md"));
+    }
+
+    #[test]
+    fn command_rejects_shell_metacharacter_basename() {
+        assert!(parse_command("sh -c 'echo ok'").is_ok());
+        assert!(parse_command("/bin/sh -c 'echo ok'").is_err());
+        assert!(parse_command("'unterminated").is_err());
+    }
+
+    #[test]
+    fn task_is_bounded() {
+        assert!(validate_task("write OK").is_ok());
+        assert!(validate_task("   ").is_err());
+        assert!(validate_task(&"x".repeat(1001)).is_err());
+    }
+}

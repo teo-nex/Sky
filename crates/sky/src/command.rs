@@ -369,6 +369,10 @@ mod study_impl {
         if super::uses_macos_sandbox() {
             return execute_until_macos_native(row, paths, cancel, deadline);
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if std::env::var_os("SKY_HOST_CHECKS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            return execute_until_host(row, paths, cancel, deadline);
+        }
         use crate::json::{JsonValue as J, stringify, parse};
         use std::io::Write;
         let runtime = crate::beta_runtime::Runtime::open()?;
@@ -518,6 +522,34 @@ mod study_impl {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn copy_tree_disposable(src: &Path, dst: &Path) -> Result<(), String> {
+        fs::create_dir_all(dst).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        for entry in fs::read_dir(src).map_err(|e| format!("{COMMAND_FAILED}: {e}"))? {
+            let entry = entry.map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+            let ty = entry.file_type().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+            let from = entry.path();
+            let to = dst.join(entry.file_name());
+            if ty.is_dir() {
+                copy_tree_disposable(&from, &to)?;
+            } else if ty.is_file() {
+                fs::copy(&from, &to).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    struct DisposableDirGuard(PathBuf);
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    impl Drop for DisposableDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
 
     #[cfg(target_os = "macos")]
     fn copy_check_tree(
@@ -846,6 +878,101 @@ mod study_impl {
             stdout: stdout_str,
             stderr: stderr_str,
             output_truncated,
+        })
+    }
+
+    /// Host adapter for the draft launcher. Opt-in via SKY_HOST_CHECKS=1.
+    /// Runs the sealed raw argv in a disposable copy, with no shell and no
+    /// container engine. It exists so the non-native model backend can verify
+    /// host checks without Docker or Podman. This is an unsandboxed draft path;
+    /// macOS can opt into the core Seatbelt path instead.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn execute_until_host(row: &PolicyRow, paths: &CommandPaths,
+        cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
+    ) -> Result<CommandReceipt, String> {
+        check_execution(cancel, deadline)?;
+        let workspace_root = crate::native_fs::Root::open(&paths.workspace)
+            .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        workspace_root.verify_visible_root().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        let scratch_root = crate::native_fs::Root::open(&paths.scratch)
+            .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        scratch_root.verify_visible_root().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let work_copy = paths.scratch.join(format!(".sky_host_work_{}_{}", std::process::id(), seq));
+        copy_tree_disposable(&paths.workspace, &work_copy)?;
+        let _guard = DisposableDirGuard(work_copy.clone());
+        let cwd = if row.cwd == "." { work_copy.clone() } else { work_copy.join(&row.cwd) };
+        if !cwd.is_dir() { return Err(format!("{COMMAND_FAILED}: check cwd does not exist")); }
+
+        let home = paths.scratch.join(format!(".sky_host_home_{}_{}", std::process::id(), seq));
+        fs::create_dir_all(&home).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        let tmp = home.join("tmp");
+        fs::create_dir_all(&tmp).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+
+        let python = std::env::var_os("SKY_NATIVE_PYTHON")
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+                .into_iter().map(PathBuf::from).find(|p| p.is_file()))
+            .ok_or_else(|| format!("{COMMAND_FAILED}: python3 not found for host check"))?;
+
+        let (stdout_path, stdout_file) = create_exclusive_output_file(&paths.scratch, "host_stdout")?;
+        let (stderr_path, stderr_file) = create_exclusive_output_file(&paths.scratch, "host_stderr")?;
+        let mut stdout_read = stdout_file.try_clone().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        let mut stderr_read = stderr_file.try_clone().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+
+        let mut cmd = Command::new(python);
+        cmd.args(&row.argv[1..])
+            .current_dir(&cwd)
+            .env_clear()
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("HOME", &home)
+            .env("TMPDIR", &tmp)
+            .env("LANG", "C.UTF-8")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout_file))
+            .stderr(Stdio::from(stderr_file))
+            .process_group(0);
+
+        let started = Instant::now();
+        let timeout = Duration::from_secs(row.timeout);
+        let mut child = cmd.spawn().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        let mut group = ProcessGroupGuard::new(child.id());
+        let mut timed_out = false;
+        let status = loop {
+            if let Err(error) = check_execution(cancel, deadline) {
+                let _ = group.stop_owned(&mut child);
+                return Err(error);
+            }
+            if started.elapsed() >= timeout {
+                timed_out = true;
+                let _ = group.stop_owned(&mut child);
+                break None;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => { group.disarm(); break Some(status); }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => {
+                    let _ = group.stop_owned(&mut child);
+                    return Err(format!("{COMMAND_FAILED}: wait failed"));
+                }
+            }
+        };
+        let (stdout_bytes, out_truncated) = read_bounded_output(&mut stdout_read, MAX_TOTAL_OUTPUT_BYTES as usize)?;
+        let (stderr_bytes, err_truncated) = read_bounded_output(&mut stderr_read, MAX_TOTAL_OUTPUT_BYTES as usize)?;
+        let (stdout, stdout_chars_truncated) = truncate_unicode_lossy(&stdout_bytes, MAX_UNICODE_CHARS);
+        let (stderr, stderr_chars_truncated) = truncate_unicode_lossy(&stderr_bytes, MAX_UNICODE_CHARS);
+        let _ = fs::remove_file(&stdout_path);
+        let _ = fs::remove_file(&stderr_path);
+        let _ = fs::remove_dir_all(&home);
+        Ok(CommandReceipt {
+            exit_code: status.and_then(|s| s.code()),
+            timed_out,
+            wall_seconds: started.elapsed().as_secs_f64(),
+            stdout,
+            stderr,
+            output_truncated: out_truncated || err_truncated || stdout_chars_truncated || stderr_chars_truncated,
         })
     }
 }

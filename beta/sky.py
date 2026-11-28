@@ -171,10 +171,29 @@ def setup(a):
         from install import require_windows_acl_volume
         require_windows_acl_volume(BASE)
     chatgpt = getattr(a, 'chatgpt', False)
+    provider_name = getattr(a, 'provider', None)
+    if chatgpt and provider_name:
+        raise ValueError('Use either --chatgpt or --provider, not both.')
+    from custom_provider import PRESETS, validate_upstream_url
+    if provider_name in PRESETS:
+        preset = PRESETS[provider_name]
+        if not a.model:
+            a.model = preset['default_model']
+        if a.base_url == 'http://127.0.0.1:20128/v1':
+            a.base_url = preset['base_url']
+        if a.key_env == 'SKY_API_KEY':
+            a.key_env = preset['default_key_env']
     if not chatgpt and not a.model:
-        raise ValueError('Use setup --chatgpt or specify a gateway model with --model.')
+        raise ValueError('Use setup --chatgpt, --provider opencode-go, or specify a model with --model.')
     config=model_config(a)
-    if not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1',a.base_url) or not 1<=int(a.base_url.split(':')[-1].split('/')[0])<=65535:raise ValueError('Use a local OpenAI-compatible HTTP gateway: http://127.0.0.1:PORT/v1')
+    is_remote_https = a.base_url.startswith('https://')
+    if provider_name or is_remote_https:
+        upstream = validate_upstream_url(a.base_url)
+        config['provider'] = provider_name or 'custom'
+        config['upstream_url'] = upstream
+        config['base_url'] = 'http://127.0.0.1:20128/v1'
+    elif not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1',a.base_url) or not 1<=int(a.base_url.split(':')[-1].split('/')[0])<=65535:
+        raise ValueError('Use a local OpenAI-compatible HTTP gateway (http://127.0.0.1:PORT/v1) or a custom https:// provider URL')
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}',a.key_env):raise ValueError('Invalid API-key environment variable name')
     if not re.fullmatch(r'(?:sha256:[0-9a-f]{64}|[a-z0-9./:_-]+@sha256:[0-9a-f]{64})',a.image):raise ValueError('--image requires an exact image digest; mutable tags are forbidden')
     native = getattr(a, 'native_sandbox', False)
@@ -252,18 +271,26 @@ def setup(a):
                       'credentials_saved':chatgpt,'setup_timing':timing,'model_route':'not_checked',
                       'check_backend':config.get('check_backend', 'oci')}))
 
-def check_model_route():
+def check_model_route(config_path=None, env_override=None):
     try:
-        config_path = BASE/'config.json'
-        config = read(config_path)
-        with ExitStack() as cleanup:
-            if 'check_backend' in config:
-                config.pop('check_backend')
-                directory = cleanup.enter_context(tempfile.TemporaryDirectory(dir=BASE/'runs'))
-                config_path = Path(directory)/'config.json'
-                save(config_path, config)
+        env = os.environ.copy()
+        if env_override:
+            env.update(env_override)
+        if config_path is None:
+            config_path = BASE/'config.json'
+            config = read(config_path)
+            with ExitStack() as cleanup:
+                if any(key in config for key in ('check_backend', 'provider', 'upstream_url')):
+                    for key in ('check_backend', 'provider', 'upstream_url'):
+                        config.pop(key, None)
+                    directory = cleanup.enter_context(tempfile.TemporaryDirectory(dir=BASE/'runs'))
+                    config_path = Path(directory)/'config.json'
+                    save(config_path, config)
+                proc = subprocess.run([str(core()), '--check-model-route', str(config_path)],
+                                      capture_output=True, encoding='utf-8', timeout=55, env=env)
+        else:
             proc = subprocess.run([str(core()), '--check-model-route', str(config_path)],
-                                  capture_output=True, encoding='utf-8', timeout=55)
+                                  capture_output=True, encoding='utf-8', timeout=55, env=env)
         result = json.loads(proc.stdout)
         if proc.returncode == 0 and result.get('ok') is True:
             return 'ok', None
@@ -333,7 +360,26 @@ def doctor(a):
                            model_hint='The configured model is absent from your ChatGPT catalog. '
                                       'Use a fresh installer prefix with --model set to an available model.')
     elif probe_model:
-        out['model_route'], code = check_model_route()
+        upstream_url = config.get('upstream_url')
+        if upstream_url:
+            api_key = os.environ.get(config['api_key_env'])
+            if not api_key:
+                out['model_route'], code = 'failed', 'MISSING_CREDENTIAL'
+            else:
+                from custom_provider import Bridge as CustomBridge
+                probe_cfg = dict(config)
+                for key in ('provider', 'upstream_url', 'check_backend', 'sandbox'):
+                    probe_cfg.pop(key, None)
+                bridge = CustomBridge(upstream_url, api_key, probe_cfg['model'], log_path=run/'stderr.log')
+                with bridge.listen() as endpoint:
+                    probe_cfg['base_url'] = endpoint
+                    probe_cfg['api_key_env'] = 'SKY_EPHEMERAL_KEY'
+                    save(run/'probe-config.json', probe_cfg)
+                    out['model_route'], code = check_model_route(run/'probe-config.json', {'SKY_EPHEMERAL_KEY': bridge.token})
+                if code and bridge.failure:
+                    out['model_detail'] = str(bridge.failure)
+        else:
+            out['model_route'], code = check_model_route()
         out['model_probe_attempts'] = 1
         if code:
             out.update(ok=False, model_error=code)
@@ -880,14 +926,26 @@ def run(a):
         save(control/'PARENT-CHANNEL.json',{'state':str(run/'state'),'run':str(run),'schema':1})
     save(run/'request.json',request)
     bridge = provider = None
-    chatgpt = config.pop('provider', None) == 'chatgpt'
+    provider_kind = config.pop('provider', None)
+    upstream_url = config.pop('upstream_url', None)
+    chatgpt = provider_kind == 'chatgpt'
+    custom_remote = bool(upstream_url)
     turn_seconds = config.pop('model_turn_seconds', None)
     cancel_file = Path(a.cancel_file) if getattr(a, 'cancel_file', None) else None
     ephemeral = {'SKY_RUN_EVENTS': str(trace)}
     if native:
         ephemeral['SKY_NATIVE_SANDBOX'] = '1'
-    if chatgpt and a.stdio:
-        raise ValueError('The ChatGPT sign-in installation uses its own local model transport.')
+        ephemeral['SKY_NATIVE_PYTHON'] = str(Path(sys.executable).resolve())
+    if (chatgpt or custom_remote) and a.stdio:
+        raise ValueError('This provider installation uses its own local model transport.')
+    if native:
+        latest_link = BASE / 'runs' / 'latest.log'
+        try:
+            tmp_link = BASE / 'runs' / ('.latest-' + uuid.uuid4().hex)
+            tmp_link.symlink_to(run / 'stderr.log')
+            os.replace(tmp_link, latest_link)
+        except OSError:
+            pass
     with ExitStack() as cleanup:
         if a.stdio:
             from stdio_bridge import Bridge
@@ -900,7 +958,17 @@ def run(a):
             from chatgpt_auth import Session
             from chatgpt_provider import Bridge, DEFAULT_TURN_SECONDS
             provider = Bridge(Session(BASE), config['model'],
-                              DEFAULT_TURN_SECONDS if turn_seconds is None else turn_seconds)
+                              DEFAULT_TURN_SECONDS if turn_seconds is None else turn_seconds,
+                              log_path=run/'stderr.log')
+            config['base_url'] = cleanup.enter_context(provider.listen())
+            config['api_key_env'] = 'SKY_EPHEMERAL_KEY'
+            ephemeral[config['api_key_env']] = provider.token
+        elif custom_remote:
+            api_key = os.environ.get(config['api_key_env'])
+            if not api_key:
+                raise ValueError('Missing '+config['api_key_env']+' in environment; provider credentials are never saved by Sky')
+            from custom_provider import Bridge as CustomBridge
+            provider = CustomBridge(upstream_url, api_key, config['model'], log_path=run/'stderr.log')
             config['base_url'] = cleanup.enter_context(provider.listen())
             config['api_key_env'] = 'SKY_EPHEMERAL_KEY'
             ephemeral[config['api_key_env']] = provider.token
@@ -909,7 +977,7 @@ def run(a):
         save(run/'config.json',config)
         cmd=[str(core()),'model','--contract',str(run/'task.contract'),'--project',str(public),'--operator',str(run/'operator.json'),'--state',str(run/'state'),'--config',str(run/'config.json'),'--request',str(run/'request.json')]
         started = time.monotonic()
-        with (run/'stdout.json').open('xb') as out,(run/'stderr.log').open('xb') as err:
+        with (run/'stdout.json').open('xb') as out,(run/'stderr.log').open('ab') as err:
             if cancel_file is not None and cancel_file.exists():
                 interruption, rc = 'CANCELLED', None
             else:
@@ -1064,7 +1132,7 @@ def main():
     import agent, benchmark, onboarding
     p=argparse.ArgumentParser(description='Sky closed beta — bounded repository work. Installer includes Python and can set up a local container engine.');p.add_argument('--version',action='version',version=VERSION)
     sub=p.add_subparsers(dest='command',required=True)
-    s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model');s.add_argument('--chatgpt',action='store_true',help='Use your ChatGPT plan without an external model gateway');s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
+    s=sub.add_parser('setup');s.add_argument('--base-url',default='http://127.0.0.1:20128/v1');s.add_argument('--model');s.add_argument('--chatgpt',action='store_true',help='Use your ChatGPT plan without an external model gateway');s.add_argument('--provider',choices=['custom','opencode-go'],help='Use a custom HTTPS OpenAI-compatible provider or built-in preset (e.g. opencode-go)');s.add_argument('--key-env',default='SKY_API_KEY');s.add_argument('--pull-image',action='store_true');s.add_argument('--image',default=IMAGE,help='Trusted toolchain image: exact sha256 ID or registry@sha256 digest')
     s.add_argument('--native-sandbox', action='store_true', help='Use native macOS checks without a container engine')
     s.add_argument('--reasoning-effort',choices=REASONING_EFFORTS,default='high',help='Fixed model reasoning effort for this fresh installation; default: high. Must be supported by the selected provider/model.')
     s.add_argument('--model-turn-seconds',type=int,metavar='30..900',help='ChatGPT stream budget per turn (default: 300 seconds), subject to the overall run limit.')

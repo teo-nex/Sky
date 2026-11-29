@@ -356,13 +356,16 @@ pub fn run_with_tool_limit(
     let mut protected_documents = draft.write_scope.clone();
     protected_documents.extend(draft.requirements.iter().map(|requirement| requirement.source.clone()));
     let policy = client.economy();
-    let model_view = if policy.history_keep_turns.is_some() || !policy.documents.is_empty() {
-        Some(policy.project(messages, &protected_documents))
-    } else { None };
+    let mut wire_messages = if policy.history_keep_turns.is_some() || !policy.documents.is_empty() {
+        policy.project(messages, &protected_documents)
+    } else {
+        messages.clone()
+    };
     if client.economy().lazy_tools {
         tools_arg = crate::model_economy::tools(&tools_arg, messages);
     }
-    let wire_messages = crate::model_names::messages(&crate::model_wire::render(model_view.as_ref().unwrap_or(messages)));
+    crate::model_wire::render_in_place(&mut wire_messages);
+    crate::model_names::rename_messages(&mut wire_messages);
     let wire_tools = crate::model_names::tools(&tools_arg);
     let mut rejected = None;
     let model_started = std::time::Instant::now();

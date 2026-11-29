@@ -185,14 +185,20 @@ fn contract_copies(messages: &J) -> Vec<(String, String, String)> {
 // outbound model view omits internal receipt metadata and avoids nesting file
 // text in another JSON string. Runtime authority and freshness checks never
 // come from this view.
+#[cfg(test)]
 pub(crate) fn render(messages: &J) -> J {
-    let copies = contract_copies(messages);
     let mut view = messages.clone();
+    render_in_place(&mut view);
+    view
+}
+
+pub(crate) fn render_in_place(view: &mut J) {
+    let copies = contract_copies(view);
     let mut first_read = HashMap::new();
     #[cfg(feature = "study-task-dedup")]
-    deduplicate_task(&mut view);
-    let J::Array(items) = &mut view else {
-        return view;
+    deduplicate_task(view);
+    let J::Array(items) = view else {
+        return;
     };
     let mut calls = Vec::<(String, String)>::new();
     for message in items {
@@ -267,12 +273,32 @@ pub(crate) fn render(messages: &J) -> J {
             _ => calls.clear(),
         }
     }
-    view
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_wire_projection_renders_before_renaming_calls() {
+        let original = json::parse(r#"[
+            {"role":"system","content":"Use code_read"},
+            {"role":"user","content":"Keep code_read in the file"},
+            {"role":"assistant","tool_calls":[{"id":"r","function":{"name":"code_read","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"r","content":"{\"ok\":true,\"id\":\"r\",\"revision\":\"held\",\"sha256\":\"held\",\"text\":\"1: code_read\"}"}
+        ]"#).unwrap();
+        let expected = json::parse(r#"[
+            {"role":"system","content":"Use read"},
+            {"role":"user","content":"Keep code_read in the file"},
+            {"role":"assistant","tool_calls":[{"id":"r","function":{"name":"read","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"r","content":"{\"ok\":true}\n1: code_read"}
+        ]"#).unwrap();
+
+        let mut wire = original.clone();
+        render_in_place(&mut wire);
+        crate::model_names::rename_messages(&mut wire);
+        assert_eq!(json::stringify(&wire), json::stringify(&expected));
+    }
 
     fn messages(name: &str, result: J) -> J {
         J::Array(vec![

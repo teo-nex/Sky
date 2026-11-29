@@ -43,9 +43,15 @@ pub(crate) fn tools(tools: &J) -> J {
     view
 }
 
+#[cfg(test)]
 pub(crate) fn messages(messages: &J) -> J {
     let mut view = messages.clone();
-    let J::Array(items) = &mut view else { return view };
+    rename_messages(&mut view);
+    view
+}
+
+pub(crate) fn rename_messages(view: &mut J) {
+    let J::Array(items) = view else { return };
     for (index, message) in items.iter_mut().enumerate() {
         let role = message.get("role").and_then(J::as_str);
         if index == 0 && role == Some("system") {
@@ -62,7 +68,6 @@ pub(crate) fn messages(messages: &J) -> J {
             }
         }
     }
-    view
 }
 
 // Validate the complete wire batch before restoring canonical names. The optional

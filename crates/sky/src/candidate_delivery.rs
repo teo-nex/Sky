@@ -59,23 +59,19 @@ pub fn load(state: &Path) -> Result<Receipt, String> {
 
 struct ScanState<'a> {
     receipt: &'a Receipt,
-    writable: &'a [String],
     remaining_files: BTreeSet<&'a str>,
     remaining_dirs: BTreeSet<&'a str>,
-    captures: BTreeMap<String, FileSnapshot>,
     scanned: BTreeMap<String, FileSnapshot>,
     dirs_seen: BTreeSet<String>,
     total: u64,
 }
 
 impl<'a> ScanState<'a> {
-    fn new(receipt: &'a Receipt, writable: &'a [String]) -> Self {
+    fn new(receipt: &'a Receipt) -> Self {
         Self {
             receipt,
-            writable,
             remaining_files: receipt.files.keys().map(String::as_str).collect(),
             remaining_dirs: receipt.directories.iter().map(String::as_str).collect(),
-            captures: BTreeMap::new(),
             scanned: BTreeMap::new(),
             dirs_seen: BTreeSet::new(),
             total: 0,
@@ -107,14 +103,11 @@ impl<'a> ScanState<'a> {
         if self.total > MAX_TOTAL {
             return Err("Candidate total-size limit exceeded".into());
         }
-        if self.writable.iter().any(|path| path == name) {
-            self.captures.insert(name.to_owned(), snap.clone());
-        }
         self.scanned.insert(name.to_owned(), snap);
         Ok(())
     }
 
-    fn finish(self, root: &Root) -> Result<BTreeMap<String, FileSnapshot>, String> {
+    fn finish(mut self, root: &Root, writable: &[String]) -> Result<BTreeMap<String, FileSnapshot>, String> {
         if !self.remaining_files.is_empty() || !self.remaining_dirs.is_empty() {
             return Err("Candidate files or directories are missing".into());
         }
@@ -140,7 +133,7 @@ impl<'a> ScanState<'a> {
         // An entry created and removed entirely within the gap between the two
         // passes, or after the second pass enumerates its parent, remains
         // invisible. That window is irreducible without freezing the workspace.
-        let mut rescan = ScanState::new(self.receipt, self.writable);
+        let mut rescan = ScanState::new(self.receipt);
         scan_candidate_tree(root, &mut rescan)?;
         if !rescan.remaining_files.is_empty() || !rescan.remaining_dirs.is_empty() {
             return Err("Candidate files or directories changed during delivery validation".into());
@@ -151,7 +144,8 @@ impl<'a> ScanState<'a> {
         if rescan.scanned != self.scanned {
             return Err("Candidate file namespace or metadata changed during delivery validation".into());
         }
-        Ok(self.captures)
+        self.scanned.retain(|name, _| writable.iter().any(|path| path == name));
+        Ok(self.scanned)
     }
 }
 
@@ -294,9 +288,9 @@ impl Receipt {
     /// Validate every entry but hold bytes only for destinations that may be applied.
     pub fn capture(&self, workspace: &Path, writable: &[String]) -> Result<BTreeMap<String, FileSnapshot>, String> {
         let root = Root::open(workspace)?;
-        let mut state = ScanState::new(self, writable);
+        let mut state = ScanState::new(self);
         scan_candidate_tree(&root, &mut state)?;
-        state.finish(&root)
+        state.finish(&root, writable)
     }
 }
 
@@ -356,6 +350,41 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("Unexpected candidate entry"), "{error}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delivery_moves_verified_writable_bytes_from_the_first_scan() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sky-delivery-capture-{}-{id}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join("read.txt"), b"read").unwrap();
+        std::fs::write(base.join("write.txt"), b"write").unwrap();
+        let receipt = Receipt {
+            revision: "r".into(),
+            files: BTreeMap::from([
+                ("read.txt".into(), sha256::hex(b"read")),
+                ("write.txt".into(), sha256::hex(b"write")),
+            ]),
+            directories: BTreeSet::new(),
+            sha256: "0".repeat(64),
+        };
+        let root = Root::open(&base).unwrap();
+        let mut state = ScanState::new(&receipt);
+        scan_candidate_tree(&root, &mut state).unwrap();
+        let writable_bytes = state.scanned["write.txt"].bytes.as_ptr();
+
+        let captured = state.finish(&root, &["write.txt".into()]).unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured["write.txt"].bytes, b"write");
+        assert_eq!(captured["write.txt"].bytes.as_ptr(), writable_bytes);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     // BUG 4 regression: a file created after a directory was enumerated but while

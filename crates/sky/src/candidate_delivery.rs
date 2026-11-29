@@ -263,6 +263,26 @@ impl PinnedDirectory {
     }
 }
 
+fn reserve_total_bytes(
+    total: &std::sync::atomic::AtomicU64,
+    add: u64,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let mut current = total.load(Ordering::Relaxed);
+    loop {
+        let next = current
+            .checked_add(add)
+            .ok_or_else(|| "Candidate total size overflow".to_string())?;
+        if next > MAX_TOTAL {
+            return Err("Candidate total-size limit exceeded".to_string());
+        }
+        match total.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Ok(()),
+            Err(observed) => current = observed,
+        }
+    }
+}
+
 fn read_candidate_files(
     root: &Root,
     state: &mut ScanState,
@@ -277,19 +297,44 @@ fn read_candidate_files(
         }
         return Ok(());
     }
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
         .clamp(1, 8);
+    let receipt = state.receipt;
+    let total = AtomicU64::new(state.total);
+    let aborted = AtomicBool::new(false);
     let results: Vec<(String, FileSnapshot)> = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for chunk in file_names.chunks(file_names.len().div_ceil(workers)) {
+            let total_ref = &total;
+            let aborted_ref = &aborted;
             handles.push(scope.spawn(move || {
                 let mut out = Vec::with_capacity(chunk.len());
                 for name in chunk {
-                    let snap = root
-                        .read(name, MAX_FILE as usize)?
-                        .ok_or_else(|| "Candidate file disappeared".to_string())?;
+                    if aborted_ref.load(Ordering::Relaxed) {
+                        return Ok(Vec::new());
+                    }
+                    let snap = match root.read(name, MAX_FILE as usize) {
+                        Ok(Some(snap)) => snap,
+                        Ok(None) => {
+                            aborted_ref.store(true, Ordering::Relaxed);
+                            return Err("Candidate file disappeared".to_string());
+                        }
+                        Err(e) => {
+                            aborted_ref.store(true, Ordering::Relaxed);
+                            return Err(e);
+                        }
+                    };
+                    if receipt.files.get(name) != Some(&snap.sha256) {
+                        aborted_ref.store(true, Ordering::Relaxed);
+                        return Err(format!("Candidate differs from verified revision: {name}"));
+                    }
+                    if let Err(e) = reserve_total_bytes(total_ref, snap.bytes.len() as u64) {
+                        aborted_ref.store(true, Ordering::Relaxed);
+                        return Err(e);
+                    }
                     out.push((name.clone(), snap));
                 }
                 Ok::<Vec<(String, FileSnapshot)>, String>(out)
@@ -321,8 +366,9 @@ fn read_candidate_files(
             None => Ok(collected),
         }
     })?;
+    state.total = total.load(Ordering::Relaxed);
     for (name, snap) in results {
-        state.record_file(name, snap)?;
+        state.scanned.insert(name, snap);
     }
     Ok(())
 }
@@ -555,6 +601,71 @@ mod tests {
         assert!(
             result.is_err(),
             "a file injected during the scan must not be adopted into the capture"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parallel_capture_rejects_hash_mismatch_and_total_size_limit() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sky-candidate-parallel-{}-{id}", std::process::id()));
+        let workspace = base.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        // 1. Hash mismatch on the parallel path (>= 16 files).
+        let mut files = BTreeMap::new();
+        let mut writable = Vec::new();
+        for i in 0..20 {
+            let name = format!("f{i:02}.txt");
+            let data = format!("payload-{i}");
+            std::fs::write(workspace.join(&name), data.as_bytes()).unwrap();
+            files.insert(name.clone(), sha256::hex(data.as_bytes()));
+            writable.push(name);
+        }
+        std::fs::write(workspace.join("f10.txt"), b"tampered").unwrap();
+        let bad_hash_receipt = Receipt {
+            revision: "r".into(),
+            files,
+            directories: BTreeSet::new(),
+            sha256: "0".repeat(64),
+        };
+        let err = bad_hash_receipt.capture(&workspace, &writable).unwrap_err();
+        assert!(
+            err.contains("Candidate differs from verified revision"),
+            "expected hash mismatch error, got: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&workspace);
+
+        // 2. Total-size limit (> 32 MiB) enforced incrementally during parallel reads.
+        std::fs::create_dir_all(&workspace).unwrap();
+        let chunk = vec![b'a'; 2 * 1024 * 1024]; // 2 MiB each (<= 4 MiB MAX_FILE)
+        let chunk_hash = sha256::hex(&chunk);
+        let mut big_files = BTreeMap::new();
+        let mut big_writable = Vec::new();
+        for i in 0..17 {
+            // 17 * 2 MiB = 34 MiB > 32 MiB MAX_TOTAL
+            let name = format!("big{i:02}.bin");
+            std::fs::write(workspace.join(&name), &chunk).unwrap();
+            big_files.insert(name.clone(), chunk_hash.clone());
+            big_writable.push(name);
+        }
+        let big_receipt = Receipt {
+            revision: "r".into(),
+            files: big_files,
+            directories: BTreeSet::new(),
+            sha256: "0".repeat(64),
+        };
+        let err = big_receipt.capture(&workspace, &big_writable).unwrap_err();
+        assert!(
+            err.contains("Candidate total-size limit exceeded"),
+            "expected total-size limit error, got: {err}"
         );
         let _ = std::fs::remove_dir_all(&base);
     }

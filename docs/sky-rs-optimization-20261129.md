@@ -23,12 +23,17 @@ Earlier measurements on a different disk gave a larger directional gain (large-c
 
 ## Python comparison
 
-Linux x86-64, same package policy and payload, median of interleaved runs:
+Linux x86-64, median of interleaved runs. Note that the `~95×` MCP figure below was measured on the legacy `serve --policy` **policy schema 1** path; the installed standalone Sky (`policy schema 2`, `benchmarks/standalone_task.py --runs 20`) measurements are shown alongside it:
 
 | Path | Python `sky.py` | Rust `sky-rs` | Result |
 | --- | ---: | ---: | ---: |
-| Cold start `--version` | 202.5 ms | **2.25 ms** | **~90×** |
-| MCP stdio 4-RPC | 244.3 ms | **2.56 ms** | **~95×** |
+| Cold start `--version` (Linux) | 202.5 ms | **2.25 ms** | **~90×** |
+| MCP stdio 4-RPC (legacy policy schema 1, Linux) | 244.3 ms | **2.56 ms** | **~95×** |
+| MCP stdio 4-RPC (installed standalone schema 2, Linux, before this PR) | 244.3 ms* | 33.39 ms | ~7.3× |
+| MCP stdio 4-RPC (installed standalone schema 2, Linux, this PR) | 244.3 ms* | **6.48 ms** | **~37.7×** |
+| MCP stdio 4-RPC (installed standalone schema 2, macOS arm64, this PR) | — | **5.31 ms** | — |
+
+*Python MCP baseline used the packaged schema-1 policy; the installed standalone Rust launcher uses schema-2 policy with installation pins, so treat the cross-schema ratio as approximate.
 
 macOS arm64, native Seatbelt, deterministic mock model and the same verified task:
 

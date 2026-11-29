@@ -19,7 +19,7 @@ pub fn available_space(path: &Path) -> Result<u64, String> {
     // call; `free` is a valid aligned u64 out-pointer; null pointers for the
     // total/total-free outputs are explicitly permitted by the API.
     unsafe {
-        extern "system" {
+        unsafe extern "system" {
             fn GetDiskFreeSpaceExW(
                 dir: *const u16,
                 free_available: *mut u64,
@@ -59,7 +59,7 @@ pub fn try_lock_exclusive(file: &std::fs::File) -> Result<(), ()> {
     // `overlapped` is a valid initialized out-pointer for the duration of the
     // synchronous LOCKFILE_FAIL_IMMEDIATELY call.
     unsafe {
-        extern "system" {
+        unsafe extern "system" {
             fn LockFileEx(
                 file: usize,
                 flags: u32,

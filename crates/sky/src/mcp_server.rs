@@ -1362,7 +1362,11 @@ fn available_space(path: &Path) -> Result<u64, String> {
         let unit = stats.f_frsize as u64;
         return Ok(stats.f_bavail.saturating_mul(unit));
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        crate::winffi::available_space(path)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
         Err("cannot measure volume on this platform".into())

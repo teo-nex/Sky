@@ -315,6 +315,24 @@ fn session_delegation_returns_summary_and_keeps_full_result_available() {
     let candidate = Path::new(summary.get("candidate").unwrap().as_str().unwrap());
     assert_eq!(fs::read(candidate.join("answer.md")).unwrap(), b"OK");
     assert!(!project.join("answer.md").exists());
+    let policy_dir = fs::read_dir(base.join("runs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("agent-"))
+        })
+        .expect("session policy run directory");
+    {
+        let guard = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(policy_dir.join("SERVER.guard"))
+            .unwrap();
+        guard
+            .try_lock()
+            .expect("fixed-policy server must release its lock before returning the result");
+    }
     assert_eq!(payload(rpc(3, "tools/call", &delegation)), summary);
     let result_query = r#"{"name":"sky_result","arguments":{"request_id":"first"}}"#;
     let full = payload(rpc(4, "tools/call", result_query));

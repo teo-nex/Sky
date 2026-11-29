@@ -419,19 +419,34 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
 struct Job {
     rpc_id: JsonValue,
     args: JsonValue,
-    connection: Arc<Mutex<Connection>>,
+    registration: JsonValue,
+    connection: Arc<Mutex<Option<Connection>>>,
     active: Arc<AtomicBool>,
 }
 
 impl Job {
+    fn with_connection<T>(
+        &self,
+        action: impl FnOnce(&mut Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut connection = self.connection.lock().map_err(|_| "Worker stopped")?;
+        match connection.as_mut() {
+            Some(connection) => action(connection),
+            // Reload saved jobs only on demand. The fixed server still
+            // validates the persisted candidate before returning evidence.
+            None => action(&mut Connection::start(&self.registration)?),
+        }
+    }
+
     fn cancel(&self, request_id: &str) {
-        if self.active.load(Ordering::Acquire) {
-            if let Ok(mut connection) = self.connection.lock() {
-                let _ = connection.tool(
-                    "sky_cancel",
-                    util::obj(vec![("request_id", util::s(request_id))]),
-                );
-            }
+        if self.active.load(Ordering::Acquire)
+            && let Ok(mut connection) = self.connection.lock()
+            && let Some(connection) = connection.as_mut()
+        {
+            let _ = connection.tool(
+                "sky_cancel",
+                util::obj(vec![("request_id", util::s(request_id))]),
+            );
         }
     }
 }
@@ -545,10 +560,7 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                         }
                         let job = jobs.get(ident).ok_or("Unknown request ID")?;
                         return job
-                            .connection
-                            .lock()
-                            .map_err(|_| "Worker stopped")?
-                            .tool(name, args.clone())
+                            .with_connection(|connection| connection.tool(name, args.clone()))
                             .map(Some);
                     }
                     let task = args
@@ -562,10 +574,7 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                             return Err("Request ID reused with different scope or task".into());
                         }
                         return job
-                            .connection
-                            .lock()
-                            .map_err(|_| "Worker stopped")?
-                            .delegated_result(ident)
+                            .with_connection(|connection| connection.delegated_result(ident))
                             .map(Some);
                     }
                     if jobs.len() >= 64
@@ -582,13 +591,14 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                             ("task", util::s(task)),
                         ]),
                     )?;
-                    let conn = Arc::new(Mutex::new(conn));
+                    let conn = Arc::new(Mutex::new(Some(conn)));
                     let active = Arc::new(AtomicBool::new(true));
                     jobs.insert(
                         ident.into(),
                         Job {
                             rpc_id: id.clone(),
                             args: args.clone(),
+                            registration: reg,
                             connection: conn.clone(),
                             active: active.clone(),
                         },
@@ -599,7 +609,21 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                             let result = conn
                                 .lock()
                                 .map_err(|_| "Worker stopped".to_owned())
-                                .and_then(|mut c| c.delegated_result(&ident));
+                                .and_then(|mut connection| {
+                                    let result = connection
+                                        .as_mut()
+                                        .ok_or("Worker stopped")?
+                                        .delegated_result(&ident);
+                                    let running = result.as_ref().ok()
+                                        .and_then(|reply| reply.get("state"))
+                                        .and_then(JsonValue::as_str) == Some("RUNNING");
+                                    if !running {
+                                        // Reap before releasing the lock, so a query cannot
+                                        // reopen the saved job while this child owns it.
+                                        drop(connection.take());
+                                    }
+                                    result
+                                });
                             match result {
                                 Ok(r)
                                     if r.get("state").and_then(JsonValue::as_str)

@@ -510,6 +510,17 @@ pub struct Root {
 }
 impl Root {
     pub fn open(path: &Path) -> Result<Self, String> {
+        // Windows canonicalize() returns a verbatim local drive path.
+        let path = match path.components().next() {
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)) => {
+                let text = path
+                    .to_str()
+                    .and_then(|text| text.strip_prefix(r"\\?\"))
+                    .ok_or("invalid verbatim drive path")?;
+                Path::new(text)
+            }
+            _ => path,
+        };
         let mut components = path.components();
         let drive = match components.next() {
             Some(Component::Prefix(p)) => match p.kind() {

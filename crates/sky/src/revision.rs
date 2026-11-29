@@ -1206,6 +1206,41 @@ mod tests {
         parse_draft(&draft_json).expect("valid draft JSON")
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn rooted_snapshot_comparison_reuses_only_settled_matching_content() {
+        use std::borrow::Cow;
+        use std::os::unix::fs::PermissionsExt;
+
+        let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let project = test_temp_dir().join(format!("sky_snapshot_comparison_{}_{id}", std::process::id()));
+        fs::create_dir(&project).unwrap();
+        let path = project.join("file.txt");
+        fs::write(&path, b"before").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let root = crate::native_fs::Root::open(&project).unwrap();
+        let expected = root.read("file.txt", 6).unwrap().unwrap();
+        let read = || root.read_with_expected("file.txt", 6, Some(&expected)).unwrap().unwrap();
+        assert!(matches!(read(), Cow::Owned(snapshot) if snapshot == expected));
+
+        std::thread::sleep(std::time::Duration::from_millis(75));
+        snapshot(&project, &create_test_draft(vec!["file.txt"], vec!["file.txt"])).unwrap();
+        assert!(matches!(read(), Cow::Borrowed(snapshot) if std::ptr::eq(snapshot, &expected)));
+        assert!(root.read_with_expected("file.txt", 5, Some(&expected)).is_err());
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(read(), Cow::Owned(snapshot) if snapshot.mode == 0o644));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&path, b"edited").unwrap();
+        assert!(matches!(read(), Cow::Owned(snapshot) if snapshot.bytes == b"edited"));
+
+        fs::rename(&path, project.join("old.txt")).unwrap();
+        fs::write(&path, b"before").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(matches!(read(), Cow::Owned(snapshot) if snapshot.inode != expected.inode));
+        fs::remove_dir_all(&project).unwrap();
+    }
+
     #[test]
     fn test_snapshot_rule_ordering_and_readonly_agents() {
         let project = test_temp_dir().join(format!("sky_test_snap_{}", std::process::id()));

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
+use std::borrow::Cow;
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::CString;
@@ -460,10 +461,10 @@ pub(crate) fn copy_selected(
     }
 
     let src_snap = source
-        .read(path, MAX_CREATE_LIMIT)?
+        .read_with_expected(path, MAX_CREATE_LIMIT, Some(expected))?
         .ok_or_else(|| format!("source path '{}' does not exist", path))?;
 
-    if &src_snap != expected {
+    if matches!(src_snap, Cow::Owned(actual) if &actual != expected) {
         return Err("source snapshot does not match expected snapshot".to_string());
     }
 
@@ -471,23 +472,20 @@ pub(crate) fn copy_selected(
     let dest_snap = destination.do_create(path, &segments, &expected.bytes, expected.mode)?;
 
     let post_source = source
-        .read(path, MAX_CREATE_LIMIT)?
+        .read_with_expected(path, MAX_CREATE_LIMIT, Some(expected))?
         .ok_or_else(|| "source file vanished after copy".to_string())?;
 
-    if &post_source != expected {
+    if matches!(post_source, Cow::Owned(actual) if &actual != expected) {
         return Err("source snapshot drifted during copy".to_string());
     }
 
     source.verify_visible_root()?;
     destination.verify_visible_root()?;
 
-    if dest_snap.bytes != expected.bytes
-        || dest_snap.sha256 != expected.sha256
-        || (dest_snap.mode & 0o777) != (expected.mode & 0o777)
-    {
+    // do_create already checked the returned bytes, identity and mode.
+    if dest_snap.sha256 != expected.sha256 {
         return Err("destination snapshot does not match expected snapshot".to_string());
     }
 
     Ok(dest_snap)
 }
-

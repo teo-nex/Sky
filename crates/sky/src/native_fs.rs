@@ -8,6 +8,7 @@
 // Enforces O_NOFOLLOW_ANY, parent directory chaining, O_NOFOLLOW leaf opening,
 // bounded reads, hash computation, and strict before/after metadata + reopen stability checks.
 
+use std::borrow::Cow;
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::CString;
@@ -54,6 +55,35 @@ pub struct FileSnapshot {
     pub mode: u32,
     pub dev: u64,
     pub inode: u64,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl FileSnapshot {
+    pub(crate) fn matches_settled_metadata(
+        &self,
+        (dev, ino, mode, size, mt, mtn, ct, ctn): (u64, u64, u32, u64, i64, i64, i64, i64),
+    ) -> bool {
+        dev == self.dev
+            && ino == self.inode
+            && mode == self.mode
+            && size == self.bytes.len() as u64
+            && crate::revision::hash_cache_lookup_parts(dev, ino, size, mt, mtn, ct, ctn)
+                .is_some_and(|(hash, len)| hash == self.sha256 && len == size)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn metadata_parts(meta: &std::fs::Metadata) -> (u64, u64, u32, u64, i64, i64, i64, i64) {
+    (
+        meta.dev(),
+        meta.ino(),
+        (meta.mode() & 0o777) as u32,
+        meta.size(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    )
 }
 
 #[derive(Debug)]
@@ -172,6 +202,19 @@ impl Root {
 
     /// Reads a file relative to root. Returns None ONLY on definite absent leaf or missing ancestor.
     pub fn read(&self, relative: &str, max_bytes: usize) -> Result<Option<FileSnapshot>, String> {
+        self.read_with_expected(relative, max_bytes, None)
+            .map(|snapshot| snapshot.map(Cow::into_owned))
+    }
+
+    /// Reuses previously captured, digest-verified bytes only on a settled
+    /// cache hit. Root, leaf-reopen, metadata stability and input-pin checks
+    /// still run.
+    pub(crate) fn read_with_expected<'a>(
+        &self,
+        relative: &str,
+        max_bytes: usize,
+        expected: Option<&'a FileSnapshot>,
+    ) -> Result<Option<Cow<'a, FileSnapshot>>, String> {
         if max_bytes > MAX_READ_LIMIT {
             return Err(format!(
                 "max_bytes {} exceeds maximum limit {}",
@@ -184,7 +227,7 @@ impl Root {
         // Re-check visible root identity before operation
         self.verify_visible_root()?;
 
-        let res = self.do_read(relative, max_bytes);
+        let res = self.do_read_with_expected(relative, max_bytes, expected);
 
         // Independent source review correction: EVERY operation reopens original visible root
         // and compares dev/ino before and after, including all successful None exits.
@@ -317,19 +360,20 @@ impl Root {
                 meta.mode()
             ));
         }
-        Ok(Some((
-            meta.dev(),
-            meta.ino(),
-            (meta.mode() & 0o777) as u32,
-            meta.size(),
-            meta.mtime(),
-            meta.mtime_nsec(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-        )))
+        Ok(Some(metadata_parts(&meta)))
     }
 
     fn do_read(&self, relative: &str, max_bytes: usize) -> Result<Option<FileSnapshot>, String> {
+        self.do_read_with_expected(relative, max_bytes, None)
+            .map(|snapshot| snapshot.map(Cow::into_owned))
+    }
+
+    fn do_read_with_expected<'a>(
+        &self,
+        relative: &str,
+        max_bytes: usize,
+        expected: Option<&'a FileSnapshot>,
+    ) -> Result<Option<Cow<'a, FileSnapshot>>, String> {
         let segments: Vec<&str> = relative.split('/').collect();
         if segments.is_empty() {
             return Err("empty relative path segments".to_string());
@@ -464,21 +508,31 @@ impl Root {
             ));
         }
 
-        // Bounded read: read up to max_bytes + 1
-        let mut buf = Vec::with_capacity(std::cmp::min(pre_size as usize, max_bytes) + 1);
-        let mut handle = (&mut leaf_file).take((max_bytes as u64) + 1);
-        handle
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("failed to read leaf '{}': {}", leaf_name, e))?;
-
-        if buf.len() > max_bytes {
-            return Err(format!(
-                "leaf '{}' content exceeds max_bytes limit {}",
-                leaf_name, max_bytes
-            ));
-        }
-
-        let digest = sha256::hex(&buf);
+        let cached = expected.filter(|expected| expected.matches_settled_metadata(metadata_parts(&pre_meta)));
+        let snapshot = match cached {
+            Some(expected) => Cow::Borrowed(expected),
+            None => {
+                // Bounded read: read up to max_bytes + 1.
+                let mut buf = Vec::with_capacity(pre_size as usize + 1);
+                (&mut leaf_file)
+                    .take(max_bytes as u64 + 1)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| format!("failed to read leaf '{}': {}", leaf_name, e))?;
+                if buf.len() > max_bytes {
+                    return Err(format!(
+                        "leaf '{}' content exceeds max_bytes limit {}",
+                        leaf_name, max_bytes
+                    ));
+                }
+                Cow::Owned(FileSnapshot {
+                    sha256: sha256::hex(&buf),
+                    bytes: buf,
+                    mode,
+                    dev: pre_dev,
+                    inode: pre_ino,
+                })
+            }
+        };
 
         // MANDATORY final leaf identity gate:
         // After bounded read and SHA computation, reopen leaf AGAIN via same still-owned parent fd
@@ -550,13 +604,7 @@ impl Root {
             ));
         }
 
-        Ok(Some(FileSnapshot {
-            bytes: buf,
-            sha256: digest,
-            mode,
-            dev: pre_dev,
-            inode: pre_ino,
-        }))
+        Ok(Some(snapshot))
     }
 }
 

@@ -62,6 +62,25 @@ Assumptions and limits for these measurements:
 - The APFS syscall multiplier is inferred from phase data, not measured with a kernel tracer (none was available on the host). The 2,000-file comparison is a single run and is directional.
 - No Linux task comparison is possible on the host path: the Python launcher cannot complete the OCI-wrapper check there.
 
+## Task-parity follow-up (2026-11-29)
+
+The release measurements above still had Rust slightly behind Python on native tasks. A follow-up branch removed the remaining duplicate work:
+
+- deferred the worker-binary digest from MCP server startup to job admission;
+- wrote disposable snapshots directly with `O_EXCL` instead of staging plus hard-link, and removed the redundant readback/hash;
+- reused the already-verified revision for capture and the first check, and removed the duplicate post-check revision after the last check had already proved the state.
+
+Mac arm64 native Seatbelt, deterministic mock model, same task/check:
+
+| Project | Python | Rust follow-up |
+| --- | ---: | ---: |
+| 601 files / 31.2 MB | 3.86 s | **3.78 s** |
+| 2,000 files / 30 MB | 12.23 s | **11.44 s** |
+
+Rust is now **~2% faster at 601 files and ~6.5% faster at 2,000 files** on this fixture. Linux official-harness MCP 4-RPC fell from 33.39 ms to **6.48 ms**; direct task stays at 174 ms; 40/40 accepted. Tests: 375 library (5 ignored) and 96 binary.
+
+Caveats: one/two runs per Mac row, mock fixture only; the snapshot direct-create path is restricted to disposable run trees; control files, receipts and policy still use the durable atomic writer. Windows and the full live-provider matrix were not exercised here.
+
 ## Platform status
 
 - Linux x86-64: tests green; release build and large-tree matrix completed.

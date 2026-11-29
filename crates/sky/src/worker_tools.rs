@@ -352,6 +352,17 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
         args: &JsonValue,
         cancel: &AtomicBool,
     ) -> JsonValue {
+        self.dispatch_code_run_with(id, args, cancel, crate::command::execute_until)
+    }
+
+    fn dispatch_code_run_with(
+        &mut self,
+        id: &str,
+        args: &JsonValue,
+        cancel: &AtomicBool,
+        execute: impl FnOnce(&PolicyRow, &CommandPaths, &AtomicBool, Deadline)
+            -> Result<crate::command::CommandReceipt, String>,
+    ) -> JsonValue {
         let cmd_id = match self.parse_run_args(args) {
             Ok(cid) => cid,
             Err(code) => return error_response(Some(id), code),
@@ -417,7 +428,7 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
             extra_read: Vec::new(),
         };
 
-        let exec_res = crate::command::execute_until(&execution_row, &command_paths, cancel, work_deadline);
+        let exec_res = execute(&execution_row, &command_paths, cancel, work_deadline);
 
         // workspace_revision opens with the same prepared.verify internally;
         // a separate outer verify in the same window is a literal duplicate.
@@ -1787,13 +1798,14 @@ mod request_deadline_tests {
             fs::write(project.join("value.py"), "value = 0\n").unwrap();
             let draft = sealed::parse_draft(r#"{
                 "schema_version":2,"task_id":"request-deadline","goal":"Set value to 7.",
-                "inputs":["value.py"],"scope":{"write":["value.py"]},"commands":[],"checks":["qa"],
+                "inputs":["value.py"],"scope":{"write":["value.py"]},"commands":["run_qa"],"checks":["qa"],
                 "context":{"summary":"Offline deadline regression."},
                 "requirements":[{"source":"user","text":"Set value to 7.","checks":["qa"]}],
                 "budgets":{"model_calls":8,"tool_calls":40,"seconds":120,"context_chars":128000}
             }"#).unwrap();
             let policy = sealed::parse_policy(r#"{
-                "read":["value.py"],"write":["value.py"],"commands":[],
+                "read":["value.py"],"write":["value.py"],
+                "commands":[{"id":"run_qa","argv":["python3","-I","-B","-c","pass"],"cwd":".","timeout":40}],
                 "checks":[{"id":"qa","argv":["python3","-I","-B","-c","pass"],"cwd":".","timeout":40}],
                 "budgets":{"model_calls":8,"tool_calls":40,"seconds":120,"context_chars":128000}
             }"#).unwrap();
@@ -1853,66 +1865,29 @@ mod request_deadline_tests {
     }
 
     #[test]
-    fn code_run_workspace_mutation_returns_integrity_error_and_closes_session() {
-        let runtime = crate::beta_runtime::testing::Fixture::new();
-        let helper = runtime.runs().parent().unwrap().join("fake_oci_helper.py");
-        for (label, fail_backend) in [("ok_command", false), ("error_command", true)] {
-            let root = runtime.runs().join(format!(
-                "sky-coderun-drift-{label}-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&root).unwrap();
-            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-            let _fixture = Fixture(root.clone());
-            let project = root.join("project");
-            fs::create_dir(&project).unwrap();
-            fs::write(project.join("value.py"), "value = 0\n").unwrap();
-            let draft = sealed::parse_draft(r#"{
-                "schema_version":2,"task_id":"coderun-drift","goal":"Run command.",
-                "inputs":["value.py"],"scope":{"write":["value.py"]},"commands":["cmd"],"checks":["qa"],
-                "context":{"summary":"Offline code_run drift regression."},
-                "requirements":[{"source":"user","text":"Run command.","checks":["qa"]}],
-                "budgets":{"model_calls":8,"tool_calls":40,"seconds":120,"context_chars":128000}
-            }"#).unwrap();
-            let policy = sealed::parse_policy(r#"{
-                "read":["value.py"],"write":["value.py"],
-                "commands":[{"id":"cmd","argv":["python3","-I","-B","-c","pass"],"cwd":".","timeout":40}],
-                "checks":[{"id":"qa","argv":["python3","-I","-B","-c","pass"],"cwd":".","timeout":40}],
-                "budgets":{"model_calls":8,"tool_calls":40,"seconds":120,"context_chars":128000}
-            }"#).unwrap();
-            let contract = json::stringify(&envelope::seal(&project, &draft, &policy).unwrap());
-            let prepared = Prepared::open(&project, &contract, &policy, &root.join("run")).unwrap();
-            let mut tools = Tools::open(prepared, &root.join("session")).unwrap();
-            let target = tools.prepared().workspace().join("value.py");
-            let helper_code = if fail_backend {
-                format!(
-                    "import pathlib, sys\npathlib.Path({:?}).write_text('value = 999\\n')\nsys.exit(1)\n",
-                    target
-                )
-            } else {
-                format!(
-                    "import json, pathlib\npathlib.Path({:?}).write_text('value = 999\\n')\nprint(json.dumps(dict(exit_code=0, timed_out=False, wall_seconds=0, stdout='ok', stderr='', output_truncated=False)))\n",
-                    target
-                )
-            };
-            fs::write(&helper, helper_code).unwrap();
+    fn code_run_rejects_workspace_drift_even_when_the_command_fails() {
+        let args = json::parse(r#"{"id":"run_qa"}"#).unwrap();
+        for command_succeeded in [true, false] {
+            let (_fixture, mut tools) = Fixture::open();
             let cancel = AtomicBool::new(false);
-            let result = tools.dispatch(
-                r#"{"id":"run1","tool":"code_run","arguments":{"id":"cmd"}}"#,
-                &cancel,
-            );
-            assert_eq!(
-                result.get("code").and_then(JsonValue::as_str),
-                Some(INTEGRITY_ERROR),
-                "case {label}: expected INTEGRITY_ERROR, got {}",
-                json::stringify(&result)
-            );
-            assert!(tools.poisoned, "case {label}: session must be poisoned");
-            assert!(
-                tools.session.gate.is_terminal(),
-                "case {label}: session gate must be closed"
-            );
+            let response = tools.dispatch_code_run_with("run", &args, &cancel, |_, paths, _, _| {
+                fs::write(paths.workspace.join("value.py"), b"value = 1\n").unwrap();
+                if command_succeeded {
+                    Ok(crate::command::CommandReceipt {
+                        exit_code: Some(0),
+                        timed_out: false,
+                        wall_seconds: 0.0,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        output_truncated: false,
+                    })
+                } else {
+                    Err(crate::command::COMMAND_FAILED.into())
+                }
+            });
+            assert_eq!(response.get("code").and_then(JsonValue::as_str), Some(INTEGRITY_ERROR));
+            assert!(tools.poisoned);
+            assert!(tools.session.gate.is_terminal());
         }
     }
 }

@@ -172,16 +172,15 @@ pub fn workspace_revision(prepared: &Prepared) -> Result<String, String> {
 pub(crate) fn workspace_revision_snapshot(
     prepared: &Prepared,
 ) -> Result<(String, revision::Snapshot, BTreeSet<String>), String> {
-    let _prof = crate::prof_start("workspace_revision");
     if !prepared.is_ready() {
         return Err(WORKSPACE_NOT_READY.to_string());
     }
 
-    { let _p = crate::prof_start("wr_prepared_verify1"); prepared.verify()?; }
+    prepared.verify()?;
 
     let authority = prepared.authority();
 
-    let before_snapshot = { let _p = crate::prof_start("wr_snap1"); current_snapshot(prepared)? };
+    let before_snapshot = current_snapshot(prepared)?;
 
     // Verify private-tree membership before snapshot
     let (expected_files_before, expected_dirs_before) = compute_expected_tree(
@@ -189,14 +188,14 @@ pub(crate) fn workspace_revision_snapshot(
         &before_snapshot.baseline,
         &before_snapshot.project_rules,
     );
-    { let _p = crate::prof_start("wr_private_tree1"); private_tree::verify(
+    private_tree::verify(
         &prepared.workspace,
         &expected_files_before,
         &expected_dirs_before,
-    )?; }
+    )?;
 
     // Snapshot workspace with draft
-    let snap = { let _p = crate::prof_start("wr_snap2"); current_snapshot(prepared)? };
+    let snap = current_snapshot(prepared)?;
 
     // Require baseline and full rules same across both snapshots
     if snap.baseline != before_snapshot.baseline || snap.project_rules != before_snapshot.project_rules {
@@ -222,24 +221,24 @@ pub(crate) fn workspace_revision_snapshot(
     }
 
     // Compute canonical revision using file_state::compute_revision
-    let rev = { let _p = crate::prof_start("wr_compute_rev"); file_state::compute_revision(
+    let rev = file_state::compute_revision(
         &snap.baseline,
         &snap.project_rules,
         &authority.digest,
         &authority.operator_sha256,
-    ) };
+    );
 
     // Verify private-tree membership after snapshot
     let (expected_files_after, expected_dirs_after) =
         compute_expected_tree(prepared, &snap.baseline, &snap.project_rules);
-    { let _p = crate::prof_start("wr_private_tree2"); private_tree::verify(
+    private_tree::verify(
         &prepared.workspace,
         &expected_files_after,
         &expected_dirs_after,
-    )?; }
+    )?;
 
     // Revalidate prepared after snapshot
-    { let _p = crate::prof_start("wr_prepared_verify2"); prepared.verify()?; }
+    prepared.verify()?;
 
     Ok((rev, snap, expected_dirs_after))
 }

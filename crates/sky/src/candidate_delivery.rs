@@ -115,7 +115,6 @@ impl<'a> ScanState<'a> {
     }
 
     fn finish(self, root: &Root) -> Result<BTreeMap<String, FileSnapshot>, String> {
-        let _prof = crate::prof_start("candidate_finish");
         if !self.remaining_files.is_empty() || !self.remaining_dirs.is_empty() {
             return Err("Candidate files or directories are missing".into());
         }
@@ -294,7 +293,6 @@ fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String>
 impl Receipt {
     /// Validate every entry but hold bytes only for destinations that may be applied.
     pub fn capture(&self, workspace: &Path, writable: &[String]) -> Result<BTreeMap<String, FileSnapshot>, String> {
-        let _prof = crate::prof_start("receipt_capture");
         let root = Root::open(workspace)?;
         let mut state = ScanState::new(self, writable);
         scan_candidate_tree(&root, &mut state)?;

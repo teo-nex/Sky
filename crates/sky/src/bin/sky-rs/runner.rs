@@ -865,7 +865,6 @@ fn spawn_worker(
         "SystemRoot",
         "USERPROFILE",
         "SKY_STATUS_FILE",
-        "SKY_PROF",
     ] {
         if name == key_env {
             continue;
@@ -1120,7 +1119,6 @@ fn validate_verified(
     ),
     String,
 > {
-    let _prof = sky::prof_start("runner_validate");
     let receipt = receipt::load(&run.join("state"))?;
     if receipt::last_verification_revision(response) != Some(receipt.revision.as_str())
         || !verification_matches_receipt(verification, &receipt.revision)

@@ -36,31 +36,6 @@ pub mod model_economy;
 #[cfg_attr(target_os = "windows", path = "native_create_windows.rs")]
 pub mod native_create;
 
-/// Env-gated scan profiling (SKY_PROF=1): temporary attribution aid for
-/// verification-pass analysis. Zero cost when unset.
-#[doc(hidden)]
-pub fn prof_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("SKY_PROF").is_some())
-}
-
-#[doc(hidden)]
-pub struct ProfTimer(pub &'static str, pub std::time::Instant);
-
-impl Drop for ProfTimer {
-    fn drop(&mut self) {
-        eprintln!("PROF {} {:.1}ms", self.0, self.1.elapsed().as_secs_f64() * 1000.0);
-    }
-}
-
-#[doc(hidden)]
-pub fn prof_start(label: &'static str) -> Option<ProfTimer> {
-    if prof_enabled() {
-        Some(ProfTimer(label, std::time::Instant::now()))
-    } else {
-        None
-    }
-}
 #[cfg(windows)]
 pub mod winffi;
 #[cfg_attr(target_os = "windows", path = "native_fs_windows.rs")]

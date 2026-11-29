@@ -816,7 +816,6 @@ fn collect_snapshot_once(
     draft: &Draft,
     root: &SecureRootDescriptor,
 ) -> Result<SnapshotPass, String> {
-    let _prof = crate::prof_start("revision_snapshot");
     // 1. Check case aliases and select the union of inputs and write_scope
     let (union_paths, inputs_set) = select_union_paths(draft)?;
 

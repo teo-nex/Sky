@@ -2,14 +2,6 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use std::fmt::Write;
-
-#[cfg(target_os = "macos")]
-#[link(name = "System")]
-unsafe extern "C" {
-    fn CC_SHA256(data: *const std::ffi::c_void, len: u32, md: *mut u8) -> *mut u8;
-}
-
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
     0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -84,18 +76,17 @@ fn process_block(state: &mut [u32; 8], block: &[u8]) {
 }
 
 pub fn digest(data: &[u8]) -> [u8; 32] {
-    #[cfg(target_os = "macos")]
-    if let Ok(len) = u32::try_from(data.len()) {
-        let mut out = [0u8; 32];
-        // CommonDigest.h: CC_LONG is u32 and CC_SHA256 writes 32 bytes to md.
-        let result = unsafe { CC_SHA256(data.as_ptr().cast(), len, out.as_mut_ptr()) };
-        if result == out.as_mut_ptr() {
-            return out;
-        }
-    }
-    portable_digest(data)
+    // ring selects SHA-NI on x86-64 and the ARMv8 crypto extension where
+    // available, and falls back to its portable implementation elsewhere.
+    // This is the hot path for every content hash in selection, sealing and
+    // revision verification.
+    let digest = ring::digest::digest(&ring::digest::SHA256, data);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest.as_ref());
+    out
 }
 
+#[cfg(test)]
 fn portable_digest(data: &[u8]) -> [u8; 32] {
     let mut state = H0;
     let chunks = data.chunks_exact(64);
@@ -131,10 +122,12 @@ fn portable_digest(data: &[u8]) -> [u8; 32] {
 }
 
 pub fn hex(data: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let hash = digest(data);
     let mut s = String::with_capacity(64);
     for b in hash {
-        let _ = write!(s, "{:02x}", b);
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
     }
     s
 }
@@ -144,7 +137,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn system_and_portable_sha256_match_boundaries_and_capture_limits() {
+    fn ring_and_portable_sha256_match_boundaries_and_capture_limits() {
         let mut data = Vec::with_capacity(4_194_304);
         let mut state = 0x1234_5678u32;
         for _ in 0..4_194_304 {
@@ -162,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn system_and_portable_sha256_match_unaligned_concurrent_inputs() {
+    fn ring_and_portable_sha256_match_unaligned_concurrent_inputs() {
         let threads: Vec<_> = (0..8).map(|offset| std::thread::spawn(move || {
             let data: Vec<_> = (0..8192).map(|i| (i * 31 + offset) as u8).collect();
             for size in [0, 1, 55, 56, 64, 65, 1024, 4096] {

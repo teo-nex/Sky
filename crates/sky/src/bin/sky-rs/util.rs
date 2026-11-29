@@ -5,7 +5,7 @@
 //! Small JSON/file helpers shared by the draft `sky-rs` launcher.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use sky::json::{self, JsonValue};
@@ -110,6 +110,81 @@ pub fn read_text(path: &Path, max: usize) -> Result<String, String> {
     }
     let bytes = fs::read(path).map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
     String::from_utf8(bytes).map_err(|_| format!("'{}' is not UTF-8", path.display()))
+}
+
+/// Reads an operator-managed directory entry independently of worker path policy.
+pub fn read_operator_file(path: &Path, max: usize) -> Result<Option<(Vec<u8>, u32)>, String> {
+    reject_symlink_components(path)?;
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(_) => return Err(format!("'{}' must be an ordinary file", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if meta.len() > max as u64 {
+        return Err(format!("'{}' exceeds {max} bytes", path.display()));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(max as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > max {
+        return Err(format!("'{}' exceeds {max} bytes", path.display()));
+    }
+    reject_symlink_components(path)?;
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o777
+    };
+    #[cfg(not(unix))]
+    let mode = 0o600;
+    Ok(Some((bytes, mode)))
+}
+
+/// Publishes operator settings only if the previous content still matches.
+pub fn write_operator_file(
+    path: &Path,
+    bytes: &[u8],
+    expected_sha: Option<&str>,
+    max: usize,
+    new_mode: u32,
+) -> Result<(), String> {
+    if bytes.len() > max {
+        return Err(format!("'{}' exceeds {max} bytes", path.display()));
+    }
+    let Some(expected) = expected_sha else {
+        return write_new(path, bytes, new_mode);
+    };
+    let parent = path.parent().ok_or("Invalid settings destination")?;
+    require_real_dir(parent)?;
+    let current = || -> Result<u32, String> {
+        let (previous, mode) = read_operator_file(path, max)?.ok_or("Settings disappeared")?;
+        if sky::sha256::hex(&previous) != expected {
+            return Err("Settings changed during registration; retry".into());
+        }
+        Ok(mode)
+    };
+    let mode = current()?;
+    let staged = stage_file(parent, bytes, mode, true)?;
+    let result = (|| {
+        if current()? != mode {
+            return Err("Settings permissions changed during registration; retry".into());
+        }
+        fs::rename(&staged, path).map_err(|error| error.to_string())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    result
+}
+
+pub fn remove_operator_file(path: &Path, expected_sha: &str, max: usize) -> Result<(), String> {
+    let (bytes, _) = read_operator_file(path, max)?.ok_or("Managed file disappeared")?;
+    if sky::sha256::hex(&bytes) != expected_sha {
+        return Err("Managed file changed; review it before removal".into());
+    }
+    fs::remove_file(path).map_err(|error| error.to_string())
 }
 
 pub fn read_json(path: &Path, max: usize) -> Result<JsonValue, String> {
@@ -229,6 +304,30 @@ pub fn ensure_dir(path: &Path, mode: u32) -> Result<(), String> {
         return Err(format!("'{}' exists and is not a directory", path.display()));
     }
     set_mode(path, mode)
+}
+
+#[cfg(any(windows, test))]
+pub fn windows_owner_sid(csv: &[u8]) -> Result<&str, String> {
+    let field = csv.rsplit(|byte| *byte == b',').next().unwrap_or_default();
+    let sid = std::str::from_utf8(field)
+        .map_err(|_| "Invalid Windows owner SID")?
+        .trim()
+        .trim_matches('"');
+    let valid = sid.strip_prefix("S-1-").is_some_and(|parts| {
+        parts.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    });
+    if valid {
+        Ok(sid)
+    } else {
+        Err("Invalid Windows owner SID".into())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn windows_owner_sid_ignores_non_utf8_account_name() {
+    assert_eq!(windows_owner_sid(b"\"users\\\x96\x97\",\"S-1-5-21-66\"\r\n").unwrap(), "S-1-5-21-66");
+    assert!(windows_owner_sid(b"a,\"S-1-5-\"").is_err());
 }
 
 pub fn get_str<'a>(value: &'a JsonValue, key: &str) -> Option<&'a str> {

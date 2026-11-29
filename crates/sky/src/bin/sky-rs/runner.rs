@@ -199,6 +199,9 @@ fn write_terminal_failure(
 }
 
 pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
+    if cfg!(windows) && opts.flag("apply") {
+        return Err("Windows supports verified candidates only. Rerun without --apply and review the candidate.".into());
+    }
     let started = Instant::now();
     let timeout = parse_check_timeout(opts)?;
     let project = PathBuf::from(opts.one("project").ok_or("--project is required")?);

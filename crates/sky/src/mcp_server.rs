@@ -32,6 +32,11 @@ mod jobs;
 mod review;
 
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+pub fn negotiate_protocol(requested: Option<&str>) -> &str {
+    requested.filter(|version| PROTOCOLS.contains(version)).unwrap_or(PROTOCOLS[0])
+}
+
 const MAX_MESSAGE_BYTES: usize = 131_072;
 const MAX_TASK_CHARS: usize = 1000;
 const MAX_PLAN_STEPS: usize = 8;
@@ -2466,16 +2471,9 @@ fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
 
         let response = match request.method.as_str() {
             "initialize" => {
-                let requested = request
-                    .params
-                    .get("protocolVersion")
-                    .and_then(JsonValue::as_str)
-                    .unwrap_or(PROTOCOLS[0]);
-                let protocol = if PROTOCOLS.contains(&requested) {
-                    requested
-                } else {
-                    PROTOCOLS[0]
-                };
+                let protocol = negotiate_protocol(
+                    request.params.get("protocolVersion").and_then(JsonValue::as_str),
+                );
                 initialized = true;
                 let instructions = {
                     let guard = shared.0.lock().unwrap();

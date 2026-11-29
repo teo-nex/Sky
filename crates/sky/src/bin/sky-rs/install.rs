@@ -70,19 +70,10 @@ fn restrict_windows_directory(dir: &Path) -> Result<(), String> {
         .args(["/user", "/fo", "csv", "/nh"])
         .output()
         .map_err(|_| "Cannot identify installation owner")?;
-    let text = std::str::from_utf8(&user.stdout).map_err(|_| "Invalid installation owner")?;
-    let sid = text
-        .trim()
-        .rsplit(',')
-        .next()
-        .unwrap_or("")
-        .trim_matches('"');
-    if !user.status.success()
-        || !sid.starts_with("S-1-")
-        || !sid[4..].bytes().all(|b| b.is_ascii_digit() || b == b'-')
-    {
+    if !user.status.success() {
         return Err("Invalid installation owner".into());
     }
+    let sid = super::util::windows_owner_sid(&user.stdout)?;
     let grant = format!("*{sid}:(OI)(CI)F");
     let status = Command::new(system.join("icacls.exe"))
         .arg(dir)

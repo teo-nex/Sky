@@ -38,9 +38,10 @@ fn download(url: &str, file: &Path, expected: &str, limit: u64) -> Result<(), St
         return Err("Engine artifacts require HTTPS".into());
     }
     let deadline = Instant::now() + Duration::from_secs(600);
-    let mut res = super::net::exchange("GET", &parsed, &[], &[], deadline)
-        .map_err(|_| "Cannot download engine artifact")?;
-    if !(200..300).contains(&res.status) {
+    let body_limit = usize::try_from(limit).map_err(|_| "Engine download limit unsupported")?;
+    let mut res = super::net::exchange_with_limit("GET", &parsed, &[], &[], deadline, body_limit)
+        .map_err(|error| format!("Cannot download engine artifact: {}", error.detail))?;
+    if res.status != 200 {
         return Err(format!("Engine download HTTP {}", res.status));
     }
     let mut output = fs::File::create_new(file).map_err(|e| e.to_string())?;

@@ -604,7 +604,15 @@ pub fn doctor(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             JsonValue::Bool(true),
         );
     }
-    if opts.flag("check-model") || config.chatgpt {
+    if !key_available {
+        ok = false;
+        util::set_field(&mut out, "model_route", s("failed"));
+        util::set_field(&mut out, "model_error", s(if config.chatgpt {
+            "Missing ChatGPT session".to_string()
+        } else {
+            format!("Missing API key in {}", config.api_key_env)
+        }));
+    } else if opts.flag("check-model") || config.chatgpt {
         match probe_model(base, &config) {
             Ok(()) => util::set_field(
                 &mut out,

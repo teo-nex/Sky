@@ -1,7 +1,7 @@
 //! Safe, idempotent registration of a stdio MCP server in a Codex profile.
 use super::{Opts, config, util};
 use sky::json::JsonValue;
-use sky::native_fs::Root;
+const MAX_CONFIG_BYTES: usize = 1_048_576;
 use std::path::{Path, PathBuf};
 
 pub struct Registration {
@@ -126,9 +126,9 @@ pub fn configure(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
             return Err("Codex home must be absolute".into());
         }
         util::ensure_dir(&home, 0o700)?;
-        let root = Root::open(&home)?;
-        let old = root.read("config.toml", 1_048_576)?;
-        let content = old.as_ref().map(|s| s.bytes.as_slice()).unwrap_or(&[]);
+        let path = home.join("config.toml");
+        let old = util::read_operator_file(&path, MAX_CONFIG_BYTES)?;
+        let content = old.as_ref().map(|(bytes, _)| bytes.as_slice()).unwrap_or(&[]);
         let text = std::str::from_utf8(content).map_err(|_| "Invalid Codex configuration")?;
         super::toml_mini::audit(text).map_err(|_| "Invalid Codex TOML")?;
         let current = super::toml_mini::parse_table(text, "mcp_servers.sky")
@@ -139,11 +139,8 @@ pub fn configure(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         match current {
             None => {
                 let bytes = append(content, &addition)?;
-                if let Some(old) = old {
-                    root.replace("config.toml", &old.sha256, &bytes)?;
-                } else {
-                    root.create("config.toml", &bytes, 0o600)?;
-                }
+                let expected = old.as_ref().map(|(bytes, _)| sky::sha256::hex(bytes));
+                util::write_operator_file(&path, &bytes, expected.as_deref(), MAX_CONFIG_BYTES, 0o600)?;
             }
             Some(rows) if rows == wanted => {}
             Some(_) => return Err("Existing Sky registration differs; merge manually".into()),
@@ -151,7 +148,7 @@ pub fn configure(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         util::set_field(
             &mut result,
             "configured_path",
-            util::s(home.join("config.toml").display().to_string()),
+            util::s(path.display().to_string()),
         );
     }
     Ok(result)

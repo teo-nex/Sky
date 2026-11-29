@@ -239,7 +239,7 @@ pub fn remove(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     }
     // Only remove the content-addressed operator policy; retained runs belong
     // to the operator and revocation does not cancel an already running job.
-    sky::native_fs::Root::open(&folder)?.remove(&file, hash)?;
+    util::remove_operator_file(&folder.join(&file), hash, 4 * 1024 * 1024)?;
     Ok(obj(vec![
         ("ok", JsonValue::Bool(true)),
         ("revoked", s(hash)),

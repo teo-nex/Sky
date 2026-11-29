@@ -417,10 +417,25 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
 }
 
 struct Job {
+    rpc_id: JsonValue,
     args: JsonValue,
     connection: Arc<Mutex<Connection>>,
     active: Arc<AtomicBool>,
 }
+
+impl Job {
+    fn cancel(&self, request_id: &str) {
+        if self.active.load(Ordering::Acquire) {
+            if let Ok(mut connection) = self.connection.lock() {
+                let _ = connection.tool(
+                    "sky_cancel",
+                    util::obj(vec![("request_id", util::s(request_id))]),
+                );
+            }
+        }
+    }
+}
+
 /// Asynchronous waiter completions ignore a broken pipe: the client is gone
 /// and the final receipt is already durable on disk.
 fn send(id: &JsonValue, result: JsonValue) {
@@ -466,8 +481,18 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                 continue;
             }
         };
-        // Notifications never receive a response.
-        let Some(id) = request.id else { continue };
+        let Some(id) = request.id else {
+            if request.method == "notifications/cancelled" {
+                if let Some(rpc_id) = request.params.get("requestId") {
+                    for (request_id, job) in &jobs {
+                        if &job.rpc_id == rpc_id {
+                            job.cancel(request_id);
+                        }
+                    }
+                }
+            }
+            continue;
+        };
         let null = JsonValue::Null;
         let params = request.params;
         let response = match request.method.as_str() {
@@ -483,7 +508,9 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                                 ("version", util::s(super::VERSION)),
                             ]),
                         ),
-                        ("protocolVersion", util::s("2025-11-25")),
+                        ("protocolVersion", util::s(sky::mcp_server::negotiate_protocol(
+                            params.get("protocolVersion").and_then(JsonValue::as_str),
+                        ))),
                         (
                             "capabilities",
                             util::obj(vec![("tools", util::obj(vec![]))]),
@@ -560,6 +587,7 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                     jobs.insert(
                         ident.into(),
                         Job {
+                            rpc_id: id.clone(),
                             args: args.clone(),
                             connection: conn.clone(),
                             active: active.clone(),
@@ -602,14 +630,7 @@ pub fn serve(base: &Path) -> Result<i32, String> {
     }
     closed.store(true, Ordering::Release);
     for (ident, job) in &jobs {
-        if job.active.load(Ordering::Acquire) {
-            if let Ok(mut conn) = job.connection.lock() {
-                let _ = conn.tool(
-                    "sky_cancel",
-                    util::obj(vec![("request_id", util::s(ident.as_str()))]),
-                );
-            }
-        }
+        job.cancel(ident);
     }
     for thread in waiters {
         let _ = thread.join();

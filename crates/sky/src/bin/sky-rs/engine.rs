@@ -91,7 +91,10 @@ pub fn find_executable(name: &str) -> Option<PathBuf> {
     }
     let paths = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&paths) {
-        let candidate = dir.join(name);
+        let mut candidate = dir.join(name);
+        if cfg!(windows) && candidate.extension().is_none() {
+            candidate.set_extension("exe");
+        }
         if candidate.is_file() {
             return Some(candidate);
         }

@@ -43,6 +43,7 @@ pub struct Decoder {
     header_buf: Vec<u8>,
     headers_bytes_parsed: usize,
     body_bytes_read: usize,
+    body_limit: usize,
     chunk_state: ChunkState,
     chunk_rem: usize,
     chunk_ext_buf: Vec<u8>,
@@ -51,6 +52,10 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn new() -> Self {
+        Self::with_limit(MAX_BODY_BYTES)
+    }
+
+    pub fn with_limit(body_limit: usize) -> Self {
         Decoder {
             state: State::Headers,
             status: None,
@@ -58,6 +63,7 @@ impl Decoder {
             header_buf: Vec::new(),
             headers_bytes_parsed: 0,
             body_bytes_read: 0,
+            body_limit,
             chunk_state: ChunkState::Size,
             chunk_rem: 0,
             chunk_ext_buf: Vec::new(),
@@ -131,7 +137,7 @@ impl Decoder {
                         let available = bytes.len() - idx;
                         let to_take = available.min(remaining_cl);
 
-                        if self.body_bytes_read + to_take > MAX_BODY_BYTES {
+                        if self.body_bytes_read + to_take > self.body_limit {
                             return self.fail(HTTP_OVERSIZE);
                         }
 
@@ -148,7 +154,7 @@ impl Decoder {
                     }
                     Framing::Eof => {
                         let available = bytes.len() - idx;
-                        if self.body_bytes_read + available > MAX_BODY_BYTES {
+                        if self.body_bytes_read + available > self.body_limit {
                             return self.fail(HTTP_OVERSIZE);
                         }
                         out.extend_from_slice(&bytes[idx..idx + available]);
@@ -199,11 +205,11 @@ impl Decoder {
                                         };
                                     }
 
-                                    if chunk_len > MAX_BODY_BYTES as u64 {
+                                    if chunk_len > self.body_limit as u64 {
                                         return self.fail(HTTP_OVERSIZE);
                                     }
                                     let clen = chunk_len as usize;
-                                    if self.body_bytes_read + clen > MAX_BODY_BYTES {
+                                    if self.body_bytes_read + clen > self.body_limit {
                                         return self.fail(HTTP_OVERSIZE);
                                     }
 
@@ -407,7 +413,7 @@ impl Decoder {
                     Ok(v) => v,
                     Err(_) => return self.fail(HTTP_OVERSIZE),
                 };
-                if parsed_cl > MAX_BODY_BYTES {
+                if parsed_cl > self.body_limit {
                     return self.fail(HTTP_OVERSIZE);
                 }
                 cl_value = Some(parsed_cl);
@@ -568,6 +574,25 @@ fn trim_sp_ht(mut s: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_download_decoder_accepts_larger_artifact_headers() {
+        let bytes = b"HTTP/1.1 200 OK\r\nContent-Length: 625266608\r\n\r\n";
+        assert_eq!(Decoder::new().push(bytes).unwrap_err(), HTTP_OVERSIZE);
+        let mut download = Decoder::with_limit(2 * 1024 * 1024 * 1024);
+        assert_eq!(download.push(bytes).unwrap(), b"");
+        assert_eq!(download.status(), Some(200));
+    }
+
+    #[test]
+    fn explicit_body_limit_applies_to_chunked_responses() {
+        let mut download = Decoder::with_limit(5);
+        let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        assert!(download.push(head).unwrap().is_empty());
+        assert_eq!(download.push(b"3\r\nabc\r\n").unwrap(), b"abc");
+        assert_eq!(download.push(b"3\r\ndef\r\n").unwrap_err(), HTTP_OVERSIZE);
+    }
+
 
     #[test]
     fn test_content_length_normal_and_fragmented() {

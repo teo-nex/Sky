@@ -506,13 +506,8 @@ mod tests {
     fn apply_preserves_baseline_modes_and_writes_persistent_originals() {
         use std::os::unix::fs::PermissionsExt;
 
-        let base = std::env::temp_dir().join(format!(
-            "sky-rs-apply-mode-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let temp = crate::util::TempDir::new().unwrap();
+        let base = temp.path();
         let project = base.join("project");
         let state = base.join("state");
         let run = base.join("run");
@@ -569,6 +564,5 @@ mod tests {
         assert_eq!(fs::read(run.join("originals/a.sh")).unwrap(), b"original a");
         assert!(run.join("originals").is_dir());
 
-        let _ = fs::remove_dir_all(&base);
     }
 }

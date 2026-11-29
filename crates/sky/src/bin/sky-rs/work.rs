@@ -39,7 +39,10 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
         return Ok(0);
     }
     let mut run = Opts::default();
-    run.flags.extend(["apply".into(), "scoped".into()]);
+    run.flags.insert("scoped".into());
+    if !cfg!(windows) {
+        run.flags.insert("apply".into());
+    }
     let report = format!("Result-{}.md", unique_id());
     let check = format!("sky-file-check markdown {report}");
     for (key, value) in [

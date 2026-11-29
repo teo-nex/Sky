@@ -630,7 +630,7 @@ fn remove_orphan_policy(base: &Path, registration: &sky::json::JsonValue) -> Res
     if Path::new(&policy) != folder.join(&name) {
         return Err("Refusing to clean up an unexpected policy path".into());
     }
-    sky::native_fs::Root::open(&folder)?.remove(&name, &sha)
+    util::remove_operator_file(&folder.join(&name), &sha, 4 * 1024 * 1024)
 }
 
 fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {

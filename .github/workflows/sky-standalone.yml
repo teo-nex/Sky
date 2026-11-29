@@ -38,7 +38,12 @@ jobs:
           "$smoke/$BINARY" install --prefix "$smoke/installed" --sha256 "$(cut -d ' ' -f 1 SHA256SUMS)"
           "$smoke/installed/bin/$BINARY" verify --base "$smoke/installed"
           "$smoke/installed/bin/$BINARY" setup --base "$smoke/installed" --engine host --model fixture --base-url http://127.0.0.1:43128/v1
-          "$smoke/installed/bin/$BINARY" agent-config --base "$smoke/installed"
+          export CODEX_HOME="$smoke/codex"
+          mkdir "$CODEX_HOME"
+          printf 'model = "fixture"\n' > "$CODEX_HOME/config.toml"
+          "$smoke/installed/bin/$BINARY" agent-config --base "$smoke/installed" --codex
+          "$smoke/installed/bin/$BINARY" agent-config --base "$smoke/installed" --codex
+          python -c 'import os, pathlib, tomllib; c = tomllib.loads((pathlib.Path(os.environ["CODEX_HOME"]) / "config.toml").read_text()); assert c["model"] == "fixture"; assert "--session-projects" in c["mcp_servers"]["sky"]["args"]'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: sky-${{ matrix.platform }}

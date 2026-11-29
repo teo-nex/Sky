@@ -1,10 +1,12 @@
 # Standalone Rust client
 
-`sky-rs` is the user-facing binary in this PR. Install it into a **new** prefix. It contains the launcher, worker, provider adapters, checks and MCP server. No bundled Python, `sky.py`, or separate Sky core executable is required. Python is a project dependency only when a selected check uses it. Do not install this binary over a packaged beta installation or point its uninstaller at one.
+`sky-rs` is the user-facing binary in Sky Beta 4.7. Install it into a **new** prefix. It contains the launcher, worker, provider adapters, checks and MCP server. No bundled Python, `sky.py`, or separate Sky core executable is required. Python is a project dependency only when a selected check uses it. Do not install this binary over a packaged beta installation or point its uninstaller at one.
 
 ## Build and install
 
-From the repository root, using a current stable Rust toolchain:
+Download the archive for your OS from the [GitHub release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.7), verify it against the release SHA256SUMS, then extract it. Run `./sky-rs install --prefix "$HOME/.sky-native"` (on Windows PowerShell, `.\sky-rs.exe install --prefix "$env:USERPROFILE\.sky-native"`).
+
+To build from source, use a current stable Rust toolchain:
 
 ```sh
 cargo build --release --locked --manifest-path crates/sky/Cargo.toml --features standalone-client --bin sky-rs
@@ -39,7 +41,7 @@ On Linux, select Docker or Podman, a local socket, and an immutable, volume-free
 
 ## Task and MCP commands
 
-- `run --project DIR --task TEXT --write FILE --check COMMAND` returns the verified candidate. `--task-file`, `--task-stdin`, `--scoped` and explicit read/create paths are supported. Add `--apply` only if source edits are intended.
+- `run --project DIR --task TEXT --write FILE --check COMMAND` returns the verified candidate. `--task-file`, `--task-stdin`, `--scoped` and explicit read/create paths are supported. On macOS and Linux, add `--apply` only if source edits are intended. On Windows, review and transfer the verified candidate yourself.
 - `work --prepare` creates a dedicated `Inputs` directory; add `TASK.md` and use `work` to produce a Markdown report. `watch [RUN_ID] [--follow]` reads local run evidence.
 - `agent-config --codex` registers the session-scoped MCP server. `agent-init` instead generates a fixed-project policy; `--project-local` or `--codex` also installs project integration files. Use `agent-doctor` / `agent-remove` for the corresponding project or policy. Remove project integrations before uninstalling their prefix.
 - `serve --session-projects` supports bounded delegation to the active project, without unsandboxed host fallback. `serve --policy PATH --policy-sha256 HASH` launches only native workers. `connect`, `onboard`, and `demo --allow-model-calls` provide fixed-policy setup and a disposable task.
@@ -48,6 +50,6 @@ On Linux, select Docker or Podman, a local socket, and an immutable, volume-free
 
 ## Verification boundary
 
-The [stage-one notes](sky-rs-stage1.md) and [recorded benchmark results](../benchmarks/results/pr22-linux-macos.json) describe earlier revisions. They do **not** establish OAuth interoperability, container isolation, performance or parity for this revision. Before replacing a deployed Python installation, exercise login/refresh/logout, positive and failing sandbox checks, cancellation/cleanup, stale apply, MCP delivery and uninstall on the target OS. Old release archives, research scripts and comparison harnesses are retained; they are not repackaged as native releases.
+The [stage-one notes](sky-rs-stage1.md) and [recorded benchmark results](../benchmarks/results/pr22-linux-macos.json) describe earlier revisions. They do **not** establish OAuth interoperability, container isolation, performance or parity for this revision. The release notes list the qualification for the downloadable artifacts. Old release archives, research scripts and comparison harnesses are retained; they are not repackaged as native releases.
 
-Current local optimization measurements are in [sky-rs-optimization-20261129.md](sky-rs-optimization-20261129.md). They cover the dependency elimination, release footprint, large-tree A/B, Python startup comparison and the macOS native-task result. These are local results, not a release qualification: macOS arm64 currently needs the `f_bsize` portability fix described there, and Windows was not compiled.
+Current local optimization measurements are in [sky-rs-optimization-20261129.md](sky-rs-optimization-20261129.md). They cover an earlier candidate’s dependency count, footprint, large-tree A/B, startup and macOS native-task performance.

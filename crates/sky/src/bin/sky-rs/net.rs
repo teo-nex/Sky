@@ -552,6 +552,17 @@ pub fn exchange(
     body: &[u8],
     deadline: Instant,
 ) -> Result<Response, NetError> {
+    exchange_with_limit(method, url, headers, body, deadline, sky::http_body::MAX_BODY_BYTES)
+}
+
+pub fn exchange_with_limit(
+    method: &str,
+    url: &Url,
+    headers: &[(String, String)],
+    body: &[u8],
+    deadline: Instant,
+    body_limit: usize,
+) -> Result<Response, NetError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(NetError::timeout("request budget exhausted"));
@@ -563,7 +574,7 @@ pub fn exchange(
         .map_err(|e| classify(&e))?;
     let mut response = Response {
         status: 0,
-        decoder: sky::http_body::Decoder::new(),
+        decoder: sky::http_body::Decoder::with_limit(body_limit),
         stream: transport,
         deadline,
         prefetched: Vec::new(),

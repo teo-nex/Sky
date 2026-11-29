@@ -4,21 +4,17 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Rust client on this PR:** [Build, install and configure `sky-rs` without Python](docs/sky-rs-port.md). Use a fresh prefix; existing release downloads still contain the packaged beta.
+**Sky 0.1.0-beta.4.7** introduces the standalone Rust launcher for macOS Apple Silicon, Linux x64 and Windows x64. [Download 4.7](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.7) · [Installation and MCP](docs/sky-rs-port.md).
 
-**Sky 0.1.0-beta.4.7** introduces the standalone Rust launcher. [Native setup and MCP](docs/sky-rs-port.md) · [Python compatibility package](beta/CHATGPT-INSTALL.md).
+Install in a fresh prefix, configure an engine and sign in to ChatGPT or configure an API gateway. Run `doctor`, then register Sky once with `agent-config --codex`. For other MCP clients use the settings printed by `agent-config`. Open your existing project and ask the agent to use Sky.
 
-Sign in with ChatGPT and wait for `doctor` to confirm readiness. Register Sky once in your coding client with `agent-config --codex`, or use `agent-config` for another MCP client. Open your normal project and ask the agent to use Sky. Keep the generated prompt in your agent's instructions when you want Sky for every coding change.
+macOS uses the native sandbox by default. Linux and Windows run checks in a local container backed by a pinned Linux image. Sky returns a verified candidate for review. Windows supports candidate delivery and manual application.
 
-Use `--guided` when you need a fixed per-repository policy. The shared client registration selects the exact files for each task. [Snapshot limits and examples](beta/README.en.md#boundaries-and-evidence).
-
-For a local gateway, follow the manual guide in [English](beta/README.en.md) or [Russian](beta/README.ru.md). Run `doctor --check-model` to check an already configured gateway.
-
-The beta supports bounded repositories with explicit writable paths and operator-defined checks for Go, Rust, Node/JavaScript and Python. Checks run in a disposable copy using a pinned image. Windows uses Docker Desktop in Linux mode. macOS supports a local Podman machine or Docker Desktop. Token savings measured for [RC2 Study 2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) apply to that release and its study tasks.
+The [4.6 release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.6) retains the Python-based distribution. Historical savings in [RC2 Study 2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) apply to that version and its study tasks.
 
 ## Agent First · headless
 
-With shared registration, the parent calls `sky_delegate` with the active project and task scope. Sky returns a candidate for explicit review. The [project-local MCP setup](beta/AGENT-FIRST.en.md) ([Русский](beta/AGENT-FIRST.ru.md)) lets the operator pin scope, checks and budgets ahead of time.
+With shared registration, the parent calls `sky_delegate` with the active project and task scope. Sky returns a candidate for explicit review. The [project-local MCP setup](docs/sky-rs-port.md#task-and-mcp-commands) lets the operator pin scope, checks and budgets ahead of time.
 
 ## How it works
 
@@ -71,6 +67,6 @@ Raw model traces, credentials, private graders, complete task banks and referenc
 
 ## Development and presentation
 
-Start with the [development notes](docs/DEVELOPMENT.ru.md), [native build provenance](docs/RESEARCH-NATIVE-v351.ru.md) and [original snapshot notes](docs/RESEARCH-BUILD-v348.ru.md). For the current beta, follow the [installation guide](beta/README.en.md) and [beta acceptance record](docs/CLOSED-BETA.md). Historical instructions still apply only to their named snapshots.
+Start with the [development notes](docs/DEVELOPMENT.ru.md), [native build provenance](docs/RESEARCH-NATIVE-v351.ru.md) and [original snapshot notes](docs/RESEARCH-BUILD-v348.ru.md). For the current beta, follow the [native installation guide](docs/sky-rs-port.md). Historical instructions still apply only to their named snapshots.
 
 The [static website](site/) follows the supplied space/gold design direction and uses original SVG art. It contains no tracking, fabricated benchmark numbers or fake signup flow. Preview from the repository root with `python3 -m http.server 8080 --bind 127.0.0.1`, then open `/site/`. [Design tokens and assets](docs/DESIGN.md).

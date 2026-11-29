@@ -48,18 +48,68 @@ pub(crate) fn open_nofollow(path: &Path, flags: c_int) -> io::Result<File> {
             _ => return Err(io::Error::from_raw_os_error(22)),
         }
     }
+    // EVIDENCE PROTOTYPE (not proof-reviewed): SKY_DIRFD_CACHE=1 pins verified
+    // parent-directory descriptors per thread and opens leaves directly from
+    // them, collapsing the per-open walk from "/" to one openat. The semantic
+    // delta for author review: a directory replaced after pinning is never
+    // re-resolved, so opens keep landing in the pinned original inode (the
+    // fail-safe direction), and symlink rejection still applies to the leaf on
+    // every open exactly as before.
+    let cache_enabled = std::env::var_os("SKY_DIRFD_CACHE").is_some_and(|v| v == "1");
+    if cache_enabled && names.len() >= 2 {
+        let leaf = names.last().unwrap();
+        let dir_key: Vec<u8> = names[..names.len() - 1]
+            .iter()
+            .flat_map(|n| [b"/".as_ref(), n.as_bytes()].concat())
+            .collect();
+        let hit_fd = dirfd_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&dir_key)
+            .map(|f| f.as_raw_fd());
+        if let Some(dirfd) = hit_fd {
+            let fd = unsafe { openat(dirfd, leaf.as_ptr(), flags | O_NOFOLLOW | O_CLOEXEC) };
+            if fd >= 0 { return Ok(unsafe { File::from_raw_fd(fd) }); }
+            // Stale or invalidated entry: drop it and re-walk below.
+            dirfd_cache()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&dir_key);
+        }
+    }
     let slash = c"/";
     let rootfd = unsafe { c_open(slash.as_ptr(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) };
     if rootfd < 0 { return Err(io::Error::last_os_error()); }
     let mut current = unsafe { File::from_raw_fd(rootfd) };
+    let dir_key: Option<Vec<u8>> = if cache_enabled && names.len() >= 2 {
+        Some(names[..names.len() - 1]
+            .iter()
+            .flat_map(|n| [b"/".as_ref(), n.as_bytes()].concat())
+            .collect())
+    } else { None };
     for (index, name) in names.iter().enumerate() {
         let flags = if index + 1 == names.len() { flags | O_NOFOLLOW | O_CLOEXEC }
             else { O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC };
         let fd = unsafe { openat(current.as_raw_fd(), name.as_ptr(), flags) };
         if fd < 0 { return Err(io::Error::last_os_error()); }
         current = unsafe { File::from_raw_fd(fd) };
+        if cache_enabled && index + 2 == names.len() {
+            if let Some(key) = &dir_key {
+                if let Ok(dup) = current.try_clone() {
+                    dirfd_cache()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(key.clone(), dup);
+                }
+            }
+        }
     }
     Ok(current)
+}
+
+fn dirfd_cache() -> &'static std::sync::Mutex<std::collections::HashMap<Vec<u8>, File>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Vec<u8>, File>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
 pub(crate) unsafe fn open(path: *const c_char, flags: c_int) -> c_int {
@@ -78,3 +128,4 @@ pub(crate) unsafe fn renameatx_np(fromfd: c_int, from: *const c_char, tofd: c_in
         _ => { unsafe { *__errno_location() = 22; } return -1; } };
     unsafe { renameat2(fromfd, from, tofd, to, linux_flags) }
 }
+

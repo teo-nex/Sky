@@ -88,3 +88,6 @@ jobs:
             exit 1
           fi
           python -B beta/build_package.py --profile research --binary "$binary" --platform linux-x86_64 --output "$RUNNER_TEMP/sky-research-output"
+
+  standalone-client:
+    uses: ./.github/workflows/sky-standalone.yml

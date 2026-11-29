@@ -6,7 +6,7 @@ Sky is an experimental execution layer for AI coding agents. A parent delegates 
 
 **Rust client on this PR:** [Build, install and configure `sky-rs` without Python](docs/sky-rs-port.md). Use a fresh prefix; existing release downloads still contain the packaged beta.
 
-**Sky 0.1.0-beta.4.6** is a local beta build for macOS Apple Silicon, Windows x64 and Linux x64. [Installation and first task](beta/CHATGPT-INSTALL.md).
+**Sky 0.1.0-beta.4.7** introduces the standalone Rust launcher. [Native setup and MCP](docs/sky-rs-port.md) · [Python compatibility package](beta/CHATGPT-INSTALL.md).
 
 Sign in with ChatGPT and wait for `doctor` to confirm readiness. Register Sky once in your coding client with `agent-config --codex`, or use `agent-config` for another MCP client. Open your normal project and ask the agent to use Sky. Keep the generated prompt in your agent's instructions when you want Sky for every coding change.
 

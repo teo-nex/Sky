@@ -1,10 +1,14 @@
 name: Build standalone Rust client
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
   build:
+    timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
         include:
           - {runner: ubuntu-24.04, platform: linux-x86_64, binary: sky-rs}
@@ -20,13 +24,22 @@ jobs:
           BINARY: ${{ matrix.binary }}
         run: |
           cargo build --release --locked --manifest-path crates/sky/Cargo.toml --bin sky-rs --features standalone-client
+          version="$("crates/sky/target/release/$BINARY" --version | python -c 'import json, sys; print(json.load(sys.stdin)["version"])')"
           mkdir dist
           cp "crates/sky/target/release/$BINARY" dist/
           cd dist
           if command -v sha256sum >/dev/null; then sha256sum "$BINARY" > SHA256SUMS; else shasum -a 256 "$BINARY" > SHA256SUMS; fi
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
-          tar -czf "../sky-${{ matrix.platform }}.tar.gz" "$BINARY" SHA256SUMS SOURCE_COMMIT
+          archive="../sky-native-$version-${{ matrix.platform }}.tar.gz"
+          tar -czf "$archive" "$BINARY" SHA256SUMS SOURCE_COMMIT
+          smoke="$RUNNER_TEMP/sky-native-smoke"
+          mkdir "$smoke"
+          tar -xzf "$archive" -C "$smoke"
+          "$smoke/$BINARY" install --prefix "$smoke/installed" --sha256 "$(cut -d ' ' -f 1 SHA256SUMS)"
+          "$smoke/installed/bin/$BINARY" verify --base "$smoke/installed"
+          "$smoke/installed/bin/$BINARY" agent-config --base "$smoke/installed"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: sky-${{ matrix.platform }}
-          path: sky-${{ matrix.platform }}.tar.gz
+          path: sky-native-*-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error

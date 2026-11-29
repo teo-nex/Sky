@@ -9,7 +9,7 @@ from contextlib import ExitStack, contextmanager
 from itertools import chain
 from pathlib import Path
 
-VERSION='0.1.0-beta.4.6'
+VERSION='0.1.0-beta.4.7'
 MIN_RUN_DISK_BYTES=5*1024**3
 WORKER_TIMEOUT_SECONDS = 630
 WORKER_CANCEL_GRACE_SECONDS = 25

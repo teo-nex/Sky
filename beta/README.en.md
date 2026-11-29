@@ -1,4 +1,4 @@
-# Sky 0.1.0-beta.4.6 — repository beta candidate
+# Sky 0.1.0-beta.4.7 — repository beta candidate
 
 For guided installation with bundled Python and ChatGPT sign-in, use the [installer guide](CHATGPT-INSTALL.md). This page describes manual setup with a local gateway.
 

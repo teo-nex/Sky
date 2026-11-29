@@ -90,11 +90,28 @@ pub fn parse_url(text: &str) -> Result<Url, String> {
 }
 
 impl Url {
-    #[allow(dead_code)]
+    /// Loopback recognition matches the Python custom-provider string-level
+    /// rule: only literal 127.0.0.1, localhost, or ::1 upstreams may use plain
+    /// HTTP. Resolution of localhost is system-dependent, exactly as in Python.
     pub fn is_loopback(&self) -> bool {
-        self.host == "127.0.0.1" || self.host == "::1" || self.host == "[::1]"
+        self.host == "127.0.0.1" || self.host == "localhost" || self.host == "::1" || self.host == "[::1]"
     }
 
+    /// Host header authority form: IPv6 literals bracketed, port present only
+    /// when it is not the scheme default (RFC 7230 section 5.4).
+    pub fn authority(&self) -> String {
+        let host = if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        let default = if self.https { 443 } else { 80 };
+        if self.port == default {
+            host
+        } else {
+            format!("{host}:{}", self.port)
+        }
+    }
 }
 
 pub enum Transport {
@@ -138,28 +155,140 @@ impl Write for Transport {
     }
 }
 
-fn tls_config() -> Result<Arc<ClientConfig>, String> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = rustls::crypto::ring::default_provider();
-    let config = ClientConfig::builder_with_provider(provider.into())
-        .with_safe_default_protocol_versions()
-        .map_err(|_| "no safe TLS protocol versions".to_string())?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let mut config = config;
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(Arc::new(config))
+/// Python parity note: ssl.create_default_context() trusts the system CA
+/// store. We merge the bundled webpki roots with PEM roots from the standard
+/// system bundle locations (Linux/macOS file stores). Unparseable or absent
+/// system bundles never fail the client; the webpki baseline always remains.
+fn system_root_paths() -> &'static [&'static str] {
+    &[
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/ssl/cert.pem",
+        "/usr/local/share/certs/ca-root-nss.crt",
+    ]
 }
 
-/// Connects to `url`, performing the TLS handshake when required. Plain HTTP
-/// is only valid for loopback destinations; callers must enforce that rule
-/// before asking for a non-TLS transport.
-pub fn connect(url: &Url, timeout: Duration) -> Result<Transport, String> {
-    let numeric_host = url.host.trim_start_matches('[').trim_end_matches(']');
+fn load_system_roots(store: &mut RootCertStore) {
+    use std::io::BufRead;
+    for path in system_root_paths() {
+        let Ok(file) = std::fs::File::open(path) else { continue };
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = String::new();
+        let mut pem: Vec<String> = Vec::new();
+        let mut inside = false;
+        loop {
+            line.clear();
+            let Ok(n) = reader.read_line(&mut line) else { break };
+            if n == 0 { break }
+            let trimmed = line.trim_end();
+            if trimmed == "-----BEGIN CERTIFICATE-----" {
+                inside = true;
+                pem.clear();
+            } else if trimmed == "-----END CERTIFICATE-----" && inside {
+                let joined = pem.concat();
+                if let Ok(der) = sky::b64::decode_standard(&joined) {
+                    let _ = store.add(rustls::pki_types::CertificateDer::from(der));
+                }
+                inside = false;
+            } else if inside {
+                pem.push(trimmed.to_string());
+            }
+        }
+    }
+}
+
+fn tls_config() -> Result<Arc<ClientConfig>, String> {
+    static CACHED: std::sync::OnceLock<Result<Arc<ClientConfig>, String>> = std::sync::OnceLock::new();
+    CACHED.get_or_init(|| {
+        let mut roots = RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        load_system_roots(&mut roots);
+        let provider = rustls::crypto::ring::default_provider();
+        let config = ClientConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .map_err(|_| "no safe TLS protocol versions".to_string())?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let mut config = config;
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Ok(Arc::new(config))
+    }).clone()
+}
+
+struct ProxySpec {
+    host: String,
+    port: u16,
+    auth: Option<String>,
+}
+
+fn proxy_env(name_upper: &str) -> Option<String> {
+    // CVE-2016-1000110 parity with Python urllib: the uppercase HTTP_PROXY is
+    // ignored in CGI-like processes where it can be attacker-controlled; the
+    // lowercase spelling is still honored. HTTPS_PROXY has no such history in
+    // urllib but applying the same guard is conservative and harmless.
+    let cgi = std::env::var_os("REQUEST_METHOD").is_some();
+    if !cgi {
+        if let Ok(value) = std::env::var(name_upper) {
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    std::env::var(name_upper.to_lowercase()).ok().filter(|v| !v.is_empty())
+}
+
+fn no_proxy_bypass(host: &str) -> bool {
+    let Some(raw) = proxy_env("NO_PROXY") else { return false };
+    let host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    for entry in raw.split(',') {
+        let entry = entry.trim().trim_start_matches('.').to_ascii_lowercase();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry == "*" || host == entry || host.ends_with(&format!(".{entry}")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Python urllib parity: build_opener honors the ambient proxy environment.
+/// Deliberate secure divergence: loopback destinations are never proxied —
+/// loopback is local by definition and worker bridges must be immune to
+/// ambient proxy configuration.
+fn proxy_for(url: &Url) -> Option<ProxySpec> {
+    if !url.https || url.is_loopback() || no_proxy_bypass(&url.host) {
+        return None;
+    }
+    let raw = proxy_env("HTTPS_PROXY")?;
+    let rest = raw.strip_prefix("http://").or_else(|| raw.strip_prefix("https://")).unwrap_or(&raw);
+    let rest = rest.split('/').next()?;
+    if rest.is_empty() {
+        return None;
+    }
+    let (auth, hostport) = match rest.rsplit_once('@') {
+        Some((userinfo, hostport)) => {
+            let encoded = sky::b64::encode_standard(userinfo.as_bytes());
+            (Some(encoded), hostport)
+        }
+        None => (None, rest),
+    };
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() => (h.to_string(), p.parse::<u16>().ok()?),
+        _ => (hostport.to_string(), 80),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some(ProxySpec { host, port, auth })
+}
+
+fn tcp_connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
+    let numeric_host = host.trim_start_matches('[').trim_end_matches(']');
     let mut last_err = None;
     let mut stream = None;
-    let lookup = (numeric_host, url.port)
+    let lookup = (numeric_host, port)
         .to_socket_addrs()
         .map_err(|_| "cannot resolve host".to_string())?;
     for address in lookup {
@@ -171,14 +300,82 @@ pub fn connect(url: &Url, timeout: Duration) -> Result<Transport, String> {
             Err(e) => last_err = Some(e),
         }
     }
-    let stream = stream.ok_or_else(|| {
+    stream.ok_or_else(|| {
         format!("cannot connect: {}", last_err.map(|e| e.to_string()).unwrap_or_default())
-    })?;
+    })
+}
+
+/// Establishes a CONNECT tunnel through the proxy to the target authority.
+/// Only an exact 200 status is accepted, matching Python http.client tunnel
+/// semantics; the response head is capped at 8 KiB.
+fn connect_tunnel(stream: &mut TcpStream, url: &Url, proxy: &ProxySpec) -> Result<(), String> {
+    let authority = format!(
+        "{}:{}",
+        if url.host.contains(':') && !url.host.starts_with('[') {
+            format!("[{}]", url.host)
+        } else {
+            url.host.clone()
+        },
+        url.port
+    );
+    let mut head = format!("CONNECT {authority} HTTP/1.1
+Host: {authority}
+");
+    if let Some(auth) = &proxy.auth {
+        head.push_str(&format!("Proxy-Authorization: Basic {auth}
+"));
+    }
+    head.push_str("
+");
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|_| stream.flush())
+        .map_err(|_| "cannot send CONNECT".to_string())?;
+    let mut buf = Vec::with_capacity(1024);
+    let mut byte = [0u8; 1];
+    while !buf.ends_with(b"
+
+") {
+        if buf.len() >= 8192 {
+            return Err("oversized CONNECT response".into());
+        }
+        match stream.read(&mut byte) {
+            Ok(0) => return Err("proxy closed CONNECT".into()),
+            Ok(_) => buf.push(byte[0]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("cannot read CONNECT response".into()),
+        }
+    }
+    let head_text = std::str::from_utf8(&buf).map_err(|_| "invalid CONNECT response".to_string())?;
+    let status = head_text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok());
+    if status != Some(200) {
+        return Err("proxy CONNECT refused".into());
+    }
+    Ok(())
+}
+
+/// Connects to `url`, performing the TLS handshake when required. Plain HTTP
+/// is only valid for loopback destinations; callers must enforce that rule
+/// before asking for a non-TLS transport.
+pub fn connect(url: &Url, timeout: Duration) -> Result<Transport, String> {
+    let proxy = proxy_for(url);
+    let (host, port) = match &proxy {
+        Some(p) => (p.host.as_str(), p.port),
+        None => (url.host.as_str(), url.port),
+    };
+    let mut stream = tcp_connect(host, port, timeout)?;
     let _ = stream.set_nodelay(true);
     stream
         .set_read_timeout(Some(timeout))
         .and_then(|_| stream.set_write_timeout(Some(timeout)))
         .map_err(|_| "cannot configure socket timeouts".to_string())?;
+    if let Some(p) = &proxy {
+        connect_tunnel(&mut stream, url, p)?;
+    }
     if !url.https {
         return Ok(Transport::Plain(stream));
     }
@@ -208,7 +405,7 @@ pub fn write_request(
         "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
         method,
         url.path,
-        url.host,
+        url.authority(),
         body.len()
     );
     for (name, value) in headers {

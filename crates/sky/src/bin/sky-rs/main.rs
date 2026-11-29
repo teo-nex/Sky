@@ -531,9 +531,8 @@ and network access; it is an explicit operator-only action.
     }
 }
 
-fn base_path(opts: &Opts) -> Result<PathBuf, String> {
-    let candidate = opts
-        .one("base")
+fn base_path_candidate(opts: &Opts) -> Result<PathBuf, String> {
+    opts.one("base")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("SKY_BASE").map(PathBuf::from))
         .or_else(|| {
@@ -541,16 +540,38 @@ fn base_path(opts: &Opts) -> Result<PathBuf, String> {
                 .ok()
                 .and_then(|exe| exe.parent()?.parent().map(Path::to_path_buf))
         })
-        .ok_or("cannot resolve installation base; pass --base")?;
+        .ok_or_else(|| "cannot resolve installation base; pass --base".to_string())
+}
+
+fn absolute_logical_path(candidate: PathBuf) -> Result<PathBuf, String> {
+    if candidate.is_absolute() {
+        Ok(candidate)
+    } else {
+        let cwd = std::env::current_dir().map_err(|e| format!("cannot resolve cwd: {e}"))?;
+        Ok(cwd.join(candidate))
+    }
+}
+
+fn base_path(opts: &Opts) -> Result<PathBuf, String> {
+    let candidate = base_path_candidate(opts)?;
     if candidate.exists() {
         std::fs::canonicalize(&candidate).map_err(|e| format!("--base does not resolve: {e}"))
     } else {
-        let cwd = std::env::current_dir().map_err(|e| format!("cannot resolve cwd: {e}"))?;
-        Ok(if candidate.is_absolute() {
-            candidate
-        } else {
-            cwd.join(candidate)
-        })
+        absolute_logical_path(candidate)
+    }
+}
+
+fn owned_installation_base_path(opts: &Opts) -> Result<PathBuf, String> {
+    // verify/uninstall own the final symlink decision. Canonicalizing here would
+    // erase a symlinked --base before install.rs can fail closed on it.
+    absolute_logical_path(base_path_candidate(opts)?)
+}
+
+fn dispatch_base_path(command: &str, opts: &Opts) -> Result<PathBuf, String> {
+    if matches!(command, "verify" | "uninstall") {
+        owned_installation_base_path(opts)
+    } else {
+        base_path(opts)
     }
 }
 
@@ -650,7 +671,7 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         return Ok(0);
     }
 
-    let base = base_path(opts)?;
+    let base = dispatch_base_path(command, opts)?;
     match command {
         "verify" => {
             print_json(&install::verify(&base)?);
@@ -788,8 +809,31 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
     }
 }
 
+fn decode_argv(raw: Vec<std::ffi::OsString>) -> Result<Vec<String>, String> {
+    raw.into_iter()
+        .enumerate()
+        .map(|(index, arg)| {
+            arg.into_string()
+                .map_err(|_| format!("argument {} must be valid UTF-8", index + 1))
+        })
+        .collect()
+}
+
 fn real_main() -> i32 {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let raw = match decode_argv(std::env::args_os().skip(1).collect()) {
+        Ok(raw) => raw,
+        Err(error) => {
+            print_error_json(&util::obj(vec![
+                ("ok", sky::json::JsonValue::Bool(false)),
+                ("error", util::s(error)),
+                (
+                    "next_step",
+                    util::s("Run sky-rs --help or see docs/sky-rs-port.md."),
+                ),
+            ]));
+            return 2;
+        }
+    };
     let (command, opts) = match parse(&raw) {
         Ok(value) => value,
         Err(error) => {
@@ -884,6 +928,40 @@ mod tests {
         assert!(!valid_run_id("run-0123456789ABCDEF0123456789abcdef"));
         assert!(!valid_run_id("run-abc"));
         assert!(!valid_run_id("run-0123456789abcdef0123456789abcdeff"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_arguments_are_controlled_decode_errors() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let error = decode_argv(vec![std::ffi::OsString::from_vec(b"bad-\xff".to_vec())])
+            .unwrap_err();
+        assert_eq!(error, "argument 1 must be valid UTF-8");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ownership_commands_preserve_the_logical_symlinked_base() {
+        use std::os::unix::fs::symlink;
+
+        let temp = util::TempDir::new().unwrap();
+        let real = temp.path().join("real-install");
+        let alias = temp.path().join("alias-install");
+        std::fs::create_dir(&real).unwrap();
+        symlink(&real, &alias).unwrap();
+        let mut opts = Opts::default();
+        opts.values.insert(
+            "base".into(),
+            vec![alias.to_str().unwrap().into()],
+        );
+
+        assert_eq!(dispatch_base_path("verify", &opts).unwrap(), alias);
+        assert_eq!(dispatch_base_path("uninstall", &opts).unwrap(), alias);
+        assert_eq!(
+            dispatch_base_path("doctor", &opts).unwrap(),
+            real.canonicalize().unwrap()
+        );
     }
 }
 

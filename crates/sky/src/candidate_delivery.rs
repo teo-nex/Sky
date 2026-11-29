@@ -64,6 +64,7 @@ struct ScanState<'a> {
     remaining_dirs: BTreeSet<&'a str>,
     captures: BTreeMap<String, FileSnapshot>,
     scanned: BTreeMap<String, FileSnapshot>,
+    dirs_seen: BTreeSet<String>,
     total: u64,
 }
 
@@ -76,6 +77,7 @@ impl<'a> ScanState<'a> {
             remaining_dirs: receipt.directories.iter().map(String::as_str).collect(),
             captures: BTreeMap::new(),
             scanned: BTreeMap::new(),
+            dirs_seen: BTreeSet::new(),
             total: 0,
         }
     }
@@ -84,6 +86,7 @@ impl<'a> ScanState<'a> {
         if !self.remaining_dirs.remove(name) {
             return Err(format!("Unexpected candidate entry: {name}"));
         }
+        self.dirs_seen.insert(name.to_owned());
         Ok(())
     }
 
@@ -124,6 +127,29 @@ impl<'a> ScanState<'a> {
             if repeat.as_ref() != Some(held) {
                 return Err(format!("Candidate changed during delivery validation: {name}"));
             }
+        }
+
+        // BUG 4 fix: the per-file re-reads above only re-prove files the first
+        // scan already saw. They cannot see a file added mid-scan into a directory
+        // that was enumerated before the addition. Perform a complete second
+        // enumeration of the namespace and require it to match the first pass
+        // exactly — every name, entry type, and per-file metadata proof (content
+        // hash, mode, dev/inode). Any difference fails closed.
+        //
+        // Residual: the two enumerations are still not atomic with the live tree.
+        // An entry created and removed entirely within the gap between the two
+        // passes, or after the second pass enumerates its parent, remains
+        // invisible. That window is irreducible without freezing the workspace.
+        let mut rescan = ScanState::new(self.receipt, self.writable);
+        scan_candidate_tree(root, &mut rescan)?;
+        if !rescan.remaining_files.is_empty() || !rescan.remaining_dirs.is_empty() {
+            return Err("Candidate files or directories changed during delivery validation".into());
+        }
+        if rescan.dirs_seen != self.dirs_seen {
+            return Err("Candidate directory namespace changed during delivery validation".into());
+        }
+        if rescan.scanned != self.scanned {
+            return Err("Candidate file namespace or metadata changed during delivery validation".into());
         }
         Ok(self.captures)
     }
@@ -329,6 +355,65 @@ mod tests {
             .capture(&workspace, &["sub/ok.txt".to_string()])
             .unwrap_err();
         assert!(error.contains("Unexpected candidate entry"), "{error}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // BUG 4 regression: a file created after a directory was enumerated but while
+    // the rest of the tree is still being scanned must not be silently adopted.
+    // The second full enumeration in `finish` re-scans the tree and detects the
+    // addition. A moderately large tree keeps the scan window wide enough that the
+    // concurrent write lands inside it deterministically enough for a regression
+    // guard; the fail-closed property (the addition is rejected) is what is asserted.
+    #[cfg(unix)]
+    #[test]
+    fn capture_rejects_file_added_mid_scan() {
+        let base = std::env::temp_dir().join(format!(
+            "sky-candidate-scanrace-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let workspace = base.join("workspace");
+        // Build a tree large enough that one scan pass takes measurable time.
+        let mut files = BTreeMap::new();
+        let mut directories = BTreeSet::new();
+        let mut writable = Vec::new();
+        let body = vec![b'x'; 512];
+        let body_hash = sha256::hex(&body);
+        for d in 0..40 {
+            let dir = format!("d{d:02}");
+            directories.insert(dir.clone());
+            std::fs::create_dir_all(workspace.join(&dir)).unwrap();
+            for f in 0..20 {
+                let rel = format!("{dir}/f{f:02}.bin");
+                std::fs::write(workspace.join(&rel), &body).unwrap();
+                files.insert(rel.clone(), body_hash.clone());
+                writable.push(rel);
+            }
+        }
+        let receipt = Receipt {
+            revision: "r".into(),
+            files,
+            directories,
+            sha256: "0".repeat(64),
+        };
+
+        // Concurrently add a brand-new file while capture scans; it persists, so
+        // even if the first enumeration already passed its directory the second
+        // enumeration must observe it and fail closed.
+        let plant_dir = workspace.join("d00");
+        let planter = std::thread::spawn(move || {
+            std::fs::write(plant_dir.join("zz-injected.bin"), b"injected").unwrap();
+        });
+
+        let result = receipt.capture(&workspace, &writable);
+        planter.join().unwrap();
+
+        assert!(
+            result.is_err(),
+            "a file injected during the scan must not be adopted into the capture"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -76,48 +76,7 @@ fn try_lock_exclusive(file: &File) -> Result<(), ()> {
 
 #[cfg(windows)]
 fn try_lock_exclusive(file: &File) -> Result<(), ()> {
-    use std::os::windows::io::AsRawHandle;
-    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 2;
-    const LOCKFILE_FAIL_IMMEDIATELY: u32 = 1;
-    #[repr(C)]
-    struct Overlapped {
-        internal: usize,
-        internal_high: usize,
-        offset: u32,
-        offset_high: u32,
-        event: usize,
-    }
-    unsafe {
-        extern "system" {
-            fn LockFileEx(
-                file: usize,
-                flags: u32,
-                reserved: u32,
-                low: u32,
-                high: u32,
-                overlapped: *mut Overlapped,
-            ) -> i32;
-        }
-        let mut overlapped = Overlapped {
-            internal: 0,
-            internal_high: 0,
-            offset: 0,
-            offset_high: 0,
-            event: 0,
-        };
-        if LockFileEx(
-            file.as_raw_handle() as usize,
-            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
-            0,
-            1,
-            0,
-            &mut overlapped,
-        ) == 0
-        {
-            return Err(());
-        }
-    }
-    Ok(())
+    sky::winffi::try_lock_exclusive(file)
 }
 
 #[cfg(not(any(unix, windows)))]

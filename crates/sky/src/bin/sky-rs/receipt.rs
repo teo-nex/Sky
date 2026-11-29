@@ -15,6 +15,7 @@ use std::path::Path;
 pub use sky::candidate_delivery::{load, Receipt};
 use sky::json::JsonValue;
 use sky::native_fs::{FileSnapshot, Root};
+use sky::native_mutation::MutationError;
 
 use super::selection::{Selection, MAX_FILE};
 use super::util::{ensure_dir, n, obj, s, save_json, strings, write_new};
@@ -30,7 +31,7 @@ fn replace_preserving_mode(
     expected_sha: &str,
     expected_mode: u32,
     bytes: &[u8],
-) -> Result<FileSnapshot, String> {
+) -> Result<FileSnapshot, MutationError> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         root.replace_with_mode(name, expected_sha, expected_mode, bytes)
@@ -40,15 +41,20 @@ fn replace_preserving_mode(
         // Source apply is unsupported by the Windows backend. Keep the portable
         // fallback honest for unsupported targets: fence before and after the
         // legacy hash-checked operation using its synthetic mode representation.
+        // This path is non-atomic and cannot prove reversal, so any failure after
+        // the write attempt is conservatively treated as a left-mutated destination.
         let current = root
-            .read(name, MAX_FILE as usize)?
-            .ok_or_else(|| format!("target file '{name}' does not exist"))?;
+            .read(name, MAX_FILE as usize)
+            .map_err(MutationError::not_exchanged)?
+            .ok_or_else(|| MutationError::not_exchanged(format!("target file '{name}' does not exist")))?;
         if current.sha256 != expected_sha || current.mode != expected_mode {
-            return Err(format!("Source project changed during apply: {name}"));
+            return Err(MutationError::not_exchanged(format!("Source project changed during apply: {name}")));
         }
-        let written = root.replace(name, expected_sha, bytes)?;
+        let written = root
+            .replace(name, expected_sha, bytes)
+            .map_err(|e| MutationError::left_mutated(e, None))?;
         if written.mode != expected_mode {
-            return Err(format!("Applied file mode mismatch: {name}"));
+            return Err(MutationError::left_mutated(format!("Applied file mode mismatch: {name}"), None));
         }
         Ok(written)
     }
@@ -59,7 +65,7 @@ fn remove_with_expected_mode(
     name: &str,
     expected_sha: &str,
     expected_mode: u32,
-) -> Result<(), String> {
+) -> Result<(), MutationError> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         root.remove_with_mode(name, expected_sha, expected_mode)
@@ -67,12 +73,14 @@ fn remove_with_expected_mode(
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let current = root
-            .read(name, MAX_FILE as usize)?
-            .ok_or_else(|| format!("target file '{name}' does not exist"))?;
+            .read(name, MAX_FILE as usize)
+            .map_err(MutationError::not_exchanged)?
+            .ok_or_else(|| MutationError::not_exchanged(format!("target file '{name}' does not exist")))?;
         if current.sha256 != expected_sha || current.mode != expected_mode {
-            return Err(format!("Destination changed after publication: {name}"));
+            return Err(MutationError::not_exchanged(format!("Destination changed after publication: {name}")));
         }
         root.remove(name, expected_sha)
+            .map_err(|e| MutationError::left_mutated(e, None))
     }
 }
 
@@ -153,6 +161,45 @@ fn plan_document(
     ])
 }
 
+/// Re-validate the candidate workspace at apply start (BUG 3 mitigation).
+///
+/// `runner` captures the candidate with `Receipt::capture` and only later calls
+/// `apply`, so the mutable workspace can drift in between. Because `apply` writes
+/// the in-memory captured bytes rather than re-reading the workspace, drift never
+/// changes *what* gets written — but a workspace that no longer matches the
+/// verified candidate means the integrity assumption "we are applying exactly
+/// what was verified" is broken, so fail closed before any mutation.
+///
+/// This re-enumerates the exact tree and re-verifies every captured file's
+/// content hash and metadata against the original capture. It narrows but cannot
+/// eliminate the window: the workspace can still be mutated after this check and
+/// before/during publication. That residual is irreducible without holding the
+/// workspace immutable, which the launcher does not do.
+fn revalidate_candidate_workspace(
+    workspace: &Path,
+    candidate_snaps: &BTreeMap<String, FileSnapshot>,
+    receipt: &Receipt,
+    writable: &[String],
+) -> Result<(), String> {
+    let fresh = receipt
+        .capture(workspace, writable)
+        .map_err(|e| format!("Candidate workspace changed since verification; refusing apply: {e}"))?;
+    for name in writable {
+        let before = candidate_snaps
+            .get(name)
+            .ok_or_else(|| format!("Missing candidate snapshot: {name}"))?;
+        match fresh.get(name) {
+            Some(now) if now == before => {}
+            _ => {
+                return Err(format!(
+                    "Candidate workspace file changed since verification; refusing apply: {name}"
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn apply(
     project: &Path,
     run: &Path,
@@ -168,6 +215,10 @@ pub fn apply(
     // crash-recovery evidence area. Backup files themselves are owner-only.
     let originals = run.join("originals");
     ensure_dir(&originals, 0o700)?;
+
+    // BUG 3: the candidate was captured earlier (see `runner::validate_verified`);
+    // re-validate the exact workspace before any mutation.
+    revalidate_candidate_workspace(&run.join("state/prepared/workspace"), candidate_snaps, receipt, writable)?;
 
     // Preflight every destination before the first write.
     selection.verify_source(project, &root)?;
@@ -213,7 +264,9 @@ pub fn apply(
     selection.verify_source(project, &root)?;
 
     let mut written: Vec<Written> = Vec::new();
-    let mut conflicts: Vec<String> = Vec::new();
+    // Hidden in-place recovery temp names surfaced by the mutation primitives,
+    // keyed by destination, so an operator can recover manually.
+    let mut hidden_temps: BTreeMap<String, String> = BTreeMap::new();
     let result = (|| -> Result<(), String> {
         for name in writable {
             let candidate = &candidate_snaps[name];
@@ -231,18 +284,44 @@ pub fn apply(
                 if candidate.sha256 == original.sha256 {
                     continue;
                 }
-                replace_preserving_mode(
+                // BUG 1: track the write independently of primitive success. The
+                // primitive performs the atomic exchange before some of its own
+                // validation, so a returned error does NOT mean the destination is
+                // untouched. When it reports `LeftMutated` the exchange happened and
+                // could not be reversed, so record the write here — reversal will be
+                // attempted and then verified below — instead of losing track of it.
+                match replace_preserving_mode(
                     &root,
                     name,
                     &original.sha256,
                     original.mode & 0o777,
                     &candidate.bytes,
-                )?;
-                written.push(Written::Replaced {
-                    name: name.clone(),
-                    sha: candidate.sha256.clone(),
-                    mode: original.mode & 0o777,
-                });
+                ) {
+                    Ok(_) => {
+                        written.push(Written::Replaced {
+                            name: name.clone(),
+                            sha: candidate.sha256.clone(),
+                            mode: original.mode & 0o777,
+                        });
+                    }
+                    Err(err) => {
+                        if err.is_left_mutated() {
+                            if let Some(recovery) = &err.recovery {
+                                hidden_temps.insert(name.clone(), recovery.clone());
+                            }
+                            written.push(Written::Replaced {
+                                name: name.clone(),
+                                sha: candidate.sha256.clone(),
+                                mode: original.mode & 0o777,
+                            });
+                        }
+                        return Err(format!(
+                            "{}; persistent original preserved at '{}'",
+                            err.message,
+                            originals.join(name).display()
+                        ));
+                    }
+                }
             }
         }
 
@@ -278,6 +357,11 @@ pub fn apply(
     })();
 
     if let Err(error) = result {
+        // Best-effort reversal of every written destination, in reverse order.
+        // `written` also includes any destination the primitive left mutated, so
+        // reversal is attempted for it too. These steps are best-effort: the
+        // fail-closed verdict below is decided by verified final state, never by
+        // the mere absence of an error here.
         for item in written.iter().rev() {
             let rollback = match item {
                 Written::Created { name, sha, mode } => {
@@ -289,9 +373,56 @@ pub fn apply(
                 }
             };
             if let Err(rollback_error) = rollback {
-                conflicts.push(format!("{error}; rollback failed for {rollback_error}"));
+                if let Some(recovery) = &rollback_error.recovery {
+                    hidden_temps.insert(item.name(), recovery.clone());
+                }
             }
         }
+
+        // BUG 1 fail-closed gate: status `rolled_back` is reported ONLY when every
+        // writable destination is verifiably back to its pre-apply state — replaced
+        // files matching their original content hash and mode, created files absent.
+        // Any post-exchange primitive error, any skipped/failed/partial rollback
+        // step, or any reversal that cannot be proven shows up here as a conflict,
+        // never as a false clean rollback. Each conflict references the persistent
+        // backup under `run/originals` and any hidden `.sky_*` recovery temp so an
+        // operator can recover manually.
+        //
+        // Residual: this verification is point-in-time. A concurrent mutation that
+        // lands after it cannot be seen; that window is irreducible while the
+        // project tree remains writable by other processes.
+        let mut conflicts: Vec<String> = Vec::new();
+        for name in writable {
+            if creates.contains(name) {
+                let absent = matches!(root.read(name, MAX_FILE as usize), Ok(None));
+                if !absent {
+                    let mut conflict =
+                        format!("{name}: created file still present after rollback; remove it manually");
+                    if let Some(temp) = hidden_temps.get(name) {
+                        conflict.push_str(&format!("; hidden recovery temp '{temp}'"));
+                    }
+                    conflicts.push(conflict);
+                }
+            } else {
+                let original = &selection.files[name];
+                let reversed = root
+                    .read(name, MAX_FILE as usize)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|snap| snap.sha256 == original.sha256 && snap.mode == original.mode);
+                if !reversed {
+                    let mut conflict = format!(
+                        "{name}: destination not restored to original content/mode; recover original from persistent backup '{}'",
+                        originals.join(name).display()
+                    );
+                    if let Some(temp) = hidden_temps.get(name) {
+                        conflict.push_str(&format!(" or hidden recovery temp '{temp}'"));
+                    }
+                    conflicts.push(conflict);
+                }
+            }
+        }
+
         let status = if conflicts.is_empty() { "rolled_back" } else { "rollback_incomplete" };
         let names: Vec<String> = written.iter().map(Written::name).collect();
         let _ = save_json(
@@ -383,9 +514,11 @@ mod tests {
                 .as_nanos()
         ));
         let project = base.join("project");
-        let workspace = base.join("workspace");
         let state = base.join("state");
         let run = base.join("run");
+        // `apply` re-validates the candidate workspace at run/state/prepared/workspace
+        // (matching the real launcher), so the test workspace must live there.
+        let workspace = run.join("state/prepared/workspace");
         fs::create_dir_all(&project).unwrap();
         fs::create_dir_all(&workspace).unwrap();
         fs::create_dir_all(&state).unwrap();

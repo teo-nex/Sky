@@ -26,10 +26,25 @@ fn decode(value: &J, round: u64, digest: &str) -> Result<Decision, &'static str>
     }
 }
 
+fn candidate_snapshot(workspace: &Path, draft: &crate::sealed::Draft) -> Result<revision::Snapshot, String> {
+    // revision::snapshot also runs the initial-seal filesystem rule that a
+    // pre-existing writable file must be an input. At parent-review time a
+    // newly created output legitimately exists, so present existing write-scope
+    // files as inputs for measurement only. The snapshot's selected union and
+    // integrity comparison are unchanged; absent outputs remain null.
+    let mut measured = draft.clone();
+    for path in &measured.write_scope {
+        if workspace.join(path).symlink_metadata().is_ok() && !measured.inputs.contains(path) {
+            measured.inputs.push(path.clone());
+        }
+    }
+    revision::snapshot(workspace, &measured)
+}
+
 pub fn wait(state: &Path, round: u64, tools: &Tools, checks: &[J], deadline: Deadline,
             cancel: &AtomicBool) -> Result<Decision, &'static str> {
     let root = Root::open(state).map_err(|_| "PARENT_FEEDBACK_INTEGRITY")?;
-    let before = revision::snapshot(tools.prepared().workspace(), &tools.prepared().authority().draft)
+    let before = candidate_snapshot(tools.prepared().workspace(), &tools.prepared().authority().draft)
         .map_err(|_| "PARENT_FEEDBACK_INTEGRITY")?;
     let files = J::Object(before.baseline.iter().map(|(k,v)| (k.clone(), v.clone().map(J::String).unwrap_or(J::Null))).collect());
     let request = J::Object(vec![
@@ -54,7 +69,7 @@ pub fn wait(state: &Path, round: u64, tools: &Tools, checks: &[J], deadline: Dea
             let text = std::str::from_utf8(&data.bytes).map_err(|_| "PARENT_FEEDBACK_INVALID")?;
             let value = json::Parser::new(text).and_then(|mut p| p.parse()).map_err(|_| "PARENT_FEEDBACK_INVALID")?;
             let decision = decode(&value, round, &digest)?;
-            let after = revision::snapshot(tools.prepared().workspace(), &tools.prepared().authority().draft)
+            let after = candidate_snapshot(tools.prepared().workspace(), &tools.prepared().authority().draft)
                 .map_err(|_| "PARENT_FEEDBACK_INTEGRITY")?;
             if after != before { return Err("PARENT_FEEDBACK_CANDIDATE_CHANGED"); }
             root.create(&format!("parent-review-{round:04}.consumed.json"), &data.bytes, 0o600)
@@ -69,6 +84,45 @@ pub fn wait(state: &Path, round: u64, tools: &Tools, checks: &[J], deadline: Dea
 mod tests {
     use super::*;
     fn value(s: &str) -> J { json::Parser::new(s).unwrap().parse().unwrap() }
+
+    fn review_draft() -> crate::sealed::Draft {
+        crate::sealed::parse_draft(r#"{
+            "schema_version": 2,
+            "task_id": "review-test",
+            "goal": "Measure a candidate",
+            "inputs": ["input.txt"],
+            "scope": {"write": ["created.txt"]},
+            "checks": ["acceptance"],
+            "commands": [],
+            "context": {"summary": "review"},
+            "requirements": [{"text": "finish", "source": "user", "checks": ["acceptance"]}],
+            "budgets": {"model_calls": 1, "tool_calls": 2, "seconds": 30, "context_chars": 1000}
+        }"#).unwrap()
+    }
+
+    #[test]
+    fn candidate_snapshot_accepts_a_newly_created_write_scope_file() {
+        let unique = format!(
+            "sky-parent-feedback-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let workspace = std::env::temp_dir().canonicalize().unwrap().join(unique);
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(workspace.join("input.txt"), b"input\n").unwrap();
+        std::fs::write(workspace.join("created.txt"), b"created\n").unwrap();
+        let draft = review_draft();
+
+        let original_error = revision::snapshot(&workspace, &draft).unwrap_err();
+        assert!(original_error.contains("must also be declared in inputs"));
+        let snapshot = candidate_snapshot(&workspace, &draft).unwrap();
+        assert!(snapshot.baseline.get("created.txt").is_some_and(Option::is_some));
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
     #[test]
     fn replies_bind_round_digest_and_exact_schema() {
         let good = value(r#"{"round":1,"request_sha256":"abc","decision":"revise","feedback":"Fix Unicode totals"}"#);

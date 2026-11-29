@@ -35,6 +35,8 @@ pub mod model_economy;
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux", target_os = "windows")), path = "native_create_unsupported.rs")]
 #[cfg_attr(target_os = "windows", path = "native_create_windows.rs")]
 pub mod native_create;
+#[cfg(windows)]
+pub mod winffi;
 #[cfg_attr(target_os = "windows", path = "native_fs_windows.rs")]
 pub mod native_fs;
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux", target_os = "windows")), path = "native_mutation_unsupported.rs")]

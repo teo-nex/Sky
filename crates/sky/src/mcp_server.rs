@@ -38,6 +38,7 @@ const MAX_PLAN_STEPS: usize = 8;
 const MAX_WRITABLE_PATHS: usize = 64;
 const MAX_CHECKS: usize = 16;
 const MIN_RUN_DISK_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+const JOB_STDERR_CAPTURE_BYTES: usize = MAX_MESSAGE_BYTES + 1;
 
 pub const NATIVE_PINS: &[(&str, &str)] = &[
     ("config_sha256", "config.json"),
@@ -189,7 +190,7 @@ impl Policy {
         Ok(args)
     }
 
-    fn load_and_verify(path: &Path, expected_sha: &str, launcher: &Launcher) -> Result<Self, String> {
+    fn load_and_verify(path: &Path, expected_sha: &str, launcher: &Launcher, verify_binary: bool) -> Result<Self, String> {
         let text = crate::contract::read_control_file(path)?;
         let actual_sha = sha256::hex(text.as_bytes());
         if actual_sha != expected_sha {
@@ -253,8 +254,15 @@ impl Policy {
                 return Err(format!("Pinned installation file changed: {file}"));
             }
         }
-        if let Launcher::Standalone(binary) = launcher {
-            verify_worker_binary(&installation, binary, &raw)?;
+        // Hashing the multi-megabyte worker binary on every read-only status
+        // call dominated tool latency; only job submission (and startup) pays
+        // for it. Read-only tools never launch workers, so skipping the binary
+        // verification there loses nothing: a swapped binary is still detected
+        // before any job is accepted.
+        if verify_binary {
+            if let Launcher::Standalone(binary) = launcher {
+                verify_worker_binary(&installation, binary, &raw)?;
+            }
         }
         for key in ["parent_feedback", "handoff_only"] {
             if matches!(launcher, Launcher::Package)
@@ -1419,16 +1427,26 @@ fn load_json_object(path: &Path) -> JsonValue {
         .unwrap_or(JsonValue::Object(vec![]))
 }
 
-fn diagnostic_text(mut text: String, key_env: &str) -> String {
-    for name in [key_env, "SKY_EPHEMERAL_KEY"] {
+fn redaction_secrets(key_env: &str) -> Vec<String> {
+    let mut secrets = Vec::new();
+    for name in [key_env, "SKY_EPHEMERAL_KEY", "SKY_WORKER_ROUTE_TOKEN"] {
         if name.is_empty() {
             continue;
         }
         if let Ok(secret) = std::env::var(name) {
             if !secret.is_empty() {
-                text = text.replace(&secret, "[redacted]");
+                secrets.push(secret);
             }
         }
+    }
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.dedup();
+    secrets
+}
+
+fn diagnostic_text(mut text: String, key_env: &str) -> String {
+    for secret in redaction_secrets(key_env) {
+        text = text.replace(&secret, "[redacted]");
     }
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -1436,6 +1454,170 @@ fn diagnostic_text(mut text: String, key_env: &str) -> String {
         .chars()
         .take(1200)
         .collect()
+}
+
+struct RedactingWriter<W: Write> {
+    inner: W,
+    secrets: Vec<Vec<u8>>,
+    pending: Vec<u8>,
+    written: usize,
+    max_output: usize,
+    saturated: bool,
+}
+
+impl<W: Write> RedactingWriter<W> {
+    fn new(inner: W, secrets: Vec<Vec<u8>>, max_output: usize) -> Self {
+        Self {
+            inner,
+            secrets,
+            pending: Vec::new(),
+            written: 0,
+            max_output,
+            saturated: max_output == 0,
+        }
+    }
+
+    fn emit(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.saturated {
+            return Ok(());
+        }
+        let available = self.max_output.saturating_sub(self.written);
+        let count = available.min(bytes.len());
+        if count > 0 {
+            self.inner.write_all(&bytes[..count])?;
+            self.written += count;
+        }
+        if self.written >= self.max_output {
+            self.saturated = true;
+        }
+        Ok(())
+    }
+
+    fn earliest_secret(&self) -> Option<(usize, usize)> {
+        let mut best: Option<(usize, usize)> = None;
+        for secret in &self.secrets {
+            if secret.is_empty() || secret.len() > self.pending.len() {
+                continue;
+            }
+            let found = self
+                .pending
+                .windows(secret.len())
+                .position(|window| window == secret.as_slice());
+            if let Some(position) = found {
+                let candidate = (position, secret.len());
+                if best.is_none_or(|(old_position, old_len)| {
+                    position < old_position || (position == old_position && secret.len() > old_len)
+                }) {
+                    best = Some(candidate);
+                }
+            }
+        }
+        best
+    }
+
+    fn suffix_secret_prefix_len(&self) -> usize {
+        let max_secret = self.secrets.iter().map(Vec::len).max().unwrap_or(0);
+        let upper = self.pending.len().min(max_secret.saturating_sub(1));
+        (1..=upper)
+            .rev()
+            .find(|&length| {
+                let suffix = &self.pending[self.pending.len() - length..];
+                self.secrets
+                    .iter()
+                    .any(|secret| secret.len() > length && secret.starts_with(suffix))
+            })
+            .unwrap_or(0)
+    }
+
+    fn append(&mut self, chunk: &[u8]) -> io::Result<()> {
+        if self.saturated {
+            return Ok(());
+        }
+        self.pending.extend_from_slice(chunk);
+        loop {
+            if self.saturated {
+                return Ok(());
+            }
+            if let Some((position, length)) = self.earliest_secret() {
+                if position > 0 {
+                    let plain = self.pending[..position].to_vec();
+                    self.emit(&plain)?;
+                }
+                if self.saturated {
+                    return Ok(());
+                }
+                self.emit(b"[redacted]")?;
+                if self.saturated {
+                    return Ok(());
+                }
+                self.pending.drain(..position + length);
+                continue;
+            }
+            let keep = self.suffix_secret_prefix_len();
+            let emit_len = self.pending.len().saturating_sub(keep);
+            if emit_len == 0 {
+                return Ok(());
+            }
+            let plain = self.pending[..emit_len].to_vec();
+            self.emit(&plain)?;
+            self.pending.drain(..emit_len);
+            return Ok(());
+        }
+    }
+
+    fn finish(mut self) -> io::Result<W> {
+        if !self.saturated && !self.pending.is_empty() {
+            let plain = std::mem::take(&mut self.pending);
+            self.emit(&plain)?;
+        }
+        self.inner.flush()?;
+        Ok(self.inner)
+    }
+}
+
+fn spawn_stderr_capture(
+    mut input: impl Read + Send + 'static,
+    output: fs::File,
+    secrets: Vec<String>,
+) -> thread::JoinHandle<io::Result<()>> {
+    thread::spawn(move || {
+        // Python beta/agent.py retains raw stderr. This port deliberately
+        // improves on that behavior: exact key material redacted from terminal
+        // diagnostics is also redacted before bytes reach job stderr.log. The
+        // per-run bridge token is generated inside the child and is not knowable
+        // here; an externally supplied SKY_WORKER_ROUTE_TOKEN is covered.
+        let secrets: Vec<Vec<u8>> = secrets.into_iter().map(String::into_bytes).collect();
+        let mut writer = RedactingWriter::new(output, secrets, JOB_STDERR_CAPTURE_BYTES);
+        let mut buffer = [0u8; 8192];
+        loop {
+            match input.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => writer.append(&buffer[..count])?,
+                Err(error) => return Err(error),
+            }
+        }
+        writer.finish().map(|_| ())
+    })
+}
+
+fn join_stderr_capture(handle: thread::JoinHandle<io::Result<()>>) -> Result<(), String> {
+    handle
+        .join()
+        .map_err(|_| "stderr capture thread failed".to_string())?
+        .map_err(|error| format!("stderr capture failed: {error}"))
+}
+
+fn installation_key_env(installation: &str) -> String {
+    crate::contract::read_control_file(&Path::new(installation).join("config.json"))
+        .ok()
+        .and_then(|text| parse_json(&text).ok())
+        .and_then(|config| {
+            config
+                .get("api_key_env")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
 }
 
 fn child_result(folder: &Path, returncode: i32, key_env: &str) -> JsonValue {
@@ -1662,46 +1844,60 @@ fn spawn_job_thread(
         let err_path = folder.join("stderr.log");
         let final_json = match (create_job_output(&out_path), create_job_output(&err_path)) {
             (Ok(out_f), Ok(err_f)) => {
-                cmd.stdout(Stdio::from(out_f)).stderr(Stdio::from(err_f));
+                cmd.stdout(Stdio::from(out_f)).stderr(Stdio::piped());
+                let key_env = installation_key_env(&policy.installation);
                 match cmd.spawn() {
                     Ok(mut child) => {
+                        let capture = child.stderr.take().map(|stderr| {
+                            spawn_stderr_capture(stderr, err_f, redaction_secrets(&key_env))
+                        });
                         if let Some(mut stdin) = child.stdin.take() {
                             // The task is never exposed in argv. A broken pipe only means the
                             // child rejected input already; wait below still collects its receipt.
                             let _ = stdin.write_all(task.as_bytes());
                             let _ = stdin.flush();
                         }
-                        match child.wait() {
+                        let waited = child.wait();
+                        let capture_error = match capture {
+                            Some(handle) => join_stderr_capture(handle).err(),
+                            None => Some("missing stderr capture pipe".to_string()),
+                        };
+                        match waited {
                             Ok(status) => {
-                                let rc = process_return_code(status);
-                                let key_env = crate::contract::read_control_file(
-                                    &Path::new(&policy.installation).join("config.json"),
-                                )
-                                .ok()
-                                .and_then(|text| parse_json(&text).ok())
-                                .and_then(|config| {
-                                    config
-                                        .get("api_key_env")
-                                        .and_then(JsonValue::as_str)
-                                        .map(str::to_string)
-                                })
-                                .unwrap_or_default();
-                                let parsed = child_result(&folder, rc, &key_env);
-                                let state = classify_job_state(rc, &parsed, folder.join("CANCEL").exists());
+                                if let Some(capture_error) = capture_error {
+                                    object(vec![
+                                        ("state", JsonValue::String("FAILED".into())),
+                                        ("error", JsonValue::String(capture_error)),
+                                        ("finished_at", JsonValue::Number(epoch_seconds_lexeme())),
+                                        ("retries", JsonValue::Number("0".into())),
+                                    ])
+                                } else {
+                                    let rc = process_return_code(status);
+                                    let parsed = child_result(&folder, rc, &key_env);
+                                    let state = classify_job_state(rc, &parsed, folder.join("CANCEL").exists());
+                                    object(vec![
+                                        ("state", JsonValue::String(state.into())),
+                                        ("exit_code", JsonValue::Number(rc.to_string())),
+                                        ("result", parsed),
+                                        ("finished_at", JsonValue::Number(epoch_seconds_lexeme())),
+                                        ("retries", JsonValue::Number("0".into())),
+                                    ])
+                                }
+                            }
+                            Err(e) => {
+                                let detail = match capture_error {
+                                    Some(capture_error) => {
+                                        format!("Wait failed: {e}; {capture_error}")
+                                    }
+                                    None => format!("Wait failed: {e}"),
+                                };
                                 object(vec![
-                                    ("state", JsonValue::String(state.into())),
-                                    ("exit_code", JsonValue::Number(rc.to_string())),
-                                    ("result", parsed),
+                                    ("state", JsonValue::String("FAILED".into())),
+                                    ("error", JsonValue::String(detail)),
                                     ("finished_at", JsonValue::Number(epoch_seconds_lexeme())),
                                     ("retries", JsonValue::Number("0".into())),
                                 ])
                             }
-                            Err(e) => object(vec![
-                                ("state", JsonValue::String("FAILED".into())),
-                                ("error", JsonValue::String(format!("Wait failed: {e}"))),
-                                ("finished_at", JsonValue::Number(epoch_seconds_lexeme())),
-                                ("retries", JsonValue::Number("0".into())),
-                            ]),
                         }
                     }
                     Err(e) => object(vec![
@@ -1840,8 +2036,8 @@ fn submit_job(
     Ok(())
 }
 
-fn ensure_call_policy(guard: &mut ServerState) -> Result<(), String> {
-    guard.policy = Policy::load_and_verify(&guard.policy_path, &guard.policy_sha, &guard.launcher)?;
+fn ensure_call_policy(guard: &mut ServerState, verify_binary: bool) -> Result<(), String> {
+    guard.policy = Policy::load_and_verify(&guard.policy_path, &guard.policy_sha, &guard.launcher, verify_binary)?;
     Ok(())
 }
 
@@ -1853,7 +2049,7 @@ fn terminal_tool_call(
     out: SharedOutput,
 ) -> Result<Option<JsonValue>, String> {
     let mut guard = shared.0.lock().unwrap();
-    ensure_call_policy(&mut guard)?;
+    ensure_call_policy(&mut guard, true)?;
     let install = guard.policy.installation.clone();
     let handoff = guard.policy.raw.get("handoff_only").and_then(JsonValue::as_bool) == Some(true);
     let feedback = guard.policy.raw.get("parent_feedback").and_then(JsonValue::as_bool) == Some(true);
@@ -1903,7 +2099,7 @@ fn handle_tool_call(
     args: &JsonValue,
 ) -> Result<JsonValue, String> {
     let mut guard = shared.0.lock().unwrap();
-    ensure_call_policy(&mut guard)?;
+    ensure_call_policy(&mut guard, matches!(name, "sky_run" | "sky_run_plan"))?;
     let install = guard.policy.installation.clone();
     let handoff = guard.policy.raw.get("handoff_only").and_then(JsonValue::as_bool) == Some(true);
     let feedback = guard.policy.raw.get("parent_feedback").and_then(JsonValue::as_bool) == Some(true);
@@ -2127,11 +2323,11 @@ pub fn serve_standalone(policy_path: &Path, policy_sha: &str, binary: PathBuf) -
 }
 
 pub fn verify_standalone(path: &Path, sha: &str, binary: PathBuf) -> Result<JsonValue, String> {
-    Ok(Policy::load_and_verify(path, sha, &Launcher::Standalone(binary))?.raw)
+    Ok(Policy::load_and_verify(path, sha, &Launcher::Standalone(binary), true)?.raw)
 }
 
 fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
-    let policy = match Policy::load_and_verify(policy_path, policy_sha, &launcher) {
+    let policy = match Policy::load_and_verify(policy_path, policy_sha, &launcher, true) {
         Ok(p) => p,
         Err(e) => {
             live_log::emit(vec![
@@ -2605,6 +2801,25 @@ mod tests {
         assert!(value.get("summary_json_bytes").and_then(JsonValue::as_u64).unwrap() > 0);
         assert!(value.get("final").is_none());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn stderr_redaction_crosses_chunk_boundaries_and_preserves_the_cap() {
+        let mut writer = RedactingWriter::new(
+            Vec::new(),
+            vec![b"abcdef".to_vec()],
+            JOB_STDERR_CAPTURE_BYTES,
+        );
+        writer.append(b"prefix abc").unwrap();
+        writer.append(b"def suffix").unwrap();
+        let output = writer.finish().unwrap();
+        assert_eq!(output, b"prefix [redacted] suffix");
+
+        let mut capped = RedactingWriter::new(Vec::new(), vec![b"abcdef".to_vec()], 12);
+        capped.append(b"prefix abcdef suffix").unwrap();
+        let output = capped.finish().unwrap();
+        assert_eq!(output.len(), 12);
+        assert!(!output.windows(6).any(|window| window == b"abcdef"));
     }
 
     #[test]

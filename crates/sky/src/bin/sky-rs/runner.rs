@@ -86,6 +86,118 @@ fn decode_task_stdin(bytes: &[u8]) -> Result<String, String> {
     String::from_utf8(bytes.to_vec()).map_err(|_| "Task input must be valid UTF-8".into())
 }
 
+fn print_result(result: &JsonValue, stdio: bool) {
+    if stdio {
+        println!(
+            "{}",
+            sky::json::stringify(&obj(vec![
+                ("v", n(1)),
+                ("type", s("result")),
+                ("result", result.clone())
+            ]))
+        );
+    } else {
+        println!("{}", sky::json::stringify(result));
+    }
+}
+
+fn terminal_error_code(error: &str) -> Option<&str> {
+    ((1..=64).contains(&error.len())
+        && error
+            .bytes()
+            .all(|byte| byte == b'_' || byte.is_ascii_uppercase() || byte.is_ascii_digit()))
+    .then_some(error)
+}
+
+fn terminal_failure_result(
+    run: &Path,
+    config: &config::ConfigFile,
+    check_backend: &str,
+    started: Instant,
+    error: &str,
+) -> JsonValue {
+    let (attempts, worker_telemetry) =
+        worker_observations(&run.join("stderr.log"), Some(error));
+    let usage = worker_usage(&JsonValue::Null, attempts);
+    let seconds = started.elapsed().as_secs_f64();
+    let mut result = obj(vec![
+        ("ok", JsonValue::Bool(false)),
+        ("version", s(VERSION)),
+        ("submitted", JsonValue::Bool(false)),
+        ("applied", JsonValue::Bool(false)),
+        ("candidate", JsonValue::Null),
+        ("artifacts", s(run.display().to_string())),
+        ("seconds", JsonValue::Number(format!("{seconds:.3}"))),
+        ("error", s(error)),
+        ("model", s(config.model.clone())),
+        (
+            "model_provider",
+            s(if config.chatgpt {
+                "chatgpt"
+            } else if config.base_url.starts_with("https://") {
+                "custom"
+            } else {
+                "gateway"
+            }),
+        ),
+        (
+            "run_id",
+            s(run.file_name().unwrap_or_default().to_string_lossy()),
+        ),
+        ("check_backend", s(check_backend)),
+        ("telemetry_file", s("events.jsonl")),
+        ("worker_telemetry", worker_telemetry),
+        ("source_changed_without_apply", JsonValue::Bool(false)),
+        ("usage", usage),
+        ("status", s("FAILED")),
+    ]);
+    if let Some(code) = terminal_error_code(error) {
+        util::set_field(&mut result, "error_code", s(code));
+    }
+    result
+}
+
+fn write_terminal_failure(
+    run: &Path,
+    trace: &Path,
+    config: &config::ConfigFile,
+    check_backend: &str,
+    started: Instant,
+    error: &str,
+    stdio: bool,
+) -> Result<(), String> {
+    let result = terminal_failure_result(run, config, check_backend, started, error);
+    let written = save_json(&run.join("RESULT.json"), &result);
+    let elapsed_ms = match result.get("seconds") {
+        Some(JsonValue::Number(seconds)) => seconds
+            .parse::<f64>()
+            .unwrap_or_else(|_| started.elapsed().as_secs_f64()),
+        _ => started.elapsed().as_secs_f64(),
+    } * 1000.0;
+    run_event(
+        trace,
+        "run_done",
+        vec![
+            ("status", s("FAILED")),
+            ("submitted", JsonValue::Bool(false)),
+            ("applied", JsonValue::Bool(false)),
+            ("ok", JsonValue::Bool(false)),
+            (
+                "usage",
+                result
+                    .get("usage")
+                    .cloned()
+                    .unwrap_or(JsonValue::Null),
+            ),
+            ("elapsed_ms", n(elapsed_ms.round().max(0.0) as u64)),
+        ],
+    );
+    if stdio {
+        print_result(&result, true);
+    }
+    written
+}
+
 pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let started = Instant::now();
     let timeout = parse_check_timeout(opts)?;
@@ -187,6 +299,15 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         }
     }
 
+    // worker_route depends on the installation and environment, not on the run
+    // directory. Hoisting it keeps ordinary credential failures outside the
+    // post-run_start terminal-evidence protocol entirely.
+    let routed = if opts.flag("stdio") {
+        None
+    } else {
+        Some(config.worker_route(&base)?)
+    };
+
     let run = base.join("runs").join(new_run_id()?);
     util::ensure_dir(&run, 0o700)?;
     let public = run.join("project");
@@ -207,6 +328,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             ("checks", n(commands.len() as u64)),
         ],
     );
+    let outcome = (|| -> Result<(JsonValue, i32), String> {
     let snapshot_started = Instant::now();
     run_event(
         &trace,
@@ -283,7 +405,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         worker.api_key_env = "SKY_WORKER_ROUTE_TOKEN".into();
         (worker, Some(bridge))
     } else {
-        config.worker_route(&base)?
+        routed.expect("non-stdio worker route was prepared before run creation")
     };
     util::write_new(
         &run.join("config.json"),
@@ -550,18 +672,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             ),
         ],
     );
-    if opts.flag("stdio") {
-        println!(
-            "{}",
-            sky::json::stringify(&obj(vec![
-                ("v", n(1)),
-                ("type", s("result")),
-                ("result", result.clone())
-            ]))
-        );
-    } else {
-        println!("{}", sky::json::stringify(&result));
-    }
+    print_result(&result, opts.flag("stdio"));
     let code = if interruption.is_some() {
         2
     } else if result.get("ok") == Some(&JsonValue::Bool(true)) {
@@ -570,6 +681,32 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         1
     };
     Ok((result, code))
+    })();
+
+    match outcome {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            // beta/sky.py can orphan a run when provider setup or another
+            // mid-run operation fails after run_start. This port intentionally
+            // improves on Python: once run_start exists, a fallible exit still
+            // writes the same terminal RESULT.json/run_done shape before the
+            // caller receives the error.
+            if let Err(terminal) = write_terminal_failure(
+                &run,
+                &trace,
+                &config,
+                check_backend,
+                started,
+                &error,
+                opts.flag("stdio"),
+            ) {
+                return Err(format!(
+                    "{error}; terminal evidence could not be written: {terminal}"
+                ));
+            }
+            Err(error)
+        }
+    }
 }
 
 fn parse_pinned(text: &str) -> Result<BTreeMap<String, String>, String> {
@@ -1323,6 +1460,46 @@ mod tests {
         assert!(id.as_bytes()[4..]
             .iter()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte)));
+    }
+
+    #[test]
+    fn terminal_failure_writes_result_and_run_done() {
+        let temp = util::TempDir::new().unwrap();
+        let run = temp.path().join("run-0123456789abcdef0123456789abcdef");
+        fs::create_dir(&run).unwrap();
+        let trace = run.join("events.jsonl");
+        fs::write(&trace, b"").unwrap();
+        let config = config::parse_text(
+            r#"{"base_url":"http://127.0.0.1:1/v1","model":"fixture","api_key_env":"SKY_TEST_KEY","max_output_tokens":1000,"reasoning_effort":"high"}"#,
+        )
+        .unwrap();
+
+        write_terminal_failure(
+            &run,
+            &trace,
+            &config,
+            "host",
+            Instant::now(),
+            "PARENT_FEEDBACK_INTEGRITY",
+            false,
+        )
+        .unwrap();
+
+        let result = util::read_json(&run.join("RESULT.json"), 8192).unwrap();
+        assert_eq!(result.get("ok"), Some(&JsonValue::Bool(false)));
+        assert_eq!(
+            result.get("error").and_then(JsonValue::as_str),
+            Some("PARENT_FEEDBACK_INTEGRITY")
+        );
+        assert_eq!(
+            result.get("error_code").and_then(JsonValue::as_str),
+            Some("PARENT_FEEDBACK_INTEGRITY")
+        );
+        assert_eq!(result.get("status").and_then(JsonValue::as_str), Some("FAILED"));
+        let events = fs::read_to_string(&trace).unwrap();
+        let done = events.lines().last().unwrap();
+        assert!(done.contains(r#""event":"run_done""#), "{done}");
+        assert!(done.contains(r#""status":"FAILED""#), "{done}");
     }
 
     #[test]

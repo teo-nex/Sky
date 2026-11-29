@@ -1142,9 +1142,17 @@ pub fn execute_profile(
             &image_env,
         )?;
 
+        // The row budget binds the whole row, including create/inspect/
+        // attestation latency after `inner` was frozen: cap the outer capture
+        // at the row deadline plus slack rather than attach-start plus the
+        // frozen inner timeout. Normally the inner timeout still fires first
+        // (create+attestation is far below the slack); when setup was slow the
+        // outer expiry produces a timeout receipt with partial output instead
+        // of silently overrunning the budget. This matches the Python helper,
+        // which treats setup exhaustion as a timeout.
         let attach_started = Instant::now();
         let raw_outer_end = attach_started + Duration::from_secs_f64(inner) + OUTER_SLACK;
-        let outer_end = bounded(raw_outer_end);
+        let outer_end = bounded(raw_outer_end.min(row_end + OUTER_SLACK));
         let io = capture(
             cli_command(&engine, cli_home),
             &args(&["start", "-a", "-i", &cid]),

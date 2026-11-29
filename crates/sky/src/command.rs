@@ -131,11 +131,16 @@ mod study_impl {
         fn stop_owned(&mut self, child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
             match child.try_wait() {
                 Err(e) => {
-                    self.disarm();
+                    self.kill_group();
                     Err(e)
                 }
                 Ok(Some(status)) => {
-                    self.disarm();
+                    // Python parity: the bootstrap kills the process group
+                    // unconditionally in its finally block. A leader that has
+                    // already exited can still leave same-group descendants
+                    // behind; killing the (possibly empty) group is a harmless
+                    // no-op when nothing survives.
+                    self.kill_group();
                     Ok(status)
                 }
                 Ok(None) => {
@@ -1301,6 +1306,17 @@ mod study_impl {
                 }
             }
         };
+        // Deterministic over-cap disposition: captured sizes are monotonic, so
+        // the final measurement is exact even when a fast writer finished
+        // before the 20 ms poll could notice. Timeout classification takes
+        // precedence, matching the Python runtime's reason ordering.
+        if !timed_out {
+            let final_out = stdout_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
+            let final_err = stderr_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
+            if final_out.checked_add(final_err).is_none_or(|total| total > MAX_TOTAL_OUTPUT_BYTES) {
+                return Err(OUTPUT_LIMIT.to_string());
+            }
+        }
         let (stdout_bytes, out_truncated) = read_bounded_output(&mut stdout_read, MAX_TOTAL_OUTPUT_BYTES as usize)?;
         let remaining_limit = (MAX_TOTAL_OUTPUT_BYTES as usize).saturating_sub(stdout_bytes.len());
         let (stderr_bytes, err_truncated) = read_bounded_output(&mut stderr_read, remaining_limit)?;

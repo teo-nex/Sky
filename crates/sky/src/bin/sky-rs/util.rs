@@ -292,29 +292,7 @@ pub fn available_space(path: &Path) -> Result<u64, String> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut free: u64 = 0;
-        unsafe {
-            extern "system" {
-                fn GetDiskFreeSpaceExW(
-                    dir: *const u16,
-                    free_available: *mut u64,
-                    total: *mut u64,
-                    total_free: *mut u64,
-                ) -> i32;
-            }
-            if GetDiskFreeSpaceExW(
-                wide.as_ptr(),
-                &mut free,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            ) == 0
-            {
-                return Err("cannot measure volume".into());
-            }
-        }
-        Ok(free)
+        sky::winffi::available_space(path)
     }
     #[cfg(not(any(unix, windows)))]
     {

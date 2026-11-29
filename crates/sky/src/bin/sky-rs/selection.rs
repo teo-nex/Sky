@@ -111,6 +111,19 @@ impl Selection {
     /// Late whole-source validation after an apply write loop. Existing files
     /// must retain their baseline mode; intentionally written files must have
     /// the candidate bytes, while read-only and unscoped files are unchanged.
+    ///
+    /// BUG 5 fix: a single pass over the tree can be bypassed by a mutation that
+    /// lands after a file was checked but while the scan of the remaining tree is
+    /// still in progress — the file is never revisited, so the corruption is
+    /// adopted into the "verified" success. Run the pass twice back-to-back and
+    /// require both passes to agree with the expected baseline AND with each
+    /// other, so a mutation that persists (the realistic case) is caught on the
+    /// second pass.
+    ///
+    /// Residual: the two passes are still not atomic with the live tree. A
+    /// mutation that is applied and reverted entirely inside one pass's per-file
+    /// gap, or timed to fall in the matching position of both passes, can still
+    /// slip through. That window is irreducible without freezing the source tree.
     pub fn verify_applied_source(
         &self,
         project: &Path,
@@ -119,7 +132,26 @@ impl Selection {
         creates: &[String],
         candidates: &BTreeMap<String, FileSnapshot>,
     ) -> Result<(), String> {
+        let first = self.applied_source_pass(project, root, writable, creates, candidates)?;
+        let second = self.applied_source_pass(project, root, writable, creates, candidates)?;
+        if first != second {
+            return Err("Source changed during late validation; refusing success".into());
+        }
+        Ok(())
+    }
+
+    /// One whole-source consistency pass. Returns a per-file fingerprint
+    /// (content hash, mode, dev/inode) so two passes can be compared for stability.
+    fn applied_source_pass(
+        &self,
+        project: &Path,
+        root: &Root,
+        writable: &[String],
+        creates: &[String],
+        candidates: &BTreeMap<String, FileSnapshot>,
+    ) -> Result<BTreeMap<String, (String, u32, u64, u64)>, String> {
         self.verify_tree_names(project, creates)?;
+        let mut observed = BTreeMap::new();
         for (name, before) in &self.files {
             let expected_sha = if writable.contains(name) {
                 &candidates
@@ -135,6 +167,10 @@ impl Selection {
             if &current.sha256 != expected_sha || current.mode != before.mode {
                 return Err(format!("Source changed during apply; refusing success: {name}"));
             }
+            observed.insert(
+                name.clone(),
+                (current.sha256.clone(), current.mode, current.dev, current.inode),
+            );
         }
         for name in creates {
             let candidate = candidates
@@ -146,8 +182,12 @@ impl Selection {
             if current.sha256 != candidate.sha256 || current.mode != 0o644 {
                 return Err(format!("Created file changed during apply; refusing success: {name}"));
             }
+            observed.insert(
+                name.clone(),
+                (current.sha256.clone(), current.mode, current.dev, current.inode),
+            );
         }
-        Ok(())
+        Ok(observed)
     }
 
     fn verify_tree_names(&self, project: &Path, created: &[String]) -> Result<(), String> {

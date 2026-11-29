@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use sky::json::{self, JsonValue};
 
 use super::util::{self, n, obj, s, strings};
-use super::{Opts, VERSION, agent, config, project_config, unique_id};
+use super::{Opts, VERSION, agent, config, engine, project_config, unique_id};
 
 const MCP_TIMEOUT_SECONDS: u64 = 20;
 const SKY_RUN_TIMEOUT_SECONDS: u64 = 720;
@@ -858,6 +858,15 @@ expected = ast.parse('VALUE = 7')
 if ast.dump(tree) != ast.dump(expected):
     raise SystemExit('Expected a single assignment: VALUE = 7')
 "#;
+const FILE_ACCEPTANCE_CHECK: &str = "python3 -I -B acceptance.py";
+// Host checks accept only a python3 -c literal, so the demo carries the same
+// acceptance predicate inline there. Container/native engines keep Python's
+// beta/onboarding.py file invocation verbatim.
+const HOST_ACCEPTANCE_CHECK: &str = concat!(
+    "python3 -I -B -c 'import ast; from pathlib import Path; ",
+    "assert ast.dump(ast.parse(Path(\"sample.py\").read_bytes())) == ",
+    "ast.dump(ast.parse(\"VALUE = 7\")), \"Expected a single assignment: VALUE = 7\"'"
+);
 
 pub(super) fn check() -> String {
     format!(
@@ -1039,6 +1048,12 @@ pub fn demo(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let started = Instant::now();
     let base = base.canonicalize().map_err(|e| e.to_string())?;
     require_run_space(&base)?;
+    let selected_engine = engine::resolve(opts.one("engine"), engine::installed(&base).as_deref())?;
+    let acceptance_check = if selected_engine == engine::Engine::Host {
+        HOST_ACCEPTANCE_CHECK
+    } else {
+        FILE_ACCEPTANCE_CHECK
+    };
     let root = base
         .parent()
         .ok_or("Installation has no parent")?
@@ -1058,7 +1073,7 @@ pub fn demo(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
             project.to_str().ok_or("Non-Unicode project path")?,
         ),
         ("write", "sample.py"),
-        ("check", "python3 -I -B acceptance.py"),
+        ("check", acceptance_check),
         ("check-input", "acceptance.py"),
         ("check-timeout", "30"),
         ("max-jobs", "1"),
@@ -1154,6 +1169,15 @@ mod tests {
         assert_eq!(strip_outer_quotes("\"/tmp/project\""), "/tmp/project");
         assert_eq!(strip_outer_quotes("'mixed\""), "'mixed\"");
         assert_eq!(strip_outer_quotes("plain"), "plain");
+    }
+
+    #[test]
+    fn host_demo_acceptance_is_a_supported_python_literal() {
+        let argv = crate::selection::parse_command(HOST_ACCEPTANCE_CHECK).unwrap();
+        crate::runner::host_check_supported(&argv).unwrap();
+        assert_eq!(argv[..4], ["python3", "-I", "-B", "-c"]);
+        assert!(argv[4].contains("Path(\"sample.py\")"));
+        assert!(argv[4].contains("VALUE = 7"));
     }
 
     #[test]

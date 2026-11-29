@@ -122,7 +122,14 @@ mod tests {
         let draft = review_draft();
 
         let original_error = revision::snapshot(&workspace, &draft).unwrap_err();
-        assert!(original_error.contains("must also be declared in inputs"), "{original_error}");
+        assert!(
+            matches!(
+                original_error.as_str(),
+                "existing writable file 'created.txt' must also be declared in inputs"
+                    | "existing writable file 'created.txt' must also be input"
+            ),
+            "{original_error}"
+        );
         let snapshot = candidate_snapshot(&workspace, &draft).unwrap();
         assert!(snapshot.baseline.get("created.txt").is_some_and(Option::is_some));
         std::fs::remove_dir_all(workspace).unwrap();

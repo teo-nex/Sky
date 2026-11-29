@@ -261,6 +261,23 @@ fn hash_cache_lookup(key: &HashCacheKey) -> Option<(String, u64)> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+/// Metadata-tuple lookup for verifier paths outside the scan loop (e.g.
+/// original-snapshot re-verification). Sound for the same reason as the scan
+/// fast path: insertion was gated on ctime settlement, so a key match proves
+/// the current content hashes to the cached value.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn hash_cache_lookup_parts(
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+) -> Option<(String, u64)> {
+    hash_cache_lookup(&(dev, ino, size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec))
+}
+
 fn hash_cache_insert(key: &HashCacheKey, hash_hex: String, len: u64) {
     let cache = CONTENT_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = cache

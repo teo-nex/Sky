@@ -210,7 +210,7 @@ impl Root {
     /// descriptor proves the inspected inode is the opened object; the
     /// reopen/stability gates in `read` exist only to bind content hashes to
     /// metadata, which is meaningless when no content is consumed.
-    pub fn read_metadata(&self, relative: &str) -> Result<Option<(u64, u64)>, String> {
+    pub fn read_metadata(&self, relative: &str) -> Result<Option<(u64, u64, u32, u64, i64, i64, i64, i64)>, String> {
         validate_path_syntax(relative, false)?;
         self.verify_visible_root()?;
         let res = self.do_read_metadata(relative);
@@ -222,7 +222,7 @@ impl Root {
         }
     }
 
-    fn do_read_metadata(&self, relative: &str) -> Result<Option<(u64, u64)>, String> {
+    fn do_read_metadata(&self, relative: &str) -> Result<Option<(u64, u64, u32, u64, i64, i64, i64, i64)>, String> {
         let segments: Vec<&str> = relative.split('/').collect();
         if segments.is_empty() {
             return Err("empty relative path segments".to_string());
@@ -317,7 +317,16 @@ impl Root {
                 meta.mode()
             ));
         }
-        Ok(Some((meta.dev(), meta.ino())))
+        Ok(Some((
+            meta.dev(),
+            meta.ino(),
+            (meta.mode() & 0o777) as u32,
+            meta.size(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        )))
     }
 
     fn do_read(&self, relative: &str, max_bytes: usize) -> Result<Option<FileSnapshot>, String> {

@@ -172,7 +172,7 @@ pub(crate) fn verify(
                 let snap_opt = root
                     .read_metadata(&rel_entry_path)
                     .map_err(|_| "failed to read file".to_string())?;
-                let (_dev, ino) = snap_opt.ok_or_else(|| "expected file is missing on read".to_string())?;
+                let ino = snap_opt.ok_or_else(|| "expected file is missing on read".to_string())?.1;
 
                 if seen_inodes.contains_key(&ino) {
                     return Err("duplicate inode or hardlink detected".to_string());

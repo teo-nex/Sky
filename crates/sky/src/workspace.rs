@@ -32,6 +32,43 @@ fn verify_original_snapshots(
     let entries: Vec<_> = originals.iter().collect();
     let verify = |chunk: &[(&String, &Option<FileSnapshot>)]| {
         for (path, expected) in chunk {
+            // Metadata-first verification: a process-global hash-cache hit on
+            // the exact (dev, ino, size, mtime, ctime) tuple proves the current
+            // content hashes to the cached value (insertion is ctime-settlement
+            // gated, so later userland modification can never reproduce the
+            // key). If that hash, length, mode and identity all match the held
+            // snapshot, the byte-level equality the full read would establish
+            // is already proven — sha256 equality is the content proof the rest
+            // of the system relies on everywhere. Anything else falls back to
+            // the full verified read unchanged.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            {
+                let meta = source.read_metadata(path)?;
+                match (expected, meta) {
+                    (None, None) => continue,
+                    (Some(exp), Some((dev, ino, mode, size, mt, mtn, ct, ctn))) => {
+                        if dev == exp.dev
+                            && ino == exp.inode
+                            && mode == exp.mode
+                            && size == exp.bytes.len() as u64
+                        {
+                            if let Some((hash, len)) = crate::revision::hash_cache_lookup_parts(
+                                dev, ino, size, mt, mtn, ct, ctn,
+                            ) {
+                                if hash == exp.sha256 && len == exp.bytes.len() as u64 {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    (None, Some(_)) => {
+                        return Err(format!("source file snapshot mismatch for '{}'", path));
+                    }
+                    (Some(_), None) => {
+                        return Err(format!("source file snapshot mismatch for '{}'", path));
+                    }
+                }
+            }
             let actual = source.read(path, MAX_CAPTURE_PER_FILE)?;
             if &actual != *expected {
                 return Err(format!("source file snapshot mismatch for '{}'", path));

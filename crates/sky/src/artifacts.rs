@@ -49,8 +49,6 @@ impl Package {
         if !prepared.is_ready() {
             return Err("workspace is not ready".to_string());
         }
-        prepared.verify()?;
-
         let initial_capture = artifact_capture::capture(prepared)?;
 
         // artifact tree empty by strict private_tree membership gate

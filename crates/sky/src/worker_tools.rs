@@ -221,11 +221,6 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
             self.session.gate.close();
             return Err("deadline expired".to_string());
         }
-        if let Err(e) = self.prepared.verify() {
-            self.poisoned = true;
-            self.session.gate.close();
-            return Err(e);
-        }
         let pkg = match Package::collect(&self.prepared) {
             Ok(p) => p,
             Err(e) => {
@@ -1816,6 +1811,17 @@ mod request_deadline_tests {
         assert_eq!(result.get("code").and_then(JsonValue::as_str), Some(BUDGET_EXHAUSTED));
         assert_eq!(fs::read_to_string(tools.prepared().workspace().join("value.py")).unwrap(), "value = 0\n");
         assert!(tools.package().is_err());
+    }
+
+    #[test]
+    fn packaging_source_drift_preserves_error_and_poisons_session() {
+        let (_fixture, mut tools) = Fixture::open();
+        fs::write(tools.prepared().source_project().join("value.py"), b"value = 1\n").unwrap();
+        let expected = tools.prepared().verify().unwrap_err();
+
+        assert_eq!(tools.package().err().as_deref(), Some(expected.as_str()));
+        assert!(tools.poisoned);
+        assert!(tools.session.gate.is_terminal());
     }
 
     #[test]

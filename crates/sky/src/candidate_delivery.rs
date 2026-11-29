@@ -322,13 +322,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn capture_accepts_exact_pinned_tree_and_rejects_unexpected_entries() {
-        let base = std::env::temp_dir().join(format!(
-            "sky-candidate-delivery-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sky-candidate-delivery-{}-{id}", std::process::id()));
         let workspace = base.join("workspace");
         std::fs::create_dir_all(workspace.join("sub")).unwrap();
         std::fs::write(workspace.join("sub/ok.txt"), b"ok").unwrap();

@@ -49,3 +49,5 @@ On Linux, select Docker or Podman, a local socket, and an immutable, volume-free
 ## Verification boundary
 
 The [stage-one notes](sky-rs-stage1.md) and [recorded benchmark results](../benchmarks/results/pr22-linux-macos.json) describe earlier revisions. They do **not** establish OAuth interoperability, container isolation, performance or parity for this revision. Before replacing a deployed Python installation, exercise login/refresh/logout, positive and failing sandbox checks, cancellation/cleanup, stale apply, MCP delivery and uninstall on the target OS. Old release archives, research scripts and comparison harnesses are retained; they are not repackaged as native releases.
+
+Current local optimization measurements are in [sky-rs-optimization-20261129.md](sky-rs-optimization-20261129.md). They cover the dependency elimination, release footprint, large-tree A/B, Python startup comparison and the macOS native-task result. These are local results, not a release qualification: macOS arm64 currently needs the `f_bsize` portability fix described there, and Windows was not compiled.

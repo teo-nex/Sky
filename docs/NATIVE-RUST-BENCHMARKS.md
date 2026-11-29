@@ -1,5 +1,7 @@
 # Native Rust Runtime, MCP Server & Observability Benchmarks
 
+> Historical baseline from the native-runtime study. The current dependency set is `ring`/`rustls`/`webpki-roots` plus Unix `rustix`, and the current measurements are in [sky-rs-optimization-20261129.md](sky-rs-optimization-20261129.md). Do not use the zero-external-crate or 3.16 MB figures below for the current build.
+
 Measured on **macOS ARM64 (`darwin-arm64`, Apple Silicon)** using the reproducible harness in [`benchmarks/native_rust_bench.py`](../benchmarks/native_rust_bench.py).
 
 ## What Changed

@@ -275,12 +275,25 @@ fn current_snapshot(prepared: &Prepared) -> Result<revision::Snapshot, String> {
     Ok(snap)
 }
 
-fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>, String> {
+pub(crate) fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>, String> {
+    if crate::builtin_check::supported(argv) { return Ok(argv.to_vec()); }
     if argv.is_empty() {
         return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
     }
 
-    if command::uses_macos_sandbox() {
+    if command::uses_macos_sandbox() || std::env::var_os("SKY_STANDALONE_OCI").is_some() {
+        if argv.len() > 64 {
+            return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
+        }
+        let bin = &argv[0];
+        if bin.is_empty() || bin.contains('/') || bin.contains('\\') || bin == "." || bin == ".." || bin.contains('\0') {
+            return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
+        }
+        for arg in argv {
+            if arg.is_empty() || arg.chars().count() > 4000 || arg.contains('\0') {
+                return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
+            }
+        }
         return Ok(argv.to_vec());
     }
 
@@ -380,20 +393,63 @@ pub fn run_check_until(prepared: &Prepared, id: &str,
         extra_read: Vec::new(),
     };
 
+    let backend = if command::uses_macos_sandbox() {
+        "native_macos_sandbox"
+    } else if std::env::var_os("SKY_HOST_CHECKS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        "host"
+    } else {
+        "oci"
+    };
     let check_started = std::time::Instant::now();
     let check = crate::telemetry::number(ordinal + 1);
     crate::telemetry::emit("check_start", &[("check", check.clone())]);
+    crate::live_log::emit(vec![
+        ("event".into(), JsonValue::String("check_start".into())),
+        ("id".into(), JsonValue::String(id.to_string())),
+        ("backend".into(), JsonValue::String(backend.into())),
+        ("timeout_s".into(), JsonValue::Number(policy_row.timeout.to_string())),
+    ]);
+    crate::live_log::update_status(vec![
+        ("phase".into(), JsonValue::String("check_running".into())),
+        ("active_check".into(), JsonValue::String(id.to_string())),
+        ("backend".into(), JsonValue::String(backend.into())),
+    ]);
     let exec_res = command::execute_until(&execution_row, &command_paths, cancel, deadline);
 
-    // prepared.verify and workspace_revision on success AND backend error
-    let verify_res = prepared.verify();
+    match &exec_res {
+        Ok(receipt) => {
+            let exit_val = match receipt.exit_code {
+                Some(c) => JsonValue::Number(c.to_string()),
+                None => JsonValue::Null,
+            };
+            crate::live_log::emit(vec![
+                ("event".into(), JsonValue::String("check_done".into())),
+                ("id".into(), JsonValue::String(id.to_string())),
+                ("backend".into(), JsonValue::String(backend.into())),
+                ("exit_code".into(), exit_val),
+                ("timed_out".into(), JsonValue::Bool(receipt.timed_out)),
+                ("wall_ms".into(), JsonValue::Number(((receipt.wall_seconds * 1000.0) as u64).to_string())),
+            ]);
+        }
+        Err(err) => {
+            crate::live_log::emit(vec![
+                ("event".into(), JsonValue::String("check_error".into())),
+                ("id".into(), JsonValue::String(id.to_string())),
+                ("backend".into(), JsonValue::String(backend.into())),
+                ("error".into(), JsonValue::String(err.clone())),
+            ]);
+        }
+    }
+
+    // workspace_revision on success AND backend error; it opens with the same
+    // prepared.verify internally, so a separate outer verify in the same window
+    // is a literal duplicate.
     let rev_after_res = workspace_revision(prepared);
 
-    let integrity_ok = verify_res.is_ok()
-        && match &rev_after_res {
-            Ok(rev) => rev == &initial_rev,
-            Err(_) => false,
-        };
+    let integrity_ok = match &rev_after_res {
+        Ok(rev) => rev == &initial_rev,
+        Err(_) => false,
+    };
     let command = exec_res.as_ref().ok();
     crate::telemetry::emit("check_done", &[
         ("check", check),
@@ -496,7 +552,6 @@ fn run_native_common(
         return Err(WORKSPACE_NOT_READY.to_string());
     }
 
-    prepared.verify()?;
     let initial_rev = workspace_revision(prepared)?;
 
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -606,13 +661,11 @@ fn run_native_common(
         });
     }
 
-    let pre_verify = prepared.verify();
     let pre_rev = workspace_revision(prepared);
-    let pre_ok = pre_verify.is_ok()
-        && match &pre_rev {
-            Ok(r) => r == &initial_rev,
-            Err(_) => false,
-        };
+    let pre_ok = match &pre_rev {
+        Ok(r) => r == &initial_rev,
+        Err(_) => false,
+    };
     if !pre_ok {
         return Err(CHECK_MUTATED_WORKSPACE.to_string());
     }
@@ -625,13 +678,11 @@ fn run_native_common(
         cancel,
     );
 
-    let post_verify = prepared.verify();
     let post_rev = workspace_revision(prepared);
-    let post_ok = post_verify.is_ok()
-        && match &post_rev {
-            Ok(r) => r == &initial_rev,
-            Err(_) => false,
-        };
+    let post_ok = match &post_rev {
+        Ok(r) => r == &initial_rev,
+        Err(_) => false,
+    };
     if !post_ok {
         return Err(CHECK_MUTATED_WORKSPACE.to_string());
     }

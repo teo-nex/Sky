@@ -34,14 +34,12 @@ pub fn probe_macos_sandbox(root: &std::path::Path) -> Result<(), String> {
     };
     let row = crate::sealed::PolicyRow {
         id: "doctor".into(),
-        argv: vec!["python3".into(), "-I".into(), "-B".into(), "-c".into(), String::from(
-            "from pathlib import Path\nimport os, socket\n"
-        ) + "assert Path('input').read_text() == 'sky'\n"
-          + "Path('input').write_text('disposable')\n"
-          + "for operation in (lambda: Path(os.environ['SKY_SEALED_WORKSPACE'], 'input').write_text('forbidden'), lambda: socket.socket().bind(('127.0.0.1', 0))):\n"
-          + " try: operation()\n"
-          + " except PermissionError: pass\n"
-          + " else: raise AssertionError('sandbox isolation failed')"],
+        argv: vec!["bash".into(), "--noprofile".into(), "--norc".into(), "-c".into(),
+            r#"IFS= read -r -n 3 value < input && [[ $value == sky ]] || exit 1
+printf disposable > input || exit 2
+if printf forbidden > "$SKY_SEALED_WORKSPACE/input"; then exit 3; fi
+if exec 3<>/dev/udp/127.0.0.1/9; then exit 4; fi
+exit 0"#.into()],
         cwd: ".".into(),
         timeout: 15,
     };
@@ -84,20 +82,22 @@ mod study_impl {
     use std::time::{Duration, Instant};
 
     static COUNTER: AtomicU64 = AtomicU64::new(1);
+    #[cfg(test)]
+    static COW_CLONES: AtomicU64 = AtomicU64::new(0);
     const MAX_TOTAL_OUTPUT_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB
     const MAX_UNICODE_CHARS: usize = 12000;
-    const RLIMIT_FSIZE: i32 = 1;
 
-    #[repr(C)]
-    struct Rlimit {
-        rlim_cur: u64,
-        rlim_max: u64,
+    #[cfg(test)]
+    fn record_cow_clone() {
+        let _ = COW_CLONES.fetch_add(1, Ordering::Relaxed);
     }
+
+    #[cfg(not(test))]
+    fn record_cow_clone() {}
 
     unsafe extern "C" {
         fn fchdir(fd: i32) -> i32;
         fn kill(pid: i32, sig: i32) -> i32;
-        fn setrlimit(resource: i32, rlp: *const Rlimit) -> i32;
     }
 
     struct ProcessGroupGuard {
@@ -131,11 +131,16 @@ mod study_impl {
         fn stop_owned(&mut self, child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
             match child.try_wait() {
                 Err(e) => {
-                    self.disarm();
+                    self.kill_group();
                     Err(e)
                 }
                 Ok(Some(status)) => {
-                    self.disarm();
+                    // Python parity: the bootstrap kills the process group
+                    // unconditionally in its finally block. A leader that has
+                    // already exited can still leave same-group descendants
+                    // behind; killing the (possibly empty) group is a harmless
+                    // no-op when nothing survives.
+                    self.kill_group();
                     Ok(status)
                 }
                 Ok(None) => {
@@ -253,13 +258,6 @@ mod study_impl {
         let cwd_fd = plan.cwd_root.fd.as_raw_fd();
         unsafe {
             cmd.pre_exec(move || {
-                let rlim = Rlimit {
-                    rlim_cur: MAX_TOTAL_OUTPUT_BYTES,
-                    rlim_max: MAX_TOTAL_OUTPUT_BYTES,
-                };
-                if setrlimit(RLIMIT_FSIZE, &rlim) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
                 if fchdir(cwd_fd) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -347,13 +345,31 @@ mod study_impl {
     }
 
     pub(crate) fn truncate_unicode_lossy(bytes: &[u8], max_chars: usize) -> (String, bool) {
-        let s = String::from_utf8_lossy(bytes);
-        let char_count = s.chars().count();
-        if char_count <= max_chars {
-            (s.into_owned(), false)
-        } else {
-            let truncated_s: String = s.chars().take(max_chars).collect();
+        // One lossy output character consumes at most four input bytes: a
+        // valid scalar is at most four UTF-8 bytes, and an invalid maximal
+        // subpart is never longer. Scanning enough bytes for max_chars plus
+        // one sentinel character is therefore sufficient to decide whether
+        // truncation occurs. Add at most three lookahead bytes so a multibyte
+        // sequence crossing that byte budget is decoded by the standard lossy
+        // conversion exactly as it would be in the complete input.
+        let scan_len = max_chars
+            .saturating_add(1)
+            .saturating_mul(4)
+            .saturating_add(3)
+            .min(bytes.len());
+        let s = String::from_utf8_lossy(&bytes[..scan_len]);
+        let mut chars = s.chars();
+        let mut truncated_s = String::new();
+        for _ in 0..max_chars {
+            let Some(ch) = chars.next() else {
+                break;
+            };
+            truncated_s.push(ch);
+        }
+        if chars.next().is_some() {
             (truncated_s, true)
+        } else {
+            (s.into_owned(), false)
         }
     }
 
@@ -361,13 +377,24 @@ mod study_impl {
         execute_until(row, paths, &std::sync::atomic::AtomicBool::new(false), crate::model_client::Deadline::Unlimited)
     }
 
-    // Select the operator-configured backend before creating any OCI state.
+        // Select the operator-configured backend before creating any OCI state.
     pub fn execute_until(row: &PolicyRow, paths: &CommandPaths,
         cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
     ) -> Result<CommandReceipt, String> {
+        if crate::builtin_check::supported(&row.argv) {
+            check_execution(cancel,deadline)?;
+            return crate::builtin_check::run(&row.argv,paths);
+        }
+        if std::env::var_os("SKY_STANDALONE_OCI").is_some() {
+            return crate::container_engine::execute(row, paths, cancel, deadline);
+        }
         #[cfg(target_os = "macos")]
         if super::uses_macos_sandbox() {
             return execute_until_macos_native(row, paths, cancel, deadline);
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if std::env::var_os("SKY_HOST_CHECKS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            return execute_until_host(row, paths, cancel, deadline);
         }
         use crate::json::{JsonValue as J, stringify, parse};
         use std::io::Write;
@@ -509,24 +536,358 @@ mod study_impl {
         result
     }
 
-    #[cfg(target_os = "macos")]
     struct DisposableCheckTree(PathBuf);
 
-    #[cfg(target_os = "macos")]
     impl Drop for DisposableCheckTree {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
 
+    struct CloneSourceMeta {
+        size: u64,
+        permission_mode: u32,
+        mode: u32,
+        dev: u64,
+        inode: u64,
+        mtime: i64,
+        mtime_nsec: i64,
+        ctime: i64,
+        ctime_nsec: i64,
+    }
+
+    struct CloneSource {
+        file: File,
+        parent: Option<File>,
+        leaf_name: String,
+        meta: CloneSourceMeta,
+    }
+
+    fn capture_clone_source_metadata(
+        leaf_name: &str, meta: &fs::Metadata, max_bytes: usize,
+    ) -> Result<CloneSourceMeta, String> {
+        use std::os::unix::fs::MetadataExt;
+        if !meta.is_file() {
+            return Err(format!(
+                "leaf '{}' is not a regular file (directory, FIFO, or special)",
+                leaf_name
+            ));
+        }
+        if meta.nlink() != 1 {
+            return Err(format!(
+                "leaf '{}' has nlink={}, expected 1",
+                leaf_name,
+                meta.nlink()
+            ));
+        }
+        if (meta.mode() & 0o7000) != 0 {
+            return Err(format!(
+                "leaf '{}' has unsupported special mode bits: 0o{:o}",
+                leaf_name,
+                meta.mode()
+            ));
+        }
+        if meta.size() > max_bytes as u64 {
+            return Err(format!(
+                "file size {} exceeds maximum requested bytes {}",
+                meta.size(), max_bytes
+            ));
+        }
+        Ok(CloneSourceMeta {
+            size: meta.size(),
+            permission_mode: meta.mode() & 0o777,
+            mode: meta.mode(),
+            dev: meta.dev(),
+            inode: meta.ino(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        })
+    }
+
+    fn open_clone_source(
+        root: &crate::native_fs::Root, relative: &str, max_bytes: usize,
+    ) -> Result<Option<CloneSource>, String> {
+        use std::os::fd::AsFd;
+        crate::contract::validate_path_syntax(relative, false)?;
+
+        let segments: Vec<&str> = relative.split('/').collect();
+        if segments.is_empty() {
+            return Err("empty relative path segments".to_string());
+        }
+        let (ancestors, leaf_name) = segments.split_at(segments.len() - 1);
+        let leaf_name = leaf_name[0];
+        let directory_flags = rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC;
+        let leaf_flags = rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK
+            | rustix::fs::OFlags::CLOEXEC;
+
+        let mut current: Option<File> = None;
+        for segment in ancestors {
+            let parent_fd = current.as_ref().map_or(root.fd.as_fd(), File::as_fd);
+            let next = match rustix::fs::openat(parent_fd, *segment, directory_flags, rustix::fs::Mode::empty()) {
+                Ok(fd) => fd,
+                Err(error) if error == rustix::io::Errno::NOENT => return Ok(None),
+                Err(error) => {
+                    return Err(format!(
+                        "failed to traverse ancestor '{}' in '{}': {}",
+                        segment, relative, error
+                    ));
+                }
+            };
+            let file = File::from(next);
+            let meta = file.metadata()
+                .map_err(|error| format!("failed to stat ancestor '{}': {}", segment, error))?;
+            if !meta.is_dir() {
+                return Err(format!("ancestor '{}' is not a directory", segment));
+            }
+            current = Some(file);
+        }
+
+        let parent_fd = current.as_ref().map_or(root.fd.as_fd(), File::as_fd);
+        let leaf = match rustix::fs::openat(parent_fd, leaf_name, leaf_flags, rustix::fs::Mode::empty()) {
+            Ok(fd) => fd,
+            Err(error) if error == rustix::io::Errno::NOENT => return Ok(None),
+            Err(error) => {
+                return Err(format!(
+                    "failed to open leaf '{}' in '{}': {}",
+                    leaf_name, relative, error
+                ));
+            }
+        };
+        let file = File::from(leaf);
+        let pre_meta = file.metadata()
+            .map_err(|error| format!("failed to stat leaf '{}': {}", leaf_name, error))?;
+        let meta = capture_clone_source_metadata(leaf_name, &pre_meta, max_bytes)?;
+        Ok(Some(CloneSource {
+            file,
+            parent: current,
+            leaf_name: leaf_name.to_string(),
+            meta,
+        }))
+    }
+
+    fn clone_source_metadata_matches(meta: &fs::Metadata, captured: &CloneSourceMeta) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        meta.dev() == captured.dev
+            && meta.ino() == captured.inode
+            && meta.mode() == captured.mode
+            && meta.size() == captured.size
+            && meta.mtime() == captured.mtime
+            && meta.mtime_nsec() == captured.mtime_nsec
+            && meta.ctime() == captured.ctime
+            && meta.ctime_nsec() == captured.ctime_nsec
+    }
+
+    fn verify_clone_source(
+        root: &crate::native_fs::Root, source: &CloneSource,
+    ) -> Result<(), String> {
+        use std::os::fd::AsFd;
+        use std::os::unix::fs::MetadataExt;
+        let leaf_flags = rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK
+            | rustix::fs::OFlags::CLOEXEC;
+        let parent_fd = source.parent.as_ref().map_or(root.fd.as_fd(), File::as_fd);
+        let reopened = rustix::fs::openat(parent_fd, source.leaf_name.as_str(), leaf_flags, rustix::fs::Mode::empty())
+            .map_err(|error| format!(
+                "mandatory leaf reopen check failed for '{}': {}",
+                source.leaf_name, error
+            ))?;
+        let reopened_file = File::from(reopened);
+        let reopen_meta = reopened_file.metadata()
+            .map_err(|error| format!("failed to stat reopened leaf '{}': {}", source.leaf_name, error))?;
+        if !reopen_meta.is_file() || reopen_meta.nlink() != 1 {
+            return Err(format!(
+                "reopened leaf '{}' is not regular file with nlink==1",
+                source.leaf_name
+            ));
+        }
+
+        let post_meta = source.file.metadata()
+            .map_err(|error| format!("failed to restat original leaf descriptor: {}", error))?;
+        if !clone_source_metadata_matches(&post_meta, &source.meta) {
+            return Err(format!(
+                "leaf '{}' metadata drifted during read on original descriptor",
+                source.leaf_name
+            ));
+        }
+        if !clone_source_metadata_matches(&reopen_meta, &source.meta) {
+            return Err(format!(
+                "reopened leaf '{}' metadata does not match captured descriptor",
+                source.leaf_name
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_source_bytes(source: &CloneSource, max_bytes: usize) -> Result<Vec<u8>, String> {
+        let input = &source.file;
+        let mut handle = input.take((max_bytes as u64) + 1);
+        let mut buf = Vec::with_capacity(std::cmp::min(source.meta.size as usize, max_bytes) + 1);
+        handle.read_to_end(&mut buf)
+            .map_err(|error| format!("failed to read leaf '{}': {}", source.leaf_name, error))?;
+        if buf.len() > max_bytes {
+            return Err(format!(
+                "leaf '{}' content exceeds max_bytes limit {}",
+                source.leaf_name, max_bytes
+            ));
+        }
+        if buf.len() as u64 != source.meta.size {
+            return Err(format!(
+                "leaf '{}' metadata drifted during read on original descriptor",
+                source.leaf_name
+            ));
+        }
+        Ok(buf)
+    }
+
+    fn copy_source_bytes(
+        source: &CloneSource, output: &mut File, max_bytes: usize,
+    ) -> Result<Option<String>, String> {
+        use std::io::Write;
+        let buf = read_source_bytes(source, max_bytes)?;
+        #[cfg(feature = "study-public-inputs")]
+        let digest = Some(crate::sha256::hex(&buf));
+        #[cfg(not(feature = "study-public-inputs"))]
+        let digest = None;
+        output.write_all(&buf).map_err(|_| COMMAND_FAILED)?;
+        Ok(digest)
+    }
+
+    fn pinned_source_digest(source: &CloneSource, max_bytes: usize) -> Result<Option<String>, String> {
+        #[cfg(feature = "study-public-inputs")]
+        {
+            let bytes = read_source_bytes(source, max_bytes)?;
+            return Ok(Some(crate::sha256::hex(&bytes)));
+        }
+        #[cfg(not(feature = "study-public-inputs"))]
+        {
+            let _ = (source, max_bytes);
+            Ok(None)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reflink_clone_linux(source: &File, output: &File) -> Result<(), rustix::io::Errno> {
+        // Linux FICLONE, `_IOW(0x94, 9, int)`: the integer argument is the
+        // source descriptor. rustix does not expose a dedicated safe wrapper
+        // in the locked 1.1.6 API, but its ioctl::IntegerSetter expresses the
+        // integer-argument calling convention without adding libc or a child
+        // process. Both descriptors remain alive for the duration of the call.
+        const FICLONE: rustix::ioctl::Opcode = rustix::ioctl::opcode::write::<i32>(0x94, 9);
+        let control = unsafe {
+            rustix::ioctl::IntegerSetter::<FICLONE>::new_usize(source.as_raw_fd() as usize)
+        };
+        unsafe { rustix::ioctl::ioctl(output, control) }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn copy_source_data(
+        source: &CloneSource, target: &Path, mode: u32, max_bytes: usize,
+    ) -> Result<(bool, Option<String>), String> {
+        use std::io::Seek;
+        use std::os::unix::fs::PermissionsExt;
+        let mut output = OpenOptions::new().write(true).create_new(true)
+            .mode(mode).open(target).map_err(|_| COMMAND_FAILED)?;
+        let cloned = reflink_clone_linux(&source.file, &output).is_ok()
+            && output.metadata().map(|meta| meta.len() == source.meta.size).unwrap_or(false);
+        // Every clone failure, expected or unexpected, falls back to the
+        // regular byte copy for this file: clone support must never narrow
+        // the set of trees that copy_check_tree can copy.
+        let digest = if cloned {
+            pinned_source_digest(source, max_bytes)?
+        } else {
+            output.set_len(0).map_err(|_| COMMAND_FAILED)?;
+            output.seek(std::io::SeekFrom::Start(0)).map_err(|_| COMMAND_FAILED)?;
+            copy_source_bytes(source, &mut output, max_bytes)?
+        };
+        output.set_permissions(fs::Permissions::from_mode(mode)).map_err(|_| COMMAND_FAILED)?;
+        Ok((cloned, digest))
+    }
+
     #[cfg(target_os = "macos")]
+    fn copy_source_data(
+        source: &CloneSource, target: &Path, mode: u32, max_bytes: usize,
+    ) -> Result<(bool, Option<String>), String> {
+        use std::os::unix::fs::PermissionsExt;
+        let parent_path = target.parent().ok_or(COMMAND_FAILED)?;
+        let leaf = target.file_name().and_then(|name| name.to_str()).ok_or(COMMAND_FAILED)?;
+        let parent_flags = rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::CLOEXEC;
+        let parent = rustix::fs::open(parent_path, parent_flags, rustix::fs::Mode::empty())
+            .map_err(|_| COMMAND_FAILED)?;
+        let existed = fs::symlink_metadata(target).is_ok();
+        let mut clone_created = false;
+        let mut cloned_file = None;
+        if !existed {
+            if rustix::fs::fclonefileat(
+                &source.file,
+                &parent,
+                leaf,
+                rustix::fs::CloneFlags::empty(),
+            ).is_ok() {
+                clone_created = true;
+                let open_flags = rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::CLOEXEC;
+                if let Ok(fd) = rustix::fs::openat(&parent, leaf, open_flags, rustix::fs::Mode::empty()) {
+                    let file = File::from(fd);
+                    if file.metadata().map(|meta| meta.len() == source.meta.size).unwrap_or(false) {
+                        cloned_file = Some(file);
+                    }
+                }
+            }
+            if clone_created && cloned_file.is_none() && fs::symlink_metadata(target).is_ok() {
+                fs::remove_file(target).map_err(|_| COMMAND_FAILED)?;
+            }
+        }
+        if let Some(output) = cloned_file {
+            let digest = pinned_source_digest(source, max_bytes)?;
+            output.set_permissions(fs::Permissions::from_mode(mode)).map_err(|_| COMMAND_FAILED)?;
+            return Ok((true, digest));
+        }
+
+        let mut output = OpenOptions::new().write(true).create_new(true)
+            .mode(mode).open(target).map_err(|_| COMMAND_FAILED)?;
+        let digest = copy_source_bytes(source, &mut output, max_bytes)?;
+        output.set_permissions(fs::Permissions::from_mode(mode)).map_err(|_| COMMAND_FAILED)?;
+        Ok((false, digest))
+    }
+
+    fn copy_check_file(
+        root: &crate::native_fs::Root, relative: &str, target: &Path, bytes: &mut usize,
+    ) -> Result<bool, String> {
+        const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+        root.verify_visible_root()?;
+        let source = open_clone_source(root, relative, MAX_FILE_BYTES)?.ok_or(COMMAND_FAILED)?;
+        *bytes += source.meta.size as usize;
+        if *bytes > 32 * 1024 * 1024 {
+            return Err(COMMAND_FAILED.into());
+        }
+        let mode = if source.meta.permission_mode & 0o111 == 0 { 0o600 } else { 0o700 };
+        let (cloned, digest) = copy_source_data(&source, target, mode, MAX_FILE_BYTES)?;
+        verify_clone_source(root, &source)?;
+        root.verify_visible_root()?;
+        #[cfg(feature = "study-public-inputs")]
+        crate::contract::verify_study_public_input(relative, &digest.ok_or(COMMAND_FAILED)?)?;
+        #[cfg(not(feature = "study-public-inputs"))]
+        let _ = digest;
+        Ok(cloned)
+    }
+
     fn copy_check_tree(
         root: &crate::native_fs::Root, source: &Path, destination: &Path, bytes: &mut usize,
         entries: &mut usize, cancel: &std::sync::atomic::AtomicBool,
         deadline: crate::model_client::Deadline,
     ) -> Result<(), String> {
-        use std::io::Write;
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::fs::DirBuilderExt;
         for entry in fs::read_dir(root.path.join(source)).map_err(|_| COMMAND_FAILED)? {
             check_execution(cancel, deadline)?;
             let entry = entry.map_err(|_| COMMAND_FAILED)?;
@@ -544,16 +905,9 @@ mod study_impl {
                 held.verify_visible_root()?;
             } else if kind.is_file() {
                 let name = relative.to_str().ok_or(COMMAND_FAILED)?;
-                let file = root.read(name, 4 * 1024 * 1024)?.ok_or(COMMAND_FAILED)?;
-                *bytes += file.bytes.len();
-                if *bytes > 32 * 1024 * 1024 {
-                    return Err(COMMAND_FAILED.into());
+                if copy_check_file(root, name, &target, bytes)? {
+                    record_cow_clone();
                 }
-                let mode = if file.mode & 0o111 == 0 { 0o600 } else { 0o700 };
-                let mut output = OpenOptions::new().write(true).create_new(true)
-                    .mode(mode).open(target).map_err(|_| COMMAND_FAILED)?;
-                output.write_all(&file.bytes).map_err(|_| COMMAND_FAILED)?;
-                output.set_permissions(fs::Permissions::from_mode(mode)).map_err(|_| COMMAND_FAILED)?;
             } else {
                 return Err(COMMAND_FAILED.into());
             }
@@ -637,16 +991,14 @@ mod study_impl {
         cmd.stderr(Stdio::from(stderr_write_handle));
         cmd.process_group(0);
 
+        // Output is bounded by the capture files' combined-size monitoring
+        // below, never by a process-wide file-size limit: legitimate check
+        // artifacts (cargo build outputs, dependency archives) may exceed the
+        // output cap, exactly like the Python runtime, which never applies
+        // RLIMIT_FSIZE and bounds only captured output and snapshot sizes.
         let cwd_fd = cwd.fd.as_raw_fd();
         unsafe {
             cmd.pre_exec(move || {
-                let rlim = Rlimit {
-                    rlim_cur: MAX_TOTAL_OUTPUT_BYTES,
-                    rlim_max: MAX_TOTAL_OUTPUT_BYTES,
-                };
-                if setrlimit(RLIMIT_FSIZE, &rlim) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
                 if fchdir(cwd_fd) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -686,7 +1038,11 @@ mod study_impl {
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    guard.disarm();
+                    // Python's bootstrap kills the process group
+                    // unconditionally, including after a normal leader exit:
+                    // background descendants of a finished check never
+                    // survive it.
+                    guard.kill_group();
                     exit_status = Some(status);
                     break;
                 }
@@ -848,6 +1204,240 @@ mod study_impl {
             output_truncated,
         })
     }
+
+    /// Host adapter for the draft launcher. Opt-in via SKY_HOST_CHECKS=1.
+    /// Runs the sealed raw argv in a disposable copy, with no shell and no
+    /// container engine. It exists so the non-native model backend can verify
+    /// host checks without Docker or Podman. This is an unsandboxed draft path;
+    /// macOS can opt into the core Seatbelt path instead.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn execute_until_host(row: &PolicyRow, paths: &CommandPaths,
+        cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
+    ) -> Result<CommandReceipt, String> {
+        check_execution(cancel, deadline)?;
+        let workspace_root = crate::native_fs::Root::open(&paths.workspace)
+            .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        workspace_root.verify_visible_root().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        let scratch_root = crate::native_fs::Root::open(&paths.scratch)
+            .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        scratch_root.verify_visible_root().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = paths.scratch.join(format!(".sky_host_{}_{}", std::process::id(), seq));
+        fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| e.to_string())?;
+        let scratch = DisposableCheckTree(dir);
+        let work_copy = scratch.0.join("work");
+        fs::create_dir(&work_copy).map_err(|e| e.to_string())?;
+        let (mut bytes, mut entries) = (0, 0);
+        copy_check_tree(&workspace_root, Path::new(""), &work_copy, &mut bytes, &mut entries, cancel, deadline)?;
+        let cwd = if row.cwd == "." { work_copy.clone() } else { work_copy.join(&row.cwd) };
+        if !cwd.is_dir() { return Err(format!("{COMMAND_FAILED}: check cwd does not exist")); }
+
+        let home = scratch.0.join("home");
+        fs::create_dir_all(&home).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        let tmp = home.join("tmp");
+        fs::create_dir_all(&tmp).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+
+        let python = std::env::var_os("SKY_NATIVE_PYTHON")
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+                .into_iter().map(PathBuf::from).find(|p| p.is_file()))
+            .ok_or_else(|| format!("{COMMAND_FAILED}: python3 not found for host check"))?;
+
+        let (_, stdout_file) = create_exclusive_output_file(&scratch.0, "stdout")?;
+        let (_, stderr_file) = create_exclusive_output_file(&scratch.0, "stderr")?;
+        let mut stdout_read = stdout_file.try_clone().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        let mut stderr_read = stderr_file.try_clone().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+
+        let mut cmd = Command::new(python);
+        cmd.args(&row.argv[1..])
+            .current_dir(&cwd)
+            .env_clear()
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("HOME", &home)
+            .env("TMPDIR", &tmp)
+            .env("LANG", "C.UTF-8")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout_file))
+            .stderr(Stdio::from(stderr_file))
+            .process_group(0);
+
+        // Bound output growth while the child runs, not just when reading
+        // back. Like the Python runtime, no process-wide file-size limit is
+        // applied: legitimate check artifacts may exceed the output cap, and
+        // only captured stdout/stderr are bounded (combined, below).
+        let started = Instant::now();
+        let timeout = Duration::from_secs(row.timeout);
+        let mut child = cmd.spawn().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        let mut group = ProcessGroupGuard::new(child.id());
+        let mut timed_out = false;
+        let status = loop {
+            if let Err(error) = check_execution(cancel, deadline) {
+                let _ = group.stop_owned(&mut child);
+                return Err(error);
+            }
+            if started.elapsed() >= timeout {
+                timed_out = true;
+                let _ = group.stop_owned(&mut child);
+                break None;
+            }
+            match child.try_wait() {
+                // Python's bootstrap kills the process group unconditionally,
+                // including after a normal leader exit: background descendants
+                // of a finished check never survive it.
+                Ok(Some(status)) => { group.kill_group(); break Some(status); }
+                Ok(None) => {
+                    // stdout and stderr share one combined cap, exactly like
+                    // the macOS native path: a runaway writer is stopped while
+                    // it runs, not just measured after the fact.
+                    let out_len = stdout_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
+                    let err_len = stderr_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
+                    if out_len.checked_add(err_len).is_none_or(|total| total > MAX_TOTAL_OUTPUT_BYTES) {
+                        let _ = group.stop_owned(&mut child);
+                        return Err(OUTPUT_LIMIT.to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => {
+                    let _ = group.stop_owned(&mut child);
+                    return Err(format!("{COMMAND_FAILED}: wait failed"));
+                }
+            }
+        };
+        // Deterministic over-cap disposition: captured sizes are monotonic, so
+        // the final measurement is exact even when a fast writer finished
+        // before the 20 ms poll could notice. Timeout classification takes
+        // precedence, matching the Python runtime's reason ordering.
+        if !timed_out {
+            let final_out = stdout_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
+            let final_err = stderr_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
+            if final_out.checked_add(final_err).is_none_or(|total| total > MAX_TOTAL_OUTPUT_BYTES) {
+                return Err(OUTPUT_LIMIT.to_string());
+            }
+        }
+        let (stdout_bytes, out_truncated) = read_bounded_output(&mut stdout_read, MAX_TOTAL_OUTPUT_BYTES as usize)?;
+        let remaining_limit = (MAX_TOTAL_OUTPUT_BYTES as usize).saturating_sub(stdout_bytes.len());
+        let (stderr_bytes, err_truncated) = read_bounded_output(&mut stderr_read, remaining_limit)?;
+        let (stdout, stdout_chars_truncated) = truncate_unicode_lossy(&stdout_bytes, MAX_UNICODE_CHARS);
+        let (stderr, stderr_chars_truncated) = truncate_unicode_lossy(&stderr_bytes, MAX_UNICODE_CHARS);
+        Ok(CommandReceipt {
+            exit_code: status.and_then(|s| s.code()),
+            timed_out,
+            wall_seconds: started.elapsed().as_secs_f64(),
+            stdout,
+            stderr,
+            output_truncated: out_truncated || err_truncated || stdout_chars_truncated || stderr_chars_truncated,
+        })
+    }
+
+    #[cfg(test)]
+    mod copy_tests {
+        use super::*;
+        use std::io::Write;
+
+        fn test_root(prefix: &str) -> PathBuf {
+            let base = std::env::var_os("SKY_COPY_TEST_BASE")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = base.join(format!("sky_{prefix}_{}_{}", std::process::id(), unique));
+            fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        fn copy_tree(master: &Path, copy: &Path) -> Result<(), String> {
+            fs::create_dir(copy).unwrap();
+            let root = crate::native_fs::Root::open(&master.canonicalize().unwrap()).unwrap();
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let (mut bytes, mut entries) = (0usize, 0usize);
+            copy_check_tree(
+                &root,
+                Path::new(""),
+                copy,
+                &mut bytes,
+                &mut entries,
+                &cancel,
+                crate::model_client::Deadline::Unlimited,
+            )
+        }
+
+        #[test]
+        fn copy_check_tree_isolates_cow_writes() {
+            use std::os::unix::fs::PermissionsExt;
+            let base = test_root("copy_isolation");
+            let master = base.join("master");
+            let nested = master.join("nested");
+            fs::create_dir_all(&nested).unwrap();
+            let original = vec![b'm'; 4096];
+            fs::write(nested.join("inplace.bin"), &original).unwrap();
+            fs::set_permissions(nested.join("inplace.bin"), fs::Permissions::from_mode(0o751)).unwrap();
+            fs::write(master.join("plain.txt"), b"plain").unwrap();
+            fs::write(master.join("empty.bin"), b"").unwrap();
+
+            let copy = base.join("copy");
+            let before = COW_CLONES.load(Ordering::Relaxed);
+            copy_tree(&master, &copy).unwrap();
+            assert_eq!(fs::read(copy.join("nested/inplace.bin")).unwrap(), original);
+            assert_eq!(fs::read(copy.join("plain.txt")).unwrap(), b"plain");
+            assert_eq!(fs::read(copy.join("empty.bin")).unwrap(), b"");
+            assert_eq!(fs::metadata(copy.join("nested/inplace.bin")).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(fs::metadata(copy.join("plain.txt")).unwrap().permissions().mode() & 0o777, 0o600);
+
+            let replacement = vec![b'x'; original.len()];
+            let mut copied = OpenOptions::new().write(true).open(copy.join("nested/inplace.bin")).unwrap();
+            copied.write_all(&replacement).unwrap();
+            drop(copied);
+            assert_eq!(fs::read(nested.join("inplace.bin")).unwrap(), original);
+            assert_eq!(fs::read(copy.join("nested/inplace.bin")).unwrap(), replacement);
+
+            let reflinked = COW_CLONES.load(Ordering::Relaxed) > before;
+            eprintln!("copy_check_tree reflink exercised on this machine: {reflinked}");
+            let _ = fs::remove_dir_all(&base);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn ficlone_ioctl_probe_is_well_formed() {
+            let base = test_root("copy_ficlone_probe");
+            let source_path = base.join("source.bin");
+            let target_path = base.join("target.bin");
+            fs::write(&source_path, b"probe-data").unwrap();
+            let source = File::open(&source_path).unwrap();
+            let target = OpenOptions::new().write(true).create_new(true).open(&target_path).unwrap();
+            match reflink_clone_linux(&source, &target) {
+                Ok(()) => assert_eq!(fs::read(&target_path).unwrap(), b"probe-data"),
+                Err(error) => {
+                    eprintln!("FICLONE probe error on this machine: {error}");
+                    assert_ne!(error, rustix::io::Errno::BADF);
+                    assert_ne!(error, rustix::io::Errno::NOTTY);
+                }
+            }
+            let _ = fs::remove_dir_all(&base);
+        }
+
+        #[test]
+        fn copy_check_tree_rejects_hardlinks_and_symlinks() {
+            let base = test_root("copy_links");
+            let hard_master = base.join("hard-master");
+            fs::create_dir_all(&hard_master).unwrap();
+            let original = hard_master.join("original.txt");
+            fs::write(&original, b"hardlinked").unwrap();
+            fs::hard_link(&original, hard_master.join("alias.txt")).unwrap();
+            assert!(copy_tree(&hard_master, &base.join("hard-copy")).is_err());
+
+            let sym_master = base.join("sym-master");
+            fs::create_dir_all(&sym_master).unwrap();
+            fs::write(sym_master.join("real.txt"), b"real").unwrap();
+            std::os::unix::fs::symlink("real.txt", sym_master.join("link.txt")).unwrap();
+            assert!(copy_tree(&sym_master, &base.join("sym-copy")).is_err());
+            let _ = fs::remove_dir_all(&base);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -873,6 +1463,132 @@ mod tests {
             let (res_u, trunc_u) = truncate_unicode_lossy(unicode_sample, 7);
             assert_eq!(res_u, "Привет,");
             assert!(trunc_u);
+        }
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod truncate_unicode_lossy_tests {
+    use super::study_impl::truncate_unicode_lossy;
+
+    // Byte-for-byte copy of the pre-optimization implementation. Keeping the
+    // oracle in the test makes the bounded scan prove exact output equality
+    // instead of merely approximating it.
+    fn legacy_truncate_unicode_lossy(bytes: &[u8], max_chars: usize) -> (String, bool) {
+        let s = String::from_utf8_lossy(bytes);
+        let char_count = s.chars().count();
+        if char_count <= max_chars {
+            (s.into_owned(), false)
+        } else {
+            let truncated_s: String = s.chars().take(max_chars).collect();
+            (truncated_s, true)
+        }
+    }
+
+    fn assert_matches_legacy(bytes: &[u8], cap: usize) {
+        assert_eq!(
+            truncate_unicode_lossy(bytes, cap),
+            legacy_truncate_unicode_lossy(bytes, cap),
+            "cap {cap}, bytes {bytes:02x?}",
+        );
+    }
+
+    fn assert_cap_matrix(bytes: &[u8], highest_cap: usize) {
+        for cap in 0..=highest_cap {
+            assert_matches_legacy(bytes, cap);
+        }
+    }
+
+    #[test]
+    fn ascii_shorter_exact_and_over_cap_match_legacy() {
+        for input in [
+            &b""[..],
+            &b"a"[..],
+            &b"hello world"[..],
+            &b"ascii exact"[..],
+        ] {
+            assert_cap_matrix(input, input.len() + 2);
+        }
+
+        let long_ascii = vec![b'x'; 100_000];
+        for cap in [0, 1, 11, 12, 999, 12_000] {
+            assert_matches_legacy(&long_ascii, cap);
+        }
+    }
+
+    #[test]
+    fn multibyte_boundary_positions_match_legacy() {
+        let mixed = "aé€😀bъ漢🦀e\u{301}".repeat(24);
+        assert_cap_matrix(mixed.as_bytes(), mixed.chars().count() + 2);
+
+        for input in [
+            "é".repeat(80),
+            "€".repeat(80),
+            "😀".repeat(80),
+            "Привет, мир! 🚀".repeat(8),
+        ] {
+            assert_cap_matrix(input.as_bytes(), input.chars().count() + 2);
+        }
+
+        let long_four_byte = "😀".repeat(20_000);
+        for cap in [0, 1, 2, 999, 12_000] {
+            assert_matches_legacy(long_four_byte.as_bytes(), cap);
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_and_truncated_sequences_match_legacy() {
+        let atoms: &[&[u8]] = &[
+            &[0xff],
+            &[0x80],
+            &[0xc2],
+            &[0xc2, b'a'],
+            &[0xe0, 0x80, b'a'],
+            &[0xe1, 0x80],
+            &[0xe1, 0x80, b'a'],
+            &[0xed, 0xa0, 0x80],
+            &[0xf0, 0x9f, 0x9a],
+            &[0xf0, 0x9f, 0x9a, b'a'],
+            &[0xf4, 0x90, 0x80, 0x80],
+            b"hello\xfffeworld",
+        ];
+        for atom in atoms {
+            let mut repeated = Vec::new();
+            for _ in 0..24 {
+                repeated.extend_from_slice(atom);
+            }
+            assert_cap_matrix(atom, 16);
+            assert_cap_matrix(&repeated, 32);
+        }
+    }
+
+    #[test]
+    fn deterministic_byte_matrix_matches_legacy() {
+        let mut seed = 0x1234_5678_9abc_defu64;
+        let mut next_byte = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let selector = (seed % 100) as u8;
+            let value = match selector {
+                0..=39 => b'a' + (seed % 26) as u8,
+                40..=59 => 0x80 + (seed % 0x40) as u8,
+                60..=74 => 0xc0 + (seed % 0x40) as u8,
+                75..=89 => 0xe0 + (seed % 0x10) as u8,
+                90..=97 => 0xf0 + (seed % 0x08) as u8,
+                _ => seed as u8,
+            };
+            seed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(1);
+            value
+        };
+
+        for len in [0usize, 1, 2, 3, 4, 5, 8, 16, 32, 64, 128, 256] {
+            for _case in 0..64 {
+                let bytes: Vec<u8> = (0..len).map(|_| next_byte()).collect();
+                for cap in [0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 31] {
+                    assert_matches_legacy(&bytes, cap);
+                }
+            }
         }
     }
 }

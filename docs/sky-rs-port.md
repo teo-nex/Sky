@@ -1,0 +1,53 @@
+# Standalone Rust client
+
+`sky-rs` is the user-facing binary in this PR. Install it into a **new** prefix. It contains the launcher, worker, provider adapters, checks and MCP server. No bundled Python, `sky.py`, or separate Sky core executable is required. Python is a project dependency only when a selected check uses it. Do not install this binary over a packaged beta installation or point its uninstaller at one.
+
+## Build and install
+
+From the repository root, using a current stable Rust toolchain:
+
+```sh
+cargo build --release --locked --manifest-path crates/sky/Cargo.toml --features standalone-client --bin sky-rs
+crates/sky/target/release/sky-rs install --prefix "$HOME/.sky-native"
+SKY="$HOME/.sky-native/bin/sky-rs"
+"$SKY" verify
+```
+
+For a downloaded binary, compare its SHA-256 with an independently trusted digest **before executing it**. `install --sha256 DIGEST` also checks the running binary before creating the prefix. `verify` detects changes relative to the local installation receipt; it is not a publisher signature. On Windows the executable name ends in `.exe`.
+
+## Configure a check engine and model
+
+On macOS, for example:
+
+```sh
+"$SKY" setup --native-sandbox --chatgpt --model gpt-6.2-sol --reasoning-effort medium
+"$SKY" doctor
+"$SKY" agent-config              # Print MCP settings without modifying a client
+```
+
+ChatGPT setup opens the browser if no session exists and checks the requested model against the account's catalog. `chatgpt-login`, `chatgpt-models` and `chatgpt-logout` manage the same installation-local session. Doctor checks catalog membership without generating a completion. For an API-key installation, `doctor --check-model` does send one completion and can consume quota. The worker receives a per-run token, not the gateway key or OAuth access token.
+
+On Linux, select Docker or Podman, a local socket, and an immutable, volume-free Linux toolchain image. The image must include `/usr/bin/timeout`, `/bin/sh`, `tar`, and the tools needed by the checks. For example, with an existing local Docker daemon:
+
+```sh
+"$SKY" setup --engine docker --image "$PINNED_IMAGE" --pull-image \
+  --provider custom --base-url "$PROVIDER_URL" --key-env SKY_API_KEY --model "$MODEL"
+"$SKY" doctor
+```
+
+`PINNED_IMAGE` must be `repository@sha256:<digest>` to pull; an already installed `sha256:<image-id>` works without `--pull-image`. Podman and macOS container users must also pass `--engine-endpoint unix:///absolute/path/to/socket`. Windows uses the Docker Desktop Linux engine pipe. Runtime checks use a disposable container and a streamed workspace archive, not a host bind mount. Networked `prepare-image` and privileged `prepare-engine --install-engine` are separate **operator-only** actions; neither runs on behalf of the worker. `--engine host` is not a sandbox: use it explicitly only for trusted checks.
+
+## Task and MCP commands
+
+- `run --project DIR --task TEXT --write FILE --check COMMAND` returns the verified candidate. `--task-file`, `--task-stdin`, `--scoped` and explicit read/create paths are supported. Add `--apply` only if source edits are intended.
+- `work --prepare` creates a dedicated `Inputs` directory; add `TASK.md` and use `work` to produce a Markdown report. `watch [RUN_ID] [--follow]` reads local run evidence.
+- `agent-config --codex` registers the session-scoped MCP server. `agent-init` instead generates a fixed-project policy; `--project-local` or `--codex` also installs project integration files. Use `agent-doctor` / `agent-remove` for the corresponding project or policy. Remove project integrations before uninstalling their prefix.
+- `serve --session-projects` supports bounded delegation to the active project, without unsandboxed host fallback. `serve --policy PATH --policy-sha256 HASH` launches only native workers. `connect`, `onboard`, and `demo --allow-model-calls` provide fixed-policy setup and a disposable task.
+- `benchmark --against codex --codex-home DIR --model NAME --allow-model-calls` runs **two real model-backed arms** and writes `BENCHMARK.json`. It is not part of installation or readiness checks. The author's [core benchmarks](NATIVE-RUST-BENCHMARKS.md) remain development tools, not installation dependencies.
+- `uninstall --yes` requires a verified installation receipt. Nonempty run evidence requires explicit `--purge`. On Windows invoke uninstall from the original binary outside the installation.
+
+## Verification boundary
+
+The [stage-one notes](sky-rs-stage1.md) and [recorded benchmark results](../benchmarks/results/pr22-linux-macos.json) describe earlier revisions. They do **not** establish OAuth interoperability, container isolation, performance or parity for this revision. Before replacing a deployed Python installation, exercise login/refresh/logout, positive and failing sandbox checks, cancellation/cleanup, stale apply, MCP delivery and uninstall on the target OS. Old release archives, research scripts and comparison harnesses are retained; they are not repackaged as native releases.
+
+Current local optimization measurements are in [sky-rs-optimization-20261129.md](sky-rs-optimization-20261129.md). They cover the dependency elimination, release footprint, large-tree A/B, Python startup comparison and the macOS native-task result. These are local results, not a release qualification: macOS arm64 currently needs the `f_bsize` portability fix described there, and Windows was not compiled.

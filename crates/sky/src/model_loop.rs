@@ -9,6 +9,7 @@ use crate::{
     one_turn,
     worker_tools::Tools,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -36,6 +37,14 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
+fn escaped_char_len(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\x08' | '\t' | '\n' | '\x0C' | '\r' => 2,
+        c if (c as u32) <= 0x1f => 6,
+        c => c.len_utf8(),
+    }
+}
+
 fn escaped_str_len(s: &str, remaining: usize) -> Result<usize, &'static str> {
     if s.len() > remaining {
         return Err(CONTEXT_LIMIT);
@@ -45,17 +54,44 @@ fn escaped_str_len(s: &str, remaining: usize) -> Result<usize, &'static str> {
         return Err(CONTEXT_LIMIT);
     }
     for ch in s.chars() {
-        let esc = match ch {
-            '"' | '\\' | '\x08' | '\t' | '\n' | '\x0C' | '\r' => 2usize,
-            c if (c as u32) <= 0x1f => 6usize,
-            c => c.len_utf8(),
-        };
-        len = len.checked_add(esc).ok_or(CONTEXT_LIMIT)?;
+        len = len.checked_add(escaped_char_len(ch)).ok_or(CONTEXT_LIMIT)?;
         if len > remaining {
             return Err(CONTEXT_LIMIT);
         }
     }
     Ok(len)
+}
+
+// Providers that use plaintext reasoning need it back for tool-calling
+// continuity, but one uncontrolled chain-of-thought field may not consume the
+// whole 192 KiB history in a few turns. The raw turn remains in `turns` for
+// audit; committed history keeps a bounded tail because the end is what leads
+// into the assistant content and tool calls. ChatGPT Responses continuity does
+// not consume this plaintext field: responses.rs reinjects encrypted reasoning
+// items independently, keyed by the function-call id.
+const COMMITTED_REASONING_MAX_BYTES: usize = 16 * 1024;
+const REASONING_ELISION: &str = "[earlier reasoning omitted]\n";
+
+fn committed_reasoning(reasoning: &str) -> Cow<'_, str> {
+    if escaped_str_len(reasoning, usize::MAX).unwrap_or(usize::MAX) <= COMMITTED_REASONING_MAX_BYTES {
+        return Cow::Borrowed(reasoning);
+    }
+
+    // COMMITTED_REASONING_MAX_BYTES is a serialized-string budget, including
+    // the surrounding quotes and JSON escaping. Otherwise a control-heavy
+    // chain could occupy up to six times its raw UTF-8 length in history.
+    let marker_cost: usize = REASONING_ELISION.chars().map(escaped_char_len).sum();
+    let mut suffix_cost = 0usize;
+    let mut start = reasoning.len();
+    for (index, ch) in reasoning.char_indices().rev() {
+        let cost = escaped_char_len(ch);
+        if 2 + marker_cost + suffix_cost + cost > COMMITTED_REASONING_MAX_BYTES {
+            break;
+        }
+        suffix_cost += cost;
+        start = index;
+    }
+    Cow::Owned(format!("{}{}", REASONING_ELISION, &reasoning[start..]))
 }
 
 fn canonical_json_len(val: &JsonValue, depth: usize, budget: usize) -> Result<usize, &'static str> {
@@ -258,6 +294,41 @@ fn report_history_limit(history: &JsonValue, limit: usize) {
     }
 }
 
+// Exact serialized-length accounting for the correction history without
+// cloning it. Appending one element to a JSON array adds exactly the element's
+// canonical length plus one separator comma when the array is non-empty, so
+// measuring the array that would result from appending `partial` to
+// `committed` can be done by reference with identical arithmetic. Mirrors the
+// legacy clone-then-measure path exactly, including its quirks: the partial is
+// appended only when committed is an array (committed always is one here), and
+// any length above the budget is CONTEXT_LIMIT. Returns the combined canonical
+// length and the resulting element count.
+fn correction_committed_len(
+    committed: &JsonValue,
+    partial: Option<&JsonValue>,
+    budget: usize,
+) -> Result<(usize, usize), &'static str> {
+    let base_len = canonical_json_len(committed, 0, budget)?;
+    let base_count = match committed {
+        JsonValue::Array(a) => a.len(),
+        _ => 0,
+    };
+    let Some(partial) = partial else {
+        return Ok((base_len, base_count));
+    };
+    if !matches!(committed, JsonValue::Array(_)) {
+        return Ok((base_len, base_count));
+    }
+    let partial_len = canonical_json_len(partial, 0, budget)?;
+    let comma = if base_count > 0 { 1usize } else { 0usize };
+    let combined = base_len
+        .checked_add(comma)
+        .and_then(|l| l.checked_add(partial_len))
+        .filter(|&l| l <= budget)
+        .ok_or(CONTEXT_LIMIT)?;
+    Ok((combined, base_count + 1))
+}
+
 #[cfg(test)]
 fn history_pair_len(
     committed: &JsonValue,
@@ -291,9 +362,10 @@ fn projected_pair_len(
         assistant_len = assistant_len.checked_add(esc).ok_or(CONTEXT_LIMIT)?;
     }
     if let Some(reasoning) = &turn.reasoning_content {
+        let committed = committed_reasoning(reasoning);
         assistant_len = assistant_len
             .checked_add(",\"reasoning_content\":".len()).ok_or(CONTEXT_LIMIT)?
-            .checked_add(escaped_str_len(reasoning, budget)?).ok_or(CONTEXT_LIMIT)?;
+            .checked_add(escaped_str_len(committed.as_ref(), budget)?).ok_or(CONTEXT_LIMIT)?;
     }
 
     let n_calls = turn.tool_calls.len();
@@ -349,6 +421,98 @@ fn projected_pair_len(
     }
 
     Ok(total)
+}
+
+// Construct and admit the assistant/tool history pair without deep-cloning
+// the committed history. `projected_pair_len` must already have measured the
+// same committed history, turn, projections and budget. The committed items
+// are moved only after that fallible pre-measurement has succeeded; the
+// post-construction canonical measurement remains the authoritative budget
+// check. If it fails or disagrees with the exact projection, the appended
+// suffix is removed and the original committed items are restored before the
+// error is returned.
+fn append_projected_history(
+    committed: &mut JsonValue,
+    turn: &one_turn::Outcome,
+    results: Vec<JsonValue>,
+    budget: usize,
+    projected_len: usize,
+) -> Result<(), &'static str> {
+    let mut tool_calls_arr = Vec::with_capacity(turn.tool_calls.len());
+    for call in &turn.tool_calls {
+        let args_canonical = json::stringify(&call.arguments);
+        let func_obj = JsonValue::Object(vec![
+            ("name".to_string(), JsonValue::String(call.name.clone())),
+            ("arguments".to_string(), JsonValue::String(args_canonical)),
+        ]);
+        let tc_obj = JsonValue::Object(vec![
+            ("id".to_string(), JsonValue::String(call.id.clone())),
+            ("type".to_string(), JsonValue::String("function".to_string())),
+            ("function".to_string(), func_obj),
+        ]);
+        tool_calls_arr.push(tc_obj);
+    }
+
+    let assistant_content = match &turn.content {
+        Some(c) => JsonValue::String(c.clone()),
+        None => JsonValue::Null,
+    };
+
+    let mut assistant_msg = JsonValue::Object(vec![
+        ("role".to_string(), JsonValue::String("assistant".to_string())),
+        ("content".to_string(), assistant_content),
+        ("tool_calls".to_string(), JsonValue::Array(tool_calls_arr)),
+    ]);
+
+    if let Some(reasoning) = &turn.reasoning_content {
+        if let JsonValue::Object(fields) = &mut assistant_msg {
+            fields.push(("reasoning_content".to_string(), JsonValue::String(committed_reasoning(reasoning).into_owned())));
+        }
+    }
+
+    let mut tool_msgs = Vec::with_capacity(turn.tool_results.len());
+    for (call, projected) in turn.tool_calls.iter().zip(results) {
+        let res_canonical = json::stringify(&projected);
+        let tool_msg = JsonValue::Object(vec![
+            ("role".to_string(), JsonValue::String("tool".to_string())),
+            ("tool_call_id".to_string(), JsonValue::String(call.id.clone())),
+            ("content".to_string(), JsonValue::String(res_canonical)),
+        ]);
+        tool_msgs.push(tool_msg);
+    }
+
+    let previous = std::mem::replace(committed, JsonValue::Null);
+    let mut candidate_msgs = match previous {
+        JsonValue::Array(arr) => arr,
+        other => {
+            // projected_pair_len rejects a non-array committed history before
+            // this helper can normally be reached. Fail closed without
+            // discarding the value if that invariant is ever broken.
+            *committed = other;
+            return Err(CONTEXT_LIMIT);
+        }
+    };
+    let old_count = candidate_msgs.len();
+    candidate_msgs.push(assistant_msg);
+    candidate_msgs.extend(tool_msgs);
+    let candidate_val = JsonValue::Array(candidate_msgs);
+    let post_len = canonical_json_len(&candidate_val, 0, budget);
+
+    let JsonValue::Array(mut candidate_msgs) = candidate_val else {
+        unreachable!("candidate history was constructed as an array")
+    };
+    let outcome = match post_len {
+        Ok(actual_len) if actual_len == projected_len => Ok(()),
+        Ok(_) => Err(PROTOCOL_ERROR),
+        Err(error) => Err(error),
+    };
+    if outcome.is_ok() {
+        *committed = JsonValue::Array(candidate_msgs);
+    } else {
+        candidate_msgs.truncate(old_count);
+        *committed = JsonValue::Array(candidate_msgs);
+    }
+    outcome
 }
 
 const SELECTIVE_INPUT_GUIDANCE: &str = "\nThe task contract inputs list readable permissions, not a required reading list. Read TASK.md first, then choose the relevant source files, tests and referenced specifications. Batch only reads whose relevance is already established. A path being listed as readable is not by itself a reason to read it.";
@@ -544,7 +708,7 @@ fn incomplete_parent_completion(messages: &JsonValue, turn: &one_turn::Outcome,
         ("content".into(), turn.content.clone().map(JsonValue::String).unwrap_or(JsonValue::Null)),
     ];
     if let Some(reasoning) = &turn.reasoning_content {
-        assistant.push(("reasoning_content".into(), JsonValue::String(reasoning.clone())));
+        assistant.push(("reasoning_content".into(), JsonValue::String(committed_reasoning(reasoning).into_owned())));
     }
     next.push(JsonValue::Object(assistant));
     next.push(JsonValue::Object(vec![
@@ -596,7 +760,13 @@ mod parent_completion_tests {
 fn append_rejected_json(messages: &JsonValue, record: &crate::tool_json_recovery::RejectedTurn,
     max_bytes: usize) -> Result<JsonValue, &'static str> {
     let mut next = messages.as_array().ok_or(INVALID_ARGUMENT)?.clone();
-    next.extend(record.exchange());
+    let mut exchange = record.exchange();
+    if let Some(JsonValue::Object(fields)) = exchange.first_mut() {
+        if let Some((_, JsonValue::String(reasoning))) = fields.iter_mut().find(|(key, _)| key == "reasoning_content") {
+            *reasoning = committed_reasoning(reasoning).into_owned();
+        }
+    }
+    next.extend(exchange);
     let next = JsonValue::Array(next);
     canonical_json_len(&next, 0, max_bytes)?;
     Ok(next)
@@ -612,6 +782,9 @@ mod rejected_json_history_tests {
         let schema = json::parse(r#"[{"function":{"name":"read"}}]"#).unwrap();
         let record = crate::tool_json_recovery::RejectedTurn::from_wire(assistant, usage, &schema).unwrap();
         let messages = json::parse(r#"[{"role":"user","content":"task"}]"#).unwrap();
+        // Test-only immutability snapshot. A snapshot is a copy by definition,
+        // and the deep clone is the strongest form: a serialized snapshot would
+        // be weaker because json::stringify sorts object keys. No production cost.
         let before = messages.clone();
         let full = append_rejected_json(&messages, &record, 192000).unwrap();
         let bytes = json::stringify(&full).len();
@@ -720,8 +893,22 @@ pub fn run_with_feedback(
             limits.max_tool_calls.saturating_sub(total_tool_calls_used)
         };
 
+        let msg_count = match &committed {
+            JsonValue::Array(a) => a.len(),
+            _ => 0,
+        };
         let turn_started = Instant::now();
         crate::telemetry::emit("turn_start", &[("turn", crate::telemetry::number(turn_idx + 1))]);
+        crate::live_log::emit(vec![
+            ("event".into(), JsonValue::String("turn_start".into())),
+            ("turn".into(), JsonValue::Number((turn_idx + 1).to_string())),
+            ("messages".into(), JsonValue::Number(msg_count.to_string())),
+        ]);
+        crate::live_log::update_status(vec![
+            ("phase".into(), JsonValue::String("model_thinking".into())),
+            ("turn".into(), JsonValue::Number((turn_idx + 1).to_string())),
+            ("messages".into(), JsonValue::Number(msg_count.to_string())),
+        ]);
         let turn_outcome = one_turn::run_with_tool_limit(
             client,
             &committed,
@@ -730,11 +917,30 @@ pub fn run_with_feedback(
             cancel,
             remaining_tool_calls,
         );
+        let tool_names: Vec<JsonValue> = turn_outcome
+            .tool_calls
+            .iter()
+            .map(|c| JsonValue::String(c.name.clone()))
+            .collect();
         crate::telemetry::emit("turn_done", &[
             ("turn", crate::telemetry::number(turn_idx + 1)),
             ("elapsed_ms", crate::telemetry::elapsed(turn_started.elapsed())),
             ("ok", JsonValue::Bool(turn_outcome.error.is_none())),
             ("tool_calls", crate::telemetry::number(turn_outcome.tool_calls.len())),
+        ]);
+        crate::live_log::emit(vec![
+            ("event".into(), JsonValue::String("turn_done".into())),
+            ("turn".into(), JsonValue::Number((turn_idx + 1).to_string())),
+            ("elapsed_ms".into(), JsonValue::Number(turn_started.elapsed().as_millis().to_string())),
+            ("tool_calls".into(), JsonValue::Array(tool_names.clone())),
+            ("finish_reason".into(), turn_outcome.finish_reason.clone().map(JsonValue::String).unwrap_or(JsonValue::Null)),
+            ("error".into(), turn_outcome.error.clone().map(JsonValue::String).unwrap_or(JsonValue::Null)),
+        ]);
+        crate::live_log::update_status(vec![
+            ("phase".into(), JsonValue::String(if turn_outcome.error.is_some() { "turn_error" } else { "turn_done" }.into())),
+            ("turn".into(), JsonValue::Number((turn_idx + 1).to_string())),
+            ("last_tools".into(), JsonValue::Array(tool_names)),
+            ("error".into(), turn_outcome.error.clone().map(JsonValue::String).unwrap_or(JsonValue::Null)),
         ]);
 
         // Only typed, fully received, known-usage rejections can reach this path.
@@ -817,8 +1023,9 @@ pub fn run_with_feedback(
                     ("content".to_string(), JsonValue::String(feedback_text.to_string())),
                 ]);
 
-                let mut pending = committed.clone();
-                if is_output_limit {
+                // Build the optional truncated-turn partial without touching
+                // committed; error paths below still return it unmodified.
+                let partial_msg = if is_output_limit {
                     let previous = turns_record.last().expect("recorded truncated turn");
                     let mut partial = vec![
                         ("role".into(), JsonValue::String("assistant".into())),
@@ -830,14 +1037,14 @@ pub fn run_with_feedback(
                         }),
                     ];
                     if let Some(reasoning) = &previous.reasoning_content {
-                        partial.push(("reasoning_content".into(), JsonValue::String(reasoning.clone())));
+                        partial.push(("reasoning_content".into(), JsonValue::String(committed_reasoning(reasoning).into_owned())));
                     }
-                    if let JsonValue::Array(items) = &mut pending {
-                        items.push(JsonValue::Object(partial));
-                    }
-                }
-                let committed_len = match canonical_json_len(&pending, 0, limits.max_context_bytes) {
-                    Ok(l) => l,
+                    Some(JsonValue::Object(partial))
+                } else {
+                    None
+                };
+                let (committed_len, old_count) = match correction_committed_len(&committed, partial_msg.as_ref(), limits.max_context_bytes) {
+                    Ok(v) => v,
                     Err(e) => {
                         return Outcome {
                             messages: committed,
@@ -856,10 +1063,6 @@ pub fn run_with_feedback(
                         };
                     }
                 };
-                let old_count = match &pending {
-                    JsonValue::Array(a) => a.len(),
-                    _ => 0,
-                };
                 let sep_len = if old_count > 0 { 1usize } else { 0usize };
 
                 let total_len = match committed_len
@@ -877,10 +1080,19 @@ pub fn run_with_feedback(
                 };
                 let _ = total_len;
 
-                let mut next_committed = match pending {
-                    JsonValue::Array(arr) => arr,
+                // Every fallible check has passed, so the original committed
+                // is no longer returned anywhere below: move its items into
+                // the next history instead of deep-cloning the whole tree.
+                let committed_was_array = matches!(committed, JsonValue::Array(_));
+                let mut next_committed = match &mut committed {
+                    JsonValue::Array(arr) => std::mem::take(arr),
                     _ => Vec::new(),
                 };
+                if committed_was_array {
+                    if let Some(partial) = partial_msg {
+                        next_committed.push(partial);
+                    }
+                }
                 next_committed.push(feedback_msg);
                 committed = JsonValue::Array(next_committed);
                 invalid_turn_corrections += 1;
@@ -1099,12 +1311,12 @@ pub fn run_with_feedback(
         }
 
         // Budget and append the same projections. Keep the raw turn for audit.
-        let results = match project_history_results(&committed, &turn_outcome, &tools.prepared().authority().draft.checks, limits.max_context_bytes)
+        let (results, projected_len) = match project_history_results(&committed, &turn_outcome, &tools.prepared().authority().draft.checks, limits.max_context_bytes)
             .and_then(|results| {
-                projected_pair_len(&committed, &turn_outcome, &results, limits.max_context_bytes)?;
-                Ok(results)
+                let projected_len = projected_pair_len(&committed, &turn_outcome, &results, limits.max_context_bytes)?;
+                Ok((results, projected_len))
             }) {
-            Ok(results) => results,
+            Ok(measured) => measured,
             Err(e) => {
                 if e == CONTEXT_LIMIT {
                     report_history_limit(&committed, limits.max_context_bytes);
@@ -1118,73 +1330,19 @@ pub fn run_with_feedback(
             }
         };
 
-        // Build assistant message and tool messages
-        let mut tool_calls_arr = Vec::with_capacity(turn_outcome.tool_calls.len());
-        for call in &turn_outcome.tool_calls {
-            let args_canonical = json::stringify(&call.arguments);
-            let func_obj = JsonValue::Object(vec![
-                ("name".to_string(), JsonValue::String(call.name.clone())),
-                ("arguments".to_string(), JsonValue::String(args_canonical)),
-            ]);
-            let tc_obj = JsonValue::Object(vec![
-                ("id".to_string(), JsonValue::String(call.id.clone())),
-                ("type".to_string(), JsonValue::String("function".to_string())),
-                ("function".to_string(), func_obj),
-            ]);
-            tool_calls_arr.push(tc_obj);
-        }
-
-        let assistant_content = match &turn_outcome.content {
-            Some(c) => JsonValue::String(c.clone()),
-            None => JsonValue::Null,
-        };
-
-        let mut assistant_msg = JsonValue::Object(vec![
-            ("role".to_string(), JsonValue::String("assistant".to_string())),
-            ("content".to_string(), assistant_content),
-            ("tool_calls".to_string(), JsonValue::Array(tool_calls_arr)),
-        ]);
-
-        if let Some(reasoning) = &turn_outcome.reasoning_content {
-            if let JsonValue::Object(fields) = &mut assistant_msg {
-                fields.push(("reasoning_content".to_string(), JsonValue::String(reasoning.clone())));
-            }
-        }
-
-        let mut tool_msgs = Vec::with_capacity(turn_outcome.tool_results.len());
-        for (call, projected) in turn_outcome.tool_calls.iter().zip(results) {
-            let res_canonical = json::stringify(&projected);
-            let tool_msg = JsonValue::Object(vec![
-                ("role".to_string(), JsonValue::String("tool".to_string())),
-                ("tool_call_id".to_string(), JsonValue::String(call.id.clone())),
-                ("content".to_string(), JsonValue::String(res_canonical)),
-            ]);
-            tool_msgs.push(tool_msg);
-        }
-
-        // Construct candidate messages array
-        let mut candidate_msgs = match &committed {
-            JsonValue::Array(arr) => arr.clone(),
-            _ => Vec::new(),
-        };
-        candidate_msgs.push(assistant_msg);
-        for tm in tool_msgs {
-            candidate_msgs.push(tm);
-        }
-        let candidate_val = JsonValue::Array(candidate_msgs);
-
-        match canonical_json_len(&candidate_val, 0, limits.max_context_bytes) {
-            Ok(_) => {
-                committed = candidate_val;
-            }
-            Err(e) => {
-                turns_record.push(turn_outcome);
-                return Outcome {
-                    messages: committed,
-                    turns: turns_record,
-                    error: Some(e.to_string()),
-                };
-            }
+        if let Err(e) = append_projected_history(
+            &mut committed,
+            &turn_outcome,
+            results,
+            limits.max_context_bytes,
+            projected_len,
+        ) {
+            turns_record.push(turn_outcome);
+            return Outcome {
+                messages: committed,
+                turns: turns_record,
+                error: Some(e.to_string()),
+            };
         }
 
         let complete = crate::model_completion::verified(&turn_outcome, &tools.prepared().authority().draft.checks)
@@ -1641,12 +1799,12 @@ pub fn run_resume(
         }
 
         // Budget and append the same projections. Keep the raw turn for audit.
-        let results = match project_history_results(&committed, &turn_outcome, &session.tools().prepared().authority().draft.checks, max_context_bytes)
+        let (results, projected_len) = match project_history_results(&committed, &turn_outcome, &session.tools().prepared().authority().draft.checks, max_context_bytes)
             .and_then(|results| {
-                projected_pair_len(&committed, &turn_outcome, &results, max_context_bytes)?;
-                Ok(results)
+                let projected_len = projected_pair_len(&committed, &turn_outcome, &results, max_context_bytes)?;
+                Ok((results, projected_len))
             }) {
-            Ok(results) => results,
+            Ok(measured) => measured,
             Err(e) => {
                 session.close();
                 if e == CONTEXT_LIMIT {
@@ -1661,73 +1819,20 @@ pub fn run_resume(
             }
         };
 
-        // Build assistant message and tool messages
-        let mut tool_calls_arr = Vec::with_capacity(turn_outcome.tool_calls.len());
-        for call in &turn_outcome.tool_calls {
-            let args_canonical = json::stringify(&call.arguments);
-            let func_obj = JsonValue::Object(vec![
-                ("name".to_string(), JsonValue::String(call.name.clone())),
-                ("arguments".to_string(), JsonValue::String(args_canonical)),
-            ]);
-            let tc_obj = JsonValue::Object(vec![
-                ("id".to_string(), JsonValue::String(call.id.clone())),
-                ("type".to_string(), JsonValue::String("function".to_string())),
-                ("function".to_string(), func_obj),
-            ]);
-            tool_calls_arr.push(tc_obj);
-        }
-
-        let assistant_content = match &turn_outcome.content {
-            Some(c) => JsonValue::String(c.clone()),
-            None => JsonValue::Null,
-        };
-
-        let mut assistant_msg = JsonValue::Object(vec![
-            ("role".to_string(), JsonValue::String("assistant".to_string())),
-            ("content".to_string(), assistant_content),
-            ("tool_calls".to_string(), JsonValue::Array(tool_calls_arr)),
-        ]);
-
-        if let Some(reasoning) = &turn_outcome.reasoning_content {
-            if let JsonValue::Object(fields) = &mut assistant_msg {
-                fields.push(("reasoning_content".to_string(), JsonValue::String(reasoning.clone())));
-            }
-        }
-
-        let mut tool_msgs = Vec::with_capacity(turn_outcome.tool_results.len());
-        for (call, projected) in turn_outcome.tool_calls.iter().zip(results) {
-            let res_canonical = json::stringify(&projected);
-            let tool_msg = JsonValue::Object(vec![
-                ("role".to_string(), JsonValue::String("tool".to_string())),
-                ("tool_call_id".to_string(), JsonValue::String(call.id.clone())),
-                ("content".to_string(), JsonValue::String(res_canonical)),
-            ]);
-            tool_msgs.push(tool_msg);
-        }
-
-        let mut candidate_msgs = match &committed {
-            JsonValue::Array(arr) => arr.clone(),
-            _ => Vec::new(),
-        };
-        candidate_msgs.push(assistant_msg);
-        for tm in tool_msgs {
-            candidate_msgs.push(tm);
-        }
-        let candidate_val = JsonValue::Array(candidate_msgs);
-
-        match canonical_json_len(&candidate_val, 0, max_context_bytes) {
-            Ok(_) => {
-                committed = candidate_val;
-            }
-            Err(e) => {
-                session.close();
-                turns_record.push(turn_outcome);
-                return Outcome {
-                    messages: committed,
-                    turns: turns_record,
-                    error: Some(e.to_string()),
-                };
-            }
+        if let Err(e) = append_projected_history(
+            &mut committed,
+            &turn_outcome,
+            results,
+            max_context_bytes,
+            projected_len,
+        ) {
+            session.close();
+            turns_record.push(turn_outcome);
+            return Outcome {
+                messages: committed,
+                turns: turns_record,
+                error: Some(e.to_string()),
+            };
         }
 
         let complete = crate::model_completion::verified(&turn_outcome, &session.tools().prepared().authority().draft.checks)
@@ -1905,7 +2010,7 @@ mod exact_context_budget_tests {
             ("content".into(),turn.content.clone().map(JsonValue::String).unwrap_or(JsonValue::Null)),
             ("tool_calls".into(),JsonValue::Array(calls))];
         if let Some(reasoning) = &turn.reasoning_content {
-            assistant.push(("reasoning_content".into(),JsonValue::String(reasoning.clone())));
+            assistant.push(("reasoning_content".into(),JsonValue::String(committed_reasoning(reasoning).into_owned())));
         }
         items.push(JsonValue::Object(assistant));
         let results = project_history_results(committed, turn, checks, 192000).unwrap();
@@ -2006,8 +2111,433 @@ mod exact_context_budget_tests {
     }
 
     #[test]
-    fn authentic_reasoning_cannot_bypass_the_context_guard() {
-        let mut turn=check_turn(true);turn.reasoning_content=Some("r".repeat(192000));
-        assert_eq!(history_pair_len(&JsonValue::Array(vec![]),&turn,&["qa".into()],192000),Err(CONTEXT_LIMIT));
+    fn oversized_reasoning_is_bounded_in_history_but_not_in_the_audit_turn() {
+        let raw = "r".repeat(192000);
+        let mut turn=check_turn(true);turn.reasoning_content=Some(raw.clone());
+        let checks=["qa".into()];
+        let empty=JsonValue::Array(vec![]);
+        let projected=candidate(&empty,&turn,&checks);
+        let assistant=projected.as_array().unwrap().iter()
+            .find(|item| item.get("role").and_then(JsonValue::as_str)==Some("assistant")).unwrap();
+        let committed=assistant.get("reasoning_content").and_then(JsonValue::as_str).unwrap();
+        let committed_wire_len=json::stringify(&JsonValue::String(committed.to_string())).len();
+        assert_eq!(committed_wire_len,COMMITTED_REASONING_MAX_BYTES);
+        assert!(committed.starts_with(REASONING_ELISION));
+        assert_eq!(turn.reasoning_content.as_deref(),Some(raw.as_str()));
+        assert_eq!(history_pair_len(&empty,&turn,&checks,192000),Ok(json::stringify(&projected).len()));
+
+        let unicode_raw="😀".repeat(5000);
+        let unicode=committed_reasoning(&unicode_raw);
+        assert!(json::stringify(&JsonValue::String(unicode.to_string())).len()<=COMMITTED_REASONING_MAX_BYTES);
+        assert!(unicode.ends_with('😀'));
+        assert!(!unicode.contains('\u{fffd}'));
+
+        let control_raw="\u{0000}".repeat(5000);
+        let controls=committed_reasoning(&control_raw);
+        assert!(controls.len()<COMMITTED_REASONING_MAX_BYTES / 2);
+        assert!(json::stringify(&JsonValue::String(controls.to_string())).len()<=COMMITTED_REASONING_MAX_BYTES);
+    }
+}
+
+#[cfg(test)]
+mod correction_accounting_tests {
+    use super::*;
+
+    // The pre-optimization measurement: deep-clone committed, append the
+    // partial into the clone when possible, then measure the clone. Kept as
+    // the oracle proving the by-reference arithmetic is byte-exact.
+    fn legacy_correction_measure(
+        committed: &JsonValue,
+        partial: Option<&JsonValue>,
+        budget: usize,
+    ) -> Result<(usize, usize), &'static str> {
+        let mut pending = committed.clone();
+        if let Some(p) = partial {
+            if let JsonValue::Array(items) = &mut pending {
+                items.push(p.clone());
+            }
+        }
+        let len = canonical_json_len(&pending, 0, budget)?;
+        let count = match &pending {
+            JsonValue::Array(a) => a.len(),
+            _ => 0,
+        };
+        Ok((len, count))
+    }
+
+    fn sample_partial() -> JsonValue {
+        JsonValue::Object(vec![
+            ("role".into(), JsonValue::String("assistant".into())),
+            ("content".into(), JsonValue::String("partial \"quoted\" é😀 \u{0001}".into())),
+            ("reasoning_content".into(), JsonValue::String("tail\nreasoning".into())),
+        ])
+    }
+
+    fn sample_committed() -> Vec<JsonValue> {
+        vec![
+            JsonValue::Array(vec![]),
+            JsonValue::Array(vec![JsonValue::Object(vec![
+                ("role".into(), JsonValue::String("user".into())),
+                ("content".into(), JsonValue::String("task".into())),
+            ])]),
+            JsonValue::Array(vec![
+                JsonValue::Object(vec![
+                    ("role".into(), JsonValue::String("system".into())),
+                    ("content".into(), JsonValue::String("sys\n\t\u{0000} café".into())),
+                ]),
+                JsonValue::Object(vec![
+                    ("role".into(), JsonValue::String("user".into())),
+                    ("content".into(), JsonValue::String("x".repeat(500).into())),
+                ]),
+                JsonValue::Object(vec![
+                    ("role".into(), JsonValue::String("assistant".into())),
+                    ("content".into(), JsonValue::Null),
+                    ("tool_calls".into(), JsonValue::Array(vec![])),
+                ]),
+            ]),
+            // Never produced by the loop; the legacy quirk is pinned anyway.
+            JsonValue::Object(vec![("role".into(), JsonValue::String("user".into()))]),
+        ]
+    }
+
+    #[test]
+    fn correction_measure_matches_clone_based_legacy_exactly() {
+        let partial = sample_partial();
+        for committed in sample_committed() {
+            for partial_arg in [None, Some(&partial)] {
+                // Loose budget: exact value and element count must agree.
+                assert_eq!(
+                    correction_committed_len(&committed, partial_arg, 192000),
+                    legacy_correction_measure(&committed, partial_arg, 192000),
+                    "loose budget divergence"
+                );
+                // Tight budgets: scan the boundary so both sides cross
+                // CONTEXT_LIMIT at exactly the same byte.
+                if let Ok((len, _)) = legacy_correction_measure(&committed, partial_arg, 192000) {
+                    for budget in [len, len + 1] {
+                        assert_eq!(
+                            correction_committed_len(&committed, partial_arg, budget),
+                            legacy_correction_measure(&committed, partial_arg, budget),
+                            "boundary budget {budget} divergence"
+                        );
+                    }
+                    if len > 0 {
+                        assert_eq!(
+                            correction_committed_len(&committed, partial_arg, len - 1),
+                            legacy_correction_measure(&committed, partial_arg, len - 1),
+                            "below-boundary divergence"
+                        );
+                        assert_eq!(
+                            correction_committed_len(&committed, partial_arg, len - 1),
+                            Err(CONTEXT_LIMIT),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn correction_measure_matches_constructed_array_wire_length() {
+        // The invariant the enforcement relies on: when the accounting says
+        // the correction fits, the actual constructed array's canonical length
+        // equals the accounted total exactly.
+        let partial = sample_partial();
+        let feedback = JsonValue::Object(vec![
+            ("role".into(), JsonValue::String("user".into())),
+            ("content".into(), JsonValue::String("feedback text".into())),
+        ]);
+        for committed in sample_committed() {
+            // The constructed-array invariant only applies when committed is
+            // an array, which the loop invariant guarantees; the non-array
+            // fixture exists above only to pin the legacy measurement quirk.
+            if !matches!(committed, JsonValue::Array(_)) {
+                continue;
+            }
+            for partial_arg in [None, Some(&partial)] {
+                let budget = 192000;
+                let Ok((committed_len, old_count)) = correction_committed_len(&committed, partial_arg, budget) else {
+                    continue;
+                };
+                let feedback_len = canonical_json_len(&feedback, 0, budget).unwrap();
+                let sep_len = if old_count > 0 { 1usize } else { 0usize };
+                let total = committed_len + sep_len + feedback_len;
+                if total > budget {
+                    continue;
+                }
+                // Construct exactly as the loop does: committed items, then
+                // the partial when committed is an array, then the feedback.
+                let mut items = match &committed {
+                    JsonValue::Array(arr) => arr.clone(),
+                    _ => Vec::new(),
+                };
+                if matches!(committed, JsonValue::Array(_)) {
+                    if let Some(p) = partial_arg {
+                        items.push(p.clone());
+                    }
+                }
+                items.push(feedback.clone());
+                let final_len = canonical_json_len(&JsonValue::Array(items), 0, budget).unwrap();
+                assert_eq!(final_len, total, "constructed wire length diverged from accounting");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod history_append_accounting_tests {
+    use super::*;
+
+    fn rich_json() -> JsonValue {
+        JsonValue::Object(vec![
+            ("plain".into(), JsonValue::String("text é😀".into())),
+            ("escaped".into(), JsonValue::String("quote\" slash\\ line\n\u{0000}".into())),
+            ("nested".into(), JsonValue::Array(vec![
+                JsonValue::Null,
+                JsonValue::Bool(true),
+                JsonValue::Number("-12.50".into()),
+                JsonValue::Object(vec![
+                    ("key".into(), JsonValue::String("value\t Привет".into())),
+                ]),
+            ])),
+        ])
+    }
+
+    fn tool_call(index: u64, id: &str, arguments: JsonValue) -> crate::stream_turn::ToolCall {
+        crate::stream_turn::ToolCall {
+            index,
+            id: id.into(),
+            name: "code_test".into(),
+            arguments,
+        }
+    }
+
+    fn turn_with(
+        content: Option<String>,
+        reasoning: Option<String>,
+        tool_calls: Vec<crate::stream_turn::ToolCall>,
+    ) -> one_turn::Outcome {
+        one_turn::Outcome {
+            rejected_tool_turn: None,
+            content,
+            reasoning_content: reasoning,
+            finish_reason: Some("tool_calls".into()),
+            usage: None,
+            tool_results: vec![JsonValue::Null; tool_calls.len()],
+            tool_calls,
+            error: None,
+        }
+    }
+
+    fn sample_committed() -> Vec<JsonValue> {
+        vec![
+            JsonValue::Array(vec![]),
+            JsonValue::Array(vec![JsonValue::Object(vec![
+                ("role".into(), JsonValue::String("user".into())),
+                ("content".into(), JsonValue::String("task".into())),
+            ])]),
+            JsonValue::Array(vec![
+                JsonValue::Object(vec![
+                    ("role".into(), JsonValue::String("system".into())),
+                    ("content".into(), JsonValue::String("sys\n\t\u{0000} café 😀".into())),
+                ]),
+                JsonValue::Object(vec![
+                    ("role".into(), JsonValue::String("user".into())),
+                    ("content".into(), JsonValue::String("x".repeat(500))),
+                    ("meta".into(), rich_json()),
+                ]),
+                JsonValue::Object(vec![
+                    ("role".into(), JsonValue::String("assistant".into())),
+                    ("content".into(), JsonValue::Null),
+                    ("tool_calls".into(), JsonValue::Array(vec![])),
+                ]),
+            ]),
+        ]
+    }
+
+    fn sample_turns() -> Vec<(one_turn::Outcome, Vec<JsonValue>)> {
+        let one = tool_call(0, "call-é\"", rich_json());
+        let two = tool_call(1, "second\n", JsonValue::Array(vec![
+            JsonValue::String("arg😀".into()),
+            JsonValue::Bool(false),
+        ]));
+        let long_reasoning = format!("{}{}", "r".repeat(COMMITTED_REASONING_MAX_BYTES), "tail😀");
+        vec![
+            (
+                turn_with(Some("ordinary text é😀".into()), None, vec![]),
+                vec![],
+            ),
+            (
+                turn_with(None, None, vec![one.clone()]),
+                vec![rich_json()],
+            ),
+            (
+                turn_with(Some("".into()), Some("".into()), vec![one.clone(), two.clone()]),
+                vec![rich_json(), JsonValue::Array(vec![JsonValue::String("result\u{0000}".into())])],
+            ),
+            (
+                turn_with(
+                    Some("content \"quoted\" \\ \n\u{0001} café😀".into()),
+                    Some(long_reasoning),
+                    vec![one, two],
+                ),
+                vec![JsonValue::Null, rich_json()],
+            ),
+        ]
+    }
+
+    // Clone-based oracle for the implementation being replaced, including its
+    // already-present projected pre-measurement and post-construction canonical
+    // budget check. The oracle intentionally clones; production must not.
+    fn legacy_append(
+        committed: &JsonValue,
+        turn: &one_turn::Outcome,
+        results: &[JsonValue],
+        budget: usize,
+    ) -> Result<(JsonValue, usize), &'static str> {
+        let projected_len = projected_pair_len(committed, turn, results, budget)?;
+
+        let mut tool_calls_arr = Vec::with_capacity(turn.tool_calls.len());
+        for call in &turn.tool_calls {
+            let args_canonical = json::stringify(&call.arguments);
+            let func_obj = JsonValue::Object(vec![
+                ("name".to_string(), JsonValue::String(call.name.clone())),
+                ("arguments".to_string(), JsonValue::String(args_canonical)),
+            ]);
+            tool_calls_arr.push(JsonValue::Object(vec![
+                ("id".to_string(), JsonValue::String(call.id.clone())),
+                ("type".to_string(), JsonValue::String("function".to_string())),
+                ("function".to_string(), func_obj),
+            ]));
+        }
+
+        let assistant_content = match &turn.content {
+            Some(c) => JsonValue::String(c.clone()),
+            None => JsonValue::Null,
+        };
+        let mut assistant_msg = JsonValue::Object(vec![
+            ("role".to_string(), JsonValue::String("assistant".to_string())),
+            ("content".to_string(), assistant_content),
+            ("tool_calls".to_string(), JsonValue::Array(tool_calls_arr)),
+        ]);
+        if let Some(reasoning) = &turn.reasoning_content {
+            if let JsonValue::Object(fields) = &mut assistant_msg {
+                fields.push(("reasoning_content".to_string(), JsonValue::String(committed_reasoning(reasoning).into_owned())));
+            }
+        }
+
+        let mut candidate_msgs = match committed {
+            JsonValue::Array(arr) => arr.clone(),
+            _ => Vec::new(),
+        };
+        candidate_msgs.push(assistant_msg);
+        for (call, projected) in turn.tool_calls.iter().zip(results) {
+            candidate_msgs.push(JsonValue::Object(vec![
+                ("role".to_string(), JsonValue::String("tool".to_string())),
+                ("tool_call_id".to_string(), JsonValue::String(call.id.clone())),
+                ("content".to_string(), JsonValue::String(json::stringify(projected))),
+            ]));
+        }
+        let candidate = JsonValue::Array(candidate_msgs);
+        canonical_json_len(&candidate, 0, budget)?;
+        Ok((candidate, projected_len))
+    }
+
+    fn assert_same_append_behavior(
+        committed: &JsonValue,
+        turn: &one_turn::Outcome,
+        results: &[JsonValue],
+        budget: usize,
+    ) {
+        let legacy = legacy_append(committed, turn, results, budget);
+        let projected = projected_pair_len(committed, turn, results, budget);
+        let original = committed.clone();
+        let mut actual = committed.clone();
+        let optimized = projected.and_then(|projected_len| {
+            append_projected_history(&mut actual, turn, results.to_vec(), budget, projected_len)
+        });
+
+        match (legacy, optimized) {
+            (Ok((expected, projected_len)), Ok(())) => {
+                assert_eq!(actual, expected, "constructed history diverged at budget {budget}");
+                assert_eq!(
+                    canonical_json_len(&actual, 0, budget),
+                    Ok(projected_len),
+                    "post-construction length diverged from projection at budget {budget}",
+                );
+            }
+            (Err(legacy_error), Err(optimized_error)) => {
+                assert_eq!(legacy_error, optimized_error, "error kind diverged at budget {budget}");
+                assert_eq!(actual, original, "failed append did not restore committed history");
+            }
+            (legacy_result, optimized_result) => {
+                panic!("legacy/optimized outcome divergence at budget {budget}: {legacy_result:?} vs {optimized_result:?}")
+            }
+        }
+    }
+
+    #[test]
+    fn append_accounting_matches_clone_based_legacy_at_exact_budget_boundaries() {
+        for committed in sample_committed() {
+            for (turn, results) in sample_turns() {
+                let loose = 192_000;
+                let baseline = projected_pair_len(&committed, &turn, &results, loose);
+                let mut budgets = vec![0, 1, 2, loose];
+                if let Ok(len) = baseline {
+                    budgets.extend([len / 2, len.saturating_sub(1), len, len + 1]);
+                }
+                for budget in budgets {
+                    assert_same_append_behavior(&committed, &turn, &results, budget);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn append_accounting_handles_deep_values_and_nonarray_failclosed() {
+        fn nested(depth: usize) -> JsonValue {
+            let mut value = JsonValue::String("leaf".into());
+            for _ in 0..depth {
+                value = JsonValue::Array(vec![value]);
+            }
+            value
+        }
+
+        let committed = JsonValue::Array(vec![]);
+        for depth in [0, 60, 63, 64, 65, 80] {
+            let call = tool_call(0, "deep", nested(depth));
+            let turn = turn_with(None, None, vec![call]);
+            let results = vec![nested(depth)];
+            for budget in [1_000, 192_000] {
+                assert_same_append_behavior(&committed, &turn, &results, budget);
+            }
+        }
+
+        let turn = turn_with(None, None, vec![]);
+        let mut nonarray = JsonValue::Object(vec![("role".into(), JsonValue::String("user".into()))]);
+        let before = nonarray.clone();
+        assert_eq!(
+            append_projected_history(&mut nonarray, &turn, vec![], 192_000, 0),
+            Err(CONTEXT_LIMIT),
+        );
+        assert_eq!(nonarray, before);
+
+        // The production caller never invokes the helper after a failed
+        // projection. Exercise the restoration path directly anyway: both a
+        // post-construction budget failure and an intentionally inconsistent
+        // projected length must leave the moved-out committed history intact.
+        let committed_with_items = sample_committed().pop().unwrap();
+        let loose_projected = projected_pair_len(&committed_with_items, &turn, &[], 192_000).unwrap();
+        let mut restored = committed_with_items.clone();
+        assert_eq!(
+            append_projected_history(&mut restored, &turn, vec![], loose_projected - 1, loose_projected),
+            Err(CONTEXT_LIMIT),
+        );
+        assert_eq!(restored, committed_with_items);
+        assert_eq!(
+            append_projected_history(&mut restored, &turn, vec![], 192_000, loose_projected - 1),
+            Err(PROTOCOL_ERROR),
+        );
+        assert_eq!(restored, committed_with_items);
     }
 }

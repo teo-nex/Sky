@@ -1,0 +1,820 @@
+//! Dynamic session scope. Each accepted request gets one immutable fixed
+//! policy and one existing MCP job manager. Never delegate to unsandboxed host.
+use super::{Opts, agent, selection, unique_id, util};
+use sky::json::{self, JsonValue};
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread;
+use std::time::Duration;
+
+const GUIDE: &str = "Delegate one task in the active project, with exact read/write/create paths and acceptance checks. Return the candidate for review; never apply it.";
+const MAX_RPC: usize = 131072;
+
+fn read(reader: &mut impl BufRead, max: usize) -> Result<Option<JsonValue>, String> {
+    let mut buf = Vec::new();
+    reader
+        .take(max as u64 + 1)
+        .read_until(b'\n', &mut buf)
+        .map_err(|_| "MCP read failed")?;
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    if buf.len() > max || buf.last() != Some(&b'\n') {
+        return Err("MCP framing limit".into());
+    }
+    let text = std::str::from_utf8(&buf).map_err(|_| "Invalid MCP JSON")?;
+    json::parse_control(text)
+        .map(Some)
+        .map_err(|_| "Invalid MCP JSON".into())
+}
+
+// ---- Client-facing JSON-RPC framing, validation, and response writing.
+// Mirrors the fixed-policy server: malformed frames are answered per the
+// protocol and never terminate the process, and stdout carries only
+// JSON-RPC response objects.
+
+struct RpcRequest {
+    id: Option<JsonValue>,
+    method: String,
+    params: JsonValue,
+}
+
+fn validate_envelope(value: &JsonValue) -> Result<RpcRequest, String> {
+    if value.as_object().is_none() {
+        return Err("Invalid JSON-RPC request".into());
+    }
+    if value.get("jsonrpc").and_then(JsonValue::as_str) != Some("2.0") {
+        return Err("Invalid JSON-RPC request".into());
+    }
+    let method = value
+        .get("method")
+        .and_then(JsonValue::as_str)
+        .ok_or("Invalid JSON-RPC request")?
+        .to_string();
+    let params = match value.get("params") {
+        None => JsonValue::Object(vec![]),
+        Some(params) if params.as_object().is_some() => params.clone(),
+        Some(_) => return Err("Expected object params".into()),
+    };
+    let id = match value.get("id") {
+        None | Some(JsonValue::Null) => None,
+        Some(id @ JsonValue::String(_)) => Some(id.clone()),
+        Some(id @ JsonValue::Number(_)) if id.as_integer_lexeme().is_some() => Some(id.clone()),
+        Some(_) => return Err("Invalid JSON-RPC id".into()),
+    };
+    Ok(RpcRequest { id, method, params })
+}
+
+struct Frame {
+    bytes: Vec<u8>,
+    oversized: bool,
+}
+
+fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Frame>> {
+    let mut bytes = Vec::new();
+    let n = reader
+        .take(MAX_RPC as u64 + 1)
+        .read_until(b'\n', &mut bytes)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    Ok(Some(Frame {
+        oversized: bytes.len() > MAX_RPC,
+        bytes,
+    }))
+}
+
+fn error_response(id: JsonValue, code: i32, message: &str) -> JsonValue {
+    util::obj(vec![
+        ("jsonrpc", util::s("2.0")),
+        ("id", id),
+        (
+            "error",
+            util::obj(vec![
+                ("code", JsonValue::Number(code.to_string())),
+                ("message", util::s(message)),
+            ]),
+        ),
+    ])
+}
+
+fn result_response(id: JsonValue, result: JsonValue) -> JsonValue {
+    util::obj(vec![
+        ("jsonrpc", util::s("2.0")),
+        ("id", id),
+        ("result", result),
+    ])
+}
+
+/// One raw client frame becomes either a validated request or the exact
+/// JSON-RPC error response the client is owed; malformed input is never fatal.
+fn parse_frame(frame: &Frame) -> Result<RpcRequest, JsonValue> {
+    if frame.oversized || frame.bytes.last() != Some(&b'\n') {
+        return Err(error_response(
+            JsonValue::Null,
+            -32700,
+            "MCP message exceeds the framing limit",
+        ));
+    }
+    let text = std::str::from_utf8(&frame.bytes)
+        .map_err(|_| error_response(JsonValue::Null, -32700, "Parse error"))?;
+    let value = json::parse_control(text)
+        .map_err(|_| error_response(JsonValue::Null, -32700, "Parse error"))?;
+    validate_envelope(&value).map_err(|message| error_response(JsonValue::Null, -32600, &message))
+}
+
+fn write_response(response: &JsonValue) -> Result<(), ()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{}", json::stringify(response))
+        .and_then(|_| out.flush())
+        .map_err(|_| ())
+}
+
+struct Connection {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    reader: BufReader<ChildStdout>,
+    seq: u64,
+}
+impl Connection {
+    fn start(reg: &sky::json::JsonValue) -> Result<Self, String> {
+        let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+            .args([
+                "serve",
+                "--standalone",
+                "--policy",
+                super::util::get_str(reg, "policy").ok_or("Missing policy")?,
+                "--policy-sha256",
+                super::util::get_str(reg, "policy_sha256").ok_or("Missing policy digest")?,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| "Cannot start worker server")?;
+        let stdin = child.stdin.take();
+        let reader = BufReader::new(child.stdout.take().ok_or("Missing MCP pipe")?);
+        let mut result = Self {
+            child,
+            stdin,
+            reader,
+            seq: 0,
+        };
+        result.rpc(
+            "initialize",
+            util::obj(vec![("protocolVersion", util::s("2025-11-25"))]),
+        )?;
+        Ok(result)
+    }
+    fn rpc(&mut self, method: &str, params: JsonValue) -> Result<JsonValue, String> {
+        self.seq += 1;
+        let req = util::obj(vec![
+            ("jsonrpc", util::s("2.0")),
+            ("id", util::n(self.seq)),
+            ("method", util::s(method)),
+            ("params", params),
+        ]);
+        let stdin = self.stdin.as_mut().ok_or("Closed MCP pipe")?;
+        writeln!(stdin, "{}", json::stringify(&req))
+            .and_then(|_| stdin.flush())
+            .map_err(|_| "Lost MCP connection")?;
+        let reply = read(&mut self.reader, 1_048_576)?.ok_or("Worker server stopped")?;
+        if reply.get("id").and_then(JsonValue::as_u64) != Some(self.seq) {
+            return Err("Invalid worker response".into());
+        }
+        reply
+            .get("result")
+            .cloned()
+            .ok_or_else(|| "Invalid worker response".to_string())
+    }
+    fn tool(&mut self, name: &str, args: JsonValue) -> Result<JsonValue, String> {
+        let msg = self.rpc(
+            "tools/call",
+            util::obj(vec![("name", util::s(name)), ("arguments", args)]),
+        )?;
+        let text = msg
+            .get("content")
+            .and_then(JsonValue::as_array)
+            .and_then(|rows| rows.first())
+            .and_then(|row| row.get("text"))
+            .and_then(JsonValue::as_str)
+            .ok_or("Malformed worker response")?;
+        if msg.get("isError").and_then(JsonValue::as_bool) != Some(false) {
+            return Err(text.to_owned());
+        }
+        json::parse_control(text).map_err(|_| "Malformed worker payload".into())
+    }
+}
+impl Drop for Connection {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
+fn tools() -> JsonValue {
+    let id = util::obj(vec![
+        ("type", util::s("string")),
+        ("pattern", util::s("^[A-Za-z0-9_-]{1,64}$")),
+    ]);
+    let string = util::obj(vec![("type", util::s("string"))]);
+    let paths = util::obj(vec![
+        ("type", util::s("array")),
+        ("items", string.clone()),
+    ]);
+    let mut out = vec![util::obj(vec![
+        ("name", util::s("sky_delegate")),
+        ("description", util::s(GUIDE)),
+        (
+            "inputSchema",
+            util::obj(vec![
+                ("type", util::s("object")),
+                ("additionalProperties", JsonValue::Bool(false)),
+                (
+                    "properties",
+                    util::obj(vec![
+                        ("request_id", id.clone()),
+                        ("task", string.clone()),
+                        ("project", string),
+                        ("read", paths.clone()),
+                        ("write", paths.clone()),
+                        ("create", paths.clone()),
+                        ("check_inputs", paths.clone()),
+                        ("checks", paths),
+                    ]),
+                ),
+                (
+                    "required",
+                    JsonValue::Array(vec![
+                        util::s("project"),
+                        util::s("task"),
+                        util::s("request_id"),
+                        util::s("checks"),
+                    ]),
+                ),
+            ]),
+        ),
+    ])];
+    for (name, description) in [
+        ("sky_status", "Read current job state"),
+        ("sky_result", "Read candidate and final receipt"),
+        ("sky_cancel", "Cancel the job cooperatively"),
+    ] {
+        out.push(util::obj(vec![
+            ("name", util::s(name)),
+            ("description", util::s(description)),
+            (
+                "inputSchema",
+                util::obj(vec![
+                    ("type", util::s("object")),
+                    (
+                        "properties",
+                        util::obj(vec![("request_id", id.clone())]),
+                    ),
+                    (
+                        "required",
+                        JsonValue::Array(vec![util::s("request_id")]),
+                    ),
+                ]),
+            ),
+        ]));
+    }
+    util::obj(vec![("tools", JsonValue::Array(out))])
+}
+
+/// Home directory resolution that does not fail open when the environment is
+/// missing or wrong: Unix falls back to the passwd entry, matching Python's
+/// Path.home() behavior.
+fn home_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return std::env::var_os("USERPROFILE").map(PathBuf::from).or_else(|| {
+            let drive = std::env::var_os("HOMEDRIVE")?;
+            let path = std::env::var_os("HOMEPATH")?;
+            Some(PathBuf::from(drive).join(path))
+        });
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if home.is_absolute() {
+            return Some(home);
+        }
+    }
+    #[cfg(unix)]
+    {
+        let passwd = std::fs::read("/etc/passwd").ok()?;
+        let uid = rustix::process::getuid().as_raw();
+        for line in passwd.split(|b| *b == b'\n') {
+            let mut fields = line.split(|b| *b == b':');
+            let _name = fields.next()?;
+            let _pass = fields.next()?;
+            let uid_field = fields.next()?;
+            let _gid = fields.next()?;
+            let _gecos = fields.next()?;
+            let dir = fields.next()?;
+            if std::str::from_utf8(uid_field).ok()?.parse::<u32>().ok() == Some(uid) {
+                let path = PathBuf::from(std::str::from_utf8(dir).ok()?);
+                if path.is_absolute() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
+    let raw = args
+        .get("project")
+        .and_then(JsonValue::as_str)
+        .ok_or("Missing project")?;
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err("Pass an absolute project directory".into());
+    }
+    let project = path.canonicalize().map_err(|_| "Missing project")?;
+    if project.parent().is_none()
+        || home_dir().and_then(|h| h.canonicalize().ok()) == Some(project.clone())
+        || project.starts_with(base)
+        || base.starts_with(&project)
+    {
+        return Err("Choose a dedicated project outside the installation".into());
+    }
+    let engine = super::engine::resolve(None, super::engine::installed(base).as_deref())?;
+    let mut opts = Opts::default();
+    opts.flags.insert("scoped".into());
+    for (k, v) in [
+        ("project", project.to_str().ok_or("Non-Unicode project")?),
+        ("engine", engine.name()),
+        ("max-jobs", "1"),
+        ("max-parallel", "1"),
+    ] {
+        opts.values.insert(k.into(), vec![v.into()]);
+    }
+    opts.values
+        .insert("session-identity".into(), vec![unique_id()]);
+    if args.as_object().is_none_or(|m| {
+        m.iter().any(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "project"
+                    | "task"
+                    | "request_id"
+                    | "checks"
+                    | "read"
+                    | "write"
+                    | "create"
+                    | "check_inputs"
+            )
+        })
+    }) {
+        return Err("Unexpected delegation fields".into());
+    }
+    for (field, flag, max) in [
+        ("checks", "check", 16),
+        ("read", "read", 2048),
+        ("write", "write", 64),
+        ("create", "create", 64),
+        ("check_inputs", "check-input", 2048),
+    ] {
+        if let Some(value) = args.get(field) {
+            let rows = value
+                .as_array()
+                .filter(|a| a.len() <= max)
+                .ok_or("Invalid scope list")?;
+            let mut names = Vec::new();
+            for row in rows {
+                let name = row.as_str().ok_or("Invalid scope value")?;
+                if matches!(flag, "write" | "create")
+                    && name.split('/').any(|p| {
+                        matches!(
+                            p.to_ascii_lowercase().as_str(),
+                            "agents.md" | ".codex" | ".sky-agent"
+                        )
+                    })
+                {
+                    return Err("Delegation cannot change agent settings".into());
+                }
+                names.push(name.into());
+            }
+            opts.values.insert(flag.into(), names);
+        }
+    }
+    Ok(opts)
+}
+
+struct Job {
+    args: JsonValue,
+    connection: Arc<Mutex<Connection>>,
+    active: Arc<AtomicBool>,
+}
+/// Asynchronous waiter completions ignore a broken pipe: the client is gone
+/// and the final receipt is already durable on disk.
+fn send(id: &JsonValue, result: JsonValue) {
+    let _ = write_response(&result_response(id.clone(), result));
+}
+fn content(result: Result<JsonValue, String>) -> JsonValue {
+    let (text, is_error) = match result {
+        Ok(v) => (json::stringify(&v), false),
+        Err(e) => (e, true),
+    };
+    util::obj(vec![
+        (
+            "content",
+            JsonValue::Array(vec![util::obj(vec![
+                ("type", util::s("text")),
+                ("text", util::s(text)),
+            ])]),
+        ),
+        ("isError", JsonValue::Bool(is_error)),
+    ])
+}
+pub fn serve(base: &Path) -> Result<i32, String> {
+    let base = base.canonicalize().map_err(|_| "Missing installation")?;
+    let mut reader = io::stdin().lock();
+    let mut initialized = false;
+    let mut jobs = BTreeMap::<String, Job>::new();
+    let mut waiters = Vec::new();
+    let closed = Arc::new(AtomicBool::new(false));
+    loop {
+        let frame = match read_frame(&mut reader) {
+            Ok(None) => break,
+            Ok(Some(frame)) => frame,
+            Err(_) => break,
+        };
+        let request = match parse_frame(&frame) {
+            Ok(request) => request,
+            Err(response) => {
+                if write_response(&response).is_err() {
+                    break;
+                }
+                // Only the capped prefix of an oversized message was consumed,
+                // so the surviving loop discards/responds to the remaining fragments.
+                continue;
+            }
+        };
+        // Notifications never receive a response.
+        let Some(id) = request.id else { continue };
+        let null = JsonValue::Null;
+        let params = request.params;
+        let response = match request.method.as_str() {
+            "initialize" => {
+                initialized = true;
+                result_response(
+                    id,
+                    util::obj(vec![
+                        (
+                            "serverInfo",
+                            util::obj(vec![
+                                ("name", util::s("sky")),
+                                ("version", util::s(super::VERSION)),
+                            ]),
+                        ),
+                        ("protocolVersion", util::s("2025-11-25")),
+                        (
+                            "capabilities",
+                            util::obj(vec![("tools", util::obj(vec![]))]),
+                        ),
+                        ("instructions", util::s(GUIDE)),
+                    ]),
+                )
+            }
+            _ if !initialized => error_response(id, -32600, "Initialize before using tools"),
+            "ping" => result_response(id, util::obj(vec![])),
+            "tools/list" => result_response(id, tools()),
+            "tools/call" => {
+                let action = (|| -> Result<Option<JsonValue>, String> {
+                    let name = params
+                        .get("name")
+                        .and_then(JsonValue::as_str)
+                        .ok_or("Missing tool name")?;
+                    let args = params.get("arguments").unwrap_or(&null);
+                    let ident = args
+                        .get("request_id")
+                        .and_then(JsonValue::as_str)
+                        .filter(|s| {
+                            !s.is_empty()
+                                && s.len() <= 64
+                                && s.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                        })
+                        .ok_or("Invalid request ID")?;
+                    if name != "sky_delegate" {
+                        if !matches!(name, "sky_result" | "sky_status" | "sky_cancel") {
+                            return Err("Unknown tool".into());
+                        }
+                        let job = jobs.get(ident).ok_or("Unknown request ID")?;
+                        return job
+                            .connection
+                            .lock()
+                            .map_err(|_| "Worker stopped")?
+                            .tool(name, args.clone())
+                            .map(Some);
+                    }
+                    let task = args
+                        .get("task")
+                        .and_then(JsonValue::as_str)
+                        .ok_or("Missing task")?;
+                    selection::validate_task(task)?;
+                    if let Some(job) = jobs.get(ident) {
+                        // Canonical serialization keeps retries independent of input key order.
+                        if json::stringify(&job.args) != json::stringify(args) {
+                            return Err("Request ID reused with different scope or task".into());
+                        }
+                        return job
+                            .connection
+                            .lock()
+                            .map_err(|_| "Worker stopped")?
+                            .tool(
+                                "sky_result",
+                                util::obj(vec![("request_id", util::s(ident))]),
+                            )
+                            .map(Some);
+                    }
+                    if jobs.len() >= 64
+                        || jobs.values().any(|j| j.active.load(Ordering::Acquire))
+                    {
+                        return Err("Session job budget exhausted".into());
+                    }
+                    let reg = agent::init(&base, &scope(&base, args)?)?;
+                    let mut conn = Connection::start(&reg)?;
+                    conn.tool(
+                        "sky_submit",
+                        util::obj(vec![
+                            ("request_id", util::s(ident)),
+                            ("task", util::s(task)),
+                        ]),
+                    )?;
+                    let conn = Arc::new(Mutex::new(conn));
+                    let active = Arc::new(AtomicBool::new(true));
+                    jobs.insert(
+                        ident.into(),
+                        Job {
+                            args: args.clone(),
+                            connection: conn.clone(),
+                            active: active.clone(),
+                        },
+                    );
+                    let (id, ident, closed) = (id.clone(), ident.to_owned(), closed.clone());
+                    waiters.push(thread::spawn(move || {
+                        let result = loop {
+                            let result = conn
+                                .lock()
+                                .map_err(|_| "Worker stopped".to_owned())
+                                .and_then(|mut c| {
+                                    c.tool(
+                                        "sky_result",
+                                        util::obj(vec![
+                                            ("request_id", util::s(ident.as_str())),
+                                        ]),
+                                    )
+                                });
+                            match result {
+                                Ok(r)
+                                    if r.get("state").and_then(JsonValue::as_str)
+                                        == Some("RUNNING")
+                                        && !closed.load(Ordering::Acquire) =>
+                                {
+                                    thread::sleep(Duration::from_millis(250))
+                                }
+                                other => break other,
+                            }
+                        };
+                        active.store(false, Ordering::Release);
+                        send(&id, content(result));
+                    }));
+                    Ok(None)
+                })();
+                match action {
+                    Ok(None) => continue,
+                    Ok(Some(v)) => result_response(id, content(Ok(v))),
+                    Err(e) => result_response(id, content(Err(e))),
+                }
+            }
+            _ => error_response(id, -32601, "Method not found"),
+        };
+        if write_response(&response).is_err() {
+            break;
+        }
+    }
+    closed.store(true, Ordering::Release);
+    for (ident, job) in &jobs {
+        if job.active.load(Ordering::Acquire) {
+            if let Ok(mut conn) = job.connection.lock() {
+                let _ = conn.tool(
+                    "sky_cancel",
+                    util::obj(vec![("request_id", util::s(ident.as_str()))]),
+                );
+            }
+        }
+    }
+    for thread in waiters {
+        let _ = thread.join();
+    }
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn frame(bytes: Vec<u8>) -> Frame {
+        let mut cursor = Cursor::new(bytes);
+        read_frame(&mut cursor).unwrap().expect("frame")
+    }
+
+    fn error_code(response: &JsonValue) -> Option<i64> {
+        response
+            .get("error")
+            .and_then(|error| error.get("code"))
+            .and_then(JsonValue::as_i64)
+    }
+
+    fn error_message(response: &JsonValue) -> Option<&str> {
+        response
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(JsonValue::as_str)
+    }
+
+    fn request_frame(text: &str) -> Frame {
+        frame(format!("{text}\n").into_bytes())
+    }
+
+    fn rejection(frame: &Frame) -> JsonValue {
+        match parse_frame(frame) {
+            Ok(_) => panic!("frame must be rejected"),
+            Err(response) => response,
+        }
+    }
+
+    #[test]
+    fn read_frame_reports_eof_limit_and_fragments() {
+        assert!(read_frame(&mut Cursor::new(Vec::new())).unwrap().is_none());
+        let boundary = {
+            let mut bytes = vec![b'a'; MAX_RPC - 1];
+            bytes.push(b'\n');
+            bytes
+        };
+        let accepted = frame(boundary.clone());
+        assert!(!accepted.oversized);
+        assert_eq!(accepted.bytes, boundary);
+        let mut oversized = vec![b'a'; MAX_RPC + 1];
+        oversized.push(b'\n');
+        let mut cursor = Cursor::new(oversized);
+        let first = read_frame(&mut cursor).unwrap().unwrap();
+        assert!(first.oversized);
+        assert_eq!(first.bytes.len(), MAX_RPC + 1);
+        // Only the capped prefix was consumed; the tail survives as a fragment.
+        let tail = read_frame(&mut cursor).unwrap().unwrap();
+        assert!(!tail.oversized);
+        assert_eq!(tail.bytes, vec![b'\n']);
+    }
+
+    #[test]
+    fn malformed_frames_are_parse_errors_never_fatal() {
+        let invalid_utf8 = frame(vec![0xff, 0xfe, b'\n']);
+        let response = rejection(&invalid_utf8);
+        assert_eq!(error_code(&response), Some(-32700));
+        assert_eq!(error_message(&response), Some("Parse error"));
+        let malformed_json = request_frame("{\"jsonrpc\":");
+        let response = rejection(&malformed_json);
+        assert_eq!(error_code(&response), Some(-32700));
+        let mut oversized_bytes = vec![b' '; MAX_RPC + 1];
+        oversized_bytes.push(b'\n');
+        let response = rejection(&frame(oversized_bytes));
+        assert_eq!(error_code(&response), Some(-32700));
+        assert_eq!(
+            error_message(&response),
+            Some("MCP message exceeds the framing limit")
+        );
+        let unterminated = Frame {
+            bytes: b"{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}".to_vec(),
+            oversized: false,
+        };
+        let response = rejection(&unterminated);
+        assert_eq!(error_code(&response), Some(-32700));
+        assert_eq!(
+            error_message(&response),
+            Some("MCP message exceeds the framing limit")
+        );
+        for response in [
+            rejection(&invalid_utf8),
+            rejection(&malformed_json),
+        ] {
+            assert_eq!(
+                response.get("jsonrpc").and_then(JsonValue::as_str),
+                Some("2.0")
+            );
+            assert!(matches!(response.get("id"), Some(JsonValue::Null)));
+        }
+    }
+
+    #[test]
+    fn envelope_validation_rejects_nonconforming_requests() {
+        for (input, message) in [
+            ("[]", "Invalid JSON-RPC request"),
+            (
+                "[{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}]",
+                "Invalid JSON-RPC request",
+            ),
+            ("42", "Invalid JSON-RPC request"),
+            (
+                "{\"method\":\"ping\",\"id\":1}",
+                "Invalid JSON-RPC request",
+            ),
+            (
+                "{\"jsonrpc\":\"1.0\",\"method\":\"ping\",\"id\":1}",
+                "Invalid JSON-RPC request",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"id\":1}",
+                "Invalid JSON-RPC request",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"method\":42,\"id\":1}",
+                "Invalid JSON-RPC request",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":[],\"id\":1}",
+                "Expected object params",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1.5}",
+                "Invalid JSON-RPC id",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":true}",
+                "Invalid JSON-RPC id",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":{}}",
+                "Invalid JSON-RPC id",
+            ),
+            (
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":[]}",
+                "Invalid JSON-RPC id",
+            ),
+        ] {
+            let response = rejection(&request_frame(input));
+            assert_eq!(error_code(&response), Some(-32600), "{input}");
+            assert_eq!(error_message(&response), Some(message), "{input}");
+        }
+    }
+
+    #[test]
+    fn envelope_validation_accepts_legal_id_and_params_forms() {
+        let request = parse_frame(&request_frame(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":7}",
+        ))
+        .unwrap();
+        assert_eq!(request.id.and_then(|id| id.as_i64()), Some(7));
+        assert!(request.params.as_object().unwrap().is_empty());
+        let request = parse_frame(&request_frame(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":-3}",
+        ))
+        .unwrap();
+        assert_eq!(request.id.and_then(|id| id.as_i64()), Some(-3));
+        let request = parse_frame(&request_frame(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"abc\"}",
+        ))
+        .unwrap();
+        assert_eq!(
+            request.id.as_ref().and_then(JsonValue::as_str),
+            Some("abc")
+        );
+        let request = parse_frame(&request_frame(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":{\"a\":1},\"id\":1}",
+        ))
+        .unwrap();
+        assert_eq!(request.params.get("a").and_then(JsonValue::as_i64), Some(1));
+    }
+
+    #[test]
+    fn absent_and_null_ids_are_notifications() {
+        for input in [
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":null}",
+        ] {
+            let request = parse_frame(&request_frame(input)).unwrap();
+            assert!(request.id.is_none(), "{input}");
+        }
+    }
+
+    #[test]
+    fn valid_request_at_the_exact_boundary_is_accepted() {
+        let padding = MAX_RPC - "{\"jsonrpc\":\"2.0\",\"method\":\"\",\"id\":1}\n".len();
+        let method = "x".repeat(padding);
+        let text = format!("{{\"jsonrpc\":\"2.0\",\"method\":\"{method}\",\"id\":1}}");
+        let request = parse_frame(&request_frame(&text)).unwrap();
+        assert_eq!(request.method.len(), padding);
+        let mut beyond = format!("{text}x").into_bytes();
+        beyond.push(b'\n');
+        let response = rejection(&frame(beyond));
+        assert_eq!(error_code(&response), Some(-32700));
+    }
+}

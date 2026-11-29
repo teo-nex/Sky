@@ -1,0 +1,261 @@
+//! Operator-owned fixed-scope MCP registration for standalone installations.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use sky::json::JsonValue;
+use sky::mcp_server::{NATIVE_PINS, verify_standalone};
+
+use super::util::{self, n, obj, s, strings};
+use super::{Opts, config, engine, selection};
+
+fn bounded(opts: &Opts, key: &str, default: u64, max: u64) -> Result<u64, String> {
+    match opts.one(key) {
+        None => Ok(default),
+        Some(text) => text
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (1..=max).contains(n))
+            .ok_or_else(|| format!("--{key} must be between 1 and {max}")),
+    }
+}
+
+pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
+    let base = base.canonicalize().map_err(|e| e.to_string())?;
+    let config = config::load(&base)?;
+    let project = Path::new(opts.one("project").ok_or("--project is required")?)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if project.starts_with(&base) || base.starts_with(&project) {
+        return Err("Project and installation must be disjoint".into());
+    }
+    let engine = engine::resolve(opts.one("engine"), engine::installed(&base).as_deref())?;
+    let checks = opts.all("check");
+    if !(1..=selection::MAX_CHECKS).contains(&checks.len()) {
+        return Err(format!("Declare 1-{} checks", selection::MAX_CHECKS));
+    }
+    for check in &checks {
+        let argv = selection::parse_command(check)?;
+        if engine == engine::Engine::Host {
+            super::runner::host_check_supported(&argv)?;
+        }
+    }
+    let writes = opts.all("write");
+    let creates = opts.all("create");
+    let pinned = opts.all("check-input");
+    let reads = opts.all("read");
+    let scoped = opts.flag("scoped");
+    if !scoped && !reads.is_empty() {
+        return Err("--read requires --scoped".into());
+    }
+    let names: BTreeSet<_> = reads
+        .iter()
+        .chain(&writes)
+        .chain(&pinned)
+        .cloned()
+        .collect();
+    let names: Vec<_> = names.into_iter().collect();
+    let build = opts.all("include-build-file");
+    let selected = selection::select_with(
+        &project,
+        scoped.then_some(names.as_slice()),
+        opts.flag("exclude-media"),
+        &build,
+    )?;
+    let scope = selection::validate_scope(&project, &selected, &writes, &creates, scoped)?;
+    let mut check_inputs = Vec::new();
+    for name in pinned.into_iter().collect::<BTreeSet<_>>() {
+        let input = selected
+            .files
+            .get(&name)
+            .ok_or_else(|| format!("Missing check input: {name}"))?;
+        if scope.writable.contains(&name) {
+            return Err(format!("Check input must be read-only: {name}"));
+        }
+        check_inputs.push((name, s(&input.sha256)));
+    }
+    let mut policy = obj(vec![
+        ("schema", n(2)),
+        (
+            "project",
+            s(project.to_str().ok_or("Non-Unicode project path")?),
+        ),
+        (
+            "installation",
+            s(base.to_str().ok_or("Non-Unicode installation path")?),
+        ),
+        ("engine", s(engine.name())),
+        ("allow_apply", JsonValue::Bool(false)),
+        ("nested_workers", JsonValue::Bool(false)),
+        (
+            "native_subagents_disabled_in_project_config",
+            JsonValue::Bool(opts.flag("codex")),
+        ),
+        ("write", strings(&writes)),
+        ("create", strings(&creates)),
+        ("checks", strings(&checks)),
+        ("check_inputs", JsonValue::Object(check_inputs)),
+        (
+            "check_timeout",
+            n(bounded(opts, "check-timeout", 120, 120)?),
+        ),
+        ("max_jobs", n(bounded(opts, "max-jobs", 8, 64)?)),
+        ("max_parallel", n(bounded(opts, "max-parallel", 2, 8)?)),
+    ]);
+    if scoped {
+        util::set_field(&mut policy, "scoped_inputs", strings(&names));
+    }
+    if opts.flag("exclude-media") {
+        util::set_field(&mut policy, "exclude_media", JsonValue::Bool(true));
+    }
+    if !build.is_empty() {
+        util::set_field(&mut policy, "include_build_files", strings(&build));
+    }
+    if opts.flag("parent-feedback") {
+        if !cfg!(feature = "study-parent-feedback") {
+            return Err("Build sky-rs with study-parent-feedback".into());
+        }
+        util::set_field(&mut policy, "parent_feedback", JsonValue::Bool(true));
+    }
+    if opts.flag("codex-handoff-only") {
+        if !opts.flag("codex") || opts.flag("parent-feedback") {
+            return Err("Handoff requires --codex without parent feedback".into());
+        }
+        util::set_field(&mut policy, "handoff_only", JsonValue::Bool(true));
+    }
+    if let Some(session) = opts.one("session-identity") {
+        util::set_field(&mut policy, "session", s(session));
+    }
+    for &(key, file) in NATIVE_PINS {
+        if file == "runtime/python.path"
+            && !base.join(file).try_exists().map_err(|e| e.to_string())?
+        {
+            util::set_field(&mut policy, key, s("absent"));
+            continue;
+        }
+        let text = sky::contract::read_control_file(&base.join(file))?;
+        util::set_field(&mut policy, key, s(sky::sha256::hex(text.as_bytes())));
+    }
+    let bytes = sky::json::stringify(&policy);
+    let sha = sky::sha256::hex(bytes.as_bytes());
+    let folder = base.join("policies");
+    util::ensure_dir(&folder, 0o700)?;
+    let path = folder.join(format!("{sha}.json"));
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        util::write_new(&path, bytes.as_bytes(), 0o600)?;
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    verify_standalone(&path, &sha, exe.clone())?;
+    registration(
+        &path,
+        &sha,
+        &exe,
+        if config.chatgpt {
+            ""
+        } else {
+            &config.api_key_env
+        },
+    )
+}
+
+pub(super) fn registration(
+    path: &Path,
+    sha: &str,
+    exe: &Path,
+    key_env: &str,
+) -> Result<JsonValue, String> {
+    let path = path.to_str().ok_or("Non-Unicode policy path")?;
+    let args = [
+        "serve",
+        "--standalone",
+        "--policy",
+        path,
+        "--policy-sha256",
+        sha,
+    ];
+    Ok(obj(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("policy", s(path)),
+        ("policy_sha256", s(sha)),
+        (
+            "mcp",
+            obj(vec![
+                (
+                    "command",
+                    s(exe.to_str().ok_or("Non-Unicode executable path")?),
+                ),
+                ("args", JsonValue::Array(args.into_iter().map(s).collect())),
+                (
+                    "env_vars",
+                    JsonValue::Array(if key_env.is_empty() {
+                        vec![]
+                    } else {
+                        vec![s(key_env)]
+                    }),
+                ),
+                ("startup_timeout_sec", n(20)),
+                ("tool_timeout_sec", n(720)),
+            ]),
+        ),
+    ]))
+}
+
+/// Explains the content-addressed policy left behind when a caller cannot
+/// complete the separate project-attachment transaction. The policy may have
+/// existed before this attempt, so this helper deliberately does not delete it;
+/// it names the exact digest and path that the operator can inspect or revoke.
+pub(super) fn unattached_policy_error(registration: &JsonValue, error: &str) -> String {
+    let sha = util::require_str(registration, "policy_sha256").unwrap_or_else(|_| "unknown".into());
+    let path = util::require_str(registration, "policy").unwrap_or_else(|_| "unknown".into());
+    format!(
+        "Project integration failed: {error}. The content-addressed policy {sha} remains at {path}; \
+         if no client uses it, revoke it with agent-remove --yes --policy-sha256 {sha}."
+    )
+}
+
+pub fn remove(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
+    if !opts.flag("yes") {
+        return Err("Revoking a registration requires --yes and --policy-sha256".into());
+    }
+    let hash = opts
+        .one("policy-sha256")
+        .ok_or("--policy-sha256 is required")?;
+    if hash.len() != 64
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err("Invalid SHA-256".into());
+    }
+    let folder = base
+        .canonicalize()
+        .map_err(|err| err.to_string())?
+        .join("policies");
+    let file = format!("{hash}.json");
+    if let Some(path) = opts.one("policy") {
+        if Path::new(path) != folder.join(&file) {
+            return Err("Policy is outside this installation or its name does not match".into());
+        }
+    }
+    // Only remove the content-addressed operator policy; retained runs belong
+    // to the operator and revocation does not cancel an already running job.
+    sky::native_fs::Root::open(&folder)?.remove(&file, hash)?;
+    Ok(obj(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("revoked", s(hash)),
+    ]))
+}
+
+pub fn doctor(opts: &Opts) -> Result<JsonValue, String> {
+    let path = Path::new(opts.one("policy").ok_or("--policy is required")?);
+    let sha = opts
+        .one("policy-sha256")
+        .ok_or("--policy-sha256 is required")?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let policy = verify_standalone(path, sha, exe)?;
+    Ok(obj(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("policy", policy),
+        ("model_calls", n(0)),
+    ]))
+}

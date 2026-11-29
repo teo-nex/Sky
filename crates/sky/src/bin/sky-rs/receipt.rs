@@ -1,0 +1,574 @@
+// Sky by NEXCORE · Created by Teo
+// Copyright (c) 2026 Teo
+// SPDX-License-Identifier: MPL-2.0
+
+//! Verified-candidate receipt validation and apply/rollback.
+//!
+//! The model runtime writes `state/VERIFIED-CANDIDATE.json` only after a
+//! complete `code_verify`. The launcher re-walks the candidate workspace,
+//! checks every digest, then applies only the sealed writable paths.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+pub use sky::candidate_delivery::{load, Receipt};
+use sky::json::JsonValue;
+use sky::native_fs::{FileSnapshot, Root};
+use sky::native_mutation::MutationError;
+
+use super::selection::{Selection, MAX_FILE};
+use super::util::{ensure_dir, n, obj, s, save_json, strings, write_new};
+
+enum Written {
+    Created { name: String, sha: String, mode: u32 },
+    Replaced { name: String, sha: String, mode: u32 },
+}
+
+fn replace_preserving_mode(
+    root: &Root,
+    name: &str,
+    expected_sha: &str,
+    expected_mode: u32,
+    bytes: &[u8],
+) -> Result<FileSnapshot, MutationError> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        root.replace_with_mode(name, expected_sha, expected_mode, bytes)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        // Source apply is unsupported by the Windows backend. Keep the portable
+        // fallback honest for unsupported targets: fence before and after the
+        // legacy hash-checked operation using its synthetic mode representation.
+        // This path is non-atomic and cannot prove reversal, so any failure after
+        // the write attempt is conservatively treated as a left-mutated destination.
+        let current = root
+            .read(name, MAX_FILE as usize)
+            .map_err(MutationError::not_exchanged)?
+            .ok_or_else(|| MutationError::not_exchanged(format!("target file '{name}' does not exist")))?;
+        if current.sha256 != expected_sha || current.mode != expected_mode {
+            return Err(MutationError::not_exchanged(format!("Source project changed during apply: {name}")));
+        }
+        let written = root
+            .replace(name, expected_sha, bytes)
+            .map_err(|e| MutationError::left_mutated(e, None))?;
+        if written.mode != expected_mode {
+            return Err(MutationError::left_mutated(format!("Applied file mode mismatch: {name}"), None));
+        }
+        Ok(written)
+    }
+}
+
+fn remove_with_expected_mode(
+    root: &Root,
+    name: &str,
+    expected_sha: &str,
+    expected_mode: u32,
+) -> Result<(), MutationError> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        root.remove_with_mode(name, expected_sha, expected_mode)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let current = root
+            .read(name, MAX_FILE as usize)
+            .map_err(MutationError::not_exchanged)?
+            .ok_or_else(|| MutationError::not_exchanged(format!("target file '{name}' does not exist")))?;
+        if current.sha256 != expected_sha || current.mode != expected_mode {
+            return Err(MutationError::not_exchanged(format!("Destination changed after publication: {name}")));
+        }
+        root.remove(name, expected_sha)
+            .map_err(|e| MutationError::left_mutated(e, None))
+    }
+}
+
+fn validate_candidate_workspace_mode(
+    name: &str,
+    candidate: &FileSnapshot,
+    selection: &Selection,
+    creates: &[String],
+) -> Result<(), String> {
+    if creates.iter().any(|create| create == name) {
+        if candidate.mode != 0o600 && candidate.mode != 0o644 {
+            return Err(format!(
+                "New candidate file '{name}' has invalid mode {:o}; only 0600 or 0644 allowed",
+                candidate.mode
+            ));
+        }
+        return Ok(());
+    }
+    #[cfg(unix)]
+    if let Some(original) = selection.files.get(name) {
+        // The launcher's public snapshot normalizes source files exactly like
+        // beta/sky.py:snapshot_file: 0644 plus any executable bits. Artifact
+        // capture forbids later metadata-only changes in the candidate copy.
+        let expected = 0o644 | (original.mode & 0o111);
+        if candidate.mode != expected {
+            return Err(format!(
+                "Candidate mode differs from verified workspace: {name}: expected {:o}, got {:o}",
+                expected, candidate.mode
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl Written {
+    fn name(&self) -> String {
+        match self {
+            Self::Created { name, .. } | Self::Replaced { name, .. } => name.clone(),
+        }
+    }
+}
+
+fn plan_document(
+    project: &Path,
+    creates: &[String],
+    selection: &Selection,
+    writable: &[String],
+    receipt: &Receipt,
+) -> JsonValue {
+    let paths = obj(
+        writable
+            .iter()
+            .map(|name| {
+                let before = selection.files.get(name).map(|v| v.sha256.clone());
+                let entry = obj(vec![
+                    ("before_sha256", before.as_deref().map(s).unwrap_or(JsonValue::Null)),
+                    (
+                        "before_mode",
+                        selection
+                            .files
+                            .get(name)
+                            .map(|v| n((v.mode & 0o777) as u64))
+                            .unwrap_or(JsonValue::Null),
+                    ),
+                    (
+                        "candidate_sha256",
+                        receipt.files.get(name).map(|v| s(v.clone())).unwrap_or(JsonValue::Null),
+                    ),
+                ]);
+                (name.as_str(), entry)
+            })
+            .collect(),
+    );
+    obj(vec![
+        ("source", s(project.display().to_string())),
+        ("created", strings(creates)),
+        ("paths", paths),
+    ])
+}
+
+/// Re-validate the candidate workspace at apply start (BUG 3 mitigation).
+///
+/// `runner` captures the candidate with `Receipt::capture` and only later calls
+/// `apply`, so the mutable workspace can drift in between. Because `apply` writes
+/// the in-memory captured bytes rather than re-reading the workspace, drift never
+/// changes *what* gets written — but a workspace that no longer matches the
+/// verified candidate means the integrity assumption "we are applying exactly
+/// what was verified" is broken, so fail closed before any mutation.
+///
+/// This re-enumerates the exact tree and re-verifies every captured file's
+/// content hash and metadata against the original capture. It narrows but cannot
+/// eliminate the window: the workspace can still be mutated after this check and
+/// before/during publication. That residual is irreducible without holding the
+/// workspace immutable, which the launcher does not do.
+fn revalidate_candidate_workspace(
+    workspace: &Path,
+    candidate_snaps: &BTreeMap<String, FileSnapshot>,
+    receipt: &Receipt,
+    writable: &[String],
+) -> Result<(), String> {
+    let fresh = receipt
+        .capture(workspace, writable)
+        .map_err(|e| format!("Candidate workspace changed since verification; refusing apply: {e}"))?;
+    for name in writable {
+        let before = candidate_snaps
+            .get(name)
+            .ok_or_else(|| format!("Missing candidate snapshot: {name}"))?;
+        match fresh.get(name) {
+            Some(now) if now == before => {}
+            _ => {
+                return Err(format!(
+                    "Candidate workspace file changed since verification; refusing apply: {name}"
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn apply(
+    project: &Path,
+    run: &Path,
+    candidate_snaps: &BTreeMap<String, FileSnapshot>,
+    selection: &Selection,
+    receipt: &Receipt,
+    writable: &[String],
+    creates: &[String],
+) -> Result<(), String> {
+    let root = Root::open(project)?;
+
+    // Python creates run/originals before any publication and keeps it as the
+    // crash-recovery evidence area. Backup files themselves are owner-only.
+    let originals = run.join("originals");
+    ensure_dir(&originals, 0o700)?;
+
+    // BUG 3: the candidate was captured earlier (see `runner::validate_verified`);
+    // re-validate the exact workspace before any mutation.
+    revalidate_candidate_workspace(&run.join("state/prepared/workspace"), candidate_snaps, receipt, writable)?;
+
+    // Preflight every destination before the first write.
+    selection.verify_source(project, &root)?;
+    for name in writable {
+        let candidate = candidate_snaps
+            .get(name)
+            .ok_or_else(|| format!("Missing candidate snapshot: {name}"))?;
+        if receipt.files.get(name) != Some(&candidate.sha256) {
+            return Err(format!("Candidate changed before application: {name}"));
+        }
+        validate_candidate_workspace_mode(name, candidate, selection, creates)?;
+        if creates.contains(name) {
+            if fs::symlink_metadata(project.join(name)).is_ok() {
+                return Err(format!("Create destination appeared before apply: {name}"));
+            }
+        } else {
+            let original = &selection.files[name];
+            if original.mode & 0o7000 != 0 {
+                return Err(format!("Special mode on apply destination: {name}"));
+            }
+            let current = root
+                .read(name, MAX_FILE as usize)?
+                .ok_or_else(|| format!("Source file missing during apply preparation: {name}"))?;
+            if current.sha256 != original.sha256 || current.mode != original.mode {
+                return Err(format!("Source project changed during apply preparation: {name}"));
+            }
+            let backup = originals.join(name);
+            if let Some(parent) = backup.parent() {
+                ensure_dir(parent, 0o700)?;
+            }
+            write_new(&backup, &current.bytes, 0o600)?;
+        }
+    }
+
+    save_json(
+        &run.join("APPLY-PLAN.json"),
+        &plan_document(project, creates, selection, writable, receipt),
+    )?;
+
+    // Match beta/sky.py: immediately before publication, repeat a complete
+    // content+mode comparison of the original selection. A later post-write
+    // pass below closes the remaining multi-file publication window.
+    selection.verify_source(project, &root)?;
+
+    let mut written: Vec<Written> = Vec::new();
+    // Hidden in-place recovery temp names surfaced by the mutation primitives,
+    // keyed by destination, so an operator can recover manually.
+    let mut hidden_temps: BTreeMap<String, String> = BTreeMap::new();
+    let result = (|| -> Result<(), String> {
+        for name in writable {
+            let candidate = &candidate_snaps[name];
+            if creates.contains(name) {
+                // Match the Python launcher: new files are published 0644, not
+                // the private 0600 mode used inside the candidate workspace.
+                root.create(name, &candidate.bytes, 0o644)?;
+                written.push(Written::Created {
+                    name: name.clone(),
+                    sha: candidate.sha256.clone(),
+                    mode: 0o644,
+                });
+            } else {
+                let original = &selection.files[name];
+                if candidate.sha256 == original.sha256 {
+                    continue;
+                }
+                // BUG 1: track the write independently of primitive success. The
+                // primitive performs the atomic exchange before some of its own
+                // validation, so a returned error does NOT mean the destination is
+                // untouched. When it reports `LeftMutated` the exchange happened and
+                // could not be reversed, so record the write here — reversal will be
+                // attempted and then verified below — instead of losing track of it.
+                match replace_preserving_mode(
+                    &root,
+                    name,
+                    &original.sha256,
+                    original.mode & 0o777,
+                    &candidate.bytes,
+                ) {
+                    Ok(_) => {
+                        written.push(Written::Replaced {
+                            name: name.clone(),
+                            sha: candidate.sha256.clone(),
+                            mode: original.mode & 0o777,
+                        });
+                    }
+                    Err(err) => {
+                        if err.is_left_mutated() {
+                            if let Some(recovery) = &err.recovery {
+                                hidden_temps.insert(name.clone(), recovery.clone());
+                            }
+                            written.push(Written::Replaced {
+                                name: name.clone(),
+                                sha: candidate.sha256.clone(),
+                                mode: original.mode & 0o777,
+                            });
+                        }
+                        return Err(format!(
+                            "{}; persistent original preserved at '{}'",
+                            err.message,
+                            originals.join(name).display()
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Fresh readback of every applied path, including its permission bits.
+        for name in writable {
+            let candidate = &candidate_snaps[name];
+            let expected_mode = if creates.contains(name) {
+                0o644
+            } else {
+                selection.files[name].mode & 0o777
+            };
+            let current = root
+                .read(name, MAX_FILE as usize)?
+                .ok_or_else(|| format!("Applied file disappeared: {name}"))?;
+            if current.sha256 != candidate.sha256 {
+                return Err(format!("Applied file digest mismatch: {name}"));
+            }
+            if current.mode != expected_mode {
+                return Err(format!("Applied file mode mismatch: {name}"));
+            }
+        }
+
+        // Late whole-source staleness gate before recording success: detect
+        // read-only/input-tree changes and extra or missing unscoped files that
+        // occurred while multiple destinations were being published.
+        selection.verify_applied_source(project, &root, writable, creates, candidate_snaps)?;
+
+        let names: Vec<String> = written.iter().map(Written::name).collect();
+        save_json(
+            &run.join("APPLY-STATUS.json"),
+            &obj(vec![("status", s("applied")), ("written", strings(&names))]),
+        )
+    })();
+
+    if let Err(error) = result {
+        // Best-effort reversal of every written destination, in reverse order.
+        // `written` also includes any destination the primitive left mutated, so
+        // reversal is attempted for it too. These steps are best-effort: the
+        // fail-closed verdict below is decided by verified final state, never by
+        // the mere absence of an error here.
+        for item in written.iter().rev() {
+            let rollback = match item {
+                Written::Created { name, sha, mode } => {
+                    remove_with_expected_mode(&root, name, sha, *mode)
+                }
+                Written::Replaced { name, sha, mode } => {
+                    replace_preserving_mode(&root, name, sha, *mode, &selection.files[name].bytes)
+                        .map(|_| ())
+                }
+            };
+            if let Err(rollback_error) = rollback {
+                if let Some(recovery) = &rollback_error.recovery {
+                    hidden_temps.insert(item.name(), recovery.clone());
+                }
+            }
+        }
+
+        // BUG 1 fail-closed gate: status `rolled_back` is reported ONLY when every
+        // writable destination is verifiably back to its pre-apply state — replaced
+        // files matching their original content hash and mode, created files absent.
+        // Any post-exchange primitive error, any skipped/failed/partial rollback
+        // step, or any reversal that cannot be proven shows up here as a conflict,
+        // never as a false clean rollback. Each conflict references the persistent
+        // backup under `run/originals` and any hidden `.sky_*` recovery temp so an
+        // operator can recover manually.
+        //
+        // Residual: this verification is point-in-time. A concurrent mutation that
+        // lands after it cannot be seen; that window is irreducible while the
+        // project tree remains writable by other processes.
+        let mut conflicts: Vec<String> = Vec::new();
+        for name in writable {
+            if creates.contains(name) {
+                let absent = matches!(root.read(name, MAX_FILE as usize), Ok(None));
+                if !absent {
+                    let mut conflict =
+                        format!("{name}: created file still present after rollback; remove it manually");
+                    if let Some(temp) = hidden_temps.get(name) {
+                        conflict.push_str(&format!("; hidden recovery temp '{temp}'"));
+                    }
+                    conflicts.push(conflict);
+                }
+            } else {
+                let original = &selection.files[name];
+                let reversed = root
+                    .read(name, MAX_FILE as usize)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|snap| snap.sha256 == original.sha256 && snap.mode == original.mode);
+                if !reversed {
+                    let mut conflict = format!(
+                        "{name}: destination not restored to original content/mode; recover original from persistent backup '{}'",
+                        originals.join(name).display()
+                    );
+                    if let Some(temp) = hidden_temps.get(name) {
+                        conflict.push_str(&format!(" or hidden recovery temp '{temp}'"));
+                    }
+                    conflicts.push(conflict);
+                }
+            }
+        }
+
+        let status = if conflicts.is_empty() { "rolled_back" } else { "rollback_incomplete" };
+        let names: Vec<String> = written.iter().map(Written::name).collect();
+        let _ = save_json(
+            &run.join("APPLY-STATUS.json"),
+            &obj(vec![
+                ("status", s(status)),
+                ("written", strings(&names)),
+                ("conflicts", strings(&conflicts)),
+            ]),
+        );
+        if conflicts.is_empty() {
+            return Err(format!("Apply failed; source changes rolled back: {error}"));
+        }
+        return Err(format!(
+            "Apply rollback incomplete; inspect APPLY-STATUS.json and originals: {error}"
+        ));
+    }
+
+    Ok(())
+}
+
+pub fn last_verification_revision(response: &JsonValue) -> Option<&str> {
+    response
+        .get("turns")?
+        .as_array()?
+        .last()?
+        .get("tool_results")?
+        .as_array()?
+        .last()?
+        .get("revision")?
+        .as_str()
+}
+
+pub fn last_check_ids(response: &JsonValue) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    if let Some(checks) = response
+        .get("turns")
+        .and_then(JsonValue::as_array)
+        .and_then(|turns| turns.last())
+        .and_then(|turn| turn.get("tool_results"))
+        .and_then(JsonValue::as_array)
+        .and_then(|results| results.last())
+        .and_then(|result| result.get("checks"))
+        .and_then(JsonValue::as_array)
+    {
+        for check in checks {
+            if let Some(id) = check.get("id").and_then(JsonValue::as_str) {
+                if check.get("passed") == Some(&JsonValue::Bool(true)) {
+                    ids.insert(id.to_string());
+                }
+            }
+        }
+    }
+    ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receipt_reader_rejects_missing_file() {
+        let dir = std::env::temp_dir().join(format!("sky-rs-receipt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(load(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verification_ids_are_read_from_last_result() {
+        let response = sky::json::parse(
+            r#"{"turns":[{"tool_results":[{"id":"v","ok":true,"checks":[{"id":"acceptance","passed":true}]}]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(last_check_ids(&response).into_iter().collect::<Vec<_>>(), ["acceptance"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_preserves_baseline_modes_and_writes_persistent_originals() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!(
+            "sky-rs-apply-mode-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let project = base.join("project");
+        let state = base.join("state");
+        let run = base.join("run");
+        // `apply` re-validates the candidate workspace at run/state/prepared/workspace
+        // (matching the real launcher), so the test workspace must live there.
+        let workspace = run.join("state/prepared/workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&run).unwrap();
+        let project = fs::canonicalize(&project).unwrap();
+
+        fs::write(project.join("a.sh"), b"original a").unwrap();
+        fs::write(project.join("b.txt"), b"original b").unwrap();
+        fs::set_permissions(project.join("a.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(project.join("b.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+        let selection = crate::selection::select_with(&project, None, false, &[]).unwrap();
+
+        fs::write(workspace.join("a.sh"), b"candidate a").unwrap();
+        fs::write(workspace.join("b.txt"), b"candidate b").unwrap();
+        fs::set_permissions(workspace.join("a.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(workspace.join("b.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+        let candidate_root = Root::open(&fs::canonicalize(&workspace).unwrap()).unwrap();
+        let mut candidates = BTreeMap::new();
+        for name in ["a.sh", "b.txt"] {
+            candidates.insert(
+                name.to_string(),
+                candidate_root.read(name, MAX_FILE as usize).unwrap().unwrap(),
+            );
+        }
+        let mut rows = String::new();
+        for (name, snap) in &candidates {
+            rows.push_str(&format!("\"{name}\":\"{}\",", snap.sha256));
+        }
+        rows.pop();
+        fs::write(
+            state.join("VERIFIED-CANDIDATE.json"),
+            format!("{{\"revision\":\"r\",\"files\":{{{rows}}},\"directories\":[]}}"),
+        )
+        .unwrap();
+        let receipt = load(&state).unwrap();
+        let writable = vec!["a.sh".to_string(), "b.txt".to_string()];
+
+        apply(&project, &run, &candidates, &selection, &receipt, &writable, &[]).unwrap();
+
+        assert_eq!(fs::read(project.join("a.sh")).unwrap(), b"candidate a");
+        assert_eq!(fs::metadata(project.join("a.sh")).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::metadata(project.join("b.txt")).unwrap().permissions().mode() & 0o777, 0o644);
+        for name in ["a.sh", "b.txt"] {
+            let backup = run.join("originals").join(name);
+            assert_eq!(fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
+            assert!(backup.read_link().is_err());
+        }
+        assert_eq!(fs::read(run.join("originals/a.sh")).unwrap(), b"original a");
+        assert!(run.join("originals").is_dir());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

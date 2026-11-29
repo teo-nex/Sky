@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+use rustix::fs::{FileType, fstat};
 
 use crate::contract::validate_path_syntax;
 use crate::native_fs::Root;
@@ -14,8 +15,6 @@ pub(crate) fn verify(
     files: &BTreeSet<String>,
     dirs: &BTreeSet<String>,
 ) -> Result<(), String> {
-    const MAX_CAPTURE_PER_FILE: usize = 4_194_304;
-
     // Expected sets must contain strictly validated relative paths using validate_path_syntax(path, false);
     // dirs excludes root and equals precisely necessary parent dirs.
     // Reject files+dirs > 8192
@@ -33,19 +32,11 @@ pub(crate) fn verify(
     // Verify original root before traversal
     root.verify_visible_root()?;
 
-    // Inspect held cloned directory FD metadata via std File::from(fd.try_clone()), require mode & 0777 == 0700
-    let root_file = File::from(
-        root.fd
-            .try_clone()
-            .map_err(|e| format!("failed to clone root fd: {}", e))?,
-    );
-    let root_meta = root_file
-        .metadata()
-        .map_err(|e| format!("failed to stat root fd: {}", e))?;
-    if (root_meta.permissions().mode() & 0o777) != 0o700 {
+    let root_meta = fstat(&root.fd).map_err(|e| format!("failed to stat root fd: {}", e))?;
+    if (root_meta.st_mode & 0o777) != 0o700 {
         return Err("root directory mode is not 0700".to_string());
     }
-    if !root_meta.is_dir() {
+    if FileType::from_raw_mode(root_meta.st_mode) != FileType::Directory {
         return Err("root is not a directory".to_string());
     }
 
@@ -75,20 +66,13 @@ pub(crate) fn verify(
             None => root,
         };
 
-        let cur_file = File::from(
-            current_root
-                .fd
-                .try_clone()
-                .map_err(|e| format!("failed to clone directory fd: {}", e))?,
-        );
-        let cur_meta = cur_file
-            .metadata()
+        let cur_meta = fstat(&current_root.fd)
             .map_err(|e| format!("failed to stat directory fd: {}", e))?;
 
-        if (cur_meta.permissions().mode() & 0o777) != 0o700 {
+        if (cur_meta.st_mode & 0o777) != 0o700 {
             return Err("directory mode is not 0700".to_string());
         }
-        if !cur_meta.is_dir() {
+        if FileType::from_raw_mode(cur_meta.st_mode) != FileType::Directory {
             return Err("pinned path is not a directory".to_string());
         }
 
@@ -166,16 +150,20 @@ pub(crate) fn verify(
                     return Err("unexpected file encountered".to_string());
                 }
 
-                // Verify file via root.read
+                // Verify file identity via the metadata-only secure read: the
+                // full content read previously performed here validated nothing
+                // content-related — only the inode proof was consumed — yet it
+                // dominated verification cost on large trees (two full-tree
+                // content passes per workspace revision).
                 let snap_opt = root
-                    .read(&rel_entry_path, MAX_CAPTURE_PER_FILE)
+                    .read_metadata(&rel_entry_path)
                     .map_err(|_| "failed to read file".to_string())?;
-                let snap = snap_opt.ok_or_else(|| "expected file is missing on read".to_string())?;
+                let ino = snap_opt.ok_or_else(|| "expected file is missing on read".to_string())?.1;
 
-                if seen_inodes.contains_key(&snap.inode) {
+                if seen_inodes.contains_key(&ino) {
                     return Err("duplicate inode or hardlink detected".to_string());
                 }
-                seen_inodes.insert(snap.inode, rel_entry_path.clone());
+                seen_inodes.insert(ino, rel_entry_path.clone());
 
                 if !seen_files.insert(rel_entry_path) {
                     return Err("duplicate file encountered".to_string());

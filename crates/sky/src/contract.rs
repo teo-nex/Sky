@@ -160,6 +160,18 @@ pub fn security_name_fold(name: &str) -> String {
                 '\u{fb04}' => folded.push_str("ffl"),
                 '\u{fb05}' => folded.push_str("st"),
                 '\u{fb06}' => folded.push_str("st"),
+                // Python str.casefold() folds these even though Unicode
+                // lowercase alone does not; keep one canonical implementation
+                // here so every caller collides the same names.
+                '\u{00b5}' => folded.push('\u{03bc}'),
+                '\u{03c2}' => folded.push('\u{03c3}'),
+                '\u{03d0}' => folded.push('\u{03b2}'),
+                '\u{03d1}' => folded.push('\u{03b8}'),
+                '\u{03d5}' => folded.push('\u{03c6}'),
+                '\u{03d6}' => folded.push('\u{03c0}'),
+                '\u{03f0}' => folded.push('\u{03ba}'),
+                '\u{03f1}' => folded.push('\u{03c1}'),
+                '\u{03f5}' => folded.push('\u{03b5}'),
                 other => folded.push(other),
             }
         }
@@ -272,6 +284,40 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
         }
 
         let seg_lower = security_name_fold(seg);
+        // Python relative(): components with trailing dots/spaces are not
+        // portable (Windows strips them, creating aliases).
+        if seg.trim_end_matches([' ', '.']) != seg {
+            return Err(format!(
+                "path '{}' contains component with trailing dot/space",
+                p
+            ));
+        }
+        // Python relative(): Windows reserved device names, with optional
+        // extension, are nonportable aliases for every project file.
+        let reserved_stem = seg_lower.split('.').next().unwrap_or("");
+        if matches!(
+            reserved_stem,
+            "con" | "prn" | "aux" | "nul" | "com1" | "com2" | "com3" | "com4" | "com5" | "com6"
+                | "com7" | "com8" | "com9" | "lpt1" | "lpt2" | "lpt3" | "lpt4" | "lpt5" | "lpt6"
+                | "lpt7" | "lpt8" | "lpt9"
+        ) {
+            return Err(format!(
+                "path '{}' contains reserved device name '{}'",
+                p, seg
+            ));
+        }
+        // Python relative(): private-key material extensions are never
+        // portable project files.
+        if seg_lower.ends_with(".pem")
+            || seg_lower.ends_with(".key")
+            || seg_lower.ends_with(".p12")
+            || seg_lower.ends_with(".pfx")
+        {
+            return Err(format!(
+                "path '{}' refers to private key material",
+                p
+            ));
+        }
         if seg_lower == "auth.json" {
             return Err(format!("path '{}' refers to credential file auth.json", p));
         }

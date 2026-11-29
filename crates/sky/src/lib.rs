@@ -9,24 +9,35 @@ pub mod approval;
 pub mod approval_apply;
 pub mod artifact_capture;
 pub mod artifacts;
+pub mod b64;
 pub mod backups;
+pub mod builtin_check;
+pub mod candidate_delivery;
 pub mod checks;
 mod telemetry;
 pub mod command;
 pub mod command_spec;
+pub mod container_engine;
+mod container_input;
 pub mod contract;
 pub mod envelope;
 pub mod file_state;
 pub mod http_body;
 pub mod independent_review;
 pub mod json;
+pub mod live_log;
+pub mod mcp_server;
 pub mod model_client;
+pub mod native_cli;
 pub mod tool_json_recovery;
 pub mod reasoning_routing;
 pub mod model_economy;
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux", target_os = "windows")), path = "native_create_unsupported.rs")]
 #[cfg_attr(target_os = "windows", path = "native_create_windows.rs")]
 pub mod native_create;
+
+#[cfg(windows)]
+pub mod winffi;
 #[cfg_attr(target_os = "windows", path = "native_fs_windows.rs")]
 pub mod native_fs;
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux", target_os = "windows")), path = "native_mutation_unsupported.rs")]
@@ -45,6 +56,7 @@ pub mod review_checks;
 pub mod review_clone;
 pub mod revision;
 pub mod sealed;
+pub mod secutil;
 pub mod session;
 pub mod session_change;
 pub mod sha256;

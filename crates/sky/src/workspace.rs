@@ -32,6 +32,34 @@ fn verify_original_snapshots(
     let entries: Vec<_> = originals.iter().collect();
     let verify = |chunk: &[(&String, &Option<FileSnapshot>)]| {
         for (path, expected) in chunk {
+            // Metadata-first verification: a process-global hash-cache hit on
+            // the exact (dev, ino, size, mtime, ctime) tuple proves the current
+            // content hashes to the cached value (insertion is ctime-settlement
+            // gated, so later userland modification can never reproduce the
+            // key). If that hash, length, mode and identity all match the held
+            // snapshot, the byte-level equality the full read would establish
+            // is already proven — sha256 equality is the content proof the rest
+            // of the system relies on everywhere. Anything else falls back to
+            // the full verified read unchanged.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            {
+                let meta = source.read_metadata(path)?;
+                match (expected, meta) {
+                    (None, None) => continue,
+                    (Some(exp), Some(meta)) if exp.matches_settled_metadata(meta) => {
+                        #[cfg(feature = "study-public-inputs")]
+                        crate::contract::verify_study_public_input(path, &exp.sha256)?;
+                        continue;
+                    }
+                    (Some(_), Some(_)) => {}
+                    (None, Some(_)) => {
+                        return Err(format!("source file snapshot mismatch for '{}'", path));
+                    }
+                    (Some(_), None) => {
+                        return Err(format!("source file snapshot mismatch for '{}'", path));
+                    }
+                }
+            }
             let actual = source.read(path, MAX_CAPTURE_PER_FILE)?;
             if &actual != *expected {
                 return Err(format!("source file snapshot mismatch for '{}'", path));
@@ -311,11 +339,11 @@ impl Prepared {
         let mut prepared = Self::allocate(project, sealed, policy, run)?;
         prepared.verify()?;
 
-        // 1. Build a BTreeMap<String, FileSnapshot> of every present state.originals snapshot (union inputs/writes)
-        let mut to_copy: BTreeMap<String, FileSnapshot> = BTreeMap::new();
+        // 1. Borrow every present original snapshot (union of inputs and writes).
+        let mut to_copy: BTreeMap<&String, &FileSnapshot> = BTreeMap::new();
         for (path, snap_opt) in &prepared.state.originals {
             if let Some(snap) = snap_opt {
-                to_copy.insert(path.clone(), snap.clone());
+                to_copy.insert(path, snap);
             }
         }
 
@@ -343,6 +371,15 @@ impl Prepared {
                 return Err(format!("rule file '{}' text mismatch", rule.source));
             }
 
+            if let Some(existing) = to_copy.get(&rule.source) {
+                if *existing != &snap {
+                    return Err(format!(
+                        "conflicting snapshots between inputs/writes and rule for '{}'",
+                        rule.source
+                    ));
+                }
+            }
+
             if let Some(existing) = rules_map.get(&rule.source) {
                 if existing != &snap {
                     return Err(format!(
@@ -351,19 +388,12 @@ impl Prepared {
                     ));
                 }
             } else {
-                rules_map.insert(rule.source.clone(), snap.clone());
+                rules_map.insert(rule.source.clone(), snap);
             }
+        }
 
-            if let Some(existing) = to_copy.get(&rule.source) {
-                if existing != &snap {
-                    return Err(format!(
-                        "conflicting snapshots between inputs/writes and rule for '{}'",
-                        rule.source
-                    ));
-                }
-            } else {
-                to_copy.insert(rule.source.clone(), snap);
-            }
+        for (path, snapshot) in &rules_map {
+            to_copy.entry(path).or_insert(snapshot);
         }
 
         // 3. Sum unique copied bytes <= MAX_CAPTURE_TOTAL, per-file <= MAX_CAPTURE_PER_FILE
@@ -444,7 +474,7 @@ impl Prepared {
         }
 
         // 5. For each present file call native_create::copy_selected(&self.state.source, &self.workspace, path, &expected).
-        let copy_entries: Vec<(&String, &FileSnapshot)> = to_copy.iter().collect();
+        let copy_entries: Vec<_> = to_copy.iter().map(|(&path, &snap)| (path, snap)).collect();
         if copy_entries.len() < 16 {
             for (path, snap) in &copy_entries {
                 let _dest_snap = crate::native_create::copy_selected(
@@ -497,6 +527,7 @@ impl Prepared {
         }
         eprintln!("sky prepare_copy_ms {}", copy_started.elapsed().as_millis());
 
+        let copied_paths = to_copy.into_keys().cloned().collect();
         prepared.rules = rules_map;
 
         // 6. Publish exact sealed bytes as control/contract.json and canonical json::stringify(policy.to_json_value())
@@ -520,7 +551,7 @@ impl Prepared {
 
         crate::private_tree::verify(
             &prepared.workspace,
-            &to_copy.keys().cloned().collect(),
+            &copied_paths,
             &sorted_parents.iter().cloned().collect(),
         )?;
         prepared.verify()?;

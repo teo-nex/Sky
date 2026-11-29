@@ -5,8 +5,15 @@ edition = "2024"
 license = "MPL-2.0"
 
 [dependencies]
+ring = "0.17"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "tls12", "std"] }
+webpki-roots = "1.0.12"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process", "fs"] }
 
 [features]
+standalone-client = ["study-source-prefill", "study-identity-home-stability", "study-fused-verify", "study-post-write-receipt", "study-stream-budget", "study-batch-complete", "study-denied-read-recovery", "study-json-recovery", "study-parent-feedback", "study-atomic-edits"]
 study-public-inputs = []
 study-source-prefill-core = []
 study-input-prefill = ["study-source-prefill-core"]
@@ -24,3 +31,8 @@ study-parent-feedback = []
 study-atomic-edits = ["study-fused-verify"]
 study-task-dedup = []
 study-json-recovery = []
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

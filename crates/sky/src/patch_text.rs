@@ -2,6 +2,10 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
+// Maximum resulting size of one selected project file. This deliberately
+// matches the Python beta snapshot boundary (4 MiB/file, 32 MiB total). It is
+// not a per-tool-call transport budget: model tool arguments are separately
+// bounded well below this, so large files can only be built incrementally.
 pub const MAX_BYTES: usize = 4_194_304;
 
 pub const ERR_SIZE_LIMIT: &str = "SIZE_LIMIT";

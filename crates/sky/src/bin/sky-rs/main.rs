@@ -1,0 +1,970 @@
+// Sky by NEXCORE · Created by Teo
+// Copyright (c) 2026 Teo
+// SPDX-License-Identifier: MPL-2.0
+
+//! Draft native launcher for Sky.
+//!
+//! `sky-rs` is the reviewable Rust replacement for `beta/sky.py`. It reuses the
+//! existing `sky` library for contract sealing, the model loop, host checks,
+//! and filesystem primitives. See `docs/sky-rs-port.md`.
+
+#![forbid(unsafe_code)]
+
+mod agent;
+mod benchmark;
+mod bootstrap;
+mod config;
+mod contract;
+mod engine;
+mod guided;
+mod image;
+mod install;
+mod live_log;
+mod net;
+mod oauth;
+mod oauth_store;
+mod project_config;
+mod provider;
+mod receipt;
+mod registration;
+mod relay;
+mod responses;
+mod runner;
+mod selection;
+mod session_mcp;
+mod toml_mini;
+mod util;
+mod work;
+mod worker;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Default, Debug)]
+pub struct Opts {
+    pub values: BTreeMap<String, Vec<String>>,
+    pub flags: BTreeSet<String>,
+}
+
+impl Opts {
+    pub fn one(&self, name: &str) -> Option<&str> {
+        self.values
+            .get(name)
+            .and_then(|values| values.last())
+            .map(String::as_str)
+    }
+
+    pub fn all(&self, name: &str) -> Vec<String> {
+        self.values.get(name).cloned().unwrap_or_default()
+    }
+
+    pub fn flag(&self, name: &str) -> bool {
+        self.flags.contains(name)
+    }
+}
+
+struct CommandSpec {
+    booleans: &'static [&'static str],
+    values: &'static [&'static str],
+    positional_run: bool,
+}
+
+fn command_spec(command: &str) -> Option<CommandSpec> {
+    let spec = match command {
+        "setup" => CommandSpec {
+            booleans: &["chatgpt", "native-sandbox", "pull-image"],
+            values: &[
+                "base",
+                "base-url",
+                "model",
+                "provider",
+                "key-env",
+                "image",
+                "engine",
+                "engine-endpoint",
+                "reasoning-effort",
+                "model-turn-seconds",
+                "python",
+            ],
+            positional_run: false,
+        },
+        "doctor" => CommandSpec {
+            booleans: &["check-model"],
+            values: &["base"],
+            positional_run: false,
+        },
+        "run" => CommandSpec {
+            booleans: &["apply", "stdio", "task-stdin", "scoped", "exclude-media"],
+            values: &[
+                "base",
+                "project",
+                "write",
+                "create",
+                "check",
+                "check-timeout",
+                "task",
+                "task-file",
+                "cancel-file",
+                "engine",
+                "read",
+                "include-build-file",
+                "scoped-input-manifest",
+                "pinned-check-inputs",
+                "parent-feedback-control",
+            ],
+            positional_run: false,
+        },
+        "work" => CommandSpec {
+            booleans: &["prepare"],
+            values: &["base", "workspace", "engine"],
+            positional_run: false,
+        },
+        "watch" => CommandSpec {
+            booleans: &["follow"],
+            values: &["base", "run"],
+            positional_run: true,
+        },
+        "uninstall" => CommandSpec {
+            booleans: &["yes", "purge"],
+            values: &["base"],
+            positional_run: false,
+        },
+        "chatgpt-models" | "chatgpt-logout" => CommandSpec {
+            booleans: &[],
+            values: &["base"],
+            positional_run: false,
+        },
+        "chatgpt-login" => CommandSpec {
+            booleans: &["new-account"],
+            values: &["base"],
+            positional_run: false,
+        },
+        "agent-config" => CommandSpec {
+            booleans: &["codex"],
+            values: &["base"],
+            positional_run: false,
+        },
+        "agent-init" => CommandSpec {
+            booleans: &[
+                "scoped",
+                "exclude-media",
+                "parent-feedback",
+                "codex",
+                "codex-handoff-only",
+                "project-local",
+            ],
+            values: &[
+                "base",
+                "project",
+                "write",
+                "create",
+                "read",
+                "include-build-file",
+                "check",
+                "check-input",
+                "check-timeout",
+                "max-jobs",
+                "max-parallel",
+                "engine",
+            ],
+            positional_run: false,
+        },
+        "agent-doctor" => CommandSpec {
+            booleans: &[],
+            values: &["base", "project", "policy", "policy-sha256"],
+            positional_run: false,
+        },
+        "agent-remove" => CommandSpec {
+            booleans: &["yes"],
+            values: &["base", "project", "policy", "policy-sha256"],
+            positional_run: false,
+        },
+        "serve" => CommandSpec {
+            booleans: &["standalone", "session-projects"],
+            values: &["base", "policy", "policy-sha256"],
+            positional_run: false,
+        },
+        "onboard" => CommandSpec {
+            booleans: &[],
+            values: &["base", "engine"],
+            positional_run: false,
+        },
+        "connect" => CommandSpec {
+            booleans: &[
+                "scoped",
+                "exclude-media",
+                "parent-feedback",
+                "codex-handoff-only",
+            ],
+            values: &[
+                "base",
+                "project",
+                "write",
+                "create",
+                "read",
+                "include-build-file",
+                "check",
+                "check-input",
+                "check-timeout",
+                "max-jobs",
+                "max-parallel",
+                "engine",
+                "policy",
+                "policy-sha256",
+            ],
+            positional_run: false,
+        },
+        "demo" => CommandSpec {
+            booleans: &["allow-model-calls"],
+            values: &["base", "engine"],
+            positional_run: false,
+        },
+        "benchmark" => CommandSpec {
+            booleans: &["allow-model-calls"],
+            values: &[
+                "base",
+                "against",
+                "codex-home",
+                "codex-bin",
+                "model",
+                "reasoning-effort",
+                "engine",
+            ],
+            positional_run: false,
+        },
+        "install" => CommandSpec {
+            booleans: &[],
+            values: &["prefix", "sha256"],
+            positional_run: false,
+        },
+        "verify" => CommandSpec {
+            booleans: &[],
+            values: &["base"],
+            positional_run: false,
+        },
+        "prepare-image" => CommandSpec {
+            booleans: &["allow-unlocked", "legacy-peer-deps"],
+            values: &["base", "project", "output", "tag"],
+            positional_run: false,
+        },
+        "prepare-engine" => CommandSpec {
+            booleans: &["install-engine"],
+            values: &[],
+            positional_run: false,
+        },
+        "__model-worker" => CommandSpec {
+            booleans: &[],
+            values: &["run"],
+            positional_run: false,
+        },
+        _ => return None,
+    };
+    Some(spec)
+}
+
+fn parse(raw: &[String]) -> Result<(String, Opts), String> {
+    if raw.first().is_some_and(|arg| arg == "--version") {
+        return Ok(("--version".into(), Opts::default()));
+    }
+    if raw.first().is_some_and(|arg| arg == "-h" || arg == "--help") {
+        return Ok(("__help".into(), Opts::default()));
+    }
+    let command = raw
+        .first()
+        .ok_or("missing command; try sky-rs --help")?
+        .clone();
+    if command.starts_with('-') {
+        return Err(format!("unknown global option '{command}'"));
+    }
+    let spec = command_spec(&command)
+        .ok_or_else(|| format!("unknown command '{command}'; try sky-rs --help"))?;
+    let mut opts = Opts::default();
+    let mut index = 1;
+    while index < raw.len() {
+        let arg = &raw[index];
+        if arg == "-h" || arg == "--help" {
+            opts.flags.insert("help".into());
+            return Ok((command, opts));
+        }
+        if arg == "--version" {
+            return Err(format!("unknown option '--version' for command '{command}'"));
+        }
+        let Some(name) = arg.strip_prefix("--") else {
+            if spec.positional_run && !arg.starts_with('-') && opts.one("run").is_none() {
+                opts.values.insert("run".into(), vec![arg.clone()]);
+                index += 1;
+                continue;
+            }
+            if arg.starts_with('-') {
+                return Err(format!("unknown option '{arg}' for command '{command}'"));
+            }
+            return Err(format!("unexpected positional argument '{arg}'"));
+        };
+        let (name, inline) = match name.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_string())),
+            None => (name, None),
+        };
+        if spec.booleans.contains(&name) {
+            if inline.is_some() {
+                return Err(format!("--{name} does not take a value"));
+            }
+            opts.flags.insert(name.to_string());
+        } else if spec.values.contains(&name) {
+            let value = match inline {
+                Some(value) => value,
+                None => {
+                    index += 1;
+                    let value = raw
+                        .get(index)
+                        .cloned()
+                        .ok_or_else(|| format!("--{name} requires a value"))?;
+                    if value.starts_with("--") || value == "-h" {
+                        return Err(format!("--{name} requires a value"));
+                    }
+                    value
+                }
+            };
+            opts.values.entry(name.to_string()).or_default().push(value);
+        } else {
+            return Err(format!("unknown option '--{name}' for command '{command}'"));
+        }
+        index += 1;
+    }
+    Ok((command, opts))
+}
+
+const GLOBAL_HELP: &str = r#"usage: sky-rs [-h] [--version] COMMAND ...
+
+Sky closed beta — bounded repository work.
+
+commands:
+  setup             configure a fresh installation
+  doctor            verify installation, isolation, disk and model route
+  run               run one bounded repository task
+  work              run TASK.md in a dedicated workspace
+  watch             print structured run events as NDJSON
+  agent-config      print or install client MCP registration
+  agent-init        create a fixed-project delegation policy
+  agent-doctor      verify a policy or project integration
+  agent-remove      revoke a policy or remove project integration
+  serve             run the MCP stdio server
+  onboard           interactively create and verify a project policy
+  connect           verify an MCP policy connection
+  demo              run one explicit model-backed demo
+  benchmark         compare Codex and Codex+Sky (uses model quota)
+  chatgpt-login     sign in this installation to ChatGPT
+  chatgpt-models    list available ChatGPT models
+  chatgpt-logout    clear the installation ChatGPT session
+  install           install this binary into a new prefix
+  verify            verify an owned installation
+  prepare-image     build a pinned offline check image
+  prepare-engine    install or start a local container engine
+  uninstall         remove an owned installation
+
+Use `sky-rs COMMAND --help` for command-specific usage.
+"#;
+
+fn help_text(command: &str) -> &'static str {
+    match command {
+        "setup" => r#"usage: sky-rs setup [-h] [--base DIR] [--engine ENGINE] [model options]
+
+Configure a fresh installation. On Linux and Windows choose --engine docker or
+--engine podman with --image REPOSITORY@sha256:DIGEST; --engine host is an
+explicit unsandboxed opt-in for trusted checks only. On macOS the native sandbox
+is the default, or use --native-sandbox.
+
+model options:
+  --chatgpt                    use the installation ChatGPT session
+  --provider custom|opencode-go  use an HTTPS OpenAI-compatible provider
+  --base-url URL               provider or local gateway URL
+  --model MODEL                model name
+  --key-env NAME               environment variable containing the API key
+  --reasoning-effort LEVEL     fixed reasoning effort (default: high)
+  --model-turn-seconds 30..900 ChatGPT turn budget; requires --chatgpt
+
+engine options:
+  --pull-image                 pull the immutable image
+  --engine-endpoint ENDPOINT   local engine socket/pipe
+  --python PATH                Python used by host/native checks
+"#,
+        "doctor" => r#"usage: sky-rs doctor [-h] [--base DIR] [--check-model]
+
+Verify installation integrity, configured isolation, disk space and credential
+presence. --check-model sends one bounded completion and may use quota.
+"#,
+        "run" => r#"usage: sky-rs run [-h] --project DIR --check COMMAND
+                  (--task TEXT | --task-stdin | --task-file PATH) [options]
+
+Run one bounded repository task and return a verified candidate. Repeat --check,
+--write, --create, --read and --include-build-file as needed.
+
+required:
+  --project DIR                project directory
+  --check COMMAND              acceptance check command (repeatable)
+  --task TEXT                  inline task
+  --task-stdin                 read a short UTF-8 task from stdin
+  --task-file PATH             selected read-only task file
+
+options:
+  --write PATH                 existing writable file (repeatable)
+  --create PATH                permitted new file (repeatable)
+  --check-timeout 1..120       per-check timeout in seconds (default: 120)
+  --apply                      apply the verified candidate to the project
+  --engine ENGINE              installed engine or explicit host
+  --scoped                     snapshot only declared inputs
+  --exclude-media              omit common media files
+  --read PATH                  additional exact scoped input (repeatable)
+  --stdio                      use the framed stdio model relay
+"#,
+        "work" => r#"usage: sky-rs work [-h] [--base DIR] [--workspace DIR] [--prepare] [--engine ENGINE]
+
+Run TASK.md with files from Inputs and save a Markdown report. --prepare creates
+the workspace root and Inputs directory without running a task.
+"#,
+        "watch" => r#"usage: sky-rs watch [-h] [--base DIR] [RUN_ID] [--follow]
+
+Print structured events from events.jsonl as newline-delimited JSON. Without
+RUN_ID the latest run with recorded events is selected. --follow waits until a
+run_done event or RESULT.json.
+"#,
+        "uninstall" => r#"usage: sky-rs uninstall [-h] [--base DIR] --yes [--purge]
+
+Remove an owned installation. Nonempty run evidence also requires --purge.
+"#,
+        "chatgpt-login" => r#"usage: sky-rs chatgpt-login [-h] [--base DIR] [--new-account]
+
+Open official browser sign-in for this installation.
+"#,
+        "chatgpt-models" => r#"usage: sky-rs chatgpt-models [-h] [--base DIR]
+
+List models available to this installation's ChatGPT session.
+"#,
+        "chatgpt-logout" => r#"usage: sky-rs chatgpt-logout [-h] [--base DIR]
+
+Clear this installation's ChatGPT session and attempt remote revocation.
+"#,
+        "agent-config" => r#"usage: sky-rs agent-config [-h] [--base DIR] [--codex]
+
+Print MCP settings for this installation. --codex also installs them in the
+current Codex profile when the existing configuration can be updated safely.
+"#,
+        "agent-init" => r#"usage: sky-rs agent-init [-h] --project DIR --check COMMAND [scope options]
+
+Create a fixed-project delegation policy. Repeat --check, --write, --create,
+--read, --check-input and --include-build-file as needed.
+
+scope options:
+  --write PATH                 existing writable file
+  --create PATH                permitted new file
+  --scoped                     snapshot only declared inputs
+  --exclude-media              omit common media files
+  --check-input PATH           pin a read-only acceptance input
+  --check-timeout 1..120       per-check timeout (default: 120)
+  --max-jobs 1..64             job budget (default: 8)
+  --max-parallel 1..8          parallel worker limit (default: 2)
+  --engine ENGINE              installed engine or explicit host
+
+integration options:
+  --codex                      install project Codex MCP settings
+  --project-local              install project instructions without Codex settings
+  --codex-handoff-only         restrict Codex to read-only plan handoff
+  --parent-feedback            enable the study parent-feedback flow
+"#,
+        "agent-doctor" => r#"usage: sky-rs agent-doctor [-h] [--base DIR] (--project DIR | --policy PATH --policy-sha256 HASH)
+
+Verify a fixed policy or a project integration without making model calls.
+"#,
+        "agent-remove" => r#"usage: sky-rs agent-remove [-h] [--base DIR] (--project DIR | --yes [--policy PATH] --policy-sha256 HASH)
+
+Remove a project integration or revoke a content-addressed policy.
+"#,
+        "serve" => r#"usage: sky-rs serve [-h] (--policy PATH --policy-sha256 HASH | --session-projects) [--standalone]
+
+Run the headless MCP stdio server. stdout contains only protocol messages.
+"#,
+        "onboard" => r#"usage: sky-rs onboard [-h] [--base DIR] [--engine ENGINE]
+
+Interactively create a fixed-project policy and verify its MCP connection. No
+model completion is requested.
+"#,
+        "connect" => r#"usage: sky-rs connect [-h] [--base DIR] [--policy PATH --policy-sha256 HASH | scope options]
+
+Verify a fixed-policy MCP connection. Without --policy, scope options are used
+to create the policy first, as in agent-init.
+"#,
+        "demo" => r#"usage: sky-rs demo [-h] [--base DIR] [--engine ENGINE] --allow-model-calls
+
+Run one disposable model-backed task end to end. This may consume model quota.
+"#,
+        "benchmark" => r#"usage: sky-rs benchmark [-h] --against codex --codex-home DIR --model MODEL
+                       --allow-model-calls [--codex-bin PATH] [--reasoning-effort LEVEL]
+
+Run two real model-backed comparison arms and write BENCHMARK.json. This is not
+an installation readiness check and may consume substantial quota.
+"#,
+        "install" => r#"usage: sky-rs install [-h] --prefix DIR [--sha256 HEX]
+
+Install the current executable into a new absolute private prefix. --sha256
+checks the running binary before installation.
+"#,
+        "verify" => r#"usage: sky-rs verify [-h] [--base DIR]
+
+Verify the owned installation receipt and installed executable digest.
+"#,
+        "prepare-image" => r#"usage: sky-rs prepare-image [-h] [--base DIR] --project DIR --output FILE --tag TAG
+                          [--allow-unlocked] [--legacy-peer-deps]
+
+Build a pinned offline check image. This is an operator-only networked/build
+action, never a worker action.
+"#,
+        "prepare-engine" => r#"usage: sky-rs prepare-engine [-h] --install-engine
+
+Install or start the local container engine. This may request OS permissions
+and network access; it is an explicit operator-only action.
+"#,
+        "__model-worker" => "usage: sky-rs __model-worker --run DIR\n\nInternal worker entry point; do not run directly.\n",
+        _ => GLOBAL_HELP,
+    }
+}
+
+fn base_path_candidate(opts: &Opts) -> Result<PathBuf, String> {
+    opts.one("base")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("SKY_BASE").map(PathBuf::from))
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent()?.parent().map(Path::to_path_buf))
+        })
+        .ok_or_else(|| "cannot resolve installation base; pass --base".to_string())
+}
+
+fn absolute_logical_path(candidate: PathBuf) -> Result<PathBuf, String> {
+    if candidate.is_absolute() {
+        Ok(candidate)
+    } else {
+        let cwd = std::env::current_dir().map_err(|e| format!("cannot resolve cwd: {e}"))?;
+        Ok(cwd.join(candidate))
+    }
+}
+
+fn base_path(opts: &Opts) -> Result<PathBuf, String> {
+    let candidate = base_path_candidate(opts)?;
+    if candidate.exists() {
+        std::fs::canonicalize(&candidate).map_err(|e| format!("--base does not resolve: {e}"))
+    } else {
+        absolute_logical_path(candidate)
+    }
+}
+
+fn owned_installation_base_path(opts: &Opts) -> Result<PathBuf, String> {
+    // verify/uninstall own the final symlink decision. Canonicalizing here would
+    // erase a symlinked --base before install.rs can fail closed on it.
+    absolute_logical_path(base_path_candidate(opts)?)
+}
+
+fn dispatch_base_path(command: &str, opts: &Opts) -> Result<PathBuf, String> {
+    if matches!(command, "verify" | "uninstall") {
+        owned_installation_base_path(opts)
+    } else {
+        base_path(opts)
+    }
+}
+
+fn unique_id() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "{}-{}-{}",
+        std::process::id(),
+        nanos,
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn print_json(value: &sky::json::JsonValue) {
+    println!("{}", sky::json::stringify(value));
+}
+
+fn print_error_json(value: &sky::json::JsonValue) {
+    eprintln!("{}", sky::json::stringify(value));
+}
+
+fn valid_run_id(id: &str) -> bool {
+    id.len() == 36
+        && id.starts_with("run-")
+        && id.as_bytes()[4..]
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+}
+
+fn existing_policy_names(base: &Path) -> Result<BTreeSet<String>, String> {
+    let folder = base.join("policies");
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(BTreeSet::new());
+        }
+        Err(error) => return Err(format!("Cannot inspect policies: {error}")),
+    };
+    let mut names = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("Cannot inspect policies: {error}"))?;
+        names.insert(entry.file_name().to_string_lossy().into_owned());
+    }
+    Ok(names)
+}
+
+fn remove_orphan_policy(base: &Path, registration: &sky::json::JsonValue) -> Result<(), String> {
+    let policy = util::require_str(registration, "policy")?;
+    let sha = util::require_str(registration, "policy_sha256")?;
+    let name = format!("{sha}.json");
+    let folder = base.join("policies");
+    if Path::new(&policy) != folder.join(&name) {
+        return Err("Refusing to clean up an unexpected policy path".into());
+    }
+    sky::native_fs::Root::open(&folder)?.remove(&name, &sha)
+}
+
+fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
+    if command == "prepare-engine" {
+        return bootstrap::run(opts);
+    }
+    if command == "__model-worker" {
+        return Ok(worker::run(opts));
+    }
+    if command == "serve" {
+        if opts.flag("session-projects") {
+            if opts.one("policy").is_some() || opts.one("policy-sha256").is_some() {
+                return Err("Choose fixed policy or session projects".into());
+            }
+            return session_mcp::serve(&base_path(opts)?);
+        }
+        let policy = opts
+            .one("policy")
+            .ok_or("serve requires --policy <path> --policy-sha256 <sha>")?;
+        let sha = opts
+            .one("policy-sha256")
+            .ok_or("serve requires --policy <path> --policy-sha256 <sha>")?;
+        let binary = std::env::current_exe().map_err(|e| e.to_string())?;
+        return Ok(sky::mcp_server::serve_standalone(
+            Path::new(policy),
+            sha,
+            binary,
+        ));
+    }
+    if command == "install" {
+        print_json(&install::install(
+            Path::new(
+                opts.one("prefix")
+                    .ok_or("Supply --prefix /new/installation")?,
+            ),
+            opts.one("sha256"),
+        )?);
+        return Ok(0);
+    }
+
+    let base = dispatch_base_path(command, opts)?;
+    match command {
+        "verify" => {
+            print_json(&install::verify(&base)?);
+            Ok(0)
+        }
+        "prepare-image" => image::prepare(&base, opts),
+        "benchmark" => benchmark::run(&base, opts),
+        "agent-config" => {
+            println!("{}", registration::configure(&base, opts)?);
+            Ok(0)
+        }
+        "uninstall" => {
+            print_json(&install::uninstall(&base, opts)?);
+            Ok(0)
+        }
+        "work" => work::run(&base, opts),
+        "watch" => {
+            let runs = base.join("runs");
+            let target = match opts.one("run") {
+                Some(id) if valid_run_id(id) => runs.join(id),
+                Some(_) => return Err("Invalid run ID".into()),
+                None => std::fs::read_dir(&runs)
+                    .map_err(|e| e.to_string())?
+                    .filter_map(Result::ok)
+                    .filter(|e| {
+                        valid_run_id(&e.file_name().to_string_lossy())
+                            && e.file_type().is_ok_and(|t| t.is_dir())
+                            && e.path().join("events.jsonl").is_file()
+                    })
+                    .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+                    .ok_or("No runs with recorded events yet.")?
+                    .path(),
+            };
+            if !target.is_dir() {
+                return Err("Run does not exist".into());
+            }
+            live_log::run_watch(&target, !opts.flag("follow"))
+        }
+        "chatgpt-models" => {
+            let models = oauth::models(&base)?;
+            print_json(&util::obj(vec![("models", util::strings(&models))]));
+            Ok(0)
+        }
+        "chatgpt-login" => {
+            oauth::login(&base, opts.flag("new-account"))?;
+            print_json(&util::obj(vec![("ok", sky::json::JsonValue::Bool(true))]));
+            Ok(0)
+        }
+        "chatgpt-logout" => {
+            let confirmed = oauth::logout(&base)?;
+            print_json(&util::obj(vec![
+                ("ok", sky::json::JsonValue::Bool(true)),
+                (
+                    "remote_revocation_confirmed",
+                    sky::json::JsonValue::Bool(confirmed),
+                ),
+            ]));
+            Ok(0)
+        }
+        "onboard" => {
+            print_json(&guided::onboard(&base, opts)?);
+            Ok(0)
+        }
+        "connect" => {
+            print_json(&guided::connect(&base, opts)?);
+            Ok(0)
+        }
+        "demo" => {
+            let report = guided::demo(&base, opts)?;
+            print_json(&report);
+            Ok(
+                if report.get("ok").and_then(sky::json::JsonValue::as_bool) == Some(true) {
+                    0
+                } else {
+                    2
+                },
+            )
+        }
+        "agent-remove" => {
+            if let Some(project) = opts.one("project") {
+                print_json(&project_config::inspect(&base, project, true)?);
+                return Ok(0);
+            }
+            print_json(&agent::remove(&base, opts)?);
+            Ok(0)
+        }
+        "agent-init" => {
+            let integrate = opts.flag("codex") || opts.flag("project-local");
+            let preexisting = if integrate {
+                existing_policy_names(&base)?
+            } else {
+                BTreeSet::new()
+            };
+            let reg = agent::init(&base, opts)?;
+            if integrate {
+                if let Err(error) = project_config::attach(&base, opts, &reg) {
+                    if let Ok(sha) = util::require_str(&reg, "policy_sha256") {
+                        let name = format!("{sha}.json");
+                        if !preexisting.contains(&name) {
+                            if let Err(cleanup) = remove_orphan_policy(&base, &reg) {
+                                return Err(format!(
+                                    "{error}; failed to remove orphan policy: {cleanup}"
+                                ));
+                            }
+                        }
+                    }
+                    return Err(error);
+                }
+            }
+            print_json(&reg);
+            Ok(0)
+        }
+        "agent-doctor" => {
+            if let Some(project) = opts.one("project") {
+                print_json(&project_config::inspect(&base, project, false)?);
+                return Ok(0);
+            }
+            print_json(&agent::doctor(opts)?);
+            Ok(0)
+        }
+        "setup" => {
+            print_json(&config::setup(&base, opts)?);
+            Ok(0)
+        }
+        "doctor" => {
+            let (value, code) = config::doctor(&base, opts)?;
+            print_json(&value);
+            Ok(code)
+        }
+        "run" => {
+            let (_, code) = runner::run(&base, opts)?;
+            Ok(code)
+        }
+        other => Err(format!("unknown command '{other}'")),
+    }
+}
+
+fn decode_argv(raw: Vec<std::ffi::OsString>) -> Result<Vec<String>, String> {
+    raw.into_iter()
+        .enumerate()
+        .map(|(index, arg)| {
+            arg.into_string()
+                .map_err(|_| format!("argument {} must be valid UTF-8", index + 1))
+        })
+        .collect()
+}
+
+fn real_main() -> i32 {
+    let raw = match decode_argv(std::env::args_os().skip(1).collect()) {
+        Ok(raw) => raw,
+        Err(error) => {
+            print_error_json(&util::obj(vec![
+                ("ok", sky::json::JsonValue::Bool(false)),
+                ("error", util::s(error)),
+                (
+                    "next_step",
+                    util::s("Run sky-rs --help or see docs/sky-rs-port.md."),
+                ),
+            ]));
+            return 2;
+        }
+    };
+    let (command, opts) = match parse(&raw) {
+        Ok(value) => value,
+        Err(error) => {
+            print_error_json(&util::obj(vec![
+                ("ok", sky::json::JsonValue::Bool(false)),
+                ("error", util::s(error)),
+                (
+                    "next_step",
+                    util::s("Run sky-rs --help or see docs/sky-rs-port.md."),
+                ),
+            ]));
+            return 2;
+        }
+    };
+    if command == "__help" {
+        print!("{GLOBAL_HELP}");
+        return 0;
+    }
+    if opts.flag("help") {
+        print!("{}", help_text(&command));
+        return 0;
+    }
+    if command == "--version" || opts.flag("version") {
+        print_json(&util::obj(vec![
+            ("ok", sky::json::JsonValue::Bool(true)),
+            ("version", util::s(VERSION)),
+            ("name", util::s("sky-rs")),
+        ]));
+        return 0;
+    }
+    match dispatch(&command, &opts) {
+        Ok(code) => code,
+        Err(error) => {
+            let next = if matches!(command.as_str(), "setup" | "doctor") {
+                "Resolve the reported failure and rerun the same setup step."
+            } else if command == "run" {
+                "Run doctor; include run RESULT.json/stderr.log in a private bug report. Never attach keys."
+            } else {
+                "See docs/sky-rs-port.md for command usage."
+            };
+            print_error_json(&util::obj(vec![
+                ("ok", sky::json::JsonValue::Bool(false)),
+                ("error", util::s(error)),
+                ("next_step", util::s(next)),
+            ]));
+            2
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_string()).collect()
+    }
+
+    #[test]
+    fn option_token_is_not_swallowed_as_a_value() {
+        let error = parse(&argv(&["setup", "--model", "--chatgpt"])).unwrap_err();
+        assert_eq!(error, "--model requires a value");
+    }
+
+    #[test]
+    fn inline_option_like_value_remains_explicit() {
+        let (_, opts) = parse(&argv(&["setup", "--model=--chatgpt"])).unwrap();
+        assert_eq!(opts.one("model"), Some("--chatgpt"));
+    }
+
+    #[test]
+    fn unknown_options_are_scoped_to_the_command() {
+        let error = parse(&argv(&["doctor", "--model", "x"])).unwrap_err();
+        assert_eq!(error, "unknown option '--model' for command 'doctor'");
+        assert!(parse(&argv(&["setup", "--model", "x"])).is_ok());
+    }
+
+    #[test]
+    fn watch_accepts_one_positional_run_and_help_is_recognized() {
+        let (_, opts) = parse(&argv(&["watch", "run-abc", "--follow"])).unwrap();
+        assert_eq!(opts.one("run"), Some("run-abc"));
+        assert!(opts.flag("follow"));
+        let (_, opts) = parse(&argv(&["run", "--help"])).unwrap();
+        assert!(opts.flag("help"));
+        assert!(help_text("run").contains("usage: sky-rs run"));
+        assert!(GLOBAL_HELP.contains("usage: sky-rs"));
+    }
+
+    #[test]
+    fn run_ids_match_the_python_shape() {
+        assert!(valid_run_id("run-0123456789abcdef0123456789abcdef"));
+        assert!(!valid_run_id("run-0123456789ABCDEF0123456789abcdef"));
+        assert!(!valid_run_id("run-abc"));
+        assert!(!valid_run_id("run-0123456789abcdef0123456789abcdeff"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_arguments_are_controlled_decode_errors() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let error = decode_argv(vec![std::ffi::OsString::from_vec(b"bad-\xff".to_vec())])
+            .unwrap_err();
+        assert_eq!(error, "argument 1 must be valid UTF-8");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ownership_commands_preserve_the_logical_symlinked_base() {
+        use std::os::unix::fs::symlink;
+
+        let temp = util::TempDir::new().unwrap();
+        let real = temp.path().join("real-install");
+        let alias = temp.path().join("alias-install");
+        std::fs::create_dir(&real).unwrap();
+        symlink(&real, &alias).unwrap();
+        let mut opts = Opts::default();
+        opts.values.insert(
+            "base".into(),
+            vec![alias.to_str().unwrap().into()],
+        );
+
+        assert_eq!(dispatch_base_path("verify", &opts).unwrap(), alias);
+        assert_eq!(dispatch_base_path("uninstall", &opts).unwrap(), alias);
+        assert_eq!(
+            dispatch_base_path("doctor", &opts).unwrap(),
+            real.canonicalize().unwrap()
+        );
+    }
+}
+
+fn main() {
+    std::process::exit(real_main());
+}

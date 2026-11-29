@@ -331,6 +331,98 @@ fn cleanup_staged_file(
     }
 }
 
+/// How far an atomic mutation primitive progressed before it failed, and
+/// therefore what reversal state the destination is actually in.
+///
+/// A non-`Ok` return NEVER implies "nothing was mutated": the atomic exchange
+/// may already have been performed and then only partially reversed. Callers
+/// that apply and roll back several destinations (the verified-source launcher)
+/// must use this classification to fail closed instead of assuming a clean
+/// rollback. `LeftMutated` always means manual recovery is required.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutationProgress {
+    /// The atomic exchange never happened; the destination is untouched.
+    NotExchanged,
+    /// The exchange happened but the primitive verifiably reversed it: after the
+    /// inverse exchange the restored destination was re-read and matched the
+    /// original content hash, permission mode and dev/inode identity.
+    Reversed,
+    /// The exchange happened and could not be verifiably reversed; the
+    /// destination is left mutated (or its reversal could not be proven) and
+    /// requires manual recovery.
+    LeftMutated,
+}
+
+/// Structured error for the mode-fenced mutation primitives. Carries how far the
+/// primitive got so callers never mistake a partial mutation for a clean no-op.
+#[derive(Debug, Clone)]
+pub struct MutationError {
+    pub message: String,
+    pub progress: MutationProgress,
+    /// Hidden in-place recovery file name (`.sky_replace_tmp*` / `.sky_remove_tmp*`)
+    /// that survives inside the destination directory when one is preserved.
+    pub recovery: Option<String>,
+}
+
+impl MutationError {
+    pub fn not_exchanged(message: String) -> Self {
+        Self { message, progress: MutationProgress::NotExchanged, recovery: None }
+    }
+
+    pub fn reversed(message: String) -> Self {
+        Self { message, progress: MutationProgress::Reversed, recovery: None }
+    }
+
+    pub fn left_mutated(message: String, recovery: Option<String>) -> Self {
+        Self { message, progress: MutationProgress::LeftMutated, recovery }
+    }
+
+    /// True when the destination is left mutated and requires manual recovery.
+    pub fn is_left_mutated(&self) -> bool {
+        self.progress == MutationProgress::LeftMutated
+    }
+
+    /// Flatten to the legacy plain-text error for callers that only propagate a
+    /// message. The recovery location is already embedded in the text.
+    pub fn into_message(self) -> String {
+        self.message
+    }
+}
+
+impl std::fmt::Display for MutationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Everything staged and captured during the pre-exchange phase of a replace,
+/// needed to perform the atomic swap and to verify or reverse it afterwards.
+struct ReplacePrepared {
+    parent_file: File,
+    c_temp: CString,
+    c_leaf: CString,
+    temp_name: String,
+    orig_meta: CapturedMeta,
+    new_dev: u64,
+    new_ino: u64,
+    stage_mode: u32,
+    parent_dev: u64,
+    parent_ino: u64,
+}
+
+/// Everything captured during the pre-capture phase of a remove, needed to
+/// perform the atomic capture rename and to verify or reverse it afterwards.
+struct RemovePrepared {
+    parent_file: File,
+    c_leaf: CString,
+    c_capture: CString,
+    capture_name: String,
+    orig_meta: CapturedMeta,
+    orig_file: File,
+    parent_dev: u64,
+    parent_ino: u64,
+}
+
 impl Root {
     /// Public atomic replace primitive.
     pub fn replace(
@@ -339,7 +431,25 @@ impl Root {
         expected_sha256: &str,
         bytes: &[u8],
     ) -> Result<FileSnapshot, String> {
-        self.replace_bound(path, expected_sha256, bytes, None)
+        self.replace_bound(path, expected_sha256, bytes, None, None)
+            .map_err(MutationError::into_message)
+    }
+
+    /// Atomic replace with an expected permission-mode fence. The staged and
+    /// published file receives exactly this mode; a metadata-only chmod of the
+    /// target is therefore stale rather than being propagated.
+    ///
+    /// Unlike [`Root::replace`], this reports the structured [`MutationError`] so
+    /// the verified-source apply loop can tell a clean no-op apart from a
+    /// mutation that could not be reversed.
+    pub fn replace_with_mode(
+        &self,
+        path: &str,
+        expected_sha256: &str,
+        expected_mode: u32,
+        bytes: &[u8],
+    ) -> Result<FileSnapshot, MutationError> {
+        self.replace_bound(path, expected_sha256, bytes, None, Some(expected_mode))
     }
 
     pub(crate) fn replace_captured(
@@ -348,7 +458,14 @@ impl Root {
         expected: &FileSnapshot,
         bytes: &[u8],
     ) -> Result<FileSnapshot, String> {
-        self.replace_bound(path, &expected.sha256, bytes, Some(expected))
+        self.replace_bound(
+            path,
+            &expected.sha256,
+            bytes,
+            Some(expected),
+            Some(expected.mode & 0o777),
+        )
+        .map_err(MutationError::into_message)
     }
 
     fn replace_bound(
@@ -357,8 +474,77 @@ impl Root {
         expected_sha256: &str,
         bytes: &[u8],
         expected_snapshot: Option<&FileSnapshot>,
-    ) -> Result<FileSnapshot, String> {
+        expected_mode: Option<u32>,
+    ) -> Result<FileSnapshot, MutationError> {
+        // ===== Pre-exchange phase =====
+        // Every failure before the atomic RENAME_SWAP below leaves the destination
+        // byte-for-byte untouched, so all of these map to `NotExchanged`. The phase
+        // is isolated in a closure returning plain `String` errors so the existing
+        // validation and staging logic is preserved verbatim.
+        let prepared = self.prepare_replace(path, expected_sha256, bytes, expected_snapshot, expected_mode)
+            .map_err(MutationError::not_exchanged)?;
+
+        let ReplacePrepared {
+            parent_file,
+            c_temp,
+            c_leaf,
+            temp_name,
+            orig_meta,
+            new_dev,
+            new_ino,
+            stage_mode,
+            parent_dev,
+            parent_ino,
+        } = prepared;
+
+        let segments: Vec<&str> = path.split('/').collect();
+        let (ancestors, _leaf) = segments.split_at(segments.len() - 1);
+
+        // ===== Atomic exchange boundary =====
+        let swap_res = unsafe {
+            renameatx_np(
+                parent_file.as_raw_fd(),
+                c_temp.as_ptr(),
+                parent_file.as_raw_fd(),
+                c_leaf.as_ptr(),
+                RENAME_SWAP2,
+            )
+        };
+        if swap_res != 0 {
+            // The atomic swap did not happen, so the destination is still untouched.
+            let swap_err = format!("renameatx_np swap failed: {}", std::io::Error::last_os_error());
+            let cleanup_res = cleanup_staged_file(&parent_file, &temp_name, new_dev, new_ino);
+            return match cleanup_res {
+                Ok(()) => Err(MutationError::not_exchanged(swap_err)),
+                Err(clean_err) => Err(MutationError::not_exchanged(format!("{}; cleanup failed: {}", swap_err, clean_err))),
+            };
+        }
+
+        // ===== Post-exchange phase =====
+        // From here the candidate bytes are already published at the destination.
+        self.finish_replace(
+            path, expected_sha256, bytes, ancestors, &parent_file, &c_temp, &c_leaf,
+            &temp_name, &orig_meta, new_dev, new_ino, stage_mode, parent_dev, parent_ino,
+        )
+    }
+
+    /// Validate arguments, capture the target identity and stage the candidate
+    /// bytes into the hidden temporary file. Returns everything needed to perform
+    /// and verify the atomic swap. No mutation of the destination occurs here.
+    fn prepare_replace(
+        &self,
+        path: &str,
+        expected_sha256: &str,
+        bytes: &[u8],
+        expected_snapshot: Option<&FileSnapshot>,
+        expected_mode: Option<u32>,
+    ) -> Result<ReplacePrepared, String> {
         validate_replace_arguments(path, expected_sha256, bytes)?;
+        if let Some(mode) = expected_mode {
+            if mode > 0o777 {
+                return Err(format!("expected mode {:o} exceeds octal 0777", mode));
+            }
+        }
 
         self.verify_visible_root()?;
 
@@ -371,6 +557,14 @@ impl Root {
                 "expected sha256 mismatch: expected {}, got {}",
                 expected_sha256, current_snap.sha256
             ));
+        }
+        if let Some(mode) = expected_mode {
+            if current_snap.mode != mode {
+                return Err(format!(
+                    "expected mode mismatch for '{}': expected {:o}, got {:o}",
+                    path, mode, current_snap.mode
+                ));
+            }
         }
 
         if let Some(expected) = expected_snapshot {
@@ -409,6 +603,7 @@ impl Root {
         }
 
         let orig_meta = CapturedMeta::from_file_meta(&orig_meta_raw);
+        let stage_mode = expected_mode.unwrap_or(orig_meta.mode & 0o777);
 
         let pid = std::process::id();
         let ts = SystemTime::now()
@@ -455,7 +650,7 @@ impl Root {
         let new_ino = temp_meta.ino();
 
         let stage_res = (|| -> Result<(), String> {
-            let chmod_res = unsafe { fchmod(temp_file.as_raw_fd(), (orig_meta.mode & 0o777) as _) };
+            let chmod_res = unsafe { fchmod(temp_file.as_raw_fd(), stage_mode as _) };
             if chmod_res != 0 {
                 return Err(format!(
                     "failed to fchmod temporary file: {}",
@@ -499,7 +694,7 @@ impl Root {
             if current_target_snap.sha256 != expected_sha256
                 || current_target_snap.dev != orig_meta.dev
                 || current_target_snap.inode != orig_meta.ino
-                || (current_target_snap.mode & 0o777) != (orig_meta.mode & 0o777)
+                || (current_target_snap.mode & 0o777) != stage_mode
             {
                 return Err("target content or identity changed before swap".to_string());
             }
@@ -518,26 +713,43 @@ impl Root {
         let c_leaf = CString::new(leaf_name)
             .map_err(|_| "leaf name contains NUL byte".to_string())?;
 
-        let swap_res = unsafe {
-            renameatx_np(
-                parent_file.as_raw_fd(),
-                c_temp.as_ptr(),
-                parent_file.as_raw_fd(),
-                c_leaf.as_ptr(),
-                RENAME_SWAP2,
-            )
-        };
-        if swap_res != 0 {
-            let swap_err = format!("renameatx_np swap failed: {}", std::io::Error::last_os_error());
-            let cleanup_res = cleanup_staged_file(&parent_file, &temp_name, new_dev, new_ino);
-            return match cleanup_res {
-                Ok(()) => Err(swap_err),
-                Err(clean_err) => Err(format!("{}; cleanup failed: {}", swap_err, clean_err)),
-            };
-        }
+        Ok(ReplacePrepared {
+            parent_file,
+            c_temp,
+            c_leaf,
+            temp_name,
+            orig_meta,
+            new_dev,
+            new_ino,
+            stage_mode,
+            parent_dev,
+            parent_ino,
+        })
+    }
 
+    /// Post-exchange phase of the atomic replace. The candidate bytes are already
+    /// published at the destination; verify them, and on any failure reverse the
+    /// exchange and classify how far the reversal got so callers can fail closed.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_replace(
+        &self,
+        path: &str,
+        expected_sha256: &str,
+        bytes: &[u8],
+        ancestors: &[&str],
+        parent_file: &File,
+        c_temp: &CString,
+        c_leaf: &CString,
+        temp_name: &str,
+        orig_meta: &CapturedMeta,
+        new_dev: u64,
+        new_ino: u64,
+        stage_mode: u32,
+        parent_dev: u64,
+        parent_ino: u64,
+    ) -> Result<FileSnapshot, MutationError> {
         let post_swap_closure = (|| -> Result<FileSnapshot, String> {
-            read_and_verify_backup(&parent_file, &temp_name, expected_sha256, &orig_meta)?;
+            read_and_verify_backup(parent_file, temp_name, expected_sha256, orig_meta)?;
 
             let post_snap = self
                 .read(path, MAX_REPLACE_LIMIT)?
@@ -552,10 +764,10 @@ impl Root {
                     new_dev, new_ino, post_snap.dev, post_snap.inode
                 ));
             }
-            if (post_snap.mode & 0o777) != (orig_meta.mode & 0o777) {
+            if (post_snap.mode & 0o777) != stage_mode {
                 return Err(format!(
                     "target mode drift after swap: expected {:o}, got {:o}",
-                    orig_meta.mode & 0o777,
+                    stage_mode,
                     post_snap.mode & 0o777
                 ));
             }
@@ -573,7 +785,7 @@ impl Root {
                 .sync_all()
                 .map_err(|e| format!("failed to sync parent directory before backup removal: {}", e))?;
 
-            let final_backup_file = open_hidden_descriptor(&parent_file, &temp_name)?;
+            let final_backup_file = open_hidden_descriptor(parent_file, temp_name)?;
             let final_backup_meta = final_backup_file
                 .metadata()
                 .map_err(|e| format!("failed to stat final backup before unlink: {}", e))?;
@@ -603,25 +815,25 @@ impl Root {
         match post_swap_closure {
             Ok(snap) => Ok(snap),
             Err(verify_err) => {
-                let target_file_res = open_hidden_descriptor(&parent_file, leaf_name);
-                let backup_file_res = open_hidden_descriptor(&parent_file, &temp_name);
-
-                let can_rollback = match (&target_file_res, &backup_file_res) {
-                    (Ok(t_file), Ok(b_file)) => {
-                        let t_meta = t_file.metadata().ok();
-                        let b_meta = b_file.metadata().ok();
-                        match (t_meta, b_meta) {
-                            (Some(tm), Some(bm)) => {
-                                tm.dev() == new_dev
-                                    && tm.ino() == new_ino
-                                    && bm.dev() == orig_meta.dev
-                                    && bm.ino() == orig_meta.ino
-                            }
-                            _ => false,
-                        }
-                    }
-                    _ => false,
-                };
+                let candidate_sha256 = sha256::hex(bytes);
+                let target_still_exact = self
+                    .read(path, MAX_REPLACE_LIMIT)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|snap| {
+                        snap.sha256 == candidate_sha256
+                            && snap.dev == new_dev
+                            && snap.inode == new_ino
+                            && (snap.mode & 0o777) == stage_mode
+                    });
+                let backup_still_exact = read_and_verify_backup(
+                    parent_file,
+                    temp_name,
+                    expected_sha256,
+                    orig_meta,
+                )
+                .is_ok();
+                let can_rollback = target_still_exact && backup_still_exact;
 
                 if can_rollback {
                     let swap_back = unsafe {
@@ -634,26 +846,59 @@ impl Root {
                         )
                     };
                     if swap_back != 0 {
-                        return Err(format!(
-                            "{}; rollback swap failed: {}; recovery temp preserved at '{}'",
-                            verify_err,
-                            std::io::Error::last_os_error(),
-                            temp_name
+                        return Err(MutationError::left_mutated(
+                            format!(
+                                "{}; rollback swap failed: {}; recovery temp preserved at '{}'",
+                                verify_err,
+                                std::io::Error::last_os_error(),
+                                temp_name
+                            ),
+                            Some(temp_name.to_string()),
                         ));
                     }
 
-                    let clean_res = cleanup_staged_file(&parent_file, &temp_name, new_dev, new_ino);
+                    // BUG 2 fix: the inverse exchange is not proof of restoration.
+                    // A mode-only (or content) corruption landing in the inverse-swap
+                    // window is adopted into the "restored" destination, so re-read the
+                    // restored destination and require the original content hash,
+                    // permission mode and dev/inode identity before trusting reversal.
+                    // Anything less must fail closed as `LeftMutated` rather than be
+                    // reported as a clean rollback.
+                    let restored_exact = self
+                        .read(path, MAX_REPLACE_LIMIT)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|snap| {
+                            snap.sha256 == expected_sha256
+                                && snap.dev == orig_meta.dev
+                                && snap.inode == orig_meta.ino
+                                && (snap.mode & 0o777) == (orig_meta.mode & 0o777)
+                        });
+                    if !restored_exact {
+                        return Err(MutationError::left_mutated(
+                            format!(
+                                "{}; rollback restore validation failed: restored destination does not match original content/mode/identity; recovery temp preserved at '{}'",
+                                verify_err, temp_name
+                            ),
+                            Some(temp_name.to_string()),
+                        ));
+                    }
+
+                    let clean_res = cleanup_staged_file(parent_file, temp_name, new_dev, new_ino);
                     match clean_res {
-                        Ok(()) => Err(verify_err),
-                        Err(clean_err) => Err(format!(
+                        Ok(()) => Err(MutationError::reversed(verify_err)),
+                        Err(clean_err) => Err(MutationError::reversed(format!(
                             "{}; rollback succeeded but temp cleanup failed: {}",
                             verify_err, clean_err
-                        )),
+                        ))),
                     }
                 } else {
-                    Err(format!(
-                        "{}; rollback skipped due to identity conflict; recovery location preserved at '{}'",
-                        verify_err, temp_name
+                    Err(MutationError::left_mutated(
+                        format!(
+                            "{}; rollback skipped due to identity conflict; recovery location preserved at '{}'",
+                            verify_err, temp_name
+                        ),
+                        Some(temp_name.to_string()),
                     ))
                 }
             }
@@ -662,7 +907,22 @@ impl Root {
 
     /// Public atomic remove primitive.
     pub fn remove(&self, path: &str, expected_sha256: &str) -> Result<(), String> {
-        self.remove_bound(path, expected_sha256, None)
+        self.remove_bound(path, expected_sha256, None, None)
+            .map_err(MutationError::into_message)
+    }
+
+    /// Atomic remove with a permission-mode fence, used before rollback so a
+    /// metadata-only destination change is treated as a conflict.
+    ///
+    /// Like [`Root::replace_with_mode`], this reports the structured
+    /// [`MutationError`] so the apply loop can fail closed on a partial mutation.
+    pub fn remove_with_mode(
+        &self,
+        path: &str,
+        expected_sha256: &str,
+        expected_mode: u32,
+    ) -> Result<(), MutationError> {
+        self.remove_bound(path, expected_sha256, None, Some(expected_mode))
     }
 
     pub(crate) fn remove_captured(
@@ -670,7 +930,8 @@ impl Root {
         path: &str,
         expected: &FileSnapshot,
     ) -> Result<(), String> {
-        self.remove_bound(path, &expected.sha256, Some(expected))
+        self.remove_bound(path, &expected.sha256, Some(expected), Some(expected.mode & 0o777))
+            .map_err(MutationError::into_message)
     }
 
     fn remove_bound(
@@ -678,8 +939,69 @@ impl Root {
         path: &str,
         expected_sha256: &str,
         expected_snapshot: Option<&FileSnapshot>,
-    ) -> Result<(), String> {
+        expected_mode: Option<u32>,
+    ) -> Result<(), MutationError> {
+        // ===== Pre-capture phase =====
+        // Every failure before the atomic capture rename below leaves the
+        // destination present and untouched, so all of these map to `NotExchanged`.
+        let prepared = self
+            .prepare_remove(path, expected_sha256, expected_snapshot, expected_mode)
+            .map_err(MutationError::not_exchanged)?;
+
+        let RemovePrepared {
+            parent_file,
+            c_leaf,
+            c_capture,
+            capture_name,
+            orig_meta,
+            orig_file,
+            parent_dev,
+            parent_ino,
+        } = prepared;
+
+        let segments: Vec<&str> = path.split('/').collect();
+        let (ancestors, _leaf) = segments.split_at(segments.len() - 1);
+
+        // ===== Atomic capture boundary =====
+        let cap_res = unsafe {
+            renameatx_np(
+                parent_file.as_raw_fd(),
+                c_leaf.as_ptr(),
+                parent_file.as_raw_fd(),
+                c_capture.as_ptr(),
+                RENAME_EXCL4,
+            )
+        };
+        if cap_res != 0 {
+            // The capture rename is atomic; a failure means no mutation happened.
+            return Err(MutationError::not_exchanged(format!(
+                "renameatx_np capture failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+
+        // ===== Post-capture phase =====
+        self.finish_remove(
+            path, expected_sha256, ancestors, &parent_file, &c_leaf, &c_capture,
+            &capture_name, &orig_meta, orig_file, parent_dev, parent_ino,
+        )
+    }
+
+    /// Validate arguments and capture the target identity for a remove. No
+    /// mutation of the destination occurs here.
+    fn prepare_remove(
+        &self,
+        path: &str,
+        expected_sha256: &str,
+        expected_snapshot: Option<&FileSnapshot>,
+        expected_mode: Option<u32>,
+    ) -> Result<RemovePrepared, String> {
         validate_replace_arguments(path, expected_sha256, &[])?;
+        if let Some(mode) = expected_mode {
+            if mode > 0o777 {
+                return Err(format!("expected mode {:o} exceeds octal 0777", mode));
+            }
+        }
 
         self.verify_visible_root()?;
 
@@ -692,6 +1014,14 @@ impl Root {
                 "expected sha256 mismatch: expected {}, got {}",
                 expected_sha256, current_snap.sha256
             ));
+        }
+        if let Some(mode) = expected_mode {
+            if current_snap.mode != mode {
+                return Err(format!(
+                    "expected mode mismatch for '{}': expected {:o}, got {:o}",
+                    path, mode, current_snap.mode
+                ));
+            }
         }
 
         if let Some(expected) = expected_snapshot {
@@ -754,26 +1084,41 @@ impl Root {
         let c_capture = CString::new(capture_name.as_bytes())
             .map_err(|_| "capture name contains NUL byte".to_string())?;
 
-        let cap_res = unsafe {
-            renameatx_np(
-                parent_file.as_raw_fd(),
-                c_leaf.as_ptr(),
-                parent_file.as_raw_fd(),
-                c_capture.as_ptr(),
-                RENAME_EXCL4,
-            )
-        };
-        if cap_res != 0 {
-            return Err(format!(
-                "renameatx_np capture failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
+        Ok(RemovePrepared {
+            parent_file,
+            c_leaf,
+            c_capture,
+            capture_name,
+            orig_meta,
+            orig_file,
+            parent_dev,
+            parent_ino,
+        })
+    }
 
+    /// Post-capture phase of the atomic remove. The destination has already been
+    /// renamed away into the hidden capture file; verify the absence, unlink the
+    /// capture, and on any failure reverse the capture and classify how far the
+    /// reversal got so callers can fail closed.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_remove(
+        &self,
+        path: &str,
+        expected_sha256: &str,
+        ancestors: &[&str],
+        parent_file: &File,
+        c_leaf: &CString,
+        c_capture: &CString,
+        capture_name: &str,
+        orig_meta: &CapturedMeta,
+        orig_file: File,
+        parent_dev: u64,
+        parent_ino: u64,
+    ) -> Result<(), MutationError> {
         let orig_file_held = orig_file;
 
         let post_capture_closure = (|| -> Result<(), String> {
-            read_and_verify_backup(&parent_file, &capture_name, expected_sha256, &orig_meta)?;
+            read_and_verify_backup(parent_file, capture_name, expected_sha256, orig_meta)?;
 
             // Root.read(originalpath) must be None
             let absent_snap = self.read(path, MAX_REPLACE_LIMIT)?;
@@ -796,7 +1141,7 @@ impl Root {
                 .map_err(|e| format!("failed to sync parent directory before backup removal: {}", e))?;
 
             // Final identity gate immediately before unlink: reopen VISIBLE capture name via same parent
-            let final_backup_file = open_hidden_descriptor(&parent_file, &capture_name)?;
+            let final_backup_file = open_hidden_descriptor(parent_file, capture_name)?;
             let final_backup_meta = final_backup_file
                 .metadata()
                 .map_err(|e| format!("failed to stat final backup before unlink: {}", e))?;
@@ -827,7 +1172,7 @@ impl Root {
         match post_capture_closure {
             Ok(()) => Ok(()),
             Err(verify_err) => {
-                let backup_file_res = open_hidden_descriptor(&parent_file, &capture_name);
+                let backup_file_res = open_hidden_descriptor(parent_file, capture_name);
                 let can_restore = match backup_file_res {
                     Ok(b_file) => match b_file.metadata() {
                         Ok(bm) => bm.dev() == orig_meta.dev && bm.ino() == orig_meta.ino,
@@ -848,19 +1193,49 @@ impl Root {
                         )
                     };
                     if restore_res != 0 {
-                        Err(format!(
-                            "{}; restore failed: {}; recovery capture preserved at '{}'",
-                            verify_err,
-                            std::io::Error::last_os_error(),
-                            capture_name
+                        Err(MutationError::left_mutated(
+                            format!(
+                                "{}; restore failed: {}; recovery capture preserved at '{}'",
+                                verify_err,
+                                std::io::Error::last_os_error(),
+                                capture_name
+                            ),
+                            Some(capture_name.to_string()),
                         ))
                     } else {
-                        Err(verify_err)
+                        // BUG 2 fix: the restore rename is not proof of restoration.
+                        // Re-read the restored destination and require the original
+                        // content hash, permission mode and dev/inode identity before
+                        // trusting the reversal; otherwise fail closed as `LeftMutated`.
+                        let restored_exact = self
+                            .read(path, MAX_REPLACE_LIMIT)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|snap| {
+                                snap.sha256 == expected_sha256
+                                    && snap.dev == orig_meta.dev
+                                    && snap.inode == orig_meta.ino
+                                    && (snap.mode & 0o777) == (orig_meta.mode & 0o777)
+                            });
+                        if !restored_exact {
+                            Err(MutationError::left_mutated(
+                                format!(
+                                    "{}; restore validation failed: restored destination does not match original content/mode/identity; recovery capture preserved at '{}'",
+                                    verify_err, capture_name
+                                ),
+                                Some(capture_name.to_string()),
+                            ))
+                        } else {
+                            Err(MutationError::reversed(verify_err))
+                        }
                     }
                 } else {
-                    Err(format!(
-                        "{}; restore skipped due to identity conflict; recovery location preserved at '{}'",
-                        verify_err, capture_name
+                    Err(MutationError::left_mutated(
+                        format!(
+                            "{}; restore skipped due to identity conflict; recovery location preserved at '{}'",
+                            verify_err, capture_name
+                        ),
+                        Some(capture_name.to_string()),
                     ))
                 }
             }
@@ -1057,6 +1432,160 @@ mod tests {
         assert!(orig_path.exists());
 
         let _ = fs::remove_dir_all(&canonical_root);
+    }
+
+    #[test]
+    fn test_replace_and_remove_with_mode_reject_metadata_only_staleness() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "sky_test_mode_fence_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let canonical_root = fs::canonicalize(&temp_dir).unwrap();
+        let root = Root::open(&canonical_root).unwrap();
+        let snap = root.create("file.txt", b"original", 0o644).unwrap();
+        let path = canonical_root.join("file.txt");
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+        let stale = root.replace_with_mode("file.txt", &snap.sha256, 0o644, b"changed");
+        assert!(stale.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o777);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let replaced = root
+            .replace_with_mode("file.txt", &snap.sha256, 0o644, b"changed")
+            .unwrap();
+        assert_eq!(replaced.bytes, b"changed");
+        assert_eq!(replaced.mode, 0o644);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(root.remove_with_mode("file.txt", &replaced.sha256, 0o644).is_err());
+        assert!(path.exists());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(root.remove_with_mode("file.txt", &replaced.sha256, 0o644).is_ok());
+        assert!(!path.exists());
+
+        let _ = fs::remove_dir_all(&canonical_root);
+    }
+
+    fn test_root(tag: &str) -> (std::path::PathBuf, Root) {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "sky_test_progress_{tag}_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let canonical_root = fs::canonicalize(&temp_dir).unwrap();
+        let root = Root::open(&canonical_root).unwrap();
+        (canonical_root, root)
+    }
+
+    // BUG 1 regression: a failure before the atomic exchange must be classified
+    // `NotExchanged` with no recovery file, so the apply loop can trust that the
+    // destination is byte-for-byte untouched and never miscount it as a mutation.
+    #[test]
+    fn pre_exchange_failures_are_classified_not_exchanged() {
+        let (dir, root) = test_root("preexchange");
+        let snap = root.create("file.txt", b"original", 0o644).unwrap();
+        let path = dir.join("file.txt");
+        let zeros = "0".repeat(64);
+
+        // Missing target.
+        let err = root.replace_with_mode("missing.txt", &zeros, 0o644, b"x").unwrap_err();
+        assert_eq!(err.progress, MutationProgress::NotExchanged);
+        assert!(!err.is_left_mutated());
+        assert_eq!(err.recovery, None);
+
+        // Content-hash mismatch (stale expectation).
+        let err = root.replace_with_mode("file.txt", &zeros, 0o644, b"x").unwrap_err();
+        assert_eq!(err.progress, MutationProgress::NotExchanged);
+        assert_eq!(err.recovery, None);
+
+        // Mode mismatch is also a pre-exchange fence.
+        let err = root.replace_with_mode("file.txt", &snap.sha256, 0o600, b"x").unwrap_err();
+        assert_eq!(err.progress, MutationProgress::NotExchanged);
+
+        // remove_with_mode pre-capture failures classify the same way.
+        let err = root.remove_with_mode("file.txt", &zeros, 0o644).unwrap_err();
+        assert_eq!(err.progress, MutationProgress::NotExchanged);
+        let err = root.remove_with_mode("file.txt", &snap.sha256, 0o600).unwrap_err();
+        assert_eq!(err.progress, MutationProgress::NotExchanged);
+
+        // Nothing was mutated: the destination keeps its original bytes and mode.
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert!(path.exists());
+
+        // A successful operation returns Ok rather than a progress error.
+        let ok = root.replace_with_mode("file.txt", &snap.sha256, 0o644, b"changed");
+        assert!(ok.is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // BUG 1/2 regression: when a concurrent metadata-only corruption lands in the
+    // post-exchange window, the primitive must never report success while the
+    // destination is corrupted — it either reverses verifiably (`Reversed`) or
+    // reports `LeftMutated` with a recovery location. This loops because the exact
+    // window is narrow; the fail-closed invariant is asserted on every iteration
+    // regardless of whether the race is hit, so the test is not timing-flaky.
+    #[test]
+    fn post_exchange_corruption_is_never_adopted_silently() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+        use std::sync::Arc;
+
+        for _ in 0..40 {
+            let (dir, root) = test_root("postexchange");
+            let snap = root.create("target.txt", b"original", 0o644).unwrap();
+            let path = dir.join("target.txt");
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_thread = Arc::clone(&stop);
+            let path_thread = path.clone();
+            // Continuously chmod the destination; in the post-exchange window this
+            // either trips the post-swap validation or corrupts the inverse swap.
+            let beater = std::thread::spawn(move || {
+                while !stop_thread.load(AtomicOrdering::Relaxed) {
+                    let _ = fs::set_permissions(&path_thread, fs::Permissions::from_mode(0o600));
+                    let _ = fs::set_permissions(&path_thread, fs::Permissions::from_mode(0o644));
+                }
+            });
+
+            let outcome = root.replace_with_mode("target.txt", &snap.sha256, 0o644, b"candidate");
+            stop.store(true, AtomicOrdering::Relaxed);
+            beater.join().unwrap();
+
+            match outcome {
+                Ok(snap_out) => {
+                    // A clean success must really be clean: candidate bytes, correct mode.
+                    assert_eq!(snap_out.bytes, b"candidate");
+                    assert_eq!(fs::read(&path).unwrap(), b"candidate");
+                    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+                }
+                Err(err) => {
+                    // Any failure is classified. If the destination is corrupted it must
+                    // be `LeftMutated` and reference a recovery location; if the primitive
+                    // reversed verifiably the destination is original again.
+                    if err.is_left_mutated() {
+                        assert!(err.recovery.is_some(), "left-mutated must reference recovery temp");
+                    }
+                    // In all error cases the destination is never silently half-written:
+                    // it is either original, or the error is `LeftMutated` (fail closed).
+                    if !err.is_left_mutated() {
+                        assert_eq!(fs::read(&path).unwrap(), b"original");
+                        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+                    }
+                }
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
 

@@ -91,6 +91,13 @@ pub fn execute_until(
     cancel: &AtomicBool,
     deadline: Deadline,
 ) -> Result<CommandReceipt, String> {
+    if crate::builtin_check::supported(&row.argv) {
+        check(cancel,deadline)?;
+        return crate::builtin_check::run(&row.argv,paths);
+    }
+    if std::env::var_os("SKY_STANDALONE_OCI").is_some() {
+        return crate::container_engine::execute(row, paths, cancel, deadline);
+    }
     check(cancel, deadline)?;
     let started = Instant::now();
     let normalized = (row.argv.len() == 4 && row.argv[1] == "-I" && row.argv[2] == "-c")

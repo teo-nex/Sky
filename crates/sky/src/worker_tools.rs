@@ -221,11 +221,6 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
             self.session.gate.close();
             return Err("deadline expired".to_string());
         }
-        if let Err(e) = self.prepared.verify() {
-            self.poisoned = true;
-            self.session.gate.close();
-            return Err(e);
-        }
         let pkg = match Package::collect(&self.prepared) {
             Ok(p) => p,
             Err(e) => {
@@ -398,11 +393,11 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
             return error_response(Some(id), CANCELLED);
         }
 
-        let pre_verify = self.prepared.verify();
-        let pre_rev = checks::workspace_revision(&self.prepared);
-        let initial_rev = match (pre_verify, pre_rev) {
-            (Ok(()), Ok(r)) => r,
-            _ => {
+        // workspace_revision opens with the same prepared.verify internally;
+        // a separate outer verify in the same window is a literal duplicate.
+        let initial_rev = match checks::workspace_revision(&self.prepared) {
+            Ok(r) => r,
+            Err(_) => {
                 self.session.gate.close();
                 self.poisoned = true;
                 return error_response(Some(id), INTEGRITY_ERROR);
@@ -424,13 +419,13 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
 
         let exec_res = crate::command::execute_until(&execution_row, &command_paths, cancel, work_deadline);
 
-        let post_verify = self.prepared.verify();
+        // workspace_revision opens with the same prepared.verify internally;
+        // a separate outer verify in the same window is a literal duplicate.
         let post_rev = checks::workspace_revision(&self.prepared);
-        let integrity_ok = post_verify.is_ok()
-            && match &post_rev {
-                Ok(r) => r == &initial_rev,
-                Err(_) => false,
-            };
+        let integrity_ok = match &post_rev {
+            Ok(r) => r == &initial_rev,
+            Err(_) => false,
+        };
 
         if !integrity_ok {
             self.session.gate.close();
@@ -551,11 +546,11 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
             return error_response(Some(id), CANCELLED);
         }
 
-        let pre_verify = self.prepared.verify();
-        let pre_rev = checks::workspace_revision(&self.prepared);
-        let initial_rev = match (pre_verify, pre_rev) {
-            (Ok(()), Ok(r)) => r,
-            _ => {
+        // workspace_revision opens with the same prepared.verify internally;
+        // a separate outer verify in the same window is a literal duplicate.
+        let initial_rev = match checks::workspace_revision(&self.prepared) {
+            Ok(r) => r,
+            Err(_) => {
                 self.session.gate.close();
                 self.poisoned = true;
                 return error_response(Some(id), INTEGRITY_ERROR);
@@ -626,13 +621,13 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
             }
         }
 
-        let post_verify = self.prepared.verify();
+        // workspace_revision opens with the same prepared.verify internally;
+        // a separate outer verify in the same window is a literal duplicate.
         let post_rev = checks::workspace_revision(&self.prepared);
-        let integrity_ok = post_verify.is_ok()
-            && match &post_rev {
-                Ok(r) => r == &initial_rev,
-                Err(_) => false,
-            };
+        let integrity_ok = match &post_rev {
+            Ok(r) => r == &initial_rev,
+            Err(_) => false,
+        };
 
         if !integrity_ok {
             self.session.gate.close();
@@ -673,6 +668,9 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
 }
 
 fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>, String> {
+    if crate::command::uses_macos_sandbox() || std::env::var_os("SKY_STANDALONE_OCI").is_some() || crate::builtin_check::supported(argv) {
+        return checks::validate_and_normalize_argv(argv).map_err(|_| UNSUPPORTED_COMMAND_CAPABILITY.to_string());
+    }
     if argv.is_empty() {
         return Err(UNSUPPORTED_COMMAND_CAPABILITY.to_string());
     }
@@ -1274,11 +1272,11 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
             return error_response(Some(id), CANCELLED);
         }
 
-        let pre_verify = self.prepared.verify();
-        let pre_rev = checks::workspace_revision(&self.prepared);
-        let initial_rev = match (pre_verify, pre_rev) {
-            (Ok(()), Ok(r)) => r,
-            _ => {
+        // workspace_revision opens with the same prepared.verify internally;
+        // a separate outer verify in the same window is a literal duplicate.
+        let initial_rev = match checks::workspace_revision(&self.prepared) {
+            Ok(r) => r,
+            Err(_) => {
                 self.session.gate.close();
                 self.poisoned = true;
                 return error_response(Some(id), INTEGRITY_ERROR);
@@ -1362,13 +1360,13 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
             return error_response(Some(id), INTEGRITY_ERROR);
         }
 
-        let post_verify = self.prepared.verify();
+        // workspace_revision opens with the same prepared.verify internally;
+        // a separate outer verify in the same window is a literal duplicate.
         let post_rev = checks::workspace_revision(&self.prepared);
-        let integrity_ok = post_verify.is_ok()
-            && match &post_rev {
-                Ok(r) => r == &initial_rev,
-                Err(_) => false,
-            };
+        let integrity_ok = match &post_rev {
+            Ok(r) => r == &initial_rev,
+            Err(_) => false,
+        };
 
         if !integrity_ok {
             self.session.gate.close();
@@ -1813,6 +1811,17 @@ mod request_deadline_tests {
         assert_eq!(result.get("code").and_then(JsonValue::as_str), Some(BUDGET_EXHAUSTED));
         assert_eq!(fs::read_to_string(tools.prepared().workspace().join("value.py")).unwrap(), "value = 0\n");
         assert!(tools.package().is_err());
+    }
+
+    #[test]
+    fn packaging_source_drift_preserves_error_and_poisons_session() {
+        let (_fixture, mut tools) = Fixture::open();
+        fs::write(tools.prepared().source_project().join("value.py"), b"value = 1\n").unwrap();
+        let expected = tools.prepared().verify().unwrap_err();
+
+        assert_eq!(tools.package().err().as_deref(), Some(expected.as_str()));
+        assert!(tools.poisoned);
+        assert!(tools.session.gate.is_terminal());
     }
 
     #[test]

@@ -1,0 +1,1042 @@
+//! One authenticated loopback route per worker. Only this process holds the upstream key.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use sky::json::{self, JsonValue};
+
+use super::net;
+
+const MAX_HEADER: usize = 16 * 1024;
+const MAX_REQUEST: usize = 512_000;
+const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+const MAX_TURNS: usize = 32;
+// Matches the worker's standard turn budget: the bridge must not cut off a
+// turn the worker would still accept. Python left direct gateways unwrapped,
+// so the effective ceiling there was the same worker deadline.
+const TURN_TIMEOUT: Duration = Duration::from_secs(600);
+const LOCAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub fn endpoint(base: &str) -> Result<net::Url, String> {
+    let invalid = "Expected an HTTPS provider base URL without userinfo, query or fragment";
+    // Python parity (beta/custom_provider.py:40-42): plain HTTP upstreams are
+    // allowed only for loopback hosts; everything remote requires HTTPS.
+    let loopback = base.starts_with("http://127.0.0.1") || base.starts_with("http://localhost");
+    if !base.starts_with("https://") && !loopback {
+        return Err(invalid.into());
+    }
+    let url = net::parse_url(&format!("{}/chat/completions", base.trim_end_matches('/')))
+        .map_err(|_| invalid)?;
+    if !url.https && !url.is_loopback() {
+        return Err(invalid.into());
+    }
+    Ok(url)
+}
+
+enum Upstream {
+    Remote(net::Url, String),
+    ChatGpt(PathBuf),
+    Relay(super::relay::Relay),
+}
+
+pub struct Bridge {
+    pub url: String,
+    pub token: String,
+    port: u16,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        // Wake the accept loop instead of waiting out its poll interval.
+        if let Ok(mut hint) = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)) {
+            let _ = hint.write_all(b"X");
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Bridge {
+    pub fn relay(root: PathBuf, model: &str) -> Result<Self, String> {
+        Self::listen(
+            Upstream::Relay(super::relay::Relay::new(root)?),
+            model,
+            Duration::from_secs(600),
+        )
+    }
+
+    pub fn chatgpt(base: PathBuf, model: &str, seconds: u64) -> Result<Self, String> {
+        Self::listen(Upstream::ChatGpt(base), model, Duration::from_secs(seconds))
+    }
+
+    pub fn start(base: &str, model: &str, key_env: &str) -> Result<Self, String> {
+        let upstream = if let Some(port) = base
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|s| s.strip_suffix("/v1"))
+        {
+            let port: u16 = port
+                .parse()
+                .ok()
+                .filter(|n| *n != 0)
+                .ok_or("Invalid local gateway port")?;
+            net::parse_url(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
+                .map_err(|_| "Invalid gateway URL")?
+        } else {
+            endpoint(base)?
+        };
+        let secret = std::env::var(key_env).map_err(|_| "Missing provider credential")?;
+        if secret.is_empty() || secret.len() > 4096 || !secret.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err("Invalid provider credential".into());
+        }
+        Self::listen(Upstream::Remote(upstream, secret), model, TURN_TIMEOUT)
+    }
+
+    fn listen(upstream: Upstream, model: &str, budget: Duration) -> Result<Self, String> {
+        let mut bytes = [0; 32];
+        sky::secutil::fill_random(&mut bytes).map_err(|_| "Cannot generate bridge credential")?;
+        let token = sky::sha256::hex(&bytes);
+        let listener =
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "Cannot bind worker route")?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| "Cannot configure worker route")?;
+        let port = listener
+            .local_addr()
+            .map_err(|_| "Missing worker route address")?
+            .port();
+        let bearer = format!("Bearer {token}");
+        let model = model.to_owned();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("sky-provider-bridge".into())
+            .spawn(move || serve(listener, &bearer, &model, upstream, budget, flag))
+            .map_err(|_| "Cannot start provider bridge")?;
+        Ok(Self {
+            url: format!("http://127.0.0.1:{port}/v1"),
+            token,
+            port,
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+fn serve(
+    listener: TcpListener,
+    bearer: &str,
+    model: &str,
+    upstream: Upstream,
+    budget: Duration,
+    stop: Arc<AtomicBool>,
+) {
+    // The conversation and turn counter are shared: ChatGPT continuity is
+    // per-bridge, and the turn budget is global. Connections themselves run
+    // on their own threads so a stalled or idle peer cannot starve the worker.
+    let shared = Arc::new(std::sync::Mutex::new((
+        super::responses::Conversation::default(),
+        0usize,
+    )));
+    let upstream = Arc::new(upstream);
+    let bearer = Arc::new(bearer.to_string());
+    let model = Arc::new(model.to_string());
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        let accepted = listener.accept();
+        let socket = match accepted {
+            Ok((socket, _)) => socket,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(15));
+                continue;
+            }
+            Err(_) => return,
+        };
+        let shared = shared.clone();
+        let upstream = upstream.clone();
+        let bearer = bearer.clone();
+        let model = model.clone();
+        std::thread::spawn(move || {
+            serve_connection(socket, &bearer, &model, &upstream, budget, &shared);
+        });
+    }
+}
+
+fn serve_connection(
+    mut socket: TcpStream,
+    bearer: &str,
+    model: &str,
+    upstream: &Upstream,
+    budget: Duration,
+    shared: &std::sync::Mutex<(super::responses::Conversation, usize)>,
+) {
+    let _ = socket.set_read_timeout(Some(LOCAL_TIMEOUT));
+    let _ = socket.set_write_timeout(Some(LOCAL_TIMEOUT));
+    // The Python custom bridge strips reasoning_effort for remote providers;
+    // the ChatGPT adapter forwards it. Match that split.
+    let strip_reasoning = matches!(upstream, Upstream::Remote(_, _));
+    let body = match read_request(&mut socket, bearer, model, strip_reasoning) {
+        Ok(body) => body,
+        Err(code) => {
+            reject(&mut socket, code);
+            return;
+        }
+    };
+    if matches!(upstream, Upstream::Remote(_, _)) {
+        let mut guard = match shared.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                reject(&mut socket, 502);
+                return;
+            }
+        };
+        let (_, turns) = &mut *guard;
+        if *turns >= MAX_TURNS {
+            reject(&mut socket, 429);
+            return;
+        }
+        *turns += 1;
+    }
+    // Once streaming starts, a failure must leave the message incomplete.
+    // Never turn a truncated response into a successful zero-sized final chunk.
+    let deadline = Instant::now() + budget;
+    match upstream {
+        Upstream::Remote(url, secret) => {
+            let _ = forward(url, secret, body, &mut socket, deadline);
+        }
+        Upstream::ChatGpt(base) => {
+            let result = {
+                let mut guard = match shared.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => {
+                        reject(&mut socket, 502);
+                        return;
+                    }
+                };
+                let (conversation, turns) = &mut *guard;
+                if *turns >= MAX_TURNS {
+                    reject(&mut socket, 429);
+                    return;
+                }
+                *turns += 1;
+                conversation.turn(base, &body, deadline)
+            };
+            match result {
+                Ok((status, wire)) => {
+                    let header = format!("HTTP/1.1 {status} Response\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", wire.len());
+                    let _ = socket
+                        .write_all(header.as_bytes())
+                        .and_then(|_| socket.write_all(&wire));
+                }
+                Err(code) => reject(&mut socket, code),
+            }
+        }
+        Upstream::Relay(relay) => {
+            {
+                let mut guard = match shared.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => {
+                        reject(&mut socket, 502);
+                        return;
+                    }
+                };
+                let (_, turns) = &mut *guard;
+                if *turns >= MAX_TURNS {
+                    reject(&mut socket, 429);
+                    return;
+                }
+                *turns += 1;
+            }
+            match relay.request(body) {
+                Ok((status, wire)) => {
+                    let header = format!("HTTP/1.1 {status} Response\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", wire.len());
+                    let _ = socket
+                        .write_all(header.as_bytes())
+                        .and_then(|_| socket.write_all(&wire));
+                }
+                Err(code) => reject(&mut socket, code),
+            }
+        }
+    }
+}
+
+fn read_request(
+    socket: &mut TcpStream,
+    bearer: &str,
+    model: &str,
+    strip_reasoning: bool,
+) -> Result<Vec<u8>, u16> {
+    let head = net::read_request_head(socket, MAX_HEADER).map_err(|_| 400u16)?;
+    if head.method != "POST" || head.path != "/v1/chat/completions" {
+        return Err(400);
+    }
+    let mut authorized = None;
+    let mut length = None;
+    for (name, value) in &head.headers {
+        if name == "authorization" {
+            if authorized.is_some() {
+                return Err(400);
+            }
+            authorized = Some(sky::secutil::ct_eq(bearer.as_bytes(), value));
+        } else if name == "content-length" {
+            if length.is_some() || !value.iter().all(u8::is_ascii_digit) {
+                return Err(400);
+            }
+            length = Some(
+                std::str::from_utf8(value)
+                    .ok()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .ok_or(400u16)?,
+            );
+        } else if name == "transfer-encoding" {
+            return Err(400);
+        }
+    }
+    if authorized != Some(true) {
+        return Err(403);
+    }
+    let length = length
+        .filter(|n| (1..=MAX_REQUEST).contains(n))
+        .ok_or(400u16)?;
+    let mut body = head.rest;
+    if body.len() > length {
+        return Err(400);
+    }
+    while body.len() < length {
+        let mut buf = [0u8; 8192];
+        let want = (length - body.len()).min(buf.len());
+        let n = socket.read(&mut buf[..want]).map_err(|_| 400u16)?;
+        if n == 0 {
+            return Err(400);
+        }
+        body.extend_from_slice(&buf[..n]);
+    }
+    let text = std::str::from_utf8(&body).map_err(|_| 400u16)?;
+    let request = json::parse_control(text).map_err(|_| 400u16)?;
+    if request.get("model").and_then(JsonValue::as_str) != Some(model)
+        || request.get("stream").and_then(JsonValue::as_bool) != Some(true)
+    {
+        return Err(400);
+    }
+    if strip_reasoning && request.get("reasoning_effort").and_then(JsonValue::as_str) == Some("none") {
+        let JsonValue::Object(mut fields) = request else {
+            return Err(400);
+        };
+        fields.retain(|(key, _)| key != "reasoning_effort");
+        return Ok(json::stringify(&JsonValue::Object(fields)).into_bytes());
+    }
+    Ok(body)
+}
+
+fn reject(socket: &mut TcpStream, code: u16) {
+    let headers = format!("HTTP/1.1 {code} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let _ = socket.write_all(headers.as_bytes());
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum StreamId {
+    All,
+    Content,
+    Reasoning,
+    ToolId(u64),
+    ToolName(u64),
+    ToolArguments(u64),
+    ToolArgumentsDecoded(u64),
+}
+
+#[derive(Clone, Copy)]
+enum EscapeState {
+    Normal,
+    Escape,
+    Unicode { value: u32, remaining: usize },
+}
+
+// Incrementally applies JSON string escapes in tool-argument text. The worker
+// parses that text as a second JSON document, so the outer SSE decode alone is
+// not the layer at which an escaped credential becomes contiguous. Non-ASCII
+// scalar values collapse to one non-ASCII sentinel: provider keys are ASCII,
+// and the exact multi-byte shape of non-key text cannot affect that match.
+struct JsonEscapeDecoder {
+    state: EscapeState,
+}
+
+impl JsonEscapeDecoder {
+    fn new() -> Self {
+        JsonEscapeDecoder { state: EscapeState::Normal }
+    }
+
+    fn feed(&mut self, input: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(input.len());
+        let mut index = 0usize;
+        while index < input.len() {
+            let byte = input[index];
+            index += 1;
+            match self.state {
+                EscapeState::Normal => {
+                    if byte == b'\\' {
+                        self.state = EscapeState::Escape;
+                    } else {
+                        out.push(byte);
+                    }
+                }
+                EscapeState::Escape => {
+                    self.state = EscapeState::Normal;
+                    match byte {
+                        b'"' | b'\\' | b'/' => out.push(byte),
+                        b'b' => out.push(0x08),
+                        b'f' => out.push(0x0c),
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'u' => {
+                            self.state = EscapeState::Unicode { value: 0, remaining: 4 };
+                        }
+                        _ => {
+                            out.push(b'\\');
+                            out.push(byte);
+                        }
+                    }
+                }
+                EscapeState::Unicode { mut value, mut remaining } => {
+                    let digit = match byte {
+                        b'0'..=b'9' => Some((byte - b'0') as u32),
+                        b'a'..=b'f' => Some((byte - b'a' + 10) as u32),
+                        b'A'..=b'F' => Some((byte - b'A' + 10) as u32),
+                        _ => None,
+                    };
+                    if let Some(digit) = digit {
+                        value = (value << 4) | digit;
+                        remaining -= 1;
+                        if remaining == 0 {
+                            if value < 0x80 {
+                                out.push(value as u8);
+                            } else {
+                                out.push(0xff);
+                            }
+                            self.state = EscapeState::Normal;
+                        } else {
+                            self.state = EscapeState::Unicode { value, remaining };
+                        }
+                    } else {
+                        // Invalid argument JSON cannot produce a decoded
+                        // successful tool call. Keep a non-ASCII barrier here;
+                        // the unmodified argument stream is still scanned.
+                        out.push(0xff);
+                        self.state = EscapeState::Normal;
+                        index -= 1;
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+struct LogicalStream<'a> {
+    matcher: sky::secutil::SecretMatcher<'a>,
+    bytes: usize,
+}
+
+impl<'a> LogicalStream<'a> {
+    fn new(key: &'a str) -> Self {
+        LogicalStream {
+            matcher: sky::secutil::SecretMatcher::new(key.as_bytes()),
+            bytes: 0,
+        }
+    }
+}
+
+struct PendingSegment {
+    bytes: Vec<u8>,
+    raw_end: usize,
+    stream_ends: BTreeMap<StreamId, usize>,
+}
+
+// The semantic scan covers every string value in every data-event JSON object,
+// recursively in document order: delta content and role, reasoning fields,
+// tool-call ids/names/arguments, finish reasons, usage metadata and unknown
+// string fields alike. Object keys are keys, not values, and [DONE] is a
+// control sentinel rather than model content. In addition to that all-values
+// stream, fields the worker concatenates are scanned as independent channels:
+// delta content, reasoning/reasoning_content, per-tool-call id/name, raw tool
+// arguments, and tool arguments after their second JSON-string decode. The
+// independent channels keep ignorable noise strings inserted between two
+// content or argument fragments from breaking the semantic match.
+// Pending segments and the current partial segment partition unreleased input,
+// so retained SSE bytes stay within the same MAX_RESPONSE cap as before; only
+// one bounded event is materialized as JSON at a time.
+struct SseSecretScanner<'a> {
+    key: &'a str,
+    raw_matcher: sky::secutil::SecretMatcher<'a>,
+    logical: BTreeMap<StreamId, LogicalStream<'a>>,
+    argument_decoders: BTreeMap<u64, JsonEscapeDecoder>,
+    decoder: sky::sse::Decoder,
+    pending: VecDeque<PendingSegment>,
+    current: Vec<u8>,
+    blank_line: bool,
+    line_bytes: usize,
+    bom_done: bool,
+    bom_matched: usize,
+    received: usize,
+    holdback: usize,
+}
+
+impl<'a> SseSecretScanner<'a> {
+    fn new(key: &'a str) -> Self {
+        let mut logical = BTreeMap::new();
+        logical.insert(StreamId::All, LogicalStream::new(key));
+        SseSecretScanner {
+            key,
+            raw_matcher: sky::secutil::SecretMatcher::new(key.as_bytes()),
+            logical,
+            argument_decoders: BTreeMap::new(),
+            decoder: sky::sse::Decoder::new(),
+            pending: VecDeque::new(),
+            current: Vec::new(),
+            blank_line: true,
+            line_bytes: 0,
+            bom_done: false,
+            bom_matched: 0,
+            received: 0,
+            holdback: key.len().saturating_sub(1),
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Result<Vec<Vec<u8>>, ()> {
+        if self
+            .received
+            .checked_add(chunk.len())
+            .is_none_or(|total| total > MAX_RESPONSE)
+        {
+            return Err(());
+        }
+        // Keep the wire-format scan as a second layer: it catches the key in
+        // comments, field names, framing or other non-value positions. Bytes
+        // are not released until both this scan and every affected decoded
+        // stream have enough lookahead to rule out a boundary-crossing match.
+        if !self.raw_matcher.feed(chunk) {
+            return Err(());
+        }
+        for &byte in chunk {
+            self.received += 1;
+            self.current.push(byte);
+            if !self.bom_done {
+                const BOM: [u8; 3] = [0xef, 0xbb, 0xbf];
+                if byte == BOM[self.bom_matched] {
+                    self.bom_matched += 1;
+                    if self.bom_matched == BOM.len() {
+                        self.bom_done = true;
+                    }
+                    continue;
+                }
+                for _ in 0..self.bom_matched {
+                    if self.line_bytes >= sky::sse::MAX_LINE_BYTES {
+                        return Err(());
+                    }
+                    self.line_bytes += 1;
+                }
+                if self.bom_matched != 0 {
+                    self.blank_line = false;
+                }
+                self.bom_done = true;
+            }
+            if byte == b'\n' {
+                if self.blank_line {
+                    let segment = std::mem::take(&mut self.current);
+                    self.complete_segment(segment, false)?;
+                }
+                self.blank_line = true;
+                self.line_bytes = 0;
+            } else if byte != b'\r' {
+                if self.line_bytes >= sky::sse::MAX_LINE_BYTES {
+                    return Err(());
+                }
+                self.line_bytes += 1;
+                self.blank_line = false;
+            }
+        }
+        Ok(self.drain_cleared())
+    }
+
+    fn finish(&mut self) -> Result<Vec<Vec<u8>>, ()> {
+        if !self.current.is_empty() {
+            let segment = std::mem::take(&mut self.current);
+            self.complete_segment(segment, true)?;
+        } else {
+            self.decoder.finish().map_err(|_| ())?;
+        }
+        // No later byte can complete any matcher now. If no scan fired, the
+        // retained suffix is safe to release.
+        let pending = std::mem::take(&mut self.pending);
+        Ok(pending.into_iter().map(|segment| segment.bytes).collect())
+    }
+
+    fn complete_segment(&mut self, bytes: Vec<u8>, finalize: bool) -> Result<(), ()> {
+        let raw_end = self.received;
+        let stream_ends = self.scan_segment(&bytes, finalize)?;
+        self.pending.push_back(PendingSegment {
+            bytes,
+            raw_end,
+            stream_ends,
+        });
+        Ok(())
+    }
+
+    fn scan_segment(&mut self, bytes: &[u8], finalize: bool) -> Result<BTreeMap<StreamId, usize>, ()> {
+        // A complete segment ends at the first blank SSE line, so it can
+        // contain at most one dispatch. Feeding complete segments to one
+        // persistent decoder preserves the worker's BOM, line-ending, data
+        // cap and truncation semantics without copying its event parser.
+        let events = self.decoder.push(bytes).map_err(|_| ())?;
+        if finalize {
+            self.decoder.finish().map_err(|_| ())?;
+        }
+        if events.len() > 1 {
+            return Err(());
+        }
+        let mut touched = BTreeMap::new();
+        if let Some(event) = events.first() {
+            if event.data != "[DONE]" {
+                let error_frame = event.event.as_deref() == Some("error");
+                let document = json::parse(&event.data);
+                // The worker treats a named SSE error frame as terminal control
+                // plane and never JSON-assembles its payload. Preserve that
+                // behavior for opaque payloads, but still scan a payload that
+                // does happen to be a JSON object.
+                if !error_frame && document.is_err() {
+                    return Err(());
+                }
+                if let Ok(document) = document {
+                    if document.as_object().is_none() {
+                        if !error_frame {
+                            return Err(());
+                        }
+                    } else if !scan_strings(&document, self, &mut touched)
+                        || !scan_delta_channels(&document, self, &mut touched)
+                    {
+                        return Err(());
+                    }
+                }
+            }
+        }
+        let mut ends = BTreeMap::new();
+        for (stream, bytes) in touched {
+            if bytes != 0 {
+                let end = self.logical.get(&stream).ok_or(())?.bytes;
+                ends.insert(stream, end);
+            }
+        }
+        Ok(ends)
+    }
+
+    fn feed_stream(
+        &mut self,
+        stream: StreamId,
+        bytes: &[u8],
+        touched: &mut BTreeMap<StreamId, usize>,
+    ) -> bool {
+        if bytes.is_empty() {
+            return true;
+        }
+        if !self.logical.contains_key(&stream) {
+            self.logical.insert(stream, LogicalStream::new(self.key));
+        }
+        let state = self.logical.get_mut(&stream).expect("logical stream");
+        state.bytes += bytes.len();
+        *touched.entry(stream).or_insert(0) += bytes.len();
+        state.matcher.feed(bytes)
+    }
+
+    fn drain_cleared(&mut self) -> Vec<Vec<u8>> {
+        let mut cleared = Vec::new();
+        while let Some(segment) = self.pending.front() {
+            let raw_clear = self.received - segment.raw_end >= self.holdback;
+            let logical_clear = segment.stream_ends.iter().all(|(stream, end)| {
+                self.logical
+                    .get(stream)
+                    .is_some_and(|state| state.bytes - end >= self.holdback)
+            });
+            if !raw_clear || !logical_clear {
+                break;
+            }
+            let segment = self.pending.pop_front().expect("front segment");
+            cleared.push(segment.bytes);
+        }
+        cleared
+    }
+}
+
+fn scan_strings(
+    value: &JsonValue,
+    scanner: &mut SseSecretScanner<'_>,
+    touched: &mut BTreeMap<StreamId, usize>,
+) -> bool {
+    match value {
+        JsonValue::String(text) => scanner.feed_stream(StreamId::All, text.as_bytes(), touched),
+        JsonValue::Array(items) => {
+            for item in items {
+                if !scan_strings(item, scanner, touched) {
+                    return false;
+                }
+            }
+            true
+        }
+        JsonValue::Object(fields) => {
+            for (_, value) in fields {
+                if !scan_strings(value, scanner, touched) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => true,
+    }
+}
+
+fn scan_delta_channels(
+    document: &JsonValue,
+    scanner: &mut SseSecretScanner<'_>,
+    touched: &mut BTreeMap<StreamId, usize>,
+) -> bool {
+    let Some(choices) = document.get("choices").and_then(JsonValue::as_array) else {
+        return true;
+    };
+    for choice in choices {
+        let Some(delta) = choice.get("delta").and_then(JsonValue::as_object) else {
+            continue;
+        };
+        for (field, value) in delta {
+            match field.as_str() {
+                "content" => {
+                    if let Some(text) = value.as_str() {
+                        if !scanner.feed_stream(StreamId::Content, text.as_bytes(), touched) {
+                            return false;
+                        }
+                    }
+                }
+                "reasoning" | "reasoning_content" => {
+                    if let Some(text) = value.as_str() {
+                        if !scanner.feed_stream(StreamId::Reasoning, text.as_bytes(), touched) {
+                            return false;
+                        }
+                    }
+                }
+                "tool_calls" => {
+                    if let Some(calls) = value.as_array() {
+                        for call in calls {
+                            if !scan_tool_call_channels(call, scanner, touched) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    true
+}
+
+fn scan_tool_call_channels(
+    call: &JsonValue,
+    scanner: &mut SseSecretScanner<'_>,
+    touched: &mut BTreeMap<StreamId, usize>,
+) -> bool {
+    let Some(index) = call
+        .get("index")
+        .and_then(JsonValue::as_u64)
+        .filter(|index| *index < sky::stream_turn::MAX_TOOL_CALLS as u64)
+    else {
+        return true;
+    };
+    if let Some(text) = call.get("id").and_then(JsonValue::as_str) {
+        if !scanner.feed_stream(StreamId::ToolId(index), text.as_bytes(), touched) {
+            return false;
+        }
+    }
+    if let Some(function) = call.get("function").and_then(JsonValue::as_object) {
+        for (field, value) in function {
+            let stream = match field.as_str() {
+                "name" => StreamId::ToolName(index),
+                "arguments" => StreamId::ToolArguments(index),
+                _ => continue,
+            };
+            if let Some(text) = value.as_str() {
+                if !scanner.feed_stream(stream, text.as_bytes(), touched) {
+                    return false;
+                }
+                if stream == StreamId::ToolArguments(index) {
+                    let decoded = {
+                        let decoder = scanner
+                            .argument_decoders
+                            .entry(index)
+                            .or_insert_with(JsonEscapeDecoder::new);
+                        decoder.feed(text.as_bytes())
+                    };
+                    if !scanner.feed_stream(
+                        StreamId::ToolArgumentsDecoded(index),
+                        &decoded,
+                        touched,
+                    ) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+fn forward(
+    endpoint: &net::Url,
+    key: &str,
+    body: Vec<u8>,
+    socket: &mut TcpStream,
+    deadline: Instant,
+) -> Result<(), ()> {
+    let headers = vec![
+        ("authorization".to_string(), format!("Bearer {key}")),
+        ("content-type".to_string(), "application/json".to_string()),
+        ("accept".to_string(), "text/event-stream".to_string()),
+    ];
+    let mut response = match net::exchange("POST", endpoint, &headers, &body, deadline) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("bridge forward exchange error: {} {:?}", e.detail, e.fault);
+            let code = match e.fault {
+                net::Fault::Timeout => 504,
+                net::Fault::Connect => 503,
+                net::Fault::Protocol => 502,
+            };
+            reject(socket, code);
+            return Err(());
+        }
+    };
+    if response.status != 200 {
+        eprintln!("bridge forward upstream status {}", response.status);
+        // Pass through only the statuses the worker can meaningfully
+        // classify; everything else is provider-unavailable.
+        let code = if matches!(response.status, 400 | 401 | 403 | 429) {
+            response.status
+        } else {
+            502
+        };
+        reject(socket, code);
+        return Err(());
+    }
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").map_err(|_| ())?;
+    let mut scanner = SseSecretScanner::new(key);
+    loop {
+        let chunk = match response.read_chunk() {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(_) => return Err(()),
+        };
+        for segment in scanner.push(&chunk)? {
+            write_chunk(socket, &segment)?;
+        }
+    }
+    for segment in scanner.finish()? {
+        write_chunk(socket, &segment)?;
+    }
+    socket.write_all(b"0\r\n\r\n").map_err(|_| ())
+}
+
+fn write_chunk(socket: &mut TcpStream, bytes: &[u8]) -> Result<(), ()> {
+    if !bytes.is_empty() {
+        socket
+            .write_all(format!("{:x}\r\n", bytes.len()).as_bytes())
+            .and_then(|_| socket.write_all(bytes))
+            .and_then(|_| socket.write_all(b"\r\n"))
+            .map_err(|_| ())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "sk-live-SECRET123456789";
+
+    fn collect_scanner_output(
+        scanner: &mut SseSecretScanner<'_>,
+        wire: &[u8],
+        chunk_size: usize,
+    ) -> Result<Vec<u8>, ()> {
+        let mut out = Vec::new();
+        for chunk in wire.chunks(chunk_size) {
+            for segment in scanner.push(chunk)? {
+                out.extend_from_slice(&segment);
+            }
+        }
+        for segment in scanner.finish()? {
+            out.extend_from_slice(&segment);
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn decoded_scan_catches_key_split_across_deltas_before_forwarding() {
+        let first = br#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"sk-live-SECRET"},"finish_reason":null}]}
+
+"#;
+        let second = br#"data: {"choices":[{"index":0,"delta":{"content":"123456789"},"finish_reason":"stop"}]}
+
+"#;
+        let mut scanner = SseSecretScanner::new(KEY);
+        for chunk in first.chunks(5) {
+            assert!(scanner.push(chunk).unwrap().is_empty());
+        }
+        let mut detected = false;
+        for chunk in second.chunks(5) {
+            if scanner.push(chunk).is_err() {
+                detected = true;
+                break;
+            }
+        }
+        assert!(detected);
+    }
+
+    #[test]
+    fn decoded_scan_catches_unicode_escaped_key() {
+        let event = br#"data: {"choices":[{"index":0,"delta":{"content":"sk-live-SECRE\u0054123456789"},"finish_reason":"stop"}]}
+
+"#;
+        assert!(!event.windows(KEY.len()).any(|window| window == KEY.as_bytes()));
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(event).is_err());
+    }
+
+    #[test]
+    fn benign_events_pass_byte_for_byte() {
+        let first = br#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"benign "},"finish_reason":null}]}
+
+"#;
+        let second = br#"data: {"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}
+
+"#;
+        let done = b"data: [DONE]\n\n";
+        let comment = b": keepalive\n\n";
+        let mut wire = Vec::new();
+        wire.extend_from_slice(comment);
+        wire.extend_from_slice(first);
+        wire.extend_from_slice(second);
+        wire.extend_from_slice(done);
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert_eq!(collect_scanner_output(&mut scanner, &wire, 7), Ok(wire));
+    }
+
+    #[test]
+    fn decoded_scan_catches_key_spanning_tool_argument_boundary() {
+        let first = br#"data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","id":"call_1","function":{"name":"code_write","arguments":"{\"token\":\"sk-live-SECRET","pad":"aa"}}]},"finish_reason":null}]}
+
+"#;
+        let second = br#"data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"pad":"bb","arguments":"123456789\"}"}}]},"finish_reason":"tool_calls"}]}
+
+"#;
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(first).unwrap().is_empty());
+        assert!(scanner.push(second).is_err());
+    }
+
+    #[test]
+    fn tool_argument_scan_decodes_nested_unicode_escape_across_fragments() {
+        let first = br#"data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","id":"call_1","function":{"name":"code_write","arguments":"{\"token\":\"sk-live-SECRE\\u00"}}]},"finish_reason":null}]}
+
+"#;
+        let second = br#"data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"54123456789\"}"}}]},"finish_reason":"tool_calls"}]}
+
+"#;
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(first).unwrap().is_empty());
+        assert!(scanner.push(second).is_err());
+    }
+
+    #[test]
+    fn content_channel_is_not_broken_by_ignorable_noise_strings() {
+        let first = br#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"sk-live-SECRET","pad":"aa"},"finish_reason":null}]}
+
+"#;
+        let second = br#"data: {"choices":[{"index":0,"delta":{"pad":"bb","content":"123456789"},"finish_reason":"stop"}]}
+
+"#;
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(first).unwrap().is_empty());
+        assert!(scanner.push(second).is_err());
+    }
+
+    #[test]
+    fn crlf_events_pass_byte_for_byte() {
+        let mut wire = b"\xef\xbb\xbf".to_vec();
+        wire.extend_from_slice(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n");
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert_eq!(collect_scanner_output(&mut scanner, &wire, 4), Ok(wire));
+    }
+
+    #[test]
+    fn truncated_and_oversized_events_fail_closed() {
+        let truncated = br#"data: {"x":"ok"}"#;
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(truncated).is_ok());
+        assert!(scanner.finish().is_err());
+
+        let oversized = format!(
+            "data: {{\"x\":\"{}\"}}\n\n",
+            "x".repeat(sky::sse::MAX_DATA_BYTES + 1)
+        )
+        .into_bytes();
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(&oversized).is_err());
+
+        let unterminated_line = vec![b'x'; sky::sse::MAX_LINE_BYTES + 1];
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(&unterminated_line).is_err());
+    }
+
+    #[test]
+    fn error_control_payloads_keep_their_worker_semantics() {
+        let opaque = b"event: error\ndata: provider exploded\n\n";
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert_eq!(collect_scanner_output(&mut scanner, opaque, 5), Ok(opaque.to_vec()));
+
+        let escaped_json = br#"event: error
+data: {"message":"sk-live-SECRE\u0054123456789"}
+
+"#;
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(escaped_json).is_err());
+    }
+
+    #[test]
+    fn raw_scan_still_catches_contiguous_key_outside_json_values() {
+        let wire = format!(": {KEY}\n\n").into_bytes();
+        let mut scanner = SseSecretScanner::new(KEY);
+        assert!(scanner.push(&wire).is_err());
+    }
+
+    #[test]
+    fn malformed_events_fail_closed() {
+        let mut invalid_utf8 = b"data: {\"x\":\"ok".to_vec();
+        invalid_utf8.push(0xff);
+        invalid_utf8.extend_from_slice(b"\"}\n\n");
+        let invalid_json = br#"data: {"x":"oops"
+
+"#.to_vec();
+        for wire in [invalid_utf8, invalid_json] {
+            let mut scanner = SseSecretScanner::new(KEY);
+            assert!(scanner.push(&wire).is_err());
+        }
+    }
+}

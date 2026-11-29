@@ -290,6 +290,15 @@ fn main() {
         println!("sky::public-input-profile::beta::v1");
         return;
     }
+    if args.first().is_some_and(|arg| arg == "watch") {
+        exit(sky::native_cli::dispatch_watch(&args[1..]));
+    }
+    if args.first().is_some_and(|arg| arg == "mcp") {
+        exit(sky::native_cli::dispatch_mcp(&args[1..]));
+    }
+    if args.len() == 2 && args[0] == "doctor" && args[1] == "--native" {
+        exit(sky::native_cli::run_native_doctor());
+    }
     if args.first().is_some_and(|arg| arg == "--check-model-route") {
         if args.len() != 2 {
             print_usage_and_exit("expected --check-model-route CONFIG");

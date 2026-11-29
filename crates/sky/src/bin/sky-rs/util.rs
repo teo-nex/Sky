@@ -122,7 +122,7 @@ pub fn save_json(path: &Path, value: &JsonValue) -> Result<(), String> {
     write_new(path, &data, 0o600)
 }
 
-fn stage_file(parent: &Path, bytes: &[u8], mode: u32) -> Result<PathBuf, String> {
+fn stage_file(parent: &Path, bytes: &[u8], mode: u32, sync: bool) -> Result<PathBuf, String> {
     for _ in 0..8 {
         let temporary = parent.join(format!(".sky-stage-{}", random_suffix()?));
         let mut options = OpenOptions::new();
@@ -155,8 +155,11 @@ fn stage_file(parent: &Path, bytes: &[u8], mode: u32) -> Result<PathBuf, String>
             }
             #[cfg(not(unix))]
             let _ = mode;
-            file.sync_all()
-                .map_err(|e| format!("cannot sync '{}': {e}", temporary.display()))
+            if sync {
+                file.sync_all()
+                    .map_err(|e| format!("cannot sync '{}': {e}", temporary.display()))?;
+            }
+            Ok(())
         })();
         drop(file);
         if let Err(error) = written {
@@ -174,12 +177,22 @@ fn stage_file(parent: &Path, bytes: &[u8], mode: u32) -> Result<PathBuf, String>
 /// fails for any existing destination, including a dangling symlink; unlike the
 /// replace-capable `atomic_rename` helper it preserves `create_new` semantics.
 pub fn write_new(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    write_new_inner(path, bytes, mode, true)
+}
+
+/// Same atomic publish as write_new, but does not fsync the staged bytes.
+/// Use only for disposable run artifacts whose loss on a crash is harmless.
+pub fn write_new_unsynced(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    write_new_inner(path, bytes, mode, false)
+}
+
+fn write_new_inner(path: &Path, bytes: &[u8], mode: u32, sync: bool) -> Result<(), String> {
     let parent = path.parent().ok_or("Invalid file destination")?;
     if path.file_name().is_none() {
         return Err("Invalid file destination".into());
     }
     require_real_dir(parent)?;
-    let temporary = stage_file(parent, bytes, mode)?;
+    let temporary = stage_file(parent, bytes, mode, sync)?;
     let published = fs::hard_link(&temporary, path)
         .map_err(|e| format!("cannot create '{}': {e}", path.display()));
     let _ = fs::remove_file(&temporary);
@@ -288,7 +301,11 @@ pub fn available_space(path: &Path) -> Result<u64, String> {
     #[cfg(unix)]
     {
         let stats = rustix::fs::statfs(path).map_err(|_| "cannot measure volume".to_string())?;
-        Ok(stats.f_bavail.saturating_mul(stats.f_frsize as u64))
+        #[cfg(target_os = "macos")]
+        let unit = stats.f_bsize as u64;
+        #[cfg(not(target_os = "macos"))]
+        let unit = stats.f_frsize as u64;
+        Ok(stats.f_bavail.saturating_mul(unit))
     }
     #[cfg(windows)]
     {
@@ -334,6 +351,26 @@ mod tests {
             assert_eq!(
                 fs::metadata(&target).unwrap().permissions().mode() & 0o777,
                 0o600
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_new_unsynced_publishes_content_and_mode_without_stage() {
+        let root = test_root("write-new-unsynced");
+        let target = root.join("snapshot.txt");
+        write_new_unsynced(&target, b"snapshot", 0o644).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"snapshot");
+        assert!(write_new_unsynced(&target, b"again", 0o644).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"snapshot");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+                0o644
             );
         }
         let _ = fs::remove_dir_all(&root);

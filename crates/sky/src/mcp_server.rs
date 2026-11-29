@@ -1356,7 +1356,11 @@ fn available_space(path: &Path) -> Result<u64, String> {
     #[cfg(unix)]
     {
         let stats = rustix::fs::statfs(path).map_err(|_| "cannot measure volume".to_string())?;
-        return Ok(stats.f_bavail.saturating_mul(stats.f_frsize as u64));
+        #[cfg(target_os = "macos")]
+        let unit = stats.f_bsize as u64;
+        #[cfg(not(target_os = "macos"))]
+        let unit = stats.f_frsize as u64;
+        return Ok(stats.f_bavail.saturating_mul(unit));
     }
     #[cfg(not(unix))]
     {

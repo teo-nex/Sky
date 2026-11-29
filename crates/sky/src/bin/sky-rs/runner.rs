@@ -808,7 +808,7 @@ fn snapshot_files(
             util::ensure_dir(parent, 0o755)?;
         }
         let mode = 0o644 | (snapshot.mode & 0o111);
-        util::write_new(&target, &snapshot.bytes, mode)?;
+        util::write_new_unsynced(&target, &snapshot.bytes, mode)?;
         let copied = fs::read(&target).map_err(|e| format!("cannot verify snapshot: {e}"))?;
         if sky::sha256::hex(&copied) != baselines[name] {
             return Err(format!("Source file changed during snapshot: {name}"));

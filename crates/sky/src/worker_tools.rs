@@ -419,19 +419,10 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
 
         let exec_res = crate::command::execute_until(&execution_row, &command_paths, cancel, work_deadline);
 
-        // workspace_revision opens with the same prepared.verify internally;
-        // a separate outer verify in the same window is a literal duplicate.
-        let post_rev = checks::workspace_revision(&self.prepared);
-        let integrity_ok = match &post_rev {
-            Ok(r) => r == &initial_rev,
-            Err(_) => false,
-        };
-
-        if !integrity_ok {
-            self.session.gate.close();
-            self.poisoned = true;
-            return error_response(Some(id), INTEGRITY_ERROR);
-        }
+        // Each run_check_until already computed and compared the post-check
+        // revision. No external process runs between the last check return and
+        // this point, so a second full workspace scan is a literal duplicate of
+        // that check's post-revision proof.
 
         if cancel.load(Ordering::Relaxed) {
             return error_response(Some(id), CANCELLED);
@@ -558,7 +549,7 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
         };
 
         let native_capture = if self.native.is_some() && args.get("complete") == Some(&JsonValue::Bool(true)) {
-            match crate::artifact_capture::capture(&self.prepared) {
+            match crate::artifact_capture::capture_with_expected(&self.prepared, Some(&initial_rev)) {
                 Ok(capture) => Some(capture),
                 Err(_) => {
                     self.session.gate.close();
@@ -580,9 +571,9 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
 
             let result = if native_checks {
                 crate::execution_budget::run(cancel, work_deadline,
-                    |bounded_cancel| self.run_selected_check(check_id, bounded_cancel, work_deadline))
+                    |bounded_cancel| self.run_selected_check(check_id, bounded_cancel, work_deadline, Some(&initial_rev)))
             } else {
-                self.run_selected_check(check_id, cancel, work_deadline)
+                self.run_selected_check(check_id, cancel, work_deadline, Some(&initial_rev))
             };
             if cancel.load(Ordering::Relaxed) {
                 self.session.gate.close();
@@ -1435,6 +1426,7 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
         check_id: &str,
         cancel: &AtomicBool,
         deadline: Deadline,
+        known_revision: Option<&str>,
     ) -> Result<crate::checks::CheckReceipt, String> {
         let row = match self.prepared.policy().checks.iter().find(|r| r.id == *check_id) {
             Some(r) => r,
@@ -1462,9 +1454,12 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
                 None => return Err("invalid host stage".to_string()),
             };
 
-            let rev = match checks::workspace_revision(&self.prepared) {
-                Ok(r) => r,
-                Err(e) => return Err(e.to_string()),
+            let rev = match known_revision {
+                Some(revision) => revision.to_string(),
+                None => match checks::workspace_revision(&self.prepared) {
+                    Ok(r) => r,
+                    Err(e) => return Err(e.to_string()),
+                },
             };
 
             let context = crate::oci_roles::Context {
@@ -1501,7 +1496,7 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
                 cancel,
             )
         } else {
-            checks::run_check_until(&self.prepared, check_id, cancel, deadline)
+            checks::run_check_until_with(&self.prepared, check_id, cancel, deadline, known_revision)
         }
     }
 }

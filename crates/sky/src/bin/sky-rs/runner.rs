@@ -341,7 +341,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             ("writable_files", n(scope.writable.len() as u64)),
         ],
     );
-    let snapshot_result = snapshot_files(&public, &selection, &baselines);
+    let snapshot_result = snapshot_files(&public, &selection);
     phase_done(&trace, "snapshot", snapshot_started, snapshot_result.is_ok());
     snapshot_result?;
     if let Some(name) = task_file {
@@ -800,22 +800,20 @@ pub(super) fn host_check_supported(argv: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn snapshot_files(
-    public: &Path,
-    selection: &Selection,
-    baselines: &BTreeMap<String, String>,
-) -> Result<(), String> {
+fn snapshot_files(public: &Path, selection: &Selection) -> Result<(), String> {
+    let mut verified_parents = std::collections::BTreeSet::new();
     for (name, snapshot) in &selection.files {
         let target = public.join(name);
         if let Some(parent) = target.parent() {
-            util::ensure_dir(parent, 0o755)?;
+            if verified_parents.insert(parent.to_path_buf()) {
+                util::ensure_dir(parent, 0o755)?;
+            }
         }
         let mode = 0o644 | (snapshot.mode & 0o111);
-        util::write_new_unsynced(&target, &snapshot.bytes, mode)?;
-        let copied = fs::read(&target).map_err(|e| format!("cannot verify snapshot: {e}"))?;
-        if sky::sha256::hex(&copied) != baselines[name] {
-            return Err(format!("Source file changed during snapshot: {name}"));
-        }
+        // The selected bytes are immutable and the parent was just validated
+        // for this disposable run tree. O_EXCL still refuses a racing leaf;
+        // the workspace is fully verified by the revision checks before use.
+        util::write_new_snapshot(&target, &snapshot.bytes, mode)?;
     }
     Ok(())
 }

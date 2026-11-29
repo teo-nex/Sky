@@ -7,12 +7,12 @@
 //! and structured JSONL logs to stderr.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -125,6 +125,55 @@ fn path_exists_including_dangling(path: &Path) -> Result<bool, String> {
     }
 }
 
+#[cfg(unix)]
+type WorkerHashKey = (PathBuf, u64, u64, u64, i64, i64, i64, i64);
+
+#[cfg(unix)]
+static WORKER_HASH_CACHE: OnceLock<Mutex<HashMap<WorkerHashKey, String>>> = OnceLock::new();
+
+/// Hash the worker binary, reusing a cached digest while its file identity
+/// and ctime tuple is unchanged. Policy and receipt pins are still compared
+/// on every call; only the expensive bytes-to-SHA step is cached.
+fn worker_binary_sha(path: &Path) -> Result<String, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(path)
+            .map_err(|e| format!("Cannot stat worker executable: {e}"))?;
+        let key: WorkerHashKey = (
+            path.to_path_buf(),
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        );
+        let cache = WORKER_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(hash) = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .cloned()
+        {
+            return Ok(hash);
+        }
+        let bytes = fs::read(path).map_err(|e| format!("Cannot read worker executable: {e}"))?;
+        let hash = sha256::hex(&bytes);
+        cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, hash.clone());
+        Ok(hash)
+    }
+    #[cfg(not(unix))]
+    {
+        let bytes = fs::read(path).map_err(|e| format!("Cannot read worker executable: {e}"))?;
+        Ok(sha256::hex(&bytes))
+    }
+}
+
 fn verify_worker_binary(installation: &str, binary: &Path, raw: &JsonValue) -> Result<(), String> {
     let install = Path::new(installation);
     let actual = binary
@@ -139,8 +188,7 @@ fn verify_worker_binary(installation: &str, binary: &Path, raw: &JsonValue) -> R
             return Err("Worker executable is outside the pinned installation".into());
         }
     }
-    let bytes = fs::read(&actual).map_err(|e| format!("Cannot read worker executable: {e}"))?;
-    let actual_sha = sha256::hex(&bytes);
+    let actual_sha = worker_binary_sha(&actual)?;
     if let Some(pin) = raw.get(NATIVE_WORKER_BINARY_PIN) {
         let pin = pin
             .as_str()
@@ -2340,7 +2388,10 @@ pub fn verify_standalone(path: &Path, sha: &str, binary: PathBuf) -> Result<Json
 }
 
 fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
-    let policy = match Policy::load_and_verify(policy_path, policy_sha, &launcher, true) {
+    // Policy and installation pins are checked at startup. The worker binary
+    // digest is deferred until a job is admitted, so read-only sessions
+    // (sky_policy/status/result) do not pay a multi-megabyte hash.
+    let policy = match Policy::load_and_verify(policy_path, policy_sha, &launcher, false) {
         Ok(p) => p,
         Err(e) => {
             live_log::emit(vec![

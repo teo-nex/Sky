@@ -357,6 +357,16 @@ pub fn run_check(prepared: &Prepared, id: &str) -> Result<CheckReceipt, String> 
 pub fn run_check_until(prepared: &Prepared, id: &str,
     cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
 ) -> Result<CheckReceipt, String> {
+    run_check_until_with(prepared, id, cancel, deadline, None)
+}
+
+/// Same as run_check_until, but a caller that already holds a revision proof
+/// for the current workspace can skip the initial full revision scan. The
+/// post-check revision is still computed and must equal this value.
+pub fn run_check_until_with(prepared: &Prepared, id: &str,
+    cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
+    known_revision: Option<&str>,
+) -> Result<CheckReceipt, String> {
     if !prepared.is_ready() {
         return Err(WORKSPACE_NOT_READY.to_string());
     }
@@ -378,7 +388,10 @@ pub fn run_check_until(prepared: &Prepared, id: &str,
 
     let effective_argv = validate_and_normalize_argv(&policy_row.argv)?;
 
-    let initial_rev = workspace_revision(prepared)?;
+    let initial_rev = match known_revision {
+        Some(revision) => revision.to_string(),
+        None => workspace_revision(prepared)?,
+    };
 
     let execution_row = PolicyRow {
         id: policy_row.id.clone(),

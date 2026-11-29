@@ -261,6 +261,33 @@ pub fn write_new_unsynced(path: &Path, bytes: &[u8], mode: u32) -> Result<(), St
     write_new_inner(path, bytes, mode, false)
 }
 
+/// Snapshot-only direct create: the destination is a fresh path in a
+/// caller-validated disposable run directory, so staging plus hard-link
+/// publication only adds syscalls. O_EXCL still refuses an existing entry.
+pub fn write_new_snapshot(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("cannot create '{}': {e}", path.display()))?;
+    file.write_all(bytes)
+        .map_err(|e| format!("cannot write '{}': {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(mode & 0o777))
+            .map_err(|e| format!("cannot chmod '{}': {e}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    Ok(())
+}
+
 fn write_new_inner(path: &Path, bytes: &[u8], mode: u32, sync: bool) -> Result<(), String> {
     let parent = path.parent().ok_or("Invalid file destination")?;
     if path.file_name().is_none() {

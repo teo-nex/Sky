@@ -26,9 +26,20 @@ pub(crate) struct Capture {
 }
 
 pub(crate) fn capture(prepared: &Prepared) -> Result<Capture, String> {
-    // Ordered minimal algorithm:
-    // workspace_revision performs the full Prepared::verify before and after its capture.
-    let revision = checks::workspace_revision(prepared)?;
+    capture_with_expected(prepared, None)
+}
+
+/// Capture with an already verified current revision. The captured tree's
+/// computed revision is still compared against this value, so a mutation in
+/// the capture window is detected.
+pub(crate) fn capture_with_expected(
+    prepared: &Prepared,
+    expected_revision: Option<&str>,
+) -> Result<Capture, String> {
+    let revision = match expected_revision {
+        Some(revision) => revision.to_string(),
+        None => checks::workspace_revision(prepared)?,
+    };
 
     // 2. The selected map is Prepared.state.originals; add Prepared.rules keys without duplicates.
     let mut all_paths: BTreeMap<String, ()> = BTreeMap::new();

@@ -37,6 +37,7 @@ jobs:
           tar -xzf "$archive" -C "$smoke"
           "$smoke/$BINARY" install --prefix "$smoke/installed" --sha256 "$(cut -d ' ' -f 1 SHA256SUMS)"
           "$smoke/installed/bin/$BINARY" verify --base "$smoke/installed"
+          "$smoke/installed/bin/$BINARY" setup --base "$smoke/installed" --engine host --model fixture --base-url http://127.0.0.1:43128/v1
           "$smoke/installed/bin/$BINARY" agent-config --base "$smoke/installed"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

@@ -441,15 +441,15 @@ pub fn run_check_until(prepared: &Prepared, id: &str,
         }
     }
 
-    // prepared.verify and workspace_revision on success AND backend error
-    let verify_res = prepared.verify();
+    // workspace_revision on success AND backend error; it opens with the same
+    // prepared.verify internally, so a separate outer verify in the same window
+    // is a literal duplicate.
     let rev_after_res = workspace_revision(prepared);
 
-    let integrity_ok = verify_res.is_ok()
-        && match &rev_after_res {
-            Ok(rev) => rev == &initial_rev,
-            Err(_) => false,
-        };
+    let integrity_ok = match &rev_after_res {
+        Ok(rev) => rev == &initial_rev,
+        Err(_) => false,
+    };
     let command = exec_res.as_ref().ok();
     crate::telemetry::emit("check_done", &[
         ("check", check),
@@ -552,7 +552,6 @@ fn run_native_common(
         return Err(WORKSPACE_NOT_READY.to_string());
     }
 
-    prepared.verify()?;
     let initial_rev = workspace_revision(prepared)?;
 
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -662,13 +661,11 @@ fn run_native_common(
         });
     }
 
-    let pre_verify = prepared.verify();
     let pre_rev = workspace_revision(prepared);
-    let pre_ok = pre_verify.is_ok()
-        && match &pre_rev {
-            Ok(r) => r == &initial_rev,
-            Err(_) => false,
-        };
+    let pre_ok = match &pre_rev {
+        Ok(r) => r == &initial_rev,
+        Err(_) => false,
+    };
     if !pre_ok {
         return Err(CHECK_MUTATED_WORKSPACE.to_string());
     }
@@ -681,13 +678,11 @@ fn run_native_common(
         cancel,
     );
 
-    let post_verify = prepared.verify();
     let post_rev = workspace_revision(prepared);
-    let post_ok = post_verify.is_ok()
-        && match &post_rev {
-            Ok(r) => r == &initial_rev,
-            Err(_) => false,
-        };
+    let post_ok = match &post_rev {
+        Ok(r) => r == &initial_rev,
+        Err(_) => false,
+    };
     if !post_ok {
         return Err(CHECK_MUTATED_WORKSPACE.to_string());
     }

@@ -398,11 +398,11 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
             return error_response(Some(id), CANCELLED);
         }
 
-        let pre_verify = self.prepared.verify();
-        let pre_rev = checks::workspace_revision(&self.prepared);
-        let initial_rev = match (pre_verify, pre_rev) {
-            (Ok(()), Ok(r)) => r,
-            _ => {
+        // workspace_revision opens with the same prepared.verify internally;
+        // a separate outer verify in the same window is a literal duplicate.
+        let initial_rev = match checks::workspace_revision(&self.prepared) {
+            Ok(r) => r,
+            Err(_) => {
                 self.session.gate.close();
                 self.poisoned = true;
                 return error_response(Some(id), INTEGRITY_ERROR);
@@ -424,13 +424,13 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
 
         let exec_res = crate::command::execute_until(&execution_row, &command_paths, cancel, work_deadline);
 
-        let post_verify = self.prepared.verify();
+        // workspace_revision opens with the same prepared.verify internally;
+        // a separate outer verify in the same window is a literal duplicate.
         let post_rev = checks::workspace_revision(&self.prepared);
-        let integrity_ok = post_verify.is_ok()
-            && match &post_rev {
-                Ok(r) => r == &initial_rev,
-                Err(_) => false,
-            };
+        let integrity_ok = match &post_rev {
+            Ok(r) => r == &initial_rev,
+            Err(_) => false,
+        };
 
         if !integrity_ok {
             self.session.gate.close();
@@ -551,11 +551,11 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
             return error_response(Some(id), CANCELLED);
         }
 
-        let pre_verify = self.prepared.verify();
-        let pre_rev = checks::workspace_revision(&self.prepared);
-        let initial_rev = match (pre_verify, pre_rev) {
-            (Ok(()), Ok(r)) => r,
-            _ => {
+        // workspace_revision opens with the same prepared.verify internally;
+        // a separate outer verify in the same window is a literal duplicate.
+        let initial_rev = match checks::workspace_revision(&self.prepared) {
+            Ok(r) => r,
+            Err(_) => {
                 self.session.gate.close();
                 self.poisoned = true;
                 return error_response(Some(id), INTEGRITY_ERROR);
@@ -626,13 +626,13 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
             }
         }
 
-        let post_verify = self.prepared.verify();
+        // workspace_revision opens with the same prepared.verify internally;
+        // a separate outer verify in the same window is a literal duplicate.
         let post_rev = checks::workspace_revision(&self.prepared);
-        let integrity_ok = post_verify.is_ok()
-            && match &post_rev {
-                Ok(r) => r == &initial_rev,
-                Err(_) => false,
-            };
+        let integrity_ok = match &post_rev {
+            Ok(r) => r == &initial_rev,
+            Err(_) => false,
+        };
 
         if !integrity_ok {
             self.session.gate.close();
@@ -1277,11 +1277,11 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
             return error_response(Some(id), CANCELLED);
         }
 
-        let pre_verify = self.prepared.verify();
-        let pre_rev = checks::workspace_revision(&self.prepared);
-        let initial_rev = match (pre_verify, pre_rev) {
-            (Ok(()), Ok(r)) => r,
-            _ => {
+        // workspace_revision opens with the same prepared.verify internally;
+        // a separate outer verify in the same window is a literal duplicate.
+        let initial_rev = match checks::workspace_revision(&self.prepared) {
+            Ok(r) => r,
+            Err(_) => {
                 self.session.gate.close();
                 self.poisoned = true;
                 return error_response(Some(id), INTEGRITY_ERROR);
@@ -1365,13 +1365,13 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
             return error_response(Some(id), INTEGRITY_ERROR);
         }
 
-        let post_verify = self.prepared.verify();
+        // workspace_revision opens with the same prepared.verify internally;
+        // a separate outer verify in the same window is a literal duplicate.
         let post_rev = checks::workspace_revision(&self.prepared);
-        let integrity_ok = post_verify.is_ok()
-            && match &post_rev {
-                Ok(r) => r == &initial_rev,
-                Err(_) => false,
-            };
+        let integrity_ok = match &post_rev {
+            Ok(r) => r == &initial_rev,
+            Err(_) => false,
+        };
 
         if !integrity_ok {
             self.session.gate.close();

@@ -199,9 +199,42 @@ pub(crate) fn capture(prepared: &Prepared) -> Result<Capture, String> {
         }
     }
 
-    // 7. Repeat Root.read for EVERY captured selected/rule path and require complete snapshot equality
-    // including bytes/hash/mode/dev/inode.
+    // 7. Repeat verification for EVERY captured selected/rule path and require complete snapshot equality
+    // including bytes/hash/mode/dev/inode. Metadata-first: a hash-cache hit on the exact
+    // (dev, ino, size, mtime, ctime) tuple proves the current content hashes to the cached
+    // value (insertion is ctime-settlement gated); if that hash plus len/mode/dev/ino match the
+    // held snapshot, the byte equality a full re-read would establish is already proven
+    // transitively through the capture-time hash. Any mutation after insertion bumps ctime and
+    // forces the full verified re-read below.
     for (path, held_snap) in &captured_snaps {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let meta = prepared.workspace.read_metadata(path)?;
+            match (held_snap, meta) {
+                (None, None) => continue,
+                (Some(exp), Some((dev, ino, mode, size, mt, mtn, ct, ctn))) => {
+                    if dev == exp.dev
+                        && ino == exp.inode
+                        && mode == exp.mode
+                        && size == exp.bytes.len() as u64
+                    {
+                        if let Some((hash, len)) = crate::revision::hash_cache_lookup_parts(
+                            dev, ino, size, mt, mtn, ct, ctn,
+                        ) {
+                            if hash == exp.sha256 && len == exp.bytes.len() as u64 {
+                                continue;
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "snapshot stability verification failed for '{}': snapshot changed on rereading",
+                        path
+                    ));
+                }
+            }
+        }
         let repeat_snap = prepared.workspace.read(path, MAX_CAPTURE_PER_FILE)?;
         if &repeat_snap != held_snap {
             return Err(format!(

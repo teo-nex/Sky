@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+pub use crate::native_mutation_error::{MutationError, MutationProgress};
+
 use crate::native_fs::{FileSnapshot, Root};
 
 pub(crate) struct ApplyLock { _private: () }

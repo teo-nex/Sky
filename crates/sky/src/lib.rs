@@ -43,6 +43,7 @@ pub mod native_fs;
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux", target_os = "windows")), path = "native_mutation_unsupported.rs")]
 #[cfg_attr(target_os = "windows", path = "native_mutation_windows.rs")]
 pub mod native_mutation;
+mod native_mutation_error;
 pub mod native_stage_lock;
 pub mod patch_text;
 #[cfg_attr(target_os = "windows", path = "private_state_windows.rs")]

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+pub use crate::native_mutation_error::{MutationError, MutationProgress};
+
 // Windows workspace mutation exists, but source Apply is a separate unsupported
 // authority. All Approval.apply paths acquire this guard before touching source.
 pub(crate) struct ApplyLock {

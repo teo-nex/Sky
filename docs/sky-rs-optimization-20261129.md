@@ -74,12 +74,19 @@ Mac arm64 native Seatbelt, deterministic mock model, same task/check:
 
 | Project | Python | Rust follow-up |
 | --- | ---: | ---: |
-| 601 files / 31.2 MB | 3.86 s | **3.78 s** |
-| 2,000 files / 30 MB | 12.23 s | **11.44 s** |
+| 1 file (~0 MB) | 193.3 ms | **150.3 ms** (1.29×) |
+| 601 files / 31.2 MB | 3.95 s | **1.53 s** (2.58×) |
+| 2,000 files / 30 MB | 12.42 s | **4.70 s** (2.64×) |
 
-Rust is now **~2% faster at 601 files and ~6.5% faster at 2,000 files** on this fixture. Linux official-harness MCP 4-RPC fell from 33.39 ms to **6.48 ms**; direct task stays at 174 ms; 40/40 accepted. Tests: 375 library (5 ignored) and 96 binary.
+Additional follow-up changes that closed the remaining macOS gap:
 
-Caveats: one/two runs per Mac row, mock fixture only; the snapshot direct-create path is restricted to disposable run trees; control files, receipts and policy still use the durable atomic writer. Windows and the full live-provider matrix were not exercised here.
+- skipped `sync_all()` (`F_FULLFSYNC` on macOS) for disposable workspace copies in `native_create::copy_selected()` while preserving `sync_all()` on durable `Root::create()` (`prepare_copy_ms`: 2,063 ms → 143 ms on 601 files);
+- parallelized disposable snapshot writes across up to 8 threads, skipped `sync_all()` on disposable per-run input files (keeping `RESULT.json`, policy, receipts and config durable), and replaced the fixed 50 ms worker wait poll with adaptive polling (2 → 25 ms);
+- parallelized candidate delivery file reads and stability re-reads across up to 8 threads while keeping all three verification passes intact.
+
+Official macOS arm64 harness (`benchmarks/standalone_task.py --runs 20`, 40/40 accepted): cold `--version` **4.85 ms** (Python 59.46 ms), MCP 4-RPC **5.68 ms**, direct verified task **138.76 ms** (min 113.94 ms), MCP verified task **157.67 ms** (down from 222.47 ms). Linux official-harness MCP 4-RPC fell from 33.39 ms to **6.48 ms**; direct task stays at 174 ms; 40/40 accepted. Tests: 405 library (7 ignored) and 95 binary on macOS; 375 library (5 ignored) and 96 binary on Linux.
+
+Caveats: 3 runs per Mac fixture row, deterministic mock fixture only; the snapshot direct-create and unsynced-copy paths are restricted to disposable run trees; control files, receipts and policy still use the durable atomic writer. Windows and the full live-provider matrix were not exercised here.
 
 ## Platform status
 

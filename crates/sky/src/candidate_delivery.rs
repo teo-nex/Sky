@@ -86,14 +86,15 @@ impl<'a> ScanState<'a> {
         Ok(())
     }
 
-    fn file(&mut self, root: &Root, name: &str) -> Result<(), String> {
+    fn admit_file(&mut self, name: &str) -> Result<(), String> {
         if !self.remaining_files.remove(name) {
             return Err(format!("Unexpected candidate entry: {name}"));
         }
-        let snap = root
-            .read(name, MAX_FILE as usize)?
-            .ok_or("Candidate file disappeared")?;
-        if self.receipt.files.get(name) != Some(&snap.sha256) {
+        Ok(())
+    }
+
+    fn record_file(&mut self, name: String, snap: FileSnapshot) -> Result<(), String> {
+        if self.receipt.files.get(&name) != Some(&snap.sha256) {
             return Err(format!("Candidate differs from verified revision: {name}"));
         }
         self.total = self
@@ -103,7 +104,7 @@ impl<'a> ScanState<'a> {
         if self.total > MAX_TOTAL {
             return Err("Candidate total-size limit exceeded".into());
         }
-        self.scanned.insert(name.to_owned(), snap);
+        self.scanned.insert(name, snap);
         Ok(())
     }
 
@@ -115,11 +116,50 @@ impl<'a> ScanState<'a> {
         // consumes. Compensate at the delivery boundary by proving that the
         // complete snapshots, including mode and inode identity, remained
         // stable while the exact tree was validated.
-        for (name, held) in &self.scanned {
-            let repeat = root.read(name, MAX_FILE as usize)?;
-            if repeat.as_ref() != Some(held) {
-                return Err(format!("Candidate changed during delivery validation: {name}"));
+        let entries: Vec<(&String, &FileSnapshot)> = self.scanned.iter().collect();
+        if entries.len() < 16 {
+            for (name, held) in entries {
+                let repeat = root.read(name, MAX_FILE as usize)?;
+                if repeat.as_ref() != Some(held) {
+                    return Err(format!("Candidate changed during delivery validation: {name}"));
+                }
             }
+        } else {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(1, 8);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for chunk in entries.chunks(entries.len().div_ceil(workers)) {
+                    handles.push(scope.spawn(move || {
+                        for (name, held) in chunk {
+                            let repeat = root.read(name, MAX_FILE as usize)?;
+                            if repeat.as_ref() != Some(*held) {
+                                return Err(format!("Candidate changed during delivery validation: {name}"));
+                            }
+                        }
+                        Ok::<(), String>(())
+                    }));
+                }
+                let mut first_err: Option<String> = None;
+                for handle in handles {
+                    match handle.join() {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            if first_err.is_none() {
+                                first_err = Some(e);
+                            }
+                        }
+                        Err(_) => {
+                            if first_err.is_none() {
+                                first_err = Some("candidate validation worker panicked".to_string());
+                            }
+                        }
+                    }
+                }
+                first_err.map_or(Ok(()), Err)
+            })?;
         }
 
         // BUG 4 fix: the per-file re-reads above only re-prove files the first
@@ -223,9 +263,74 @@ impl PinnedDirectory {
     }
 }
 
+fn read_candidate_files(
+    root: &Root,
+    state: &mut ScanState,
+    file_names: Vec<String>,
+) -> Result<(), String> {
+    if file_names.len() < 16 {
+        for name in file_names {
+            let snap = root
+                .read(&name, MAX_FILE as usize)?
+                .ok_or("Candidate file disappeared")?;
+            state.record_file(name, snap)?;
+        }
+        return Ok(());
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    let results: Vec<(String, FileSnapshot)> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in file_names.chunks(file_names.len().div_ceil(workers)) {
+            handles.push(scope.spawn(move || {
+                let mut out = Vec::with_capacity(chunk.len());
+                for name in chunk {
+                    let snap = root
+                        .read(name, MAX_FILE as usize)?
+                        .ok_or_else(|| "Candidate file disappeared".to_string())?;
+                    out.push((name.clone(), snap));
+                }
+                Ok::<Vec<(String, FileSnapshot)>, String>(out)
+            }));
+        }
+        let mut collected = Vec::with_capacity(file_names.len());
+        let mut first_err: Option<String> = None;
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(batch)) => {
+                    if first_err.is_none() {
+                        collected.extend(batch);
+                    }
+                }
+                Ok(Err(e)) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+                Err(_) => {
+                    if first_err.is_none() {
+                        first_err = Some("candidate scan worker panicked".to_string());
+                    }
+                }
+            }
+        }
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(collected),
+        }
+    })?;
+    for (name, snap) in results {
+        state.record_file(name, snap)?;
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String> {
     let mut stack = vec![PinnedDirectory::root(root)?];
+    let mut file_names = Vec::new();
     while !stack.is_empty() {
         let step = {
             let frame = stack.last_mut().expect("non-empty scan stack");
@@ -241,11 +346,15 @@ fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String>
                     let fd = child_fd.ok_or("pinned candidate directory missing descriptor")?;
                     stack.push(PinnedDirectory::with_fd(fd, name, child_depth)?);
                 }
-                FileType::RegularFile => state.file(root, &name)?,
+                FileType::RegularFile => {
+                    state.admit_file(&name)?;
+                    file_names.push(name);
+                }
                 _ => return Err(format!("Unexpected candidate entry: {name}")),
             },
         }
     }
+    read_candidate_files(root, state, file_names)?;
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     root.verify_visible_root()?;
     Ok(())
@@ -255,6 +364,7 @@ fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String>
 fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String> {
     let workspace = root.path.clone();
     let mut todo = vec![(String::new(), 0usize)];
+    let mut file_names = Vec::new();
     while let Some((parent, depth)) = todo.pop() {
         if depth > 64 {
             return Err("Candidate nesting exceeds 64 levels".into());
@@ -271,7 +381,8 @@ fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String>
                 state.directory(&name)?;
                 todo.push((name, depth + 1));
             } else if kind.is_file() {
-                state.file(root, &name)?;
+                state.admit_file(&name)?;
+                file_names.push(name);
             } else {
                 return Err(format!("Unexpected candidate entry: {name}"));
             }
@@ -279,6 +390,7 @@ fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String>
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         held.verify_visible_root()?;
     }
+    read_candidate_files(root, state, file_names)?;
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     root.verify_visible_root()?;
     Ok(())

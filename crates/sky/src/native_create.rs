@@ -86,7 +86,7 @@ impl Root {
 
         self.verify_visible_root()?;
 
-        self.do_create(path, &segments, bytes, mode)
+        self.do_create(path, &segments, bytes, mode, true)
     }
 
     fn do_create(
@@ -95,6 +95,7 @@ impl Root {
         segments: &[&str],
         bytes: &[u8],
         mode: u32,
+        durable: bool,
     ) -> Result<FileSnapshot, String> {
         let (ancestors, leaf_name) = segments.split_at(segments.len() - 1);
         let leaf_name = leaf_name[0];
@@ -162,9 +163,11 @@ impl Root {
             temp_file
                 .write_all(bytes)
                 .map_err(|e| format!("failed to write bytes to temp file: {}", e))?;
-            temp_file
-                .sync_all()
-                .map_err(|e| format!("failed to sync temp file: {}", e))?;
+            if durable {
+                temp_file
+                    .sync_all()
+                    .map_err(|e| format!("failed to sync temp file: {}", e))?;
+            }
 
             self.verify_visible_root()?;
             let check_parent = self.open_parent(ancestors)?;
@@ -492,7 +495,7 @@ pub(crate) fn copy_selected(
     }
 
     let segments: Vec<&str> = path.split('/').collect();
-    let dest_snap = destination.do_create(path, &segments, &expected.bytes, expected.mode)?;
+    let dest_snap = destination.do_create(path, &segments, &expected.bytes, expected.mode, false)?;
 
     let post_source = source
         .read_with_expected(path, MAX_CREATE_LIMIT, Some(expected))?

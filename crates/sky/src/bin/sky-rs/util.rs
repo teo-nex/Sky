@@ -197,6 +197,13 @@ pub fn save_json(path: &Path, value: &JsonValue) -> Result<(), String> {
     write_new(path, &data, 0o600)
 }
 
+/// Same as `save_json`, without fsyncing. Use only for disposable per-run inputs.
+pub fn save_json_unsynced(path: &Path, value: &JsonValue) -> Result<(), String> {
+    let mut data = json::stringify(value).into_bytes();
+    data.push(b'\n');
+    write_new_unsynced(path, &data, 0o600)
+}
+
 fn stage_file(parent: &Path, bytes: &[u8], mode: u32, sync: bool) -> Result<PathBuf, String> {
     for _ in 0..8 {
         let temporary = parent.join(format!(".sky-stage-{}", random_suffix()?));

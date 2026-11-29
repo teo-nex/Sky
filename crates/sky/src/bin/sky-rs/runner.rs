@@ -316,7 +316,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let public = run.join("project");
     util::ensure_dir(&public, 0o700)?;
     let trace = run.join("events.jsonl");
-    util::write_new(&trace, b"", 0o600)?;
+    util::write_new_unsynced(&trace, b"", 0o600)?;
     let check_backend = match engine {
         Engine::NativeMacos => "macos-seatbelt",
         Engine::Host => "host",
@@ -341,14 +341,14 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             ("writable_files", n(scope.writable.len() as u64)),
         ],
     );
-    let snapshot_result = snapshot_files(&public, &selection);
+    let snapshot_result = snapshot_files(&public, &selection, &baselines);
     phase_done(&trace, "snapshot", snapshot_started, snapshot_result.is_ok());
     snapshot_result?;
     if let Some(name) = task_file {
         if baselines.get(name) != selection.files.get(name).map(|v| &v.sha256) {
             return Err("Task file changed during snapshot".into());
         }
-        save_json(
+        util::save_json_unsynced(
             &run.join("TASK-INPUT.json"),
             &contract::task_input_document(name, &baselines[name]),
         )?;
@@ -357,7 +357,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         .iter()
         .map(|(name, sha)| (name.clone(), sha.clone()))
         .collect();
-    save_json(
+    util::save_json_unsynced(
         &run.join("SELECTION.json"),
         &contract::selection_document(&project, &baseline_pairs, scoped, &commands, engine.name()),
     )?;
@@ -370,14 +370,14 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         &requirement,
         &goal,
     )?;
-    save_json(&run.join("draft.json"), &docs.draft.to_json_value())?;
-    save_json(&run.join("operator.json"), &docs.policy.to_json_value())?;
+    util::save_json_unsynced(&run.join("draft.json"), &docs.draft.to_json_value())?;
+    util::save_json_unsynced(&run.join("operator.json"), &docs.policy.to_json_value())?;
     let seal_started = Instant::now();
     run_event(&trace, "seal_start", vec![]);
     let sealed_result = contract::seal(&public, &docs);
     phase_done(&trace, "seal", seal_started, sealed_result.is_ok());
     let sealed = sealed_result?;
-    util::write_new(&run.join("task.contract"), sealed.as_bytes(), 0o600)?;
+    util::write_new_unsynced(&run.join("task.contract"), sealed.as_bytes(), 0o600)?;
     let mut request = contract::request(&goal);
     if let Some(control) = opts.one("parent-feedback-control") {
         if !cfg!(feature = "study-parent-feedback") {
@@ -400,7 +400,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         )?;
         util::set_field(&mut request, "parent_feedback", JsonValue::Bool(true));
     }
-    save_json(&run.join("request.json"), &request)?;
+    util::save_json_unsynced(&run.join("request.json"), &request)?;
     let (worker_config, bridge) = if opts.flag("stdio") {
         let bridge = super::provider::Bridge::relay(run.join("relay"), &config.model)?;
         let mut worker = config.clone();
@@ -410,7 +410,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     } else {
         routed.expect("non-stdio worker route was prepared before run creation")
     };
-    util::write_new(
+    util::write_new_unsynced(
         &run.join("config.json"),
         worker_config.text().as_bytes(),
         0o600,
@@ -800,22 +800,68 @@ pub(super) fn host_check_supported(argv: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn snapshot_files(public: &Path, selection: &Selection) -> Result<(), String> {
-    let mut verified_parents = std::collections::BTreeSet::new();
-    for (name, snapshot) in &selection.files {
+fn snapshot_files(
+    public: &Path,
+    selection: &Selection,
+    _baselines: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let mut parents = BTreeSet::new();
+    for name in selection.files.keys() {
         let target = public.join(name);
         if let Some(parent) = target.parent() {
-            if verified_parents.insert(parent.to_path_buf()) {
-                util::ensure_dir(parent, 0o755)?;
+            if parent != public {
+                parents.insert(parent.to_path_buf());
             }
         }
-        let mode = 0o644 | (snapshot.mode & 0o111);
-        // The selected bytes are immutable and the parent was just validated
-        // for this disposable run tree. O_EXCL still refuses a racing leaf;
-        // the workspace is fully verified by the revision checks before use.
-        util::write_new_snapshot(&target, &snapshot.bytes, mode)?;
     }
-    Ok(())
+    for parent in &parents {
+        util::ensure_dir(parent, 0o755)?;
+    }
+
+    let entries: Vec<_> = selection.files.iter().collect();
+    if entries.len() < 16 {
+        for (name, snapshot) in entries {
+            let target = public.join(name);
+            let mode = 0o644 | (snapshot.mode & 0o111);
+            util::write_new_snapshot(&target, &snapshot.bytes, mode)?;
+        }
+        return Ok(());
+    }
+
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in entries.chunks(entries.len().div_ceil(workers)) {
+            handles.push(scope.spawn(move || {
+                for (name, snapshot) in chunk {
+                    let target = public.join(name);
+                    let mode = 0o644 | (snapshot.mode & 0o111);
+                    util::write_new_snapshot(&target, &snapshot.bytes, mode)?;
+                }
+                Ok::<(), String>(())
+            }));
+        }
+        let mut first_err: Option<String> = None;
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+                Err(_) => {
+                    if first_err.is_none() {
+                        first_err = Some("snapshot worker panicked".to_string());
+                    }
+                }
+            }
+        }
+        first_err.map_or(Ok(()), Err)
+    })
 }
 
 fn spawn_worker(
@@ -907,6 +953,7 @@ fn spawn_worker(
     let started = Instant::now();
     let cancel_file = run.join("state/cancel");
     let cancel_source = run.join("cancel");
+    let mut poll_ms = 2u64;
     loop {
         match child
             .try_wait()
@@ -923,7 +970,8 @@ fn spawn_worker(
             terminate(&mut child, &cancel_file);
             return Ok((None, false, true));
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(poll_ms));
+        poll_ms = (poll_ms * 2).min(25);
     }
 }
 

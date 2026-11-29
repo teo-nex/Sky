@@ -278,6 +278,7 @@ pub(crate) fn hash_cache_lookup_parts(
     hash_cache_lookup(&(dev, ino, size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec))
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn hash_cache_insert(key: &HashCacheKey, hash_hex: String, len: u64) {
     let cache = CONTENT_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = cache

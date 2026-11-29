@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+use rustix::fs::{FileType, fstat};
 
 use crate::contract::validate_path_syntax;
 use crate::native_fs::Root;
@@ -31,19 +32,11 @@ pub(crate) fn verify(
     // Verify original root before traversal
     root.verify_visible_root()?;
 
-    // Inspect held cloned directory FD metadata via std File::from(fd.try_clone()), require mode & 0777 == 0700
-    let root_file = File::from(
-        root.fd
-            .try_clone()
-            .map_err(|e| format!("failed to clone root fd: {}", e))?,
-    );
-    let root_meta = root_file
-        .metadata()
-        .map_err(|e| format!("failed to stat root fd: {}", e))?;
-    if (root_meta.permissions().mode() & 0o777) != 0o700 {
+    let root_meta = fstat(&root.fd).map_err(|e| format!("failed to stat root fd: {}", e))?;
+    if (root_meta.st_mode & 0o777) != 0o700 {
         return Err("root directory mode is not 0700".to_string());
     }
-    if !root_meta.is_dir() {
+    if FileType::from_raw_mode(root_meta.st_mode) != FileType::Directory {
         return Err("root is not a directory".to_string());
     }
 
@@ -73,20 +66,13 @@ pub(crate) fn verify(
             None => root,
         };
 
-        let cur_file = File::from(
-            current_root
-                .fd
-                .try_clone()
-                .map_err(|e| format!("failed to clone directory fd: {}", e))?,
-        );
-        let cur_meta = cur_file
-            .metadata()
+        let cur_meta = fstat(&current_root.fd)
             .map_err(|e| format!("failed to stat directory fd: {}", e))?;
 
-        if (cur_meta.permissions().mode() & 0o777) != 0o700 {
+        if (cur_meta.st_mode & 0o777) != 0o700 {
             return Err("directory mode is not 0700".to_string());
         }
-        if !cur_meta.is_dir() {
+        if FileType::from_raw_mode(cur_meta.st_mode) != FileType::Directory {
             return Err("pinned path is not a directory".to_string());
         }
 

@@ -300,14 +300,8 @@ impl Root {
             }
             // SAFETY: next_raw is a valid newly opened directory descriptor.
             let next_owned = unsafe { OwnedFd::from_raw_fd(next_raw) };
-            let next_file = File::from(next_owned);
-            let meta = next_file
-                .metadata()
-                .map_err(|e| format!("failed to stat ancestor '{}': {}", seg, e))?;
-            if !meta.is_dir() {
-                return Err(format!("ancestor '{}' is not a directory", seg));
-            }
-            current_fd_holder = Some(next_file);
+            // A successful O_DIRECTORY open already proves the descriptor type.
+            current_fd_holder = Some(File::from(next_owned));
         }
 
         let parent_raw: RawFd = match &current_fd_holder {
@@ -417,16 +411,7 @@ impl Root {
 
             // SAFETY: next_raw is a valid newly opened directory descriptor transferred to OwnedFd.
             let next_owned = unsafe { OwnedFd::from_raw_fd(next_raw) };
-            let next_file = File::from(next_owned);
-            let meta = next_file
-                .metadata()
-                .map_err(|e| format!("failed to stat ancestor '{}': {}", e, err_str(&e)))?;
-
-            if !meta.is_dir() {
-                return Err(format!("ancestor '{}' is not a directory", seg));
-            }
-
-            current_fd_holder = Some(next_file);
+            current_fd_holder = Some(File::from(next_owned));
         }
 
         // We now have parent descriptor
@@ -606,10 +591,6 @@ impl Root {
 
         Ok(Some(snapshot))
     }
-}
-
-fn err_str(e: &std::io::Error) -> String {
-    e.to_string()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]

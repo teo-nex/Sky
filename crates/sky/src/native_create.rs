@@ -9,7 +9,7 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::io::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
@@ -98,12 +98,12 @@ impl Root {
         let (ancestors, leaf_name) = segments.split_at(segments.len() - 1);
         let leaf_name = leaf_name[0];
 
-        let parent_file = self.open_parent(ancestors)?;
-        let parent_meta = parent_file
-            .metadata()
+        let parent = self.open_parent(ancestors)?;
+        let parent_fd = parent.as_ref().unwrap_or(&self.fd).as_fd();
+        let parent_meta = rustix::fs::fstat(parent_fd)
             .map_err(|e| format!("failed to stat parent directory: {}", e))?;
-        let parent_dev = parent_meta.dev();
-        let parent_ino = parent_meta.ino();
+        let parent_dev = parent_meta.st_dev;
+        let parent_ino = parent_meta.st_ino;
 
         let pid = std::process::id();
         let ts = SystemTime::now()
@@ -121,7 +121,7 @@ impl Root {
 
         let raw_temp = unsafe {
             openat(
-                parent_file.as_raw_fd(),
+                parent_fd.as_raw_fd(),
                 c_temp.as_ptr(),
                 flags,
                 initial_mode,
@@ -167,10 +167,9 @@ impl Root {
 
             self.verify_visible_root()?;
             let check_parent = self.open_parent(ancestors)?;
-            let check_meta = check_parent
-                .metadata()
+            let check_meta = rustix::fs::fstat(check_parent.as_ref().unwrap_or(&self.fd))
                 .map_err(|e| format!("failed to stat rechecked parent directory: {}", e))?;
-            if check_meta.dev() != parent_dev || check_meta.ino() != parent_ino {
+            if check_meta.st_dev != parent_dev || check_meta.st_ino != parent_ino {
                 return Err("parent directory changed identity before rename".to_string());
             }
 
@@ -179,9 +178,9 @@ impl Root {
 
             let rename_res = unsafe {
                 renameatx_np(
-                    parent_file.as_raw_fd(),
+                    parent_fd.as_raw_fd(),
                     c_temp.as_ptr(),
-                    parent_file.as_raw_fd(),
+                    parent_fd.as_raw_fd(),
                     c_target.as_ptr(),
                     RENAME_EXCL,
                 )
@@ -215,10 +214,9 @@ impl Root {
 
             self.verify_visible_root()?;
             let post_parent = self.open_parent(ancestors)?;
-            let post_meta = post_parent
-                .metadata()
+            let post_meta = rustix::fs::fstat(post_parent.as_ref().unwrap_or(&self.fd))
                 .map_err(|e| format!("failed to stat parent after create verification: {}", e))?;
-            if post_meta.dev() != parent_dev || post_meta.ino() != parent_ino {
+            if post_meta.st_dev != parent_dev || post_meta.st_ino != parent_ino {
                 return Err("parent directory changed identity after create verification".to_string());
             }
 
@@ -239,7 +237,7 @@ impl Root {
 
                 let verify_fd = unsafe {
                     openat(
-                        parent_file.as_raw_fd(),
+                        parent_fd.as_raw_fd(),
                         c_cleanup.as_ptr(),
                         O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
                     )
@@ -252,7 +250,7 @@ impl Root {
                         Ok(vmeta) => {
                             if vmeta.dev() == expect_dev && vmeta.ino() == expect_ino {
                                 let unlink_res = unsafe {
-                                    unlinkat(parent_file.as_raw_fd(), c_cleanup.as_ptr(), 0)
+                                    unlinkat(parent_fd.as_raw_fd(), c_cleanup.as_ptr(), 0)
                                 };
                                 if unlink_res != 0 {
                                     let uerr = std::io::Error::last_os_error();
@@ -290,8 +288,9 @@ impl Root {
         }
     }
 
-    fn open_parent(&self, ancestors: &[&str]) -> Result<File, String> {
-        let mut current_fd_holder: Option<File> = None;
+    // None means the parent is the already-held root.
+    fn open_parent(&self, ancestors: &[&str]) -> Result<Option<OwnedFd>, String> {
+        let mut current_fd_holder: Option<OwnedFd> = None;
 
         for seg in ancestors {
             let parent_raw: RawFd = match &current_fd_holder {
@@ -319,28 +318,10 @@ impl Root {
             }
 
             let next_owned = unsafe { OwnedFd::from_raw_fd(next_raw) };
-            let next_file = File::from(next_owned);
-            let meta = next_file
-                .metadata()
-                .map_err(|e| format!("failed to stat ancestor '{}': {}", seg, e))?;
-
-            if !meta.is_dir() {
-                return Err(format!("ancestor '{}' is not a directory", seg));
-            }
-
-            current_fd_holder = Some(next_file);
+            current_fd_holder = Some(next_owned);
         }
 
-        match current_fd_holder {
-            Some(f) => Ok(f),
-            None => {
-                let cloned_fd = self
-                    .fd
-                    .try_clone()
-                    .map_err(|e| format!("failed to clone root fd: {}", e))?;
-                Ok(File::from(cloned_fd))
-            }
-        }
+        Ok(current_fd_holder)
     }
 }
 

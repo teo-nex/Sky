@@ -1184,7 +1184,7 @@ mod study_impl {
                 interrupted = Some(error);
                 break;
             }
-            match waiter.try_now().map_err(|e| format!("{}: {}", COMMAND_FAILED, e))? {
+            match waiter.try_now().map_err(|e| format!("{}: {}", COMMAND_FAILED, e)) {
                 Ok(Some(status)) => {
                     // Python's bootstrap kills the process group
                     // unconditionally, including after a normal leader exit:

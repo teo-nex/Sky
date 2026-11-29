@@ -71,6 +71,8 @@ pub use study_impl::{execute, execute_until};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod study_impl {
     use super::*;
+    use crate::child_exit::ChildExit;
+    use rustix::process::Signal;
     use std::fs::{self, File, OpenOptions};
     use std::io::Read;
     use std::os::fd::AsRawFd;
@@ -98,60 +100,6 @@ mod study_impl {
     unsafe extern "C" {
         fn fchdir(fd: i32) -> i32;
         fn kill(pid: i32, sig: i32) -> i32;
-        #[cfg(target_os = "linux")]
-        fn copy_file_range(fd_in: i32, off_in: *mut i64, fd_out: i32, off_out: *mut i64, len: usize, flags: u32) -> isize;
-    }
-
-    /// Exit-aware child wait: a reaper thread owns the child and blocks in
-    /// wait(2) while the supervising loop retains kill authority through the
-    /// recorded pid (std's Child::kill is exactly kill(pid, SIGKILL)). The
-    /// supervisor wakes the instant the child exits instead of after the
-    /// current poll quantum; cancel/deadline/output-monitoring cadence is
-    /// unchanged because callers wait exactly where they previously slept.
-    struct ChildExit {
-        pid: u32,
-        rx: std::sync::mpsc::Receiver<std::io::Result<std::process::ExitStatus>>,
-        status: Option<std::process::ExitStatus>,
-    }
-
-    impl ChildExit {
-        fn start(mut child: std::process::Child) -> ChildExit {
-            let pid = child.id();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(child.wait());
-            });
-            ChildExit { pid, rx, status: None }
-        }
-
-        fn wait_within(&mut self, dur: Duration) -> Result<Option<std::process::ExitStatus>, String> {
-            if let Some(status) = self.status {
-                return Ok(Some(status));
-            }
-            match self.rx.recv_timeout(dur) {
-                Ok(Ok(status)) => {
-                    self.status = Some(status);
-                    Ok(Some(status))
-                }
-                Ok(Err(error)) => Err(format!("{}: {}", COMMAND_FAILED, error)),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    Err(format!("{}: wait failed", COMMAND_FAILED))
-                }
-            }
-        }
-
-        fn try_now(&mut self) -> Result<Option<std::process::ExitStatus>, String> {
-            self.wait_within(Duration::from_millis(0))
-        }
-
-        fn term(&self) {
-            unsafe { kill(self.pid as i32, 15); }
-        }
-
-        fn kill(&self) {
-            unsafe { kill(self.pid as i32, 9); }
-        }
     }
 
     struct ProcessGroupGuard {
@@ -233,18 +181,15 @@ mod study_impl {
         }
     }
 
-    /// stop_owned for a reaper-owned child: identical ordering (group kill,
-    /// leader SIGKILL, bounded reap) with kill authority through the pid.
-    fn stop_reaped(group: &mut ProcessGroupGuard, waiter: &mut ChildExit) -> Result<std::process::ExitStatus, String> {
+    fn stop_watched_child(
+        group: &mut ProcessGroupGuard,
+        waiter: &mut ChildExit,
+    ) -> Result<std::process::ExitStatus, String> {
         group.kill_group();
-        waiter.kill();
-        match waiter.wait_within(Duration::from_secs(2))? {
-            Some(status) => {
-                group.disarm();
-                Ok(status)
-            }
-            None => Err(format!("{}: owned child cleanup deadline", COMMAND_FAILED)),
-        }
+        waiter.signal(Signal::KILL);
+        waiter.wait_within(Duration::from_secs(2), || {})
+            .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?
+            .ok_or_else(|| format!("{COMMAND_FAILED}: owned child cleanup deadline"))
     }
 
     fn create_exclusive_output_file(scratch_dir: &Path, prefix: &str) -> Result<(PathBuf, File), String> {
@@ -523,17 +468,20 @@ mod study_impl {
             verify().map_err(|_| COMMAND_FAILED.to_string())?;
             check_execution(cancel, deadline)?;
             let mut child = cmd.spawn().map_err(|_| COMMAND_FAILED.to_string())?;
-            if child.stdin.take().ok_or(COMMAND_FAILED)?.write_all(request.as_bytes()).is_err() {
-                unsafe { kill(child.id() as i32, 15); }
+            let stdin = child.stdin.take();
+            let mut waiter = ChildExit::start(child);
+            let mut guard = ProcessGroupGuard::new(waiter.id());
+            if !stdin.is_some_and(|mut stdin| stdin.write_all(request.as_bytes()).is_ok()) {
+                let _ = stop_watched_child(&mut guard, &mut waiter);
                 return Err(COMMAND_FAILED.to_string());
             }
-            let mut waiter = ChildExit::start(child);
-            let mut guard = ProcessGroupGuard::new(waiter.pid);
             let mut stopped: Option<(String, Instant)> = None;
             let mut forced = false;
             let status = loop {
-                if let Some(status) = waiter.try_now().map_err(|_| COMMAND_FAILED.to_string())? {
-                    guard.disarm(); break status;
+                if let Some(status) = waiter.wait_within(Duration::ZERO, || guard.disarm())
+                    .map_err(|_| COMMAND_FAILED.to_string())?
+                {
+                    break status;
                 }
                 let now = Instant::now();
                 if stopped.is_none() {
@@ -546,28 +494,30 @@ mod study_impl {
                     let reason = if out_size > PROTOCOL_LIMIT as u64 || err_size > 65536 { Some(OUTPUT_LIMIT) } else { reason };
                     if let Some(reason) = reason {
                         // Parent/helper own container cleanup; terminate Python gracefully first.
-                        waiter.term();
+                        waiter.signal(Signal::TERM);
                         let grace = std::cmp::min(now + CLEANUP, hard_end.checked_sub(Duration::from_millis(100)).unwrap_or(hard_end));
                         stopped = Some((reason.into(), grace));
                     }
                 }
                 if let Some((_, grace)) = &stopped {
                     if now >= *grace && !forced {
-                        unsafe { kill(-(waiter.pid as i32), 9); }
-                        waiter.kill();
+                        guard.kill_group();
+                        waiter.signal(Signal::KILL);
                         forced = true;
                     }
                 }
                 if now >= hard_end {
-                    unsafe { kill(-(waiter.pid as i32), 9); }
-                    waiter.kill();
+                    guard.kill_group();
+                    waiter.signal(Signal::KILL);
                     return Err(COMMAND_FAILED.to_string());
                 }
                 if let Some(status) = waiter
-                    .wait_within(std::cmp::min(Duration::from_millis(20), hard_end.saturating_duration_since(now)))
+                    .wait_within(
+                        std::cmp::min(Duration::from_millis(20), hard_end.saturating_duration_since(now)),
+                        || guard.disarm(),
+                    )
                     .map_err(|_| COMMAND_FAILED.to_string())?
                 {
-                    guard.disarm();
                     break status;
                 }
             };
@@ -834,64 +784,36 @@ mod study_impl {
         Ok(digest)
     }
 
-    /// In-kernel copy through copy_file_range(2) with NULL offsets: both
-    /// descriptors were opened for this copy and sit at offset zero, and the
-    /// kernel advances positions itself. Returns Ok(true) when the exact
-    /// captured size was copied and the source ends exactly there, matching
-    /// the byte-copy drift contract (shrunk or grown sources error identically).
-    /// Any copy error falls back to the regular byte copy, exactly like the
-    /// reflink attempt: kernel-copy support must never narrow the set of trees
-    /// copy_check_tree can copy. Never used when input digests are pinned:
-    /// that path must hold the bytes in memory anyway.
-    #[cfg(target_os = "linux")]
-    fn copy_file_range_in_kernel(source: &CloneSource, output: &File) -> Result<bool, String> {
-        const EINTR: i32 = 4;
-        let in_fd = source.file.as_raw_fd();
-        let out_fd = output.as_raw_fd();
-        let mut remaining = source.meta.size;
-        while remaining > 0 {
-            let written = unsafe {
-                copy_file_range(in_fd, std::ptr::null_mut(), out_fd, std::ptr::null_mut(), remaining as usize, 0)
-            };
-            if written < 0 {
-                if std::io::Error::last_os_error().raw_os_error() == Some(EINTR) {
-                    continue;
+    /// Copy exactly the captured size. Explicit offsets keep the source
+    /// descriptor at byte zero if a partial kernel copy has to fall back.
+    #[cfg(all(target_os = "linux", not(feature = "study-public-inputs")))]
+    fn copy_source_via_kernel(
+        source: &CloneSource,
+        output: &mut File,
+        max_bytes: usize,
+        mut copy: impl FnMut(&File, &mut u64, &File, &mut u64, usize) -> rustix::io::Result<usize>,
+    ) -> Result<Option<String>, String> {
+        use std::io::Seek;
+
+        let (mut start, mut end) = (0, 0);
+        loop {
+            let remaining = source.meta.size - start;
+            let len = remaining.max(1) as usize;
+            match copy(&source.file, &mut start, output, &mut end, len) {
+                Ok(0) if remaining == 0 => return Ok(None),
+                Ok(n) if n > 0 && remaining != 0 => continue,
+                Ok(_) => return Err(format!(
+                    "leaf '{}' metadata drifted during read on original descriptor",
+                    source.leaf_name
+                )),
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(_) => {
+                    output.set_len(0).map_err(|_| COMMAND_FAILED)?;
+                    output.seek(std::io::SeekFrom::Start(0)).map_err(|_| COMMAND_FAILED)?;
+                    return copy_source_bytes(source, output, max_bytes);
                 }
-                return Ok(false);
             }
-            if written == 0 {
-                break;
-            }
-            remaining -= written as u64;
         }
-        if remaining != 0 {
-            return Err(format!(
-                "leaf '{}' metadata drifted during read on original descriptor",
-                source.leaf_name
-            ));
-        }
-        // EOF probe: the byte-copy path reads max_bytes + 1 and rejects any
-        // byte past the captured size; require the same here by proving the
-        // source ends exactly at the captured size.
-        let probe = loop {
-            let n = unsafe {
-                copy_file_range(in_fd, std::ptr::null_mut(), out_fd, std::ptr::null_mut(), 1, 0)
-            };
-            if n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(EINTR) {
-                continue;
-            }
-            break n;
-        };
-        if probe < 0 {
-            return Ok(false);
-        }
-        if probe > 0 {
-            return Err(format!(
-                "leaf '{}' metadata drifted during read on original descriptor",
-                source.leaf_name
-            ));
-        }
-        Ok(true)
     }
 
     fn pinned_source_digest(source: &CloneSource, max_bytes: usize) -> Result<Option<String>, String> {
@@ -945,13 +867,9 @@ mod study_impl {
             }
             #[cfg(not(feature = "study-public-inputs"))]
             {
-                if copy_file_range_in_kernel(source, &output)? {
-                    None
-                } else {
-                    output.set_len(0).map_err(|_| COMMAND_FAILED)?;
-                    output.seek(std::io::SeekFrom::Start(0)).map_err(|_| COMMAND_FAILED)?;
-                    copy_source_bytes(source, &mut output, max_bytes)?
-                }
+                copy_source_via_kernel(source, &mut output, max_bytes,
+                    |input, start, dest, end, len|
+                        rustix::fs::copy_file_range(input, Some(start), dest, Some(end), len))?
             }
         };
         output.set_permissions(fs::Permissions::from_mode(mode)).map_err(|_| COMMAND_FAILED)?;
@@ -1171,7 +1089,7 @@ mod study_impl {
         };
 
         let mut waiter = ChildExit::start(child);
-        let mut guard = ProcessGroupGuard::new(waiter.pid);
+        let mut guard = ProcessGroupGuard::new(waiter.id());
         let start_time = Instant::now();
         let timeout_duration = Duration::from_secs(plan.timeout);
 
@@ -1184,13 +1102,10 @@ mod study_impl {
                 interrupted = Some(error);
                 break;
             }
-            match waiter.try_now().map_err(|e| format!("{}: {}", COMMAND_FAILED, e)) {
+            // Match the Python bootstrap: stop check descendants even
+            // when the group leader exited normally, before releasing its PID.
+            match waiter.wait_within(Duration::ZERO, || guard.kill_group()) {
                 Ok(Some(status)) => {
-                    // Python's bootstrap kills the process group
-                    // unconditionally, including after a normal leader exit:
-                    // background descendants of a finished check never
-                    // survive it.
-                    guard.kill_group();
                     exit_status = Some(status);
                     break;
                 }
@@ -1200,7 +1115,7 @@ mod study_impl {
                     let meta_out = match stdout_file.metadata() {
                         Ok(m) => m,
                         Err(e) => {
-                            let _ = stop_reaped(&mut guard, &mut waiter);
+                            let _ = stop_watched_child(&mut guard, &mut waiter);
                             let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
                             let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
                             return Err(format!("{}: {}", COMMAND_FAILED, e));
@@ -1209,7 +1124,7 @@ mod study_impl {
                     let meta_err = match stderr_file.metadata() {
                         Ok(m) => m,
                         Err(e) => {
-                            let _ = stop_reaped(&mut guard, &mut waiter);
+                            let _ = stop_watched_child(&mut guard, &mut waiter);
                             let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
                             let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
                             return Err(format!("{}: {}", COMMAND_FAILED, e));
@@ -1217,7 +1132,7 @@ mod study_impl {
                     };
                     if !meta_out.file_type().is_file() || meta_out.nlink() != 1
                         || !meta_err.file_type().is_file() || meta_err.nlink() != 1 {
-                        let _ = stop_reaped(&mut guard, &mut waiter);
+                        let _ = stop_watched_child(&mut guard, &mut waiter);
                         let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
                         let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
                         return Err(format!("{}: invalid output metadata", COMMAND_FAILED));
@@ -1225,29 +1140,28 @@ mod study_impl {
                     let total_bytes = match meta_out.len().checked_add(meta_err.len()) {
                         Some(sum) => sum,
                         None => {
-                            let _ = stop_reaped(&mut guard, &mut waiter);
+                            let _ = stop_watched_child(&mut guard, &mut waiter);
                             let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
                             let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
                             return Err(OUTPUT_LIMIT.to_string());
                         }
                     };
                     if total_bytes > MAX_TOTAL_OUTPUT_BYTES {
-                        let _ = stop_reaped(&mut guard, &mut waiter);
+                        let _ = stop_watched_child(&mut guard, &mut waiter);
                         let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
                         let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
                         return Err(OUTPUT_LIMIT.to_string());
                     }
                     // Exit-aware wait replacing the 20 ms poll sleep: same
-                    // monitoring cadence, immediate reap on child exit.
-                    match waiter.wait_within(Duration::from_millis(20)) {
+                    // monitoring cadence, immediate wake on child exit.
+                    match waiter.wait_within(Duration::from_millis(20), || guard.kill_group()) {
                         Ok(Some(status)) => {
-                            guard.kill_group();
                             exit_status = Some(status);
                             break;
                         }
                         Ok(None) => {}
                         Err(e) => {
-                            let _ = stop_reaped(&mut guard, &mut waiter);
+                            let _ = stop_watched_child(&mut guard, &mut waiter);
                             let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
                             let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
                             return Err(e);
@@ -1255,7 +1169,7 @@ mod study_impl {
                     }
                 }
                 Err(e) => {
-                    let _ = stop_reaped(&mut guard, &mut waiter);
+                    let _ = stop_watched_child(&mut guard, &mut waiter);
                     let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
                     let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
                     return Err(format!("{}: {}", COMMAND_FAILED, e));
@@ -1266,7 +1180,7 @@ mod study_impl {
         if exit_status.is_none() {
             // Timeout row timeout -> kill only -OWN childpid SIGKILL 9, wait/reap
             timed_out = interrupted.is_none();
-            match stop_reaped(&mut guard, &mut waiter) {
+            match stop_watched_child(&mut guard, &mut waiter) {
                 Ok(s) => exit_status = Some(s),
                 Err(e) => {
                     let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
@@ -1435,16 +1349,16 @@ mod study_impl {
         let timeout = Duration::from_secs(row.timeout);
         let child = cmd.spawn().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
         let mut waiter = ChildExit::start(child);
-        let mut group = ProcessGroupGuard::new(waiter.pid);
+        let mut group = ProcessGroupGuard::new(waiter.id());
         let mut timed_out = false;
         let status = loop {
             if let Err(error) = check_execution(cancel, deadline) {
-                let _ = stop_reaped(&mut group, &mut waiter);
+                let _ = stop_watched_child(&mut group, &mut waiter);
                 return Err(error);
             }
             if started.elapsed() >= timeout {
                 timed_out = true;
-                let _ = stop_reaped(&mut group, &mut waiter);
+                let _ = stop_watched_child(&mut group, &mut waiter);
                 break None;
             }
             // stdout and stderr share one combined cap, exactly like
@@ -1453,17 +1367,15 @@ mod study_impl {
             let out_len = stdout_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
             let err_len = stderr_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
             if out_len.checked_add(err_len).is_none_or(|total| total > MAX_TOTAL_OUTPUT_BYTES) {
-                let _ = stop_reaped(&mut group, &mut waiter);
+                let _ = stop_watched_child(&mut group, &mut waiter);
                 return Err(OUTPUT_LIMIT.to_string());
             }
             // Exit-aware wait in place of the 20 ms poll sleep: the output
-            // monitoring cadence is unchanged, but a finished check is reaped
-            // the instant it exits instead of after the current quantum.
-            if let Some(status) = waiter.wait_within(Duration::from_millis(20))? {
-                // Python's bootstrap kills the process group unconditionally,
-                // including after a normal leader exit: background descendants
-                // of a finished check never survive it.
-                group.kill_group();
+            // monitoring cadence is unchanged. Stop descendants before
+            // releasing the group leader's PID even on a normal exit.
+            if let Some(status) = waiter.wait_within(Duration::from_millis(20), || group.kill_group())
+                .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?
+            {
                 break Some(status);
             }
         };
@@ -1525,6 +1437,36 @@ mod study_impl {
                 &cancel,
                 crate::model_client::Deadline::Unlimited,
             )
+        }
+
+        #[cfg(all(target_os = "linux", not(feature = "study-public-inputs")))]
+        #[test]
+        fn partial_kernel_copy_falls_back_to_the_whole_source() {
+            use std::os::unix::fs::FileExt;
+
+            let base = DisposableCheckTree(test_root("copy_kernel_fallback"));
+            let original = b"complete check input";
+            fs::write(base.0.join("input.txt"), original).unwrap();
+            let root = crate::native_fs::Root::open(&base.0.canonicalize().unwrap()).unwrap();
+            let source = open_clone_source(&root, "input.txt", original.len()).unwrap().unwrap();
+            let target = base.0.join("output.txt");
+            let mut output = File::create(&target).unwrap();
+            let mut calls = 0;
+            copy_source_via_kernel(&source, &mut output, original.len(), |input, start, dest, end, _| {
+                calls += 1;
+                if calls == 2 {
+                    assert_eq!((*start, *end), (4, 4));
+                    return Err(rustix::io::Errno::IO);
+                }
+                let mut prefix = [0; 4];
+                input.read_exact_at(&mut prefix, *start).unwrap();
+                dest.write_all_at(&prefix, *end).unwrap();
+                *start += prefix.len() as u64;
+                *end += prefix.len() as u64;
+                Ok(prefix.len())
+            }).unwrap();
+            assert_eq!(calls, 2);
+            assert_eq!(fs::read(target).unwrap(), original);
         }
 
         #[test]

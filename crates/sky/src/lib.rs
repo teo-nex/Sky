@@ -15,6 +15,9 @@ pub mod builtin_check;
 pub mod candidate_delivery;
 pub mod checks;
 mod telemetry;
+#[doc(hidden)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod child_exit;
 pub mod command;
 pub mod command_spec;
 pub mod container_engine;

@@ -946,31 +946,65 @@ fn spawn_worker(
             }
         }
     }
-    let mut child = command
+    let child = command
         .spawn()
         .map_err(|e| format!("cannot start model worker: {e}"))?;
     let started = Instant::now();
     let cancel_file = run.join("state/cancel");
     let cancel_source = run.join("cancel");
-    let mut poll_ms = 2u64;
-    loop {
-        match child
-            .try_wait()
-            .map_err(|e| format!("cannot wait for model worker: {e}"))?
-        {
-            Some(status) => return Ok((status.code(), false, false)),
-            None => {}
+    #[cfg(unix)]
+    {
+        let mut waiter = WorkerExit::start(child);
+        let mut poll_ms = 2u64;
+        loop {
+            if let Some(status) = waiter
+                .try_now()
+                .map_err(|e| format!("cannot wait for model worker: {e}"))?
+            {
+                return Ok((status.code(), false, false));
+            }
+            if started.elapsed() > Duration::from_secs(MAX_RUN_SECONDS) {
+                terminate(&mut waiter, &cancel_file);
+                return Ok((None, true, false));
+            }
+            if cancel_source.exists() || external_cancel.is_some_and(Path::exists) {
+                terminate(&mut waiter, &cancel_file);
+                return Ok((None, false, true));
+            }
+            // Exit-aware wait in place of the poll sleep: identical 2..=25 ms
+            // backoff cadence, immediate wake when the worker exits.
+            if let Some(status) = waiter
+                .wait_within(Duration::from_millis(poll_ms))
+                .map_err(|e| format!("cannot wait for model worker: {e}"))?
+            {
+                return Ok((status.code(), false, false));
+            }
+            poll_ms = (poll_ms * 2).min(25);
         }
-        if started.elapsed() > Duration::from_secs(MAX_RUN_SECONDS) {
-            terminate(&mut child, &cancel_file);
-            return Ok((None, true, false));
+    }
+    #[cfg(not(unix))]
+    {
+        let mut child = child;
+        let mut poll_ms = 2u64;
+        loop {
+            match child
+                .try_wait()
+                .map_err(|e| format!("cannot wait for model worker: {e}"))?
+            {
+                Some(status) => return Ok((status.code(), false, false)),
+                None => {}
+            }
+            if started.elapsed() > Duration::from_secs(MAX_RUN_SECONDS) {
+                terminate(&mut child, &cancel_file);
+                return Ok((None, true, false));
+            }
+            if cancel_source.exists() || external_cancel.is_some_and(Path::exists) {
+                terminate(&mut child, &cancel_file);
+                return Ok((None, false, true));
+            }
+            std::thread::sleep(Duration::from_millis(poll_ms));
+            poll_ms = (poll_ms * 2).min(25);
         }
-        if cancel_source.exists() || external_cancel.is_some_and(Path::exists) {
-            terminate(&mut child, &cancel_file);
-            return Ok((None, false, true));
-        }
-        std::thread::sleep(Duration::from_millis(poll_ms));
-        poll_ms = (poll_ms * 2).min(25);
     }
 }
 
@@ -998,6 +1032,112 @@ fn write_cancel_marker(cancel: &Path) -> bool {
     ordinary_single_link(cancel) && fs::write(cancel, b"1").is_ok()
 }
 
+/// Exit-aware worker wait: a reaper thread owns the child and blocks in
+/// wait(2) while the supervisor keeps kill authority through the pid. The
+/// supervisor wakes the instant the worker exits instead of after the
+/// current poll quantum; cancel-marker and deadline cadence is unchanged
+/// because the supervisor waits exactly where it previously slept.
+#[cfg(unix)]
+struct WorkerExit {
+    pid: i32,
+    rx: std::sync::mpsc::Receiver<std::io::Result<std::process::ExitStatus>>,
+    status: Option<std::process::ExitStatus>,
+}
+
+#[cfg(unix)]
+impl WorkerExit {
+    fn start(mut child: std::process::Child) -> WorkerExit {
+        let pid = child.id() as i32;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait());
+        });
+        WorkerExit { pid, rx, status: None }
+    }
+
+    fn wait_within(&mut self, dur: Duration) -> std::io::Result<Option<std::process::ExitStatus>> {
+        if let Some(status) = self.status {
+            return Ok(Some(status));
+        }
+        match self.rx.recv_timeout(dur) {
+            Ok(Ok(status)) => {
+                self.status = Some(status);
+                Ok(Some(status))
+            }
+            Ok(Err(error)) => Err(error),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "worker reaper thread lost",
+            )),
+        }
+    }
+
+    fn try_now(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.wait_within(Duration::from_millis(0))
+    }
+
+    fn term(&self) {
+        if let Some(pid) = rustix::process::Pid::from_raw(self.pid) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+        }
+    }
+
+    fn kill(&self) {
+        if let Some(pid) = rustix::process::Pid::from_raw(self.pid) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    }
+
+    /// Reap after SIGKILL: the kill is decisive, so the reaper posts the
+    /// status; mirrors the previous unbounded child.wait().
+    fn wait_final(&mut self) {
+        if self.status.is_none() {
+            if let Ok(Ok(status)) = self.rx.recv() {
+                self.status = Some(status);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn wait_for_exit(waiter: &mut WorkerExit, timeout: Duration) -> bool {
+    let until = Instant::now() + timeout;
+    while Instant::now() < until {
+        if let Ok(Some(_)) = waiter.wait_within(Duration::from_millis(50)) {
+            return true;
+        }
+    }
+    matches!(waiter.try_now(), Ok(Some(_)))
+}
+
+#[cfg(unix)]
+fn terminate(waiter: &mut WorkerExit, cancel: &Path) {
+    let grace_until = Instant::now() + Duration::from_secs(25);
+    let mut signalled = false;
+    while Instant::now() < grace_until {
+        if matches!(waiter.try_now(), Ok(Some(_))) {
+            return;
+        }
+        if !signalled && write_cancel_marker(cancel) {
+            signalled = true;
+        }
+        if let Ok(Some(_)) = waiter.wait_within(Duration::from_millis(50)) {
+            return;
+        }
+    }
+    if matches!(waiter.try_now(), Ok(Some(_))) {
+        return;
+    }
+    waiter.term();
+    if wait_for_exit(waiter, Duration::from_secs(20)) {
+        return;
+    }
+    waiter.kill();
+    waiter.wait_final();
+}
+
+#[cfg(not(unix))]
 fn wait_for_child(child: &mut std::process::Child, timeout: Duration) -> bool {
     let until = Instant::now() + timeout;
     while Instant::now() < until {
@@ -1009,20 +1149,7 @@ fn wait_for_child(child: &mut std::process::Child, timeout: Duration) -> bool {
     matches!(child.try_wait(), Ok(Some(_)))
 }
 
-fn terminate_child(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        let _ = rustix::process::kill_process(
-            rustix::process::Pid::from_child(child),
-            rustix::process::Signal::TERM,
-        );
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = child.kill();
-    }
-}
-
+#[cfg(not(unix))]
 fn terminate(child: &mut std::process::Child, cancel: &Path) {
     let grace_until = Instant::now() + Duration::from_secs(25);
     let mut signalled = false;
@@ -1038,7 +1165,7 @@ fn terminate(child: &mut std::process::Child, cancel: &Path) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-    terminate_child(child);
+    let _ = child.kill();
     if wait_for_child(child, Duration::from_secs(20)) {
         return;
     }

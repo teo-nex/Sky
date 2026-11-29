@@ -228,12 +228,10 @@ pub(crate) fn capture_with_expected(
                         && mode == exp.mode
                         && size == exp.bytes.len() as u64
                     {
-                        if let Some((hash, len)) = crate::revision::hash_cache_lookup_parts(
-                            dev, ino, size, mt, mtn, ct, ctn,
+                        if crate::revision::hash_cache_probe_parts(
+                            dev, ino, size, mt, mtn, ct, ctn, &exp.sha256,
                         ) {
-                            if hash == exp.sha256 && len == exp.bytes.len() as u64 {
-                                continue;
-                            }
+                            continue;
                         }
                     }
                 }

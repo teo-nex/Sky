@@ -67,8 +67,7 @@ impl FileSnapshot {
             && ino == self.inode
             && mode == self.mode
             && size == self.bytes.len() as u64
-            && crate::revision::hash_cache_lookup_parts(dev, ino, size, mt, mtn, ct, ctn)
-                .is_some_and(|(hash, len)| hash == self.sha256 && len == size)
+            && crate::revision::hash_cache_probe_parts(dev, ino, size, mt, mtn, ct, ctn, &self.sha256)
     }
 }
 

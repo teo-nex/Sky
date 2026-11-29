@@ -278,6 +278,28 @@ pub(crate) fn hash_cache_lookup_parts(
     hash_cache_lookup(&(dev, ino, size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec))
 }
 
+/// Borrowed equality probe for verifier callers that only check a cached
+/// digest against an expected value: no String clone on hits.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn hash_cache_probe_parts(
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+    expected_hash: &str,
+) -> bool {
+    let cache = CONTENT_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let guard = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard
+        .get(&(dev, ino, size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec))
+        .is_some_and(|(hash, len)| hash == expected_hash && *len == size)
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn hash_cache_insert(key: &HashCacheKey, hash_hex: String, len: u64) {
     let cache = CONTENT_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));

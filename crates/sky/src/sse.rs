@@ -99,12 +99,81 @@ impl Decoder {
             }
         }
 
+        // Bulk scan: complete lines are dispatched straight from the input
+        // slice; only a line split across chunks (or a CR split from its LF)
+        // pays a copy into line_buf. Boundary, limit, poison and CR/LF
+        // semantics are exactly those of process_byte: LINE_LIMIT_EXCEEDED
+        // poisons at the same byte, a bare CR errors identically, CR itself
+        // never dispatches (dispatch happens on the LF that follows it), and
+        // pending_cr consumes one byte at a time.
         while idx < bytes.len() {
-            let b = bytes[idx];
-            idx += 1;
-            if let Err(err) = self.process_byte(b, &mut events) {
+            if self.pending_cr {
+                let b = bytes[idx];
+                idx += 1;
+                if let Err(err) = self.process_byte(b, &mut events) {
+                    self.poisoned = true;
+                    return Err(err);
+                }
+                continue;
+            }
+            let window = &bytes[idx..];
+            let split = window.iter().position(|&b| b == b'\n' || b == b'\r');
+            let end = split.unwrap_or(window.len());
+            let borrowed = self.line_buf.is_empty()
+                && end > 0
+                && match split {
+                    Some(i) if window[i] == b'\n' => true,
+                    Some(_) => end + 1 < window.len() && window[end + 1] == b'\n',
+                    None => false,
+                };
+            if !borrowed && end > 0 {
+                let allowed = MAX_LINE_BYTES - self.line_buf.len();
+                if end > allowed {
+                    self.line_buf.extend_from_slice(&window[..allowed]);
+                    self.poisoned = true;
+                    return Err("LINE_LIMIT_EXCEEDED".to_string());
+                }
+                self.line_buf.extend_from_slice(&window[..end]);
+            }
+            let Some(term_at) = split else {
+                idx += end;
+                continue;
+            };
+            // Same limit boundary as per-byte pushing: a line of exactly
+            // MAX_LINE_BYTES dispatches, one byte more errors first.
+            if borrowed && end > MAX_LINE_BYTES {
                 self.poisoned = true;
-                return Err(err);
+                return Err("LINE_LIMIT_EXCEEDED".to_string());
+            }
+            match window[term_at] {
+                b'\n' => {
+                    if borrowed {
+                        if let Err(err) = self.dispatch_line_bytes(&window[..end], &mut events) {
+                            self.poisoned = true;
+                            return Err(err);
+                        }
+                    } else if let Err(err) = self.dispatch_line(&mut events) {
+                        self.poisoned = true;
+                        return Err(err);
+                    }
+                    idx += end + 1;
+                }
+                _ => {
+                    if borrowed {
+                        // Complete CRLF line inside the chunk: dispatch
+                        // borrowed and consume both terminator bytes.
+                        if let Err(err) = self.dispatch_line_bytes(&window[..end], &mut events) {
+                            self.poisoned = true;
+                            return Err(err);
+                        }
+                        idx += end + 2;
+                    } else {
+                        // CR not pairable inside this chunk: buffer the split
+                        // line and keep per-byte pending_cr handling.
+                        self.pending_cr = true;
+                        idx += end + 1;
+                    }
+                }
             }
         }
 
@@ -137,7 +206,15 @@ impl Decoder {
     }
 
     fn dispatch_line(&mut self, events: &mut Vec<Event>) -> Result<(), String> {
-        let line_str = match std::str::from_utf8(&self.line_buf) {
+        let mut line = std::mem::take(&mut self.line_buf);
+        let result = self.dispatch_line_bytes(&line, events);
+        line.clear();
+        self.line_buf = line;
+        result
+    }
+
+    fn dispatch_line_bytes(&mut self, line_bytes: &[u8], events: &mut Vec<Event>) -> Result<(), String> {
+        let line_str = match std::str::from_utf8(line_bytes) {
             Ok(s) => s,
             Err(_) => return Err("INVALID_UTF8".to_string()),
         };
@@ -196,7 +273,6 @@ impl Decoder {
             }
         }
 
-        self.line_buf.clear();
         Ok(())
     }
 
@@ -325,5 +401,115 @@ mod tests {
         assert!(decoder.finish().is_ok());
         assert_eq!(decoder.push(b"data: next\n\n").unwrap_err(), "DECODER_FINISHED");
         assert!(decoder.finish().is_ok());
+    }
+
+    /// Byte-at-a-time feeding drives the decoder exactly like the original
+    /// per-byte implementation (one-byte windows never borrow, pending_cr
+    /// consumes through process_byte), so it is the reference semantics the
+    /// bulk-scan fast paths must reproduce. Every interesting input below is
+    /// replayed through many chunkings and must produce byte-identical event
+    /// streams, error strings and finish() outcomes.
+    #[test]
+    fn test_chunked_feeding_matches_byte_at_a_time() {
+        let inputs: Vec<Vec<u8>> = vec![
+            b"data: hello world\n\n".to_vec(),
+            b"data: line1\r\ndata: line2\r\n\r\n".to_vec(),
+            b"\xEF\xBB\xBFevent: foo\r\ndata: bar\r\n\r\n".to_vec(),
+            b"\xEF\xBBdata: partial-bom\n\n".to_vec(),
+            b":comment\nevent: custom\ndata: payload\n\ndata: second\n\n".to_vec(),
+            b"data: unfinished".to_vec(),
+            b"data: bare-cr\rx\n".to_vec(),
+            b"data: cr-at-end\r".to_vec(),
+            b"data:\xff\xfe\n\n".to_vec(),
+            b"data: a\n\r\n\n".to_vec(),
+            {
+                let mut v = b"data: ".to_vec();
+                v.extend(std::iter::repeat(b'x').take(MAX_LINE_BYTES - 6));
+                v.extend(b"\n\n");
+                v
+            },
+            {
+                let mut v = b"data: ".to_vec();
+                v.extend(std::iter::repeat(b'x').take(MAX_LINE_BYTES - 5));
+                v.extend(b"\n\n");
+                v
+            },
+            {
+                let mut v = Vec::new();
+                v.extend(std::iter::repeat(b'y').take(MAX_LINE_BYTES + 1));
+                v.extend(b"\n\n");
+                v
+            },
+            b"event: ping\n\ndata: [DONE]\n\n".to_vec(),
+        ];
+
+        // xorshift32 for deterministic pseudo-random chunkings.
+        let mut rng: u32 = 0x9E3779B9;
+        let mut next_rand = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        };
+
+        fn run(decoder: &mut Decoder, input: &[u8], chunking: &[usize]) -> (Vec<Event>, Option<String>, Result<(), String>) {
+            let mut events = Vec::new();
+            let mut first_error = None;
+            let mut idx = 0;
+            let mut lens: Vec<usize> = chunking.to_vec();
+            lens.push(usize::MAX);
+            for &len in &lens {
+                if idx >= input.len() {
+                    break;
+                }
+                let end = idx.saturating_add(len).min(input.len());
+                match decoder.push(&input[idx..end]) {
+                    Ok(evs) => events.extend(evs),
+                    Err(err) => {
+                        first_error = Some(err);
+                        break;
+                    }
+                }
+                idx = end;
+            }
+            if first_error.is_some() {
+                return (events, first_error, Err("push-poisoned".to_string()));
+            }
+            let fin = decoder.finish().map_err(|e| e.to_string());
+            (events, first_error, fin)
+        }
+
+        fn chunkings(input_len: usize, rand: &mut dyn FnMut() -> u32) -> Vec<Vec<usize>> {
+            let mut out = vec![
+                vec![1],          // byte at a time: the reference semantics
+                vec![input_len],  // single shot
+                vec![2], vec![3], vec![5], vec![7], vec![64],
+            ];
+            // deterministic random chunking
+            let mut random = Vec::new();
+            let mut remaining = input_len;
+            while remaining > 0 {
+                let step = (rand() as usize % 13) + 1;
+                random.push(step.min(remaining));
+                remaining -= step.min(remaining);
+            }
+            out.push(random);
+            out
+        }
+
+        for input in &inputs {
+            for chunking in chunkings(input.len(), &mut next_rand) {
+                let mut reference = Decoder::new();
+                let reference_out = run(&mut reference, input, &vec![1]);
+                let mut chunked = Decoder::new();
+                let chunked_out = run(&mut chunked, input, &chunking);
+                assert_eq!(
+                    reference_out, chunked_out,
+                    "chunking {:?} diverged on input {:?}",
+                    chunking,
+                    String::from_utf8_lossy(&input[..input.len().min(64)])
+                );
+            }
+        }
     }
 }

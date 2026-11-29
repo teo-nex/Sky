@@ -1,6 +1,6 @@
 # Local Rust optimization wave (2026-11-29)
 
-This is a local measurement note, not a release note. The branch is not pushed. It records the optimization wave that followed the initial standalone Rust port, including the dependency-elimination pass, verification caching, and the independent A/B verification.
+This is a measurement note, not a release note. The numbers were taken locally before the draft PR update. They record the optimization wave that followed the initial standalone Rust port, including the dependency-elimination pass, verification caching, and the independent A/B verification.
 
 ## Scope
 

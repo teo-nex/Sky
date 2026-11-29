@@ -110,14 +110,19 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         );
-        let workspace = std::env::temp_dir().canonicalize().unwrap().join(unique);
+        let temp = std::env::temp_dir();
+        // Windows snapshot roots use drive-letter paths; canonicalize adds
+        // the extended-path prefix. Unix roots must resolve symlink aliases.
+        #[cfg(not(windows))]
+        let temp = temp.canonicalize().unwrap();
+        let workspace = temp.join(unique);
         std::fs::create_dir(&workspace).unwrap();
         std::fs::write(workspace.join("input.txt"), b"input\n").unwrap();
         std::fs::write(workspace.join("created.txt"), b"created\n").unwrap();
         let draft = review_draft();
 
         let original_error = revision::snapshot(&workspace, &draft).unwrap_err();
-        assert!(original_error.contains("must also be declared in inputs"));
+        assert!(original_error.contains("must also be declared in inputs"), "{original_error}");
         let snapshot = candidate_snapshot(&workspace, &draft).unwrap();
         assert!(snapshot.baseline.get("created.txt").is_some_and(Option::is_some));
         std::fs::remove_dir_all(workspace).unwrap();

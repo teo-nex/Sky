@@ -111,7 +111,8 @@ def run(args, root, endpoint, mock, token):
         sample("rust_version", invoke([binary, "--version"])[0])
         sample("python_version", invoke([sys.executable, "-I", "-B", ROOT / "beta/sky.py", "--version"])[0])
         ms, policy = rpc(command, [("ping", {}), ("tools/list", {}), policy_call], env)
-        assert policy["schema"] == 2 and policy["project"] == str(project)
+        assert policy["schema"] == 2, policy["schema"]
+        assert Path(policy["project"]).resolve() == project.resolve(), policy["project"]
         sample("mcp_four_rpc", ms)
         for path in (("direct", "mcp") if mock is not None else ("mcp",)):
             if mock is not None:

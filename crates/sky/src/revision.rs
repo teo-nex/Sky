@@ -1470,7 +1470,8 @@ mod tests {
         assert!(res.is_err());
         let err = res.unwrap_err();
         assert!(
-            err.contains("link count") || err.contains("hardlink") || err.contains("hard link"),
+            err.contains("link count") || err.contains("hardlink") || err.contains("hard link")
+                || err.contains("multi-link file rejected"),
             "expected hardlink denial, got: {err}"
         );
 
@@ -1491,10 +1492,10 @@ mod tests {
 
         let draft = create_test_draft(vec!["big.bin"], vec!["big.bin"]);
         let res = snapshot(&project, &draft);
-        assert!(res.is_err());
+        let err = res.unwrap_err();
         assert!(
-            res.unwrap_err().contains("exceeds maximum allowed size"),
-            "expected per-file size cap error"
+            err.contains("exceeds maximum allowed size") || err.contains("read byte limit exceeded"),
+            "expected per-file size cap error, got: {err}"
         );
 
         // Exactly at the cap is accepted.

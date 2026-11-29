@@ -508,19 +508,24 @@ pub struct Root {
     // any rooted operation is using it, including volume-to-root traversal.
     _ancestors: Vec<File>,
 }
+// Windows canonicalize() returns a verbatim local drive path.
+pub(crate) fn local_drive_path(path: &Path) -> Result<&Path, String> {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)) => Ok(path),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)) => {
+            let text = path
+                .to_str()
+                .and_then(|text| text.strip_prefix(r"\\?\"))
+                .ok_or("invalid verbatim drive path")?;
+            Ok(Path::new(text))
+        }
+        _ => Err("only local drive paths accepted".into()),
+    }
+}
+
 impl Root {
     pub fn open(path: &Path) -> Result<Self, String> {
-        // Windows canonicalize() returns a verbatim local drive path.
-        let path = match path.components().next() {
-            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)) => {
-                let text = path
-                    .to_str()
-                    .and_then(|text| text.strip_prefix(r"\\?\"))
-                    .ok_or("invalid verbatim drive path")?;
-                Path::new(text)
-            }
-            _ => path,
-        };
+        let path = local_drive_path(path)?;
         let mut components = path.components();
         let drive = match components.next() {
             Some(Component::Prefix(p)) => match p.kind() {

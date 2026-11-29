@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::native_fs::Root;
+use crate::native_fs::{Root, local_drive_path};
 use std::path::Path;
 
 pub fn validate_lexical_path(path: &Path) -> Result<(&str, &str), String> {
+    let path = local_drive_path(path)?;
     let raw = path.to_str().ok_or("invalid Unicode private path")?;
     if !path.is_absolute() || raw.contains('\0') || raw.ends_with(['\\', '/']) {
         return Err("private path requires canonical local absolute path".into());
@@ -22,7 +23,7 @@ pub fn validate_lexical_path(path: &Path) -> Result<(&str, &str), String> {
 }
 pub fn create(source: &Root, private: &Path) -> Result<Root, String> {
     validate_lexical_path(private)?;
-    let normalized: std::path::PathBuf = private.components().collect();
+    let normalized: std::path::PathBuf = local_drive_path(private)?.components().collect();
     let private = normalized.as_path();
     let leaf = private
         .file_name()

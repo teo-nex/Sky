@@ -231,3 +231,116 @@ fn registered_worker_verifies_a_candidate_and_rejects_changed_pins() {
     assert!(!Path::new(path).exists());
     assert!(candidate.is_dir(), "revocation must retain candidate evidence");
 }
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(target_os = "linux", ignore = "requires the pinned Sky Docker image")]
+fn session_delegation_returns_summary_and_keeps_full_result_available() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = Project(std::env::temp_dir().canonicalize().unwrap().join(format!(
+        "sky-session-mcp-{nonce}-{}",
+        std::process::id()
+    )));
+    let project = root.0.join("project");
+    let base = root.0.join("install");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("requirements.md"), "Make answer.md").unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let mut setup = vec!["--model", "fixture", "--base-url", &url];
+    if cfg!(target_os = "macos") {
+        setup.extend(["--engine", "native"]);
+    } else {
+        setup.extend([
+            "--engine",
+            "docker",
+            "--image",
+            "sha256:7ff4111a89e61a65f2246d5687bbba5c735c6d9e0ba7d488cf9b404154fec262",
+        ]);
+    }
+    cli(&base, "setup", &setup);
+    let model = thread::spawn(move || {
+        for turn in 0..2 {
+            answer_turn(listener.accept().unwrap().0, turn);
+        }
+    });
+    let mut child = Command::new(BIN)
+        .args(["serve", "--session-projects", "--base"])
+        .arg(&base)
+        .env("SKY_API_KEY", "synthetic-fixture-token")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut rpc = |id, method, params: &str| {
+        writeln!(
+            input,
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#,
+        )
+        .unwrap();
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+        let reply = json::parse(&line).unwrap();
+        assert_eq!(reply.get("id").and_then(JsonValue::as_u64), Some(id));
+        reply.get("result").unwrap().clone()
+    };
+    let payload = |reply: JsonValue| {
+        assert_eq!(
+            reply.get("isError").and_then(JsonValue::as_bool),
+            Some(false),
+            "{reply:?}"
+        );
+        let content = &reply.get("content").unwrap().as_array().unwrap()[0];
+        json::parse(content.get("text").unwrap().as_str().unwrap()).unwrap()
+    };
+    rpc(1, "initialize", "{}");
+    let project_json = json::stringify(&JsonValue::String(project.to_str().unwrap().into()));
+    let check_json = json::stringify(&JsonValue::String(CHECK.into()));
+    let delegation = format!(
+        r#"{{"name":"sky_delegate","arguments":{{"request_id":"first","task":"Create answer.md containing OK","project":{project_json},"create":["answer.md"],"check_inputs":["requirements.md"],"checks":[{check_json}]}}}}"#,
+    );
+    let summary = payload(rpc(2, "tools/call", &delegation));
+    assert_eq!(
+        summary.get("state").and_then(JsonValue::as_str),
+        Some("SUCCEEDED"),
+        "{summary:?}"
+    );
+    assert!(summary.get("final").is_none());
+    assert!(summary.get("live_status").is_none());
+    let candidate = Path::new(summary.get("candidate").unwrap().as_str().unwrap());
+    assert_eq!(fs::read(candidate.join("answer.md")).unwrap(), b"OK");
+    assert!(!project.join("answer.md").exists());
+    assert_eq!(payload(rpc(3, "tools/call", &delegation)), summary);
+    let result_query = r#"{"name":"sky_result","arguments":{"request_id":"first"}}"#;
+    let full = payload(rpc(4, "tools/call", result_query));
+    let verified = full.get("final").unwrap().get("result").unwrap();
+    for key in [
+        "candidate",
+        "candidate_revision",
+        "candidate_receipt_sha256",
+        "checks",
+        "usage",
+    ] {
+        assert!(verified.get(key).is_some(), "missing {key}");
+        assert_eq!(summary.get(key), verified.get(key), "different {key}");
+    }
+
+    fs::write(candidate.join("answer.md"), "Tampered").unwrap();
+    let failure = payload(rpc(5, "tools/call", &delegation));
+    assert_eq!(
+        failure.get("state").and_then(JsonValue::as_str),
+        Some("FAILED")
+    );
+    assert!(
+        failure.get("error").unwrap().as_str().unwrap().contains("CANDIDATE_INVALIDATED")
+    );
+    assert!(failure.get("candidate").is_none());
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    model.join().unwrap();
+}

@@ -209,6 +209,16 @@ impl Connection {
         }
         json::parse_control(text).map_err(|_| "Malformed worker payload".into())
     }
+
+    fn delegated_result(&mut self, request_id: &str) -> Result<JsonValue, String> {
+        self.tool(
+            "sky_result",
+            util::obj(vec![
+                ("request_id", util::s(request_id)),
+                ("summary_only", JsonValue::Bool(true)),
+            ]),
+        )
+    }
 }
 impl Drop for Connection {
     fn drop(&mut self) {
@@ -528,10 +538,7 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                             .connection
                             .lock()
                             .map_err(|_| "Worker stopped")?
-                            .tool(
-                                "sky_result",
-                                util::obj(vec![("request_id", util::s(ident))]),
-                            )
+                            .delegated_result(ident)
                             .map(Some);
                     }
                     if jobs.len() >= 64
@@ -564,14 +571,7 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                             let result = conn
                                 .lock()
                                 .map_err(|_| "Worker stopped".to_owned())
-                                .and_then(|mut c| {
-                                    c.tool(
-                                        "sky_result",
-                                        util::obj(vec![
-                                            ("request_id", util::s(ident.as_str())),
-                                        ]),
-                                    )
-                                });
+                                .and_then(|mut c| c.delegated_result(&ident));
                             match result {
                                 Ok(r)
                                     if r.get("state").and_then(JsonValue::as_str)

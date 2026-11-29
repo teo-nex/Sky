@@ -605,7 +605,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     #[test]
     fn parallel_capture_rejects_hash_mismatch_and_total_size_limit() {
         let id = std::time::SystemTime::now()

@@ -7,12 +7,12 @@
 //! and structured JSONL logs to stderr.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -129,7 +129,7 @@ fn path_exists_including_dangling(path: &Path) -> Result<bool, String> {
 type WorkerHashKey = (PathBuf, u64, u64, u64, i64, i64, i64, i64);
 
 #[cfg(unix)]
-static WORKER_HASH_CACHE: OnceLock<Mutex<HashMap<WorkerHashKey, String>>> = OnceLock::new();
+static WORKER_HASH_CACHE: Mutex<Option<(WorkerHashKey, String)>> = Mutex::new(None);
 
 /// Hash the worker binary, reusing a cached digest while its file identity
 /// and ctime tuple is unchanged. Policy and receipt pins are still compared
@@ -138,33 +138,31 @@ fn worker_binary_sha(path: &Path) -> Result<String, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let meta = fs::metadata(path)
-            .map_err(|e| format!("Cannot stat worker executable: {e}"))?;
-        let key: WorkerHashKey = (
-            path.to_path_buf(),
-            meta.dev(),
-            meta.ino(),
-            meta.len(),
-            meta.mtime(),
-            meta.mtime_nsec(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-        );
-        let cache = WORKER_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Some(hash) = cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
-            .cloned()
-        {
-            return Ok(hash);
+        let mut file = fs::File::open(path)
+            .map_err(|e| format!("Cannot open worker executable: {e}"))?;
+        let identity = |file: &fs::File| -> Result<WorkerHashKey, String> {
+            let meta = file.metadata()
+                .map_err(|e| format!("Cannot stat worker executable: {e}"))?;
+            if !meta.is_file() {
+                return Err("Worker executable is not a regular file".into());
+            }
+            Ok((path.to_path_buf(), meta.dev(), meta.ino(), meta.len(),
+                meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()))
+        };
+        let key = identity(&file)?;
+        let mut cache = WORKER_HASH_CACHE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, hash)) = cache.as_ref().filter(|(cached, _)| *cached == key) {
+            return Ok(hash.clone());
         }
-        let bytes = fs::read(path).map_err(|e| format!("Cannot read worker executable: {e}"))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|e| format!("Cannot read worker executable: {e}"))?;
+        if identity(&file)? != key {
+            return Err("Worker executable changed during verification".into());
+        }
         let hash = sha256::hex(&bytes);
-        cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, hash.clone());
+        *cache = Some((key, hash.clone()));
         Ok(hash)
     }
     #[cfg(not(unix))]
@@ -308,7 +306,7 @@ impl Policy {
             }
         }
         // Hashing the multi-megabyte worker binary on every read-only status
-        // call dominated tool latency; only job submission (and startup) pays
+        // call dominated tool latency; only job submission or explicit verification pays
         // for it. Read-only tools never launch workers, so skipping the binary
         // verification there loses nothing: a swapped binary is still detected
         // before any job is accepted.
@@ -2735,6 +2733,21 @@ mod tests {
         ));
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_binary_cache_checks_a_replaced_executable() {
+        let root = temp_dir("worker-binary-cache");
+        let binary = root.join("worker");
+        let replacement = root.join("new-worker");
+        fs::write(&binary, b"original").unwrap();
+        assert_eq!(worker_binary_sha(&binary).unwrap(), sha256::hex(b"original"));
+        assert_eq!(worker_binary_sha(&binary).unwrap(), sha256::hex(b"original"));
+        fs::write(&replacement, b"replaced").unwrap();
+        fs::rename(&replacement, &binary).unwrap();
+        assert_eq!(worker_binary_sha(&binary).unwrap(), sha256::hex(b"replaced"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn fixture_policy(project: &Path, installation: &Path, raw: JsonValue) -> Policy {

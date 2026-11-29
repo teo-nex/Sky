@@ -19,6 +19,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Test standalone library and CLI
+        run: cargo test --locked --manifest-path crates/sky/Cargo.toml --features standalone-client --lib --bin sky-rs --no-fail-fast
       - shell: bash
         env:
           BINARY: ${{ matrix.binary }}
@@ -44,6 +46,18 @@ jobs:
           "$smoke/installed/bin/$BINARY" agent-config --base "$smoke/installed" --codex
           "$smoke/installed/bin/$BINARY" agent-config --base "$smoke/installed" --codex
           python -c 'import os, pathlib, tomllib; c = tomllib.loads((pathlib.Path(os.environ["CODEX_HOME"]) / "config.toml").read_text()); assert c["model"] == "fixture"; assert "--session-projects" in c["mcp_servers"]["sky"]["args"]'
+      - name: Run installed CLI and MCP task smoke
+        shell: bash
+        env:
+          BINARY: ${{ matrix.binary }}
+        run: |
+          binary="$RUNNER_TEMP/sky-native-smoke/installed/bin/$BINARY"
+          python -B benchmarks/standalone_task.py --binary "$binary" --builtin-check --runs 3 > standalone-smoke.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sky-smoke-${{ matrix.platform }}
+          path: standalone-smoke.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: sky-${{ matrix.platform }}

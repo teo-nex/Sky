@@ -89,8 +89,13 @@ def run(args, root, endpoint, mock, token):
     base = root / "install"
     invoke([binary, "setup", "--base", base, "--engine", engine, "--model", model,
             "--reasoning-effort", "medium", "--base-url", endpoint])
+    if args.builtin_check:
+        answer_digest = hashlib.sha256(b"OK\n").hexdigest()
+        check = f"sky-file-check sha256 answer.md {answer_digest}"
+    else:
+        check = """python3 -I -B -c "from pathlib import Path; assert Path('answer.md').read_bytes() == b'OK\\n'" """
     scope = ["--base", base, "--engine", engine, "--project", project, "--scoped", "--read", "TASK.md",
-             "--create", "answer.md", "--check", """python3 -I -B -c "from pathlib import Path; assert Path('answer.md').read_bytes() == b'OK\\n'" """]
+             "--create", "answer.md", "--check", check]
     registration = json.loads(invoke([binary, "agent-init", *scope, "--check-input", "TASK.md",
                                       "--max-jobs", str(args.runs)])[1])
     entry = registration["mcp"]
@@ -142,6 +147,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--runs", type=int, default=None)
+    parser.add_argument("--builtin-check", action="store_true",
+                        help="Use the built-in SHA-256 check for cross-platform smoke runs")
     routes = parser.add_mutually_exclusive_group()
     routes.add_argument("--live-sol-url", help="Opt in to real Sol tasks via an authenticated local gateway")
     routes.add_argument("--chatgpt-prefix", type=Path, help="Use the existing Sky OAuth bridge; one task, at most four upstream calls")

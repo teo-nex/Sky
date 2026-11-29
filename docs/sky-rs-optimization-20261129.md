@@ -45,7 +45,7 @@ macOS arm64, native Seatbelt, deterministic mock model and the same verified tas
 | 601 files / 31.2 MB after fsync split | **3.95 s** | 4.08 s | Python 1.03× |
 | 2,000 files / 30 MB, temporary no-fsync build | **11.18 s** | 12.96 s | Python 1.16× |
 
-Both paths returned `ok:true` with `macos-seatbelt`. The Python launcher performs fewer launcher-side verification passes, so this is not a pure equal-assurance comparison. Rust wins the startup and MCP handshake by roughly two orders of magnitude.
+Both paths returned `ok:true` with `macos-seatbelt`. The Python launcher performs fewer launcher-side verification passes, so this is not a pure equal-assurance comparison.
 
 The large gap before the fsync split was **not** model or check time. On a 601-file / 31.2 MB fixture the Rust snapshot phase took 3,283 ms, while Python's took 82 ms; after the snapshot-only fsync split the Rust snapshot fell to 185 ms and the whole task to 4.08 s. Attribution:
 
@@ -72,8 +72,8 @@ Assumptions and limits for these measurements:
 The release measurements above still had Rust slightly behind Python on native tasks. A follow-up branch removed the remaining duplicate work:
 
 - deferred the worker-binary digest from MCP server startup to job admission;
-- wrote disposable snapshots directly with `O_EXCL` instead of staging plus hard-link, and removed the redundant readback/hash;
-- reused the already-verified revision for capture and the first check, and removed the duplicate post-check revision after the last check had already proved the state.
+- wrote disposable snapshots directly with `O_EXCL`. Contract sealing compares the copied input hashes with the selected source hashes;
+- reused the verified revision for artifact capture and the acceptance check group. Explicit `code_run` commands and final acceptance verify the workspace after execution.
 
 Mac arm64 native Seatbelt, deterministic mock model, same task/check:
 
@@ -87,7 +87,7 @@ Additional follow-up changes that closed the remaining macOS gap:
 
 - skipped `sync_all()` (`F_FULLFSYNC` on macOS) for disposable workspace copies in `native_create::copy_selected()` while preserving `sync_all()` on durable `Root::create()` (`prepare_copy_ms`: 2,063 ms → 143 ms on 601 files);
 - parallelized disposable snapshot writes across up to 8 threads, skipped `sync_all()` on disposable per-run input files (keeping `RESULT.json`, policy, receipts and config durable), and replaced the fixed 50 ms worker wait poll with adaptive polling (2 → 25 ms);
-- parallelized candidate delivery file reads and stability re-reads across up to 8 threads while keeping all three verification passes intact.
+- parallelized candidate delivery reads and stability re-reads across up to 8 threads, retaining verified files within the 32 MiB budget and keeping all three verification passes.
 
 Official macOS arm64 harness (`benchmarks/standalone_task.py --runs 20`, 40/40 accepted): cold `--version` **4.85 ms** (Python 59.46 ms), MCP 4-RPC **5.68 ms**, direct verified task **138.76 ms** (min 113.94 ms), MCP verified task **157.67 ms** (down from 222.47 ms). Linux official-harness MCP 4-RPC fell from 33.39 ms to **6.48 ms**; direct task stays at 174 ms; 40/40 accepted. Tests: 405 library (7 ignored) and 95 binary on macOS; 375 library (5 ignored) and 96 binary on Linux.
 

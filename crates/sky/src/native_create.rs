@@ -91,7 +91,7 @@ impl Root {
 
     fn do_create(
         &self,
-        _path: &str,
+        path: &str,
         segments: &[&str],
         bytes: &[u8],
         mode: u32,
@@ -200,10 +200,8 @@ impl Root {
             // The leaf is opened directly from the parent descriptor whose identity
             // was reverified immediately before the rename, so a dev/ino match with
             // the pre-rename temporary file proves the published object is the inode
-            // written above; its content is therefore the bytes passed to this call.
-            // A content re-read cannot close the concurrent-scribble window anyway
-            // (a write can land after any verification instant), so mutation
-            // detection belongs to the outer revision comparisons, not this check.
+            // written above. Disposable copies use this identity check and the outer
+            // revision comparisons. Durable writes additionally read the published bytes.
             let verify_raw = unsafe {
                 openat(
                     parent_fd.as_raw_fd(),
@@ -246,16 +244,27 @@ impl Root {
                 return Err("size drift after create".to_string());
             }
 
-            let read_snapshot = FileSnapshot {
-                sha256: sha256::hex(bytes),
-                mode: (mode & 0o777) as u32,
-                dev: temp_dev,
-                inode: temp_ino,
-                bytes: bytes.to_vec(),
+            let read_snapshot = if durable {
+                let snapshot = self.read(path, bytes.len())?
+                    .ok_or("read after create returned None")?;
+                if snapshot.bytes != bytes || snapshot.dev != temp_dev ||
+                    snapshot.inode != temp_ino || (snapshot.mode & 0o777) != (mode & 0o777)
+                {
+                    return Err("published file changed during create verification".into());
+                }
+                snapshot
+            } else {
+                FileSnapshot {
+                    sha256: sha256::hex(bytes),
+                    mode: mode & 0o777,
+                    dev: temp_dev,
+                    inode: temp_ino,
+                    bytes: bytes.to_vec(),
+                }
             };
 
             #[cfg(feature = "study-public-inputs")]
-            crate::contract::verify_study_public_input(_path, &read_snapshot.sha256)?;
+            crate::contract::verify_study_public_input(path, &read_snapshot.sha256)?;
 
             self.verify_visible_root()?;
             let post_parent = self.open_parent(ancestors)?;
@@ -508,7 +517,8 @@ pub(crate) fn copy_selected(
     source.verify_visible_root()?;
     destination.verify_visible_root()?;
 
-    // do_create already checked the returned bytes, identity and mode.
+    // The disposable copy proved publication identity and mode. This digest
+    // compares the written payload with the expected source snapshot.
     if dest_snap.sha256 != expected.sha256 {
         return Err("destination snapshot does not match expected snapshot".to_string());
     }

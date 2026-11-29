@@ -7,7 +7,7 @@
 //! Checks are sealed as the operator's raw argv. Any sandbox translation is
 //! the execution engine's job, never the contract's.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use sky::json::JsonValue;
 use sky::sealed::{Budgets, Draft, DraftContext, Policy, PolicyRow, Requirement};
@@ -107,8 +107,20 @@ pub fn build(
     Ok(Documents { draft, policy, check_ids })
 }
 
-pub fn seal(public_project: &Path, docs: &Documents) -> Result<String, String> {
+pub fn seal(
+    public_project: &Path,
+    docs: &Documents,
+    expected_baselines: &BTreeMap<String, String>,
+) -> Result<String, String> {
     let value = sky::envelope::seal(public_project, &docs.draft, &docs.policy)?;
+    // Sealing already hashes the copied bytes. Compare that result with the
+    // selected inputs before starting a worker.
+    let baselines = value.get("baseline").ok_or("Sealed contract has no baseline")?;
+    for (name, expected) in expected_baselines {
+        if baselines.get(name).and_then(JsonValue::as_str) != Some(expected.as_str()) {
+            return Err(format!("Source file changed during snapshot: {name}"));
+        }
+    }
     Ok(sky::json::stringify(&value))
 }
 
@@ -204,6 +216,33 @@ pub fn selection_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sealing_requires_the_selected_snapshot_digest() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky-seal-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let name = "answer.md";
+        std::fs::write(root.join(name), b"original").unwrap();
+        let docs = build(
+            &[name.into()],
+            &[name.into()],
+            &[vec!["sky-file-check".into(), "markdown".into(), name.into()]],
+            20,
+            "write OK",
+            "write OK",
+        ).unwrap();
+        let baseline = BTreeMap::from([(name.into(), sky::sha256::hex(b"original"))]);
+        assert!(seal(&root, &docs, &baseline).is_ok());
+        std::fs::write(root.join(name), b"modified").unwrap();
+        assert_eq!(
+            seal(&root, &docs, &baseline).unwrap_err(),
+            "Source file changed during snapshot: answer.md",
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn checks_are_sealed_as_raw_argv() {

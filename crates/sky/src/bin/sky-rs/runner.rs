@@ -341,7 +341,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             ("writable_files", n(scope.writable.len() as u64)),
         ],
     );
-    let snapshot_result = snapshot_files(&public, &selection, &baselines);
+    let snapshot_result = snapshot_files(&public, &selection);
     phase_done(&trace, "snapshot", snapshot_started, snapshot_result.is_ok());
     snapshot_result?;
     if let Some(name) = task_file {
@@ -374,7 +374,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     util::save_json_unsynced(&run.join("operator.json"), &docs.policy.to_json_value())?;
     let seal_started = Instant::now();
     run_event(&trace, "seal_start", vec![]);
-    let sealed_result = contract::seal(&public, &docs);
+    let sealed_result = contract::seal(&public, &docs, &baselines);
     phase_done(&trace, "seal", seal_started, sealed_result.is_ok());
     let sealed = sealed_result?;
     util::write_new_unsynced(&run.join("task.contract"), sealed.as_bytes(), 0o600)?;
@@ -803,7 +803,6 @@ pub(super) fn host_check_supported(argv: &[String]) -> Result<(), String> {
 fn snapshot_files(
     public: &Path,
     selection: &Selection,
-    _baselines: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     let mut parents = BTreeSet::new();
     for name in selection.files.keys() {

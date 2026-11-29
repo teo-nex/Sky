@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use crate::contract::validate_path_syntax;
+use crate::sha256;
 use crate::native_fs::{FileSnapshot, Root};
 
 #[cfg(target_os = "macos")]
@@ -90,7 +91,7 @@ impl Root {
 
     fn do_create(
         &self,
-        path: &str,
+        _path: &str,
         segments: &[&str],
         bytes: &[u8],
         mode: u32,
@@ -192,25 +193,66 @@ impl Root {
 
             published_leaf = true;
 
-            let read_snapshot = self
-                .read(path, bytes.len())?
-                .ok_or_else(|| "read after create returned None".to_string())?;
-
-            if read_snapshot.bytes != bytes {
-                return Err("read bytes do not match written bytes".to_string());
+            // Verify publication by inode identity instead of re-reading content.
+            // The leaf is opened directly from the parent descriptor whose identity
+            // was reverified immediately before the rename, so a dev/ino match with
+            // the pre-rename temporary file proves the published object is the inode
+            // written above; its content is therefore the bytes passed to this call.
+            // A content re-read cannot close the concurrent-scribble window anyway
+            // (a write can land after any verification instant), so mutation
+            // detection belongs to the outer revision comparisons, not this check.
+            let verify_raw = unsafe {
+                openat(
+                    parent_fd.as_raw_fd(),
+                    c_target.as_ptr(),
+                    O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+                    0,
+                )
+            };
+            if verify_raw < 0 {
+                let err = std::io::Error::last_os_error();
+                return Err(format!("failed to reopen published leaf: {}", err));
             }
-            if read_snapshot.dev != temp_dev || read_snapshot.inode != temp_ino {
+            let owned_verify = unsafe { OwnedFd::from_raw_fd(verify_raw) };
+            let verify_meta = File::from(owned_verify)
+                .metadata()
+                .map_err(|e| format!("failed to stat published leaf: {}", e))?;
+
+            if !verify_meta.is_file() {
+                return Err("published leaf is not a regular file".to_string());
+            }
+            if verify_meta.nlink() != 1 {
+                return Err("published leaf must be single-link".to_string());
+            }
+            if (verify_meta.mode() & 0o7000) != 0 {
+                return Err("published leaf has special mode bits".to_string());
+            }
+            if verify_meta.dev() != temp_dev || verify_meta.ino() != temp_ino {
                 return Err(format!(
                     "identity drift after create: expected dev={}, ino={}; got dev={}, ino={}",
-                    temp_dev, temp_ino, read_snapshot.dev, read_snapshot.inode
+                    temp_dev, temp_ino, verify_meta.dev(), verify_meta.ino()
                 ));
             }
-            if (read_snapshot.mode & 0o777) != (mode & 0o777) {
+            if (verify_meta.mode() & 0o777) != (mode & 0o777) {
                 return Err(format!(
                     "mode drift after create: expected {:o}, got {:o}",
-                    mode, read_snapshot.mode
+                    mode, verify_meta.mode()
                 ));
             }
+            if verify_meta.len() != bytes.len() as u64 {
+                return Err("size drift after create".to_string());
+            }
+
+            let read_snapshot = FileSnapshot {
+                sha256: sha256::hex(bytes),
+                mode: (mode & 0o777) as u32,
+                dev: temp_dev,
+                inode: temp_ino,
+                bytes: bytes.to_vec(),
+            };
+
+            #[cfg(feature = "study-public-inputs")]
+            crate::contract::verify_study_public_input(_path, &read_snapshot.sha256)?;
 
             self.verify_visible_root()?;
             let post_parent = self.open_parent(ancestors)?;

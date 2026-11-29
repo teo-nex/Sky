@@ -87,7 +87,7 @@ def run(args, root, endpoint, mock, token):
     project.mkdir()
     (project / "TASK.md").write_text(task, encoding="utf-8")
     base = root / "install"
-    invoke([binary, "setup", "--base", base, "--model", model,
+    invoke([binary, "setup", "--base", base, "--engine", engine, "--model", model,
             "--reasoning-effort", "medium", "--base-url", endpoint])
     scope = ["--base", base, "--engine", engine, "--project", project, "--scoped", "--read", "TASK.md",
              "--create", "answer.md", "--check", """python3 -I -B -c "from pathlib import Path; assert Path('answer.md').read_bytes() == b'OK\\n'" """]

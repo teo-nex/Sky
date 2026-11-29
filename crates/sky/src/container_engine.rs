@@ -705,7 +705,9 @@ fn create_argv(
     create.push("--entrypoint=/usr/bin/timeout".into());
     create.push(id.into());
     let mut command = args(&[
-        "--kill-after=2",
+        // The default Sky image uses BusyBox; GNU timeout also accepts -k.
+        "-k",
+        "2",
         &format!("{inner_seconds}"),
         "/bin/sh",
         "-c",

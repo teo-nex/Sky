@@ -27,7 +27,19 @@ pub(crate) const RENAME_EXCL: c_int = 4;
 pub(crate) const RENAME_EXCL4: c_int = 4;
 pub(crate) const RENAME_SWAP2: c_int = 2;
 
+const SYS_OPENAT2: isize = 437;
+const RESOLVE_NO_SYMLINKS: u64 = 0x04;
+const AT_FDCWD: i32 = -100;
+
+#[repr(C)]
+struct OpenHow {
+    flags: u64,
+    mode: u64,
+    resolve: u64,
+}
+
 unsafe extern "C" {
+    fn syscall(num: isize, ...) -> isize;
     #[link_name = "open"] fn c_open(path: *const c_char, flags: c_int, ...) -> c_int;
     pub(crate) fn openat(fd: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
     pub(crate) fn unlinkat(fd: c_int, path: *const c_char, flags: c_int) -> c_int;
@@ -39,6 +51,32 @@ unsafe extern "C" {
 /// Read-only opening; all names traverse owned descriptors, with symlinks denied
 /// for every ancestor and the leaf. Invalid lexical paths fail closed.
 pub(crate) fn open_nofollow(path: &Path, flags: c_int) -> io::Result<File> {
+    // CEILING-MEASUREMENT HACK (evidence only, never for publication):
+    // SKY_CEILING_OPEN=1 replaces the nofollow component walk with one plain
+    // open(2). Symlink protection is OFF in this mode; it exists only to
+    // measure the wall-clock ceiling of eliminating redundant resolution.
+    if std::env::var_os("SKY_CEILING_OPEN").is_some_and(|v| v == "1") {
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from_raw_os_error(22))?;
+        let fd = unsafe { c_open(c_path.as_ptr(), flags | O_CLOEXEC) };
+        if fd < 0 { return Err(io::Error::last_os_error()); }
+        return Ok(unsafe { File::from_raw_fd(fd) });
+    }
+    // EVIDENCE PROTOTYPE (not proof-reviewed): SKY_OPENAT2=1 resolves the
+    // entire path with one openat2(RESOLVE_NO_SYMLINKS) syscall. Security
+    // delta for author review (roadmap Tier 2.1): kernel resolution requires
+    // only search (execute) access on ancestors; the manual chain proves read
+    // access on every ancestor. Symlink rejection semantics are equivalent
+    // (ELOOP on any symlink component, incl. leaf).
+    if std::env::var_os("SKY_OPENAT2").is_some_and(|v| v == "1") {
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from_raw_os_error(22))?;
+        let how = OpenHow { flags: (flags | O_NOFOLLOW | O_CLOEXEC) as u64, mode: 0, resolve: RESOLVE_NO_SYMLINKS };
+        let fd = unsafe { syscall(SYS_OPENAT2, AT_FDCWD, c_path.as_ptr(), &how, std::mem::size_of::<OpenHow>()) };
+        if fd >= 0 { return Ok(unsafe { File::from_raw_fd(fd as c_int) }); }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(38) { return Err(err); } // ENOSYS falls through to the chain
+    }
     let absolute = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
     let mut names = Vec::new();
     for component in absolute.components() {

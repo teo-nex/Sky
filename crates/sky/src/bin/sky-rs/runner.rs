@@ -897,6 +897,11 @@ fn spawn_worker(
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
     for name in [
+        "SKY_CEILING_OPEN",
+        "SKY_CEILING_ROOTVERIFY",
+        "SKY_DIRFD_CACHE",
+        "SKY_OPENAT2",
+        "SKY_ROOTVERIFY_MS",
         "PATH",
         "HOME",
         "USER",

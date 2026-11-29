@@ -156,6 +156,43 @@ impl Root {
     /// Re-checks visible root identity by reopening original visible root with
     /// O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC and comparing dev and ino.
     pub(crate) fn verify_visible_root(&self) -> Result<(), String> {
+        // EVIDENCE PROTOTYPE (not proof-reviewed): SKY_ROOTVERIFY_MS=N rate-limits
+        // root re-verification to at most once per N ms per root per process.
+        // Security semantic: root-binding drift is detected within an N ms window
+        // instead of per-operation. Measures the cadence-cost curve between
+        // per-operation bracketing (current) and the ceiling (never).
+        if let Some(ms) = std::env::var_os("SKY_ROOTVERIFY_MS")
+            .and_then(|v| v.to_str().and_then(|s| s.parse::<u64>().ok()))
+        {
+            use std::sync::{Mutex, OnceLock};
+            use std::time::Instant;
+            static LAST: OnceLock<Mutex<std::collections::HashMap<Vec<u8>, Instant>>> = OnceLock::new();
+            let map = LAST.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+            let key = self.path.as_os_str().as_encoded_bytes().to_vec();
+            {
+                let guard = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(t) = guard.get(&key) {
+                    if t.elapsed().as_millis() < ms as u128 {
+                        return Ok(());
+                    }
+                }
+            }
+            let result = self.verify_visible_root_uncached();
+            if result.is_ok() {
+                map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Instant::now());
+            }
+            return result;
+        }
+        self.verify_visible_root_uncached()
+    }
+
+    fn verify_visible_root_uncached(&self) -> Result<(), String> {
+        // CEILING-MEASUREMENT HACK (evidence only, never for publication):
+        // SKY_CEILING_ROOTVERIFY=1 skips the root re-verification walk to
+        // measure the wall-clock ceiling of amortizing it.
+        if std::env::var_os("SKY_CEILING_ROOTVERIFY").is_some_and(|v| v == "1") {
+            return Ok(());
+        }
         let c_path = CString::new(self.path.as_os_str().as_encoded_bytes())
             .map_err(|_| "root path contains NUL byte".to_string())?;
 

@@ -63,57 +63,197 @@ pub struct Audit {
     pub tables: Vec<String>,
 }
 
-/// Line-oriented scan validating the shapes a Sky merge cares about. Returns
-/// an error for content we cannot classify safely; callers treat that as
-/// "merge manually", which is the conservative outcome.
+/// Scan validating the shapes a Sky merge cares about. Returns an error for
+/// content we cannot classify safely; callers treat that as "merge manually",
+/// which is the conservative outcome.
+///
+/// String/comment aware: multiline arrays, inline tables, nested arrays,
+/// comments after headers and quoted brackets are ordinary TOML and must not
+/// force a manual merge or phantom structure. Anything still unrecognized
+/// errors out, which stays fail-closed.
 pub fn audit(text: &str) -> Result<Audit, String> {
+    // Phase 1: lex the document into a structural skeleton. String contents
+    // collapse to nothing (the quotes remain), comments vanish; everything
+    // else — newlines, brackets, braces, keys, punctuation — is preserved so
+    // the line pass sees the true document structure.
+    let mut skeleton = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let mut i = 0usize;
+    while i < n {
+        let c = chars[i];
+        if c == '#' {
+            while i < n && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Multiline basic string.
+        if c == '"' && chars.get(i + 1) == Some(&'"') && chars.get(i + 2) == Some(&'"') {
+            skeleton.push_str("\"\"\"");
+            i += 3;
+            let mut closed = false;
+            while i < n {
+                if chars[i] == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == '"' && chars.get(i + 1) == Some(&'"') && chars.get(i + 2) == Some(&'"') {
+                    i += 3;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err("unterminated multiline string".into());
+            }
+            skeleton.push_str("\"\"\"");
+            continue;
+        }
+        // Multiline literal string.
+        if c == '\'' && chars.get(i + 1) == Some(&'\'') && chars.get(i + 2) == Some(&'\'') {
+            skeleton.push_str("'''");
+            i += 3;
+            let mut closed = false;
+            while i < n {
+                if chars[i] == '\'' && chars.get(i + 1) == Some(&'\'') && chars.get(i + 2) == Some(&'\'') {
+                    i += 3;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err("unterminated multiline string".into());
+            }
+            skeleton.push_str("'''");
+            continue;
+        }
+        // Single-line basic string.
+        if c == '"' {
+            skeleton.push('"');
+            i += 1;
+            let mut closed = false;
+            while i < n {
+                if chars[i] == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == '"' {
+                    closed = true;
+                    i += 1;
+                    break;
+                }
+                if chars[i] == '\n' {
+                    return Err("unterminated string".into());
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err("unterminated string".into());
+            }
+            skeleton.push('"');
+            continue;
+        }
+        // Single-line literal string.
+        if c == '\'' {
+            skeleton.push('\'');
+            i += 1;
+            let mut closed = false;
+            while i < n {
+                if chars[i] == '\'' {
+                    closed = true;
+                    i += 1;
+                    break;
+                }
+                if chars[i] == '\n' {
+                    return Err("unterminated string".into());
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err("unterminated string".into());
+            }
+            skeleton.push('\'');
+            continue;
+        }
+        skeleton.push(c);
+        i += 1;
+    }
+
+    // Phase 2: line analysis over the skeleton with value-nesting tracking.
+    // Inside valid TOML a line whose first non-whitespace character is '[' at
+    // zero nesting is a table header; lines inside open brackets/braces are
+    // value continuations and carry no auditable structure.
     let mut top_keys = Vec::new();
-    let mut tables = Vec::new();
+    let mut tables: Vec<String> = Vec::new();
+    let mut array_tables: Vec<String> = Vec::new();
     let mut depth = String::new();
-    let mut in_multiline = false;
-    for raw in text.lines() {
+    let mut nest: i64 = 0;
+
+    for raw in skeleton.split('\n') {
         let line = raw.trim();
-        if line.starts_with("\"\"\"") || line.starts_with("'''") {
-            // Multiline strings can contain anything; bail out conservatively
-            // unless they open and close on the same line.
-            let marker = &line[..3];
-            let rest = &line[3..];
-            if !rest.contains(marker) {
-                in_multiline = !in_multiline;
-            } else if rest[rest.find(marker).unwrap() + 3..].contains(marker) {
-                return Err("nested multiline strings require manual review".into());
-            }
+        if line.is_empty() {
             continue;
         }
-        if in_multiline {
-            if line.contains("\"\"\"") || line.contains("'''") {
-                in_multiline = false;
-            }
-            continue;
-        }
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with('[') {
-            if !line.ends_with(']') || line.starts_with("[[") {
+        let first = line.chars().next().unwrap();
+        if first == '[' && nest == 0 {
+            // Table header; nothing but whitespace/comment may follow the
+            // closing bracket(s) — comments are already stripped, so the
+            // header must end with the bracket.
+            let (inner, repeated) = if let Some(rest) = line.strip_prefix("[[") {
+                match rest.strip_suffix("]]") {
+                    Some(name) => (name, true),
+                    None => return Err("complex table headers require manual review".into()),
+                }
+            } else if line.ends_with(']') && !line.starts_with("[[") {
+                (&line[1..line.len() - 1], false)
+            } else {
+                return Err("complex table headers require manual review".into());
+            };
+            let name = inner.trim();
+            let valid = !name.is_empty()
+                && name.split('.').all(|part| {
+                    let part = part.trim();
+                    if part.is_empty() {
+                        return false;
+                    }
+                    if (part.starts_with('"') && part.ends_with('"') && part.len() > 1)
+                        || (part.starts_with('\'') && part.ends_with('\'') && part.len() > 1)
+                    {
+                        return true;
+                    }
+                    part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                });
+            if !valid {
                 return Err("complex table headers require manual review".into());
             }
-            let name = line[1..line.len() - 1].trim();
-            if name.is_empty()
-                || !name
-                    .split('.')
-                    .all(|part| !part.is_empty() && part.bytes().all(|b| {
-                        b.is_ascii_alphanumeric() || b"_-\"".contains(&b)
-                    }))
-            {
-                return Err("complex table headers require manual review".into());
+            if repeated {
+                array_tables.push(name.to_string());
+            } else {
+                if tables.iter().any(|seen| seen == name) || array_tables.iter().any(|seen| seen == name) {
+                    return Err("duplicate table".into());
+                }
+                tables.push(name.to_string());
             }
             depth = name.to_string();
-            if tables.iter().any(|seen| seen == &depth) {
-                return Err("duplicate table".into());
-            }
-            tables.push(depth.clone());
             continue;
+        }
+        // Track nesting for every other line before classifying it.
+        let opens: i64 = line.chars().filter(|c| *c == '[' || *c == '{').count() as i64;
+        let closes: i64 = line.chars().filter(|c| *c == ']' || *c == '}').count() as i64;
+        if nest > 0 {
+            // Inside a multiline value: continuation material only.
+            nest += opens - closes;
+            if nest < 0 {
+                return Err("unbalanced brackets".into());
+            }
+            continue;
+        }
+        nest += opens - closes;
+        if nest < 0 {
+            return Err("unbalanced brackets".into());
         }
         let Some((key, _value)) = line.split_once('=') else {
             return Err("unrecognized content requires manual review".into());
@@ -126,11 +266,12 @@ pub fn audit(text: &str) -> Result<Audit, String> {
             top_keys.push(key.to_string());
         }
     }
-    if in_multiline {
-        return Err("unterminated multiline string".into());
+    if nest != 0 {
+        return Err("unterminated array or inline table".into());
     }
     Ok(Audit { top_keys, tables })
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -163,6 +304,79 @@ mod tests {
         assert!(result.top_keys.is_empty());
         let plain = audit("sandbox_mode = \"workspace-write\"\n").unwrap();
         assert_eq!(plain.top_keys, vec!["sandbox_mode"]);
+    }
+
+    #[test]
+    fn audits_realistic_codex_config() {
+        let text = r#"# Codex config with realistic shapes
+model = "gpt-5-codex"
+sandbox_mode = "workspace-write" # trailing comment
+
+[features]
+multi_agent = false
+
+[mcp_servers.other]
+command = "echo"
+args = ["--flag=value", "[not-a-table]"] # = and brackets inside strings
+
+[mcp_servers.sky]
+command = "/usr/local/bin/sky-rs"
+args = [
+  "serve",
+  "--base",
+  "/home/user/.sky",
+]
+startup_timeout_sec = 20
+
+[profiles.fast]
+model = "o4-mini"
+
+[[plugins]]
+name = "a"
+
+[[plugins]]
+name = "b" # repeated array-of-tables is legal TOML
+
+[settings]
+inline = { a = 1, b = 2 }
+matrix = [
+  [1, 2],
+  [3, 4],
+]
+"#;
+        let result = audit(text).unwrap();
+        assert_eq!(
+            result.tables,
+            vec!["features", "mcp_servers.other", "mcp_servers.sky", "profiles.fast", "settings"]
+        );
+        assert_eq!(result.top_keys, vec!["model", "sandbox_mode"]);
+    }
+
+    #[test]
+    fn strings_do_not_leak_structure() {
+        // '#' inside strings is not a comment; quotes/brackets inside strings
+        // produce no phantom tables or keys; escapes do not end strings early.
+        let text = "key = \"a#b\"\nother = \"x\\\"y]\"\n[mcp_servers.sky]\ncommand = \"c\"\n";
+        let result = audit(text).unwrap();
+        assert_eq!(result.top_keys, vec!["key", "other"]);
+        assert_eq!(result.tables, vec!["mcp_servers.sky"]);
+    }
+
+    #[test]
+    fn multiline_arrays_cannot_hide_tables() {
+        // A table header inside a multiline array is string/value material,
+        // never structure; but a header after the array closes is real.
+        let text = "arr = [\n  \"x\",\n  \"y\",\n]\n[real]\nk = 1\n";
+        let result = audit(text).unwrap();
+        assert_eq!(result.tables, vec!["real"]);
+    }
+
+    #[test]
+    fn rejects_unterminated_and_unbalanced() {
+        assert!(audit("args = [\n  \"serve\",\n").is_err());
+        assert!(audit("key = \"unterminated\n").is_err());
+        assert!(audit("x = { a = 1\n").is_err());
+        assert!(audit("[a]\nx = 1\n[a]\ny = 2\n").is_err());
     }
 
     #[test]

@@ -14,8 +14,6 @@ pub(crate) fn verify(
     files: &BTreeSet<String>,
     dirs: &BTreeSet<String>,
 ) -> Result<(), String> {
-    const MAX_CAPTURE_PER_FILE: usize = 4_194_304;
-
     // Expected sets must contain strictly validated relative paths using validate_path_syntax(path, false);
     // dirs excludes root and equals precisely necessary parent dirs.
     // Reject files+dirs > 8192
@@ -166,16 +164,20 @@ pub(crate) fn verify(
                     return Err("unexpected file encountered".to_string());
                 }
 
-                // Verify file via root.read
+                // Verify file identity via the metadata-only secure read: the
+                // full content read previously performed here validated nothing
+                // content-related — only the inode proof was consumed — yet it
+                // dominated verification cost on large trees (two full-tree
+                // content passes per workspace revision).
                 let snap_opt = root
-                    .read(&rel_entry_path, MAX_CAPTURE_PER_FILE)
+                    .read_metadata(&rel_entry_path)
                     .map_err(|_| "failed to read file".to_string())?;
-                let snap = snap_opt.ok_or_else(|| "expected file is missing on read".to_string())?;
+                let (_dev, ino) = snap_opt.ok_or_else(|| "expected file is missing on read".to_string())?;
 
-                if seen_inodes.contains_key(&snap.inode) {
+                if seen_inodes.contains_key(&ino) {
                     return Err("duplicate inode or hardlink detected".to_string());
                 }
-                seen_inodes.insert(snap.inode, rel_entry_path.clone());
+                seen_inodes.insert(ino, rel_entry_path.clone());
 
                 if !seen_files.insert(rel_entry_path) {
                     return Err("duplicate file encountered".to_string());

@@ -203,6 +203,123 @@ impl Root {
         }
     }
 
+    /// Metadata-only variant of `read`: identical descriptor-relative traversal
+    /// and leaf validation (regular file, nlink == 1, no special mode bits),
+    /// but no content read or hashing. Sound for callers that need only the
+    /// verified leaf identity: the O_NOFOLLOW open plus fstat on the owned
+    /// descriptor proves the inspected inode is the opened object; the
+    /// reopen/stability gates in `read` exist only to bind content hashes to
+    /// metadata, which is meaningless when no content is consumed.
+    pub fn read_metadata(&self, relative: &str) -> Result<Option<(u64, u64)>, String> {
+        validate_path_syntax(relative, false)?;
+        self.verify_visible_root()?;
+        let res = self.do_read_metadata(relative);
+        let root_recheck = self.verify_visible_root();
+        match (res, root_recheck) {
+            (Err(e), _) => Err(e),
+            (Ok(_), Err(e)) => Err(e),
+            (Ok(val), Ok(())) => Ok(val),
+        }
+    }
+
+    fn do_read_metadata(&self, relative: &str) -> Result<Option<(u64, u64)>, String> {
+        let segments: Vec<&str> = relative.split('/').collect();
+        if segments.is_empty() {
+            return Err("empty relative path segments".to_string());
+        }
+        let (ancestors, leaf_name) = segments.split_at(segments.len() - 1);
+        let leaf_name = leaf_name[0];
+        let mut current_fd_holder: Option<File> = None;
+        for seg in ancestors {
+            let parent_raw: RawFd = match &current_fd_holder {
+                Some(f) => f.as_raw_fd(),
+                None => self.fd.as_raw_fd(),
+            };
+            let c_seg = CString::new(*seg)
+                .map_err(|_| format!("segment '{}' contains NUL byte", seg))?;
+            // SAFETY: parent_raw is a live open descriptor. c_seg is valid non-NUL.
+            let next_raw = unsafe {
+                openat(
+                    parent_raw,
+                    c_seg.as_ptr(),
+                    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+                )
+            };
+            if next_raw < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(ENOENT) {
+                    return Ok(None);
+                }
+                return Err(format!(
+                    "failed to traverse ancestor '{}' in '{}': {}",
+                    seg, relative, err
+                ));
+            }
+            // SAFETY: next_raw is a valid newly opened directory descriptor.
+            let next_owned = unsafe { OwnedFd::from_raw_fd(next_raw) };
+            let next_file = File::from(next_owned);
+            let meta = next_file
+                .metadata()
+                .map_err(|e| format!("failed to stat ancestor '{}': {}", seg, e))?;
+            if !meta.is_dir() {
+                return Err(format!("ancestor '{}' is not a directory", seg));
+            }
+            current_fd_holder = Some(next_file);
+        }
+
+        let parent_raw: RawFd = match &current_fd_holder {
+            Some(f) => f.as_raw_fd(),
+            None => self.fd.as_raw_fd(),
+        };
+        let c_leaf = CString::new(leaf_name)
+            .map_err(|_| format!("leaf name '{}' contains NUL byte", leaf_name))?;
+        // SAFETY: parent_raw is live open descriptor, c_leaf valid non-NUL.
+        let leaf_raw = unsafe {
+            openat(
+                parent_raw,
+                c_leaf.as_ptr(),
+                O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+            )
+        };
+        if leaf_raw < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(ENOENT) {
+                return Ok(None);
+            }
+            return Err(format!(
+                "failed to open leaf '{}' in '{}': {}",
+                leaf_name, relative, err
+            ));
+        }
+        // SAFETY: leaf_raw is a valid newly opened leaf descriptor.
+        let leaf_owned = unsafe { OwnedFd::from_raw_fd(leaf_raw) };
+        let leaf_file = File::from(leaf_owned);
+        let meta = leaf_file
+            .metadata()
+            .map_err(|e| format!("failed to stat leaf '{}': {}", leaf_name, e))?;
+        if !meta.is_file() {
+            return Err(format!(
+                "leaf '{}' is not a regular file (directory, FIFO, or special)",
+                leaf_name
+            ));
+        }
+        if meta.nlink() != 1 {
+            return Err(format!(
+                "leaf '{}' has nlink={}, expected 1",
+                leaf_name,
+                meta.nlink()
+            ));
+        }
+        if (meta.mode() & 0o7000) != 0 {
+            return Err(format!(
+                "leaf '{}' has unsupported special mode bits: 0o{:o}",
+                leaf_name,
+                meta.mode()
+            ));
+        }
+        Ok(Some((meta.dev(), meta.ino())))
+    }
+
     fn do_read(&self, relative: &str, max_bytes: usize) -> Result<Option<FileSnapshot>, String> {
         let segments: Vec<&str> = relative.split('/').collect();
         if segments.is_empty() {

@@ -26,6 +26,7 @@ pub(crate) struct Capture {
 }
 
 pub(crate) fn capture(prepared: &Prepared) -> Result<Capture, String> {
+    let _prof = crate::prof_start("artifact_capture");
     // Ordered minimal algorithm:
     // workspace_revision performs the full Prepared::verify before and after its capture.
     let revision = checks::workspace_revision(prepared)?;

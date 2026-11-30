@@ -39,7 +39,10 @@ def build(args, result):
     job = Path(args.job).resolve(strict=True)
     source = (job / "source").resolve(strict=True)
     target = Path(args.target).expanduser().resolve()
-    cargo = Path(args.cargo).expanduser().resolve(strict=True)
+    # The Windows cargo.exe rustup proxy dispatches by its invocation name.
+    cargo = Path(args.cargo).expanduser().absolute()
+    if not cargo.is_file():
+        raise FileNotFoundError(cargo)
     temp = job / "tmp"
     temp.mkdir()
     env = {

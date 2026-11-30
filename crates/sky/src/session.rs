@@ -8,8 +8,8 @@ use std::path::Path;
 use crate::file_state::State;
 use crate::json::JsonValue;
 use crate::sealed::Policy;
-use crate::tool_protocol::{error_response, ok_response, Gate};
-use crate::tool_text::{read_page_with_limit, MAX_CHAR_CAP, ReadCursor, ReadView, SearchBuilder};
+use crate::tool_protocol::{error_response, error_response_with_message, ok_response, Gate};
+use crate::tool_text::{eof_message, read_page_with_limit, MAX_CHAR_CAP, ReadCursor, ReadPageError, ReadView, SearchBuilder};
 
 pub const INTEGRITY_ERROR: &str = "INTEGRITY_ERROR";
 pub const TOOL_UNAVAILABLE: &str = "TOOL_UNAVAILABLE";
@@ -22,6 +22,7 @@ const MAX_HANDOFF_TEXT_CHARS: usize = 4_000;
 
 enum ReadFailure {
     UserError(&'static str),
+    StartAfterEnd(u64),
     IntegrityError,
 }
 
@@ -232,6 +233,10 @@ impl Session {
                 self.fresh_reads.remove(&path_str);
                 error_response(Some(id), err_code)
             }
+            Err(ReadFailure::StartAfterEnd(lines)) => {
+                self.fresh_reads.remove(&path_str);
+                error_response_with_message(Some(id), INVALID_ARGUMENTS, Some(&eof_message(lines)))
+            }
             Err(ReadFailure::IntegrityError) => {
                 self.fresh_reads.remove(&path_str);
                 self.gate.close();
@@ -339,7 +344,8 @@ impl Session {
 
         let view = match read_page_with_limit(&snap.bytes, start, end, cursor, read_limit) {
             Ok(v) => v,
-            Err(e) if e == "STALE_READ" => return Err(ReadFailure::UserError("STALE_READ")),
+            Err(ReadPageError::Code("STALE_READ")) => return Err(ReadFailure::UserError("STALE_READ")),
+            Err(ReadPageError::StartAfterEnd(lines)) => return Err(ReadFailure::StartAfterEnd(lines)),
             Err(_) => return Err(ReadFailure::UserError(INVALID_ARGUMENTS)),
         };
 

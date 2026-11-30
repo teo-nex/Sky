@@ -1801,6 +1801,10 @@ fn trusted_error_hint(call: &crate::stream_turn::ToolCall, code: &str, message: 
             return Some(hint);
         }
     }
+    if call.name == "code_read" && code == "INVALID_ARGUMENTS" && call.arguments.get("cursor").is_none() {
+        let start = call.arguments.get("start")?.as_u64()?;
+        return crate::tool_text::trusted_eof_message(message?, start);
+    }
     match (call.name.as_str(), code) {
         ("code_read", "STALE_READ") => Some(crate::tool_text::STALE_CURSOR_MESSAGE),
         ("code_read" | "code_search", "DENIED") => Some(crate::tool_text::DENIED_READ_MESSAGE),
@@ -2338,6 +2342,21 @@ mod recovery_hint_tests {
         }
         let legacy = json::parse(r#"{"code":"STALE_READ","id":"recovery-1","ok":false}"#).unwrap();
         validate_public_history(&history(&call, &legacy), &["qa".into()], 128000).unwrap();
+    }
+
+    #[test]
+    fn read_past_eof_projects_only_a_bounded_line_count() {
+        let mut call = call("code_read");
+        call.arguments = json::parse(r#"{"path":"x.py","start":12}"#).unwrap();
+        let hint = crate::tool_text::eof_message(7);
+        let projected = project(&call, &failure("INVALID_ARGUMENTS", &hint), &[], 128000).unwrap();
+        assert_eq!(projected.get("message").and_then(J::as_str), Some(hint.as_str()));
+        ph_public_result(&call, &projected, &[], 128000).unwrap();
+
+        for rejected in [format!("{hint} foreign text"), crate::tool_text::eof_message(12)] {
+            let stripped = project(&call, &failure("INVALID_ARGUMENTS", &rejected), &[], 128000).unwrap();
+            assert!(stripped.get("message").is_none());
+        }
     }
 
     #[test]

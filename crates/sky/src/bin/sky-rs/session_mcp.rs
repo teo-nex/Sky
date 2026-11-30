@@ -13,7 +13,11 @@ use std::sync::{
 use std::thread;
 use std::time::Duration;
 
-const GUIDE: &str = "Delegate one task in the active project, with exact read/write/create paths and acceptance checks. Return the candidate for review; never apply it.";
+const GUIDE: &str = concat!(
+    "Delegate one task and wait for a candidate for review. ",
+    "If the task, exact paths, and checks are known, call directly; the worker reads the source. ",
+    "Inspect the project only to resolve missing scope or checks. Never apply the candidate here."
+);
 const MAX_RPC: usize = 131072;
 
 fn read(reader: &mut impl BufRead, max: usize) -> Result<Option<JsonValue>, String> {

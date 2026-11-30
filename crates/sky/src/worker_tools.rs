@@ -1865,6 +1865,34 @@ mod request_deadline_tests {
     }
 
     #[test]
+    fn read_past_eof_reports_line_count_and_invalidates_read_receipt() {
+        let (_fixture, mut tools) = Fixture::open();
+        let cancel = AtomicBool::new(false);
+        let read = tools.dispatch(
+            r#"{"id":"before","tool":"code_read","arguments":{"path":"value.py"}}"#,
+            &cancel,
+        );
+        assert_eq!(read.get("ok").and_then(JsonValue::as_bool), Some(true));
+
+        let bad_read = tools.dispatch(
+            r#"{"id":"range","tool":"code_read","arguments":{"path":"value.py","start":200}}"#,
+            &cancel,
+        );
+        assert_eq!(bad_read.get("code").and_then(JsonValue::as_str), Some("INVALID_ARGUMENTS"));
+        assert_eq!(
+            bad_read.get("message").and_then(JsonValue::as_str),
+            Some(crate::tool_text::eof_message(1).as_str()),
+        );
+        assert!(bad_read.get("text").is_none());
+
+        let edit = tools.dispatch(
+            r#"{"id":"edit","tool":"code_change","arguments":{"path":"value.py","action":"replace","old":"value = 0","new":"value = 7"}}"#,
+            &cancel,
+        );
+        assert_eq!(edit.get("code").and_then(JsonValue::as_str), Some("STALE_READ"));
+    }
+
+    #[test]
     fn code_run_rejects_workspace_drift_even_when_the_command_fails() {
         let args = json::parse(r#"{"id":"run_qa"}"#).unwrap();
         for command_succeeded in [true, false] {

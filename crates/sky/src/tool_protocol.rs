@@ -220,13 +220,17 @@ fn static_message_for_code(code: &str) -> &'static str {
 }
 
 pub fn error_response(id: Option<&str>, code: &str) -> JsonValue {
+    error_response_with_message(id, code, None)
+}
+
+pub(crate) fn error_response_with_message(id: Option<&str>, code: &str, message: Option<&str>) -> JsonValue {
     let final_id = match id {
         Some(s) if is_valid_id(s) => JsonValue::String(s.to_string()),
         _ => JsonValue::Null,
     };
 
     let (final_code, final_message) = if is_valid_code(code) {
-        (code, static_message_for_code(code))
+        (code, message.unwrap_or_else(|| static_message_for_code(code)))
     } else {
         ("INTERNAL_ERROR", static_message_for_code("INTERNAL_ERROR"))
     };

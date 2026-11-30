@@ -17,6 +17,28 @@ pub(crate) const STALE_CURSOR_MESSAGE: &str = "Read cursor does not match the cu
 pub(crate) const DENIED_READ_MESSAGE: &str = "This path is not admitted by the task contract, so no file content was returned. Use code_search on an admitted directory or consult the provided file list; do not guess paths.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReadPageError {
+    Code(&'static str),
+    StartAfterEnd(u64),
+}
+
+const READ_EOF_PREFIX: &str = "Read starts past EOF. File lines: ";
+const READ_EOF_SUFFIX: &str = ". Use a valid start line or omit the range.";
+
+pub(crate) fn eof_message(lines: u64) -> String {
+    format!("{READ_EOF_PREFIX}{lines}{READ_EOF_SUFFIX}")
+}
+
+pub(crate) fn trusted_eof_message(message: &str, start: u64) -> Option<String> {
+    let count = message.strip_prefix(READ_EOF_PREFIX)?.strip_suffix(READ_EOF_SUFFIX)?;
+    let lines = count.parse::<u64>().ok()?;
+    if lines >= start || lines > MAX_INPUT_BYTES as u64 || count != lines.to_string() {
+        return None;
+    }
+    Some(eof_message(lines))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadView {
     pub text: String,
     pub truncated: bool,
@@ -82,39 +104,43 @@ pub fn read_view(bytes: &[u8], start: Option<u64>, end: Option<u64>) -> Result<R
 }
 
 pub fn read_page(bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Option<&str>) -> Result<ReadView, String> {
-    read_page_with_limit(bytes, start, end, cursor, MAX_CHAR_CAP)
+    read_page_with_limit(bytes, start, end, cursor, MAX_CHAR_CAP).map_err(|error| match error {
+        ReadPageError::Code(code) => code.into(),
+        ReadPageError::StartAfterEnd(_) => INVALID_RANGE.into(),
+    })
 }
 
 pub(crate) fn read_page_with_limit(
     bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Option<&str>, max_chars: usize,
-) -> Result<ReadView, String> {
-    if bytes.len() > MAX_INPUT_BYTES { return Err(INPUT_TOO_LARGE.into()); }
-    let s = std::str::from_utf8(bytes).map_err(|_| ENCODING_ERROR.to_string())?;
+) -> Result<ReadView, ReadPageError> {
+    if bytes.len() > MAX_INPUT_BYTES { return Err(ReadPageError::Code(INPUT_TOO_LARGE)); }
+    let s = std::str::from_utf8(bytes).map_err(|_| ReadPageError::Code(ENCODING_ERROR))?;
     let lines = split_lines(s);
     let total = lines.len() as u64;
     let (st, column, en) = if let Some(raw) = cursor {
-        if start.is_some() || end.is_some() { return Err(INVALID_RANGE.into()); }
-        let c = ReadCursor::parse(raw)?;
-        if c.sha256 != crate::sha256::hex(bytes) { return Err("STALE_READ".into()); }
-        if c.end > total { return Err(INVALID_RANGE.into()); }
+        if start.is_some() || end.is_some() { return Err(ReadPageError::Code(INVALID_RANGE)); }
+        let c = ReadCursor::parse(raw).map_err(|_| ReadPageError::Code(INVALID_RANGE))?;
+        if c.sha256 != crate::sha256::hex(bytes) { return Err(ReadPageError::Code("STALE_READ")); }
+        if c.end > total { return Err(ReadPageError::Code(INVALID_RANGE)); }
         (c.line, c.column, c.end)
     } else {
         if start == Some(0) || end == Some(0) || start.zip(end).is_some_and(|(s,e)| s>e) {
-            return Err(INVALID_RANGE.into());
+            return Err(ReadPageError::Code(INVALID_RANGE));
         }
         (start.unwrap_or(1), 1, end.unwrap_or(total).min(total))
     };
     if total == 0 && st == 1 && cursor.is_none() {
         return Ok(ReadView { text: String::new(), truncated: false, next: None });
     }
-    if st > total || en < st { return Err(INVALID_RANGE.into()); }
+    if st > total && cursor.is_none() { return Err(ReadPageError::StartAfterEnd(total)); }
+    if en < st { return Err(ReadPageError::Code(INVALID_RANGE)); }
     let mut out = String::new();
     let mut used = 0;
     for line_num in st..=en {
         let line = lines[(line_num-1) as usize];
         let skip = if line_num == st { column-1 } else { 0 };
         let count = line.chars().count() as u64;
-        if skip > count { return Err(INVALID_RANGE.into()); }
+        if skip > count { return Err(ReadPageError::Code(INVALID_RANGE)); }
         let prefix = format!("{}: ", line_num);
         let prefix_len = prefix.chars().count();
         // Never clip a display prefix or emit a prefix without making progress.
@@ -253,7 +279,11 @@ mod tests {
         let text = b"line1\nline2";
         assert!(read_view(text, Some(0), Some(1)).is_err());
         assert!(read_view(text, Some(2), Some(1)).is_err());
-        assert!(read_view(text, Some(3), None).is_err());
+        assert_eq!(
+            read_page_with_limit(text, Some(3), None, None, MAX_CHAR_CAP),
+            Err(ReadPageError::StartAfterEnd(2)),
+        );
+        assert_eq!(read_view(text, Some(3), None).unwrap_err(), INVALID_RANGE);
         assert!(read_view(text, Some(u64::MAX), None).is_err());
 
         let bad_utf8 = b"\xff\xfe";

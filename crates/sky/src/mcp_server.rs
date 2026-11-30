@@ -721,7 +721,7 @@ pub fn tools_list_json() -> JsonValue {
             ),
             tool_schema(
                 "sky_run",
-                "Submit one coding worker and wait for its terminal status and candidate. Use this single call for routine delegation; request_id is idempotent. The candidate is never applied automatically.",
+                "Submit one coding worker and wait for its terminal status and candidate. If the task fits the configured scope and checks, call directly; the worker reads the source. request_id is idempotent. The candidate is never applied automatically.",
                 vec![("request_id".into(), id_prop()), ("task".into(), task_prop())],
                 &["request_id", "task"],
             ),

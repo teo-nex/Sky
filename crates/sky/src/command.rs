@@ -1164,7 +1164,7 @@ mod study_impl {
                             let _ = stop_watched_child(&mut guard, &mut waiter);
                             let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
                             let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
-                            return Err(e);
+                            return Err(format!("{}: {}", COMMAND_FAILED, e));
                         }
                     }
                 }

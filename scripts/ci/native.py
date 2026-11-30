@@ -39,6 +39,66 @@ def run_logged(argv, source, environment, logfile, timeout):
 
 
 @contextmanager
+def phase(result, name):
+    result["phase"] = name
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        result.setdefault("timings", {})[name] = round(time.monotonic() - started, 2)
+
+
+def source_tests(cargo, flags, source, env, job, result, selection_path, select_only):
+    plan = json.loads(selection_path.read_text(encoding="utf-8")) if selection_path else None
+    selection = plan["tests"] if plan else []
+    with phase(result, "test-compile"):
+        if selection:
+            from test_runner import compile_tests, list_tests
+            from test_selection import inventory_sha256
+            compilation = compile_tests(cargo, flags, source, env, job / "test-compile.log")
+            try:
+                available = list_tests(compilation, source, env)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                result["selection_fallback"] = f"Could not list current tests: {error}"
+                selection = []
+            else:
+                if (inventory_sha256(available) != plan["inventory_sha256"]
+                        or not all(name in available for name in selection)):
+                    result["selection_fallback"] = "Current Rust test inventory differs from the baseline"
+                    selection = []
+        else:
+            run_logged([str(cargo), "test", *flags, "--no-run"], source, env,
+                       job / "test-compile.log", timeout=1800)
+
+    result["test_mode"] = ("selected" if select_only else "shadow") if selection else "full"
+    selected_failure = None
+    if selection:
+        from test_runner import run_tests
+        result["selected_test_count"] = len(selection)
+        try:
+            with phase(result, "selected-tests"):
+                run_tests({name: available[name] for name in selection}, source, env,
+                          job / "selected-tests.log", workers=2)
+            result["selected_tests_passed"] = True
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            result["selected_tests_passed"] = False
+            selected_failure = error
+    if not select_only or not selection:
+        with phase(result, "test"):
+            try:
+                # Cargo reuses the compiled harnesses and still runs doctests.
+                run_logged([str(cargo), "test", *flags, "--no-fail-fast"], source, env,
+                           job / "test.log", timeout=1800)
+                result["full_tests_passed"] = True
+            except (OSError, subprocess.SubprocessError):
+                result["full_tests_passed"] = False
+                raise
+    if selected_failure is not None:
+        result["phase"] = "selected-tests"
+        raise selected_failure
+
+
+@contextmanager
 def windows_test_runtime(source, target, image, env):
     # The Windows beta integration tests locate their pinned helper relative to
     # the Cargo test executable. The standalone package smoke is separate.
@@ -111,39 +171,48 @@ def build(args, result):
         env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env["PATH"]
     flags = ["--locked", "--manifest-path", "crates/sky/Cargo.toml",
              "--features", "standalone-client", "-j", "2"]
-    result["phase"] = "toolchain"
-    run_logged([str(cargo), "--version"], source, env, job / "toolchain.log", timeout=30)
-    result["phase"] = "test"
+    with phase(result, "toolchain"):
+        run_logged([str(cargo), "--version"], source, env, job / "toolchain.log", timeout=30)
+    if args.mode == "index":
+        from test_coverage import collect
+        with phase(result, "coverage"):
+            index = collect(cargo, flags, source, env, job, args.commit, args.platform)
+            result.update(coverage_index=index.name, coverage_index_sha256=sha256(index))
+        result["phase"] = "passed"
+        return
     runtime = (windows_test_runtime(source, target, args.image, env)
                if result["platform"] == "windows-x86_64" else nullcontext(env))
     with runtime as test_env:
-        run_logged([str(cargo), "test", *flags, "--no-fail-fast"], source, test_env,
-                   job / "test.log", timeout=1800)
-    result["phase"] = "build"
-    run_logged([str(cargo), "build", *flags, "--release", "--bin", "sky-rs"], source, env,
-               job / "build.log", timeout=1800)
+        source_tests(cargo, flags, source, test_env, job, result, args.selection, args.select_only)
+    profile = "ci" if args.mode == "integration" else "release"
+    result["build_profile"] = profile
+    with phase(result, "build"):
+        run_logged([str(cargo), "build", *flags, "--profile", profile, "--bin", "sky-rs"], source, env,
+                   job / "build.log", timeout=1800)
     executable = "sky-rs.exe" if result["platform"] == "windows-x86_64" else "sky-rs"
-    binary = target / "release" / executable
-    result["phase"] = "package"
-    version = json.loads(subprocess.check_output([str(binary), "--version"], env=env, timeout=20))["version"]
-    if not re.fullmatch(r"[0-9A-Za-z.+-]+", version):
-        raise ValueError(f"Unexpected version {version!r}")
-    digest = sha256(binary)
-    sums = job / "SHA256SUMS"
-    marker = job / "SOURCE_COMMIT"
-    sums.write_text(f"{digest}  {executable}\n", encoding="ascii")
-    marker.write_text(result["commit"] + "\n", encoding="ascii")
-    archive = job / f"sky-native-{version}-{result['platform']}.tar.gz"
-    with tarfile.open(archive, "x:gz") as packed:
-        for path in (binary, sums, marker):
-            packed.add(path, arcname=path.name)
-    result["phase"] = "installed-smoke"
-    run_logged(
-        [sys.executable, "-I", "-B", str(source / "scripts" / "ci" / "smoke.py"),
-         str(job), result["commit"], args.image],
-        source, env, job / "smoke.log", timeout=250,
-    )
-    result.update(version=version, archive=archive.name, archive_sha256=sha256(archive),
+    binary = target / profile / executable
+    with phase(result, "package"):
+        version = json.loads(subprocess.check_output([str(binary), "--version"], env=env, timeout=20))["version"]
+        if not re.fullmatch(r"[0-9A-Za-z.+-]+", version):
+            raise ValueError(f"Unexpected version {version!r}")
+        digest = sha256(binary)
+        sums = job / "SHA256SUMS"
+        marker = job / "SOURCE_COMMIT"
+        sums.write_text(f"{digest}  {executable}\n", encoding="ascii")
+        marker.write_text(result["commit"] + "\n", encoding="ascii")
+        package = "sky-ci-native" if profile == "ci" else "sky-native"
+        archive = job / f"{package}-{version}-{result['platform']}.tar.gz"
+        with tarfile.open(archive, "x:gz") as packed:
+            for path in (binary, sums, marker):
+                packed.add(path, arcname=path.name)
+    with phase(result, "installed-smoke"):
+        run_logged(
+            [sys.executable, "-I", "-B", str(source / "scripts" / "ci" / "smoke.py"),
+             str(job), result["commit"], args.image, archive.name],
+            source, env, job / "smoke.log", timeout=250,
+        )
+    result.update(version=version, archive=archive.name, archive_size=archive.stat().st_size,
+                  archive_sha256=sha256(archive),
                   binary_sha256=digest, phase="passed")
 
 
@@ -155,11 +224,22 @@ def main():
     parser.add_argument("--cargo", required=True)
     parser.add_argument("--target", required=True)
     parser.add_argument("--image", default="")
+    parser.add_argument("--mode", choices=("integration", "release", "index"), default="integration")
+    parser.add_argument("--selection", type=Path)
+    parser.add_argument("--select-only", action="store_true")
     args = parser.parse_args()
     job = Path(args.job).resolve(strict=True)
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         parser.error("Expected the full Git SHA")
-    result = {"commit": args.commit, "platform": args.platform, "phase": "preflight", "passed": False}
+    if args.mode == "index" and args.platform != "linux-x86_64":
+        parser.error("Coverage indexing is currently supported on Linux x86_64")
+    if (args.selection or args.select_only) and (args.mode, args.platform) != ("integration", "linux-x86_64"):
+        parser.error("Individual test selection is currently supported in Linux integration CI")
+    # Isolated Python omits the entrypoint directory. These modules are from
+    # the same exact, trusted source archive as native.py.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    result = {"commit": args.commit, "platform": args.platform, "mode": args.mode,
+              "phase": "preflight", "passed": False}
     started = time.monotonic()
     try:
         actual = PLATFORMS.get((platform.system(), platform.machine().lower()))

@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 work=Path(sys.argv[1]).resolve()
-package,=work.glob('sky-native-*.tar.gz')
+package=work/sys.argv[4]
 root=work/'acceptance'
 root.mkdir()
 with tarfile.open(package,'r:gz') as packed:

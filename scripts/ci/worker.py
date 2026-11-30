@@ -9,9 +9,20 @@ import tempfile
 
 
 def main(config):
-    root = Path(config["root"]).expanduser().resolve()
-    root.mkdir(exist_ok=True, parents=True)
-    job = Path(tempfile.mkdtemp(prefix=config["commit"][:8] + "-", dir=root))
+    with tempfile.TemporaryDirectory(prefix="sky-ci-") as directory:
+        job = Path(directory)
+        try:
+            run_job(config, job)
+        except Exception:
+            log = job / "worker.log"
+            if log.is_file():
+                with log.open("rb") as stream:
+                    stream.seek(max(0, log.stat().st_size - 8192))
+                    sys.stderr.buffer.write(stream.read())
+            raise
+
+
+def run_job(config, job):
     incoming = job / "source.tar"
     digest = hashlib.sha256()
     remaining = config["source_size"]
@@ -33,9 +44,20 @@ def main(config):
             "--job", str(job)]
     for key in ("commit", "platform", "cargo", "target", "image"):
         argv += [f"--{key}", config.get(key, "")]
+    mode = config.get("mode", "integration")
+    if (source / "scripts" / "ci" / "test_runner.py").is_file():
+        argv += ["--mode", mode]
+        if config.get("selection"):
+            selection = job / "selection.json"
+            selection.write_text(json.dumps(config["selection"]), encoding="utf-8")
+            argv += ["--selection", str(selection)]
+            if config["select_only"]:
+                argv.append("--select-only")
+    elif mode == "index":
+        raise RuntimeError("The indexed commit must include the coverage tooling")
     with (job / "worker.log").open("wb") as stream:
         process = subprocess.run(argv, cwd=source, stdout=stream, stderr=subprocess.STDOUT,
-                                 stdin=subprocess.DEVNULL, timeout=4050)
+                                 stdin=subprocess.DEVNULL, timeout=14400 if mode == "index" else 7600)
     receipt = json.loads((job / "receipt.json").read_text(encoding="utf-8"))
     if receipt["passed"] != (process.returncode == 0):
         raise RuntimeError("Build receipt and process status disagree")

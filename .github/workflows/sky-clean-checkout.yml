@@ -1,7 +1,5 @@
 name: Sky clean checkout tests
 on:
-  push:
-    branches: [fix/study2-astra-audit-20261122, fix/omniroute-issues-1-2]
   workflow_dispatch:
 
 permissions:

@@ -1,14 +1,17 @@
 """Build and smoke-test the standalone Sky release on a native runner."""
 import argparse
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 
 PLATFORMS = {
@@ -35,6 +38,46 @@ def run_logged(argv, source, environment, logfile, timeout):
                        check=True, timeout=timeout)
 
 
+@contextmanager
+def windows_test_runtime(source, target, image, env):
+    # The Windows beta integration tests locate their pinned helper relative to
+    # the Cargo test executable. The standalone package smoke is separate.
+    beta = source / "beta"
+    sys.path[:0] = [str(beta), str(beta / "runtime")]
+    try:
+        from file_updates import mkdir_private
+        from image_profile import make_profile
+        from oci_windows import DAEMON, discover_docker
+    finally:
+        del sys.path[:2]
+    docker = discover_docker()
+    metadata, = json.loads(subprocess.check_output(
+        [str(docker), "--host=" + DAEMON, "image", "inspect", image], env=env, timeout=30
+    ))
+    if metadata["Id"] != image:
+        raise ValueError("Windows test image does not match the pinned image ID")
+    debug = target / "debug"
+    runs = debug / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    runtime = debug / "runtime"
+    mkdir_private(runtime)
+    try:
+        pinned = beta / "runtime"
+        pins = json.loads((pinned / "PINS.json").read_text(encoding="utf-8"))
+        for name, digest in pins.items():
+            path = pinned / name
+            if sha256(path) != digest:
+                raise ValueError(f"Windows fixture runtime pin mismatch for {name}")
+            shutil.copyfile(path, runtime / name)
+        (runtime / "python.path").write_text(str(Path(sys.executable).resolve()) + "\n", encoding="utf-8")
+        (runtime / "docker.path").write_text(str(docker) + "\n", encoding="utf-8")
+        (runtime / "profile.json").write_text(json.dumps(make_profile(metadata, runs)), encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="ci-native-", dir=runs) as fixtures:
+            yield dict(env, SKY_WINDOWS_NATIVE_TEST_ROOT=fixtures)
+    finally:
+        shutil.rmtree(runtime)
+
+
 def build(args, result):
     job = Path(args.job).resolve(strict=True)
     source = (job / "source").resolve(strict=True)
@@ -57,13 +100,17 @@ def build(args, result):
         env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env["PATH"]
     flags = ["--locked", "--manifest-path", "crates/sky/Cargo.toml",
              "--features", "standalone-client", "-j", "2"]
-    for phase, command in (
-        ("toolchain", [str(cargo), "--version"]),
-        ("test", [str(cargo), "test", *flags, "--no-fail-fast"]),
-        ("build", [str(cargo), "build", *flags, "--release", "--bin", "sky-rs"]),
-    ):
-        result["phase"] = phase
-        run_logged(command, source, env, job / (phase + ".log"), timeout=1800)
+    result["phase"] = "toolchain"
+    run_logged([str(cargo), "--version"], source, env, job / "toolchain.log", timeout=30)
+    result["phase"] = "test"
+    runtime = (windows_test_runtime(source, target, args.image, env)
+               if result["platform"] == "windows-x86_64" else nullcontext(env))
+    with runtime as test_env:
+        run_logged([str(cargo), "test", *flags, "--no-fail-fast"], source, test_env,
+                   job / "test.log", timeout=1800)
+    result["phase"] = "build"
+    run_logged([str(cargo), "build", *flags, "--release", "--bin", "sky-rs"], source, env,
+               job / "build.log", timeout=1800)
     executable = "sky-rs.exe" if result["platform"] == "windows-x86_64" else "sky-rs"
     binary = target / "release" / executable
     result["phase"] = "package"

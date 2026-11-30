@@ -43,13 +43,12 @@ def windows_test_runtime(source, target, image, env):
     # The Windows beta integration tests locate their pinned helper relative to
     # the Cargo test executable. The standalone package smoke is separate.
     beta = source / "beta"
-    sys.path[:0] = [str(beta), str(beta / "runtime")]
+    sys.path.insert(0, str(beta / "runtime"))
     try:
-        from file_updates import mkdir_private
         from image_profile import make_profile
         from oci_windows import DAEMON, discover_docker
     finally:
-        del sys.path[:2]
+        sys.path.pop(0)
     docker = discover_docker()
     metadata, = json.loads(subprocess.check_output(
         [str(docker), "--host=" + DAEMON, "image", "inspect", image], env=env, timeout=30
@@ -60,8 +59,20 @@ def windows_test_runtime(source, target, image, env):
     runs = debug / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     runtime = debug / "runtime"
-    mkdir_private(runtime)
+    runtime.mkdir()
     try:
+        # Replace the DACL entirely. Disabling inheritance can leave explicit
+        # Administrators, SYSTEM and Owner Rights entries on owned runners.
+        acl = """
+        $ErrorActionPreference = 'Stop'
+        $path = $env:SKY_CI_RUNTIME_PATH
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $acl = Get-Acl -LiteralPath $path
+        $acl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;$sid)", [Security.AccessControl.AccessControlSections]::Access)
+        Set-Acl -LiteralPath $path -AclObject $acl
+        """
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", acl],
+                       env=dict(env, SKY_CI_RUNTIME_PATH=str(runtime)), check=True, timeout=30)
         pinned = beta / "runtime"
         pins = json.loads((pinned / "PINS.json").read_text(encoding="utf-8"))
         for name, digest in pins.items():

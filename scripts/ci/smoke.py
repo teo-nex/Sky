@@ -1,0 +1,179 @@
+"""Install a just-built archive and run MCP against a loopback model fixture."""
+import hashlib
+import json
+import os
+import platform
+import queue
+import subprocess
+import sys
+import tarfile
+import threading
+import tomllib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+work=Path(sys.argv[1]).resolve()
+package,=work.glob('sky-native-*.tar.gz')
+root=work/'acceptance'
+root.mkdir()
+with tarfile.open(package,'r:gz') as packed:
+    assert set(packed.getnames()) == {'SHA256SUMS','SOURCE_COMMIT','sky-rs.exe' if os.name=='nt' else 'sky-rs'}
+    packed.extractall(root,filter='data')
+name = 'sky-rs.exe' if os.name=='nt' else 'sky-rs'
+binary = root/name
+commit=(root/'SOURCE_COMMIT').read_text().strip()
+assert commit == sys.argv[2]
+expected=(root/'SHA256SUMS').read_text().split()[0]
+assert hashlib.sha256(binary.read_bytes()).hexdigest()==expected
+prefix = root/'install'
+installed = prefix/'bin'/name
+profile = root/'codex'
+project = root/'project'
+profile.mkdir()
+project.mkdir()
+seed=b'model = "fixture"\n'
+(profile/'config.toml').write_bytes(seed)
+local=project/'.codex'
+local.mkdir()
+(local/'config.toml').write_bytes(seed)
+(project/'AGENTS.md').write_text('Original instructions\n',encoding='utf-8')
+(project/'requirements.md').write_text('Write answer.md with exactly OK',encoding='utf-8')
+(project/'existing.md').write_text('unchanged',encoding='utf-8')
+(local/'config.toml').chmod(0o600)
+env=dict(os.environ,CODEX_HOME=str(profile),SKY_API_KEY='fixture-only-no-provider-access')
+def report(step, **details):
+    print(json.dumps({'step':step,**details}),flush=True)
+def command(args, *, environ=env, code=0):
+    result=subprocess.run([str(a) for a in args],env=environ,capture_output=True,text=True,encoding='utf-8',timeout=75)
+    if result.returncode != code:
+        raise RuntimeError((args,result.returncode,result.stdout,result.stderr))
+    return result
+def sky(*args, **kwargs):
+    out=command([installed,args[0],'--base',prefix,*args[1:]],**kwargs)
+    return json.loads(out.stdout or out.stderr)
+
+command([binary,'install','--prefix',prefix,'--sha256',expected])
+assert sky('verify')['ok']
+report('clean-install',commit=commit,version=json.loads(command([installed,'--version']).stdout)['version'])
+
+requests=[]
+inflight=threading.Event()
+end_fixture=threading.Event()
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self,*_):
+        pass
+    def do_POST(self):
+        request=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        model=request.get('model')
+        assert model=='fixture'
+        names=[t.get('function',{}).get('name') for t in request.get('tools',[])]
+        index=len(requests)
+        requests.append(index)
+        if index==2:
+            inflight.set()
+            end_fixture.wait(20)
+            return
+        if index==0:
+            name='write' if 'write' in names else 'code_write'
+            args={'path':'answer.md','content':'OK'}
+        else:
+            name='code_verify'
+            args={'complete':True}
+        frame=dict(choices=[dict(index=0,delta=dict(role='assistant',tool_calls=[dict(index=0,id=f't{index}',type='function',function=dict(name=name,arguments=json.dumps(args)))]),finish_reason='tool_calls')])
+        usage=dict(choices=[],usage=dict(prompt_tokens=40,completion_tokens=12))
+        data=('data: '+json.dumps(frame)+'\n\ndata: '+json.dumps(usage)+'\n\ndata: [DONE]\n\n').encode()
+        self.send_response(200)
+        self.send_header('Content-Type','text/event-stream')
+        self.send_header('Content-Length',str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+with ThreadingHTTPServer(('127.0.0.1',0),Fixture) as provider:
+    threading.Thread(target=provider.serve_forever,daemon=True).start()
+    system=platform.system()
+    check='python3 -I -B -c "from pathlib import Path; assert Path(\'answer.md\').read_text() == \'OK\'"'
+    if system=='Darwin':
+        engines=['--native-sandbox']
+    else:
+        image=sys.argv[3]
+        engines=['--engine','docker','--image',image]
+    sky('setup',*engines,'--base-url',f'http://127.0.0.1:{provider.server_port}/v1','--model','fixture')
+    doctor=sky('doctor')
+    assert doctor['ok'] and doctor['key_available'] and not requests
+    if system in ('Windows','Linux'):
+        assert doctor['docker_available'] and doctor['container_cleanup_verified'], doctor
+    no_key={k:v for k,v in env.items() if k!='SKY_API_KEY'}
+    bad=sky('doctor',environ=no_key,code=1)
+    assert not bad['ok'] and not bad['key_available'] and bad['model_probe_attempts']==0 and 'SKY_API_KEY' in bad['model_error']
+    report('doctor',engine=doctor['engine'],missing_key_rejected=True,model_calls=len(requests))
+    registration=sky('agent-config','--codex')
+    data=(profile/'config.toml').read_bytes()
+    assert data.startswith(seed)
+    assert json.loads(command([installed,'agent-config','--base',prefix,'--codex']).stdout)['mcp']==registration['mcp']
+    assert (profile/'config.toml').read_bytes()==data
+    assert tomllib.loads(data.decode())['mcp_servers']['sky']['args']==registration['mcp']['args']
+    report('agent-config',idempotent=True,existing_settings_preserved=True)
+    if system=='Windows':
+        bad=sky('run','--apply','--project',project,'--task','Create a.txt and modify existing.md','--create','a.txt','--write','existing.md','--check',check,code=2)
+        assert 'verified candidates only' in bad['error'] and not (project/'a.txt').exists() and not requests
+        report('windows-apply-blocked-before-model',model_calls=len(requests))
+    # The fixed policy must be attachable, inspectable and removable on each target.
+    sky('agent-init','--project',project,'--codex','--scoped','--create','answer.md','--check-input','requirements.md','--check',check)
+    assert sky('agent-doctor','--project',project)['ok']
+    if os.name!='nt':
+        assert (local/'config.toml').stat().st_mode & 0o777 == 0o600
+    assert sky('agent-remove','--project',project,'--yes')['removed']
+    assert (local/'config.toml').read_bytes()==seed
+    assert (project/'AGENTS.md').read_text()=='Original instructions\n'
+    report('project-policy',attached=True,doctor=True,removed=True,preserved=True)
+    responses=queue.Queue()
+    reg=registration['mcp']
+    with (root/'mcp.stderr').open('w',encoding='utf-8') as errors:
+        proc=subprocess.Popen([reg['command'],*reg['args']],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=errors,text=True,encoding='utf-8',bufsize=1)
+        def receive():
+            for line in proc.stdout:
+                responses.put(json.loads(line))
+            responses.put(None)
+        threading.Thread(target=receive,daemon=True).start()
+        def send(method, params, rpc_id=None):
+            message={'jsonrpc':'2.0','method':method,'params':params}
+            if rpc_id is not None:
+                message['id']=rpc_id
+            proc.stdin.write(json.dumps(message)+'\n')
+            proc.stdin.flush()
+        def response(rpc_id,limit=45):
+            reply=responses.get(timeout=limit)
+            assert reply is not None and reply.get('id')==rpc_id, reply
+            return reply['result']
+        def tool_result(rpc_id,limit=45):
+            result=response(rpc_id,limit)
+            assert not result['isError'], result
+            return json.loads(result['content'][0]['text'])
+        try:
+            send('initialize',{'protocolVersion':'2025-06-18'},1)
+            assert response(1)['protocolVersion']=='2025-06-18'
+            send('tools/list',{},2)
+            assert 'sky_delegate' in {x['name'] for x in response(2)['tools']}
+            args={'request_id':'verified-task','project':str(project),'task':'Create answer.md containing exactly OK',
+                  'create':['answer.md'],'check_inputs':['requirements.md'],'checks':[check]}
+            send('tools/call',{'name':'sky_delegate','arguments':args},3)
+            result=tool_result(3,110)
+            assert result['state']=='SUCCEEDED' and (Path(result['candidate'])/'answer.md').read_bytes()==b'OK',result
+            assert not (project/'answer.md').exists() and len(requests)==2
+            report('mcp-delegation',state=result['state'],original_intact=True,fixture_model_calls=len(requests),usage=result.get('usage'))
+            args['request_id']='cancelled-task'
+            send('tools/call',{'name':'sky_delegate','arguments':args},'cancel-test')
+            assert inflight.wait(30), 'The fixture never received the cancellation-test request'
+            send('notifications/cancelled',{'requestId':'cancel-test'})
+            result=tool_result('cancel-test',30)
+            assert result['state']=='CANCELLED' and not (project/'answer.md').exists(),result
+            report('mcp-cancellation',state=result['state'],fixture_model_calls=len(requests))
+        finally:
+            end_fixture.set()
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+report('pass', commit=commit)

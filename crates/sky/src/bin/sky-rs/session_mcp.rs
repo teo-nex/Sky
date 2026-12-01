@@ -326,7 +326,7 @@ fn tools(base: &Path, grants: &SessionGrants) -> JsonValue {
                             ("check_inputs", paths.clone()),
                             ("return_file", util::obj(vec![
                                 ("type", util::s("string")),
-                                ("description", util::s("To receive a short verified UTF-8 deliverable in this reply, name one exact write or create path (4096 bytes maximum).")),
+                                ("description", util::s("Name one exact write or create path for a short text deliverable. On success use verified_artifact.untrusted_content from this receipt if present (UTF-8, up to 4096 bytes).")),
                             ])),
                             ("checks", paths),
                             ("max_context_bytes", util::obj(vec![

@@ -43,6 +43,8 @@ def start_registered(entry, profile, terminal_tools):
     descriptions = {t["name"]: t["description"] for t in responses[2]["tools"]}
     assert descriptions, responses
     assert {name for name, text in descriptions.items() if WAIT_DIRECTIVE in text} == terminal_tools, descriptions
+    for name in terminal_tools:
+        assert "only on state SUCCEEDED" in descriptions[name], (name, descriptions[name])
     if not terminal_tools:
         assert {"sky_submit", "sky_review", "sky_feedback"} <= descriptions.keys(), descriptions
         assert {"sky_run", "sky_run_plan"}.isdisjoint(descriptions), descriptions

@@ -702,7 +702,9 @@ pub fn codex_terminal_call(description: &str) -> String {
     format!(
         "{description} In Codex Code Mode, start functions.exec with this exact first line:\n\
          // @exec: {{\"yield_time_ms\": {yield_ms}}}\n\
-         On the next line, await the MCP call. If the cell yields, resume the same cell with functions.wait and yield_time_ms={yield_ms}."
+         Await the MCP call. If the caller requests a separate artifact read, chain it in this same cell: \
+         check isError first, parse content[0].text, and only on state SUCCEEDED await the requested read and return its result. \
+         On failure return the receipt. If the cell yields, resume it with functions.wait and yield_time_ms={yield_ms}."
     )
 }
 

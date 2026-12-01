@@ -14,7 +14,7 @@ use super::util::{self, n, obj, s, strings};
 use super::{Opts, VERSION, agent, config, engine, project_config, unique_id};
 
 const MCP_TIMEOUT_SECONDS: u64 = 20;
-const SKY_RUN_TIMEOUT_SECONDS: u64 = 720;
+use sky::mcp_server::TERMINAL_TOOL_TIMEOUT_SECONDS;
 const MIN_RUN_DISK_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 
 fn rpc(id: u64, method: &str, params: JsonValue) -> String {
@@ -1120,7 +1120,7 @@ pub fn demo(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let mut client = McpClient::start(&base, &registration, &project, log)?;
     let reply = client.call_tool(
         "sky_run",
-        SKY_RUN_TIMEOUT_SECONDS,
+        TERMINAL_TOOL_TIMEOUT_SECONDS,
         obj(vec![("request_id", s("guided-demo")), ("task", s(DEMO_TASK))]),
     )?;
     let result = terminal_result(&reply)?;

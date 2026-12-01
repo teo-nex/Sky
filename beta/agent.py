@@ -28,27 +28,29 @@ MAX_PLAN_STEPS = 8
 MAX_WRITABLE_PATHS = 64
 MAX_CHECKS = 16
 SKY_RUN_TIMEOUT_SECONDS = 720
+CODEX_TERMINAL_CALL = (
+    'In Codex Code Mode, start functions.exec with this exact first line:\n'
+    f'// @exec: {{"yield_time_ms": {SKY_RUN_TIMEOUT_SECONDS * 1000}}}\n'
+    'On the next line, await the MCP call. If the cell yields, resume the same cell '
+    f'with functions.wait and yield_time_ms={SKY_RUN_TIMEOUT_SECONDS * 1000}.'
+)
 SKY_RUN_INSTRUCTION = (
     'For one task call sky_run once. For related fixes use sky_run_plan once. Await the terminal result. '
-    f'In Codex Code Mode start the call with // @exec: {{"yield_time_ms": {SKY_RUN_TIMEOUT_SECONDS * 1000}}} '
-    'on its own first line. Keep the await in that call.'
+    + CODEX_TERMINAL_CALL
 )
 HANDOFF_INSTRUCTION = (
     'Submit the ordered plan with sky_run_plan and wait for its terminal result. '
-    'In Codex Code Mode, call tools.mcp__sky__sky_run_plan directly with await. '
-    f'Start that exec call with // @exec: {{"yield_time_ms": {SKY_RUN_TIMEOUT_SECONDS * 1000}}} '
-    'on its own first line. '
-    'Report the status and candidate. If the job fails, report the failure without retrying.'
+    'Report the status and candidate. If the job fails, report the failure without retrying. '
+    + CODEX_TERMINAL_CALL
 )
 HANDOFF_TOOLS = frozenset(('sky_run_plan', 'sky_status', 'sky_result', 'sky_cancel'))
 PROJECT_INSTRUCTION = (
     'For coding tasks the user delegates to Sky, use sky_delegate once for the related changes. '
     'Pass the absolute path of the currently open project and exact relative read, write and create paths. '
     'Select the project’s relevant acceptance commands and include their required files. '
-    f'In Codex Code Mode use // @exec: {{"yield_time_ms": {SKY_RUN_TIMEOUT_SECONDS * 1000}}} '
-    'on the first line of the call and await sky_delegate in that call. '
     'Wait for the terminal result and review the candidate before applying anything. '
-    'If Sky is unavailable or fails, report the reason and ask before switching execution modes.'
+    'If Sky is unavailable or fails, report the reason and ask before switching execution modes. '
+    + CODEX_TERMINAL_CALL
 )
 INSTALLATION_FILES = {'manifest_sha256': 'MANIFEST.json', 'config_sha256': 'config.json',
                       'profile_sha256': 'runtime/profile.json'}
@@ -896,14 +898,14 @@ def tools(parent_feedback=False, handoff_only=False, session_projects=False):
     else:
         result.append(tool('sky_run', 'Submit one coding worker and wait for its terminal status and candidate. '
                            'Use this single call for routine delegation; request_id is idempotent. '
-                           'The candidate is never applied automatically.',
+                           'The candidate is never applied automatically. ' + CODEX_TERMINAL_CALL,
                            submission, ['request_id', 'task']))
         result.append(tool('sky_run_plan',
                            'Delegate a related set of fixes in one call and wait for one verified candidate. '
                            'Provide ordered steps on the same project. A single worker follows them in one workspace '
                            'with the configured scope and checks. Combined steps including numbering must fit '
                            '1000 characters. Use this for related fixes and stop after the terminal result. '
-                           'The candidate is never applied automatically.',
+                           'The candidate is never applied automatically. ' + CODEX_TERMINAL_CALL,
                            {'request_id': ident, 'steps': {'type': 'array', 'minItems': 1,
                              'maxItems': MAX_PLAN_STEPS, 'items': submission['task']}},
                            ['request_id', 'steps']))

@@ -694,6 +694,18 @@ fn terminal_result(entry: &JobEntry, installation: &str, legacy_final: bool, ret
     JsonValue::Object(fields)
 }
 
+pub const TERMINAL_TOOL_TIMEOUT_SECONDS: u64 = 720;
+
+/// Guidance for terminal MCP calls executed inside a yielding Codex tool cell.
+pub fn codex_terminal_call(description: &str) -> String {
+    let yield_ms = TERMINAL_TOOL_TIMEOUT_SECONDS * 1000;
+    format!(
+        "{description} In Codex Code Mode, start functions.exec with this exact first line:\n\
+         // @exec: {{\"yield_time_ms\": {yield_ms}}}\n\
+         On the next line, await the MCP call. If the cell yields, resume the same cell with functions.wait and yield_time_ms={yield_ms}."
+    )
+}
+
 fn tool_schema(name: &str, desc: &str, props: Vec<(String, JsonValue)>, required: &[&str]) -> JsonValue {
     JsonValue::Object(vec![
         ("name".into(), JsonValue::String(name.into())),
@@ -778,13 +790,13 @@ pub fn tools_list_json() -> JsonValue {
             ),
             tool_schema(
                 "sky_run",
-                "Submit one coding worker and wait for its terminal status and candidate. If the task fits the configured scope and checks, call directly; the worker reads the source. request_id is idempotent. The candidate is never applied automatically.",
+                &codex_terminal_call("Submit one coding worker and wait for its terminal status and candidate. If the task fits the configured scope and checks, call directly; the worker reads the source. request_id is idempotent. The candidate is never applied automatically."),
                 vec![("request_id".into(), id_prop()), ("task".into(), task_prop())],
                 &["request_id", "task"],
             ),
             tool_schema(
                 "sky_run_plan",
-                "Delegate a related set of fixes in one call and wait for one verified candidate. Provide ordered steps on the same project. A single worker follows them in one workspace with the configured scope and checks. Combined steps including numbering must fit 1000 characters. Use this for related fixes and stop after the terminal result. The candidate is never applied automatically.",
+                &codex_terminal_call("Delegate a related set of fixes in one call and wait for one verified candidate. Provide ordered steps on the same project. A single worker follows them in one workspace with the configured scope and checks. Combined steps including numbering must fit 1000 characters. Use this for related fixes and stop after the terminal result. The candidate is never applied automatically."),
                 vec![
                     ("request_id".into(), id_prop()),
                     (
@@ -2618,11 +2630,11 @@ fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
                 let instructions = {
                     let guard = shared.0.lock().unwrap();
                     if guard.policy.raw.get("handoff_only").and_then(JsonValue::as_bool) == Some(true) {
-                        "Submit the ordered plan with sky_run_plan and wait for its terminal result. Report the status and candidate. If the job fails, report the failure without retrying."
+                        codex_terminal_call("Submit the ordered plan with sky_run_plan and wait for its terminal result. Report the status and candidate. If the job fails, report the failure without retrying.")
                     } else if guard.policy.raw.get("parent_feedback").and_then(JsonValue::as_bool) == Some(true) {
-                        "Read sky_policy."
+                        "Read sky_policy.".to_owned()
                     } else {
-                        "Delegate only through Sky. For one task call sky_run once. For related fixes use sky_run_plan once. Await the terminal result. No hidden retries. Parent bypass prevention is not established."
+                        codex_terminal_call("Delegate only through Sky. For one task call sky_run once. For related fixes use sky_run_plan once. Await the terminal result. No hidden retries. Parent bypass prevention is not established.")
                     }
                 };
                 result_response(
@@ -2646,7 +2658,7 @@ fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
                                 ),
                             ]),
                         ),
-                        ("instructions", JsonValue::String(instructions.into())),
+                        ("instructions", JsonValue::String(instructions)),
                     ]),
                 )
             }

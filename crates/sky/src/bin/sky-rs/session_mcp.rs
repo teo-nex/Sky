@@ -281,11 +281,12 @@ impl SessionGrants {
 }
 
 fn guide_with_model(base: &Path) -> String {
+    let guide = sky::mcp_server::codex_terminal_call(GUIDE);
     match super::config::load(base) {
         Ok(config) => format!(
-            "{GUIDE} Configured worker model: {} ({}).", config.model, config.provider_name
+            "{guide} Configured worker model: {} ({}).", config.model, config.provider_name
         ),
-        Err(_) => GUIDE.to_owned(),
+        Err(_) => guide,
     }
 }
 

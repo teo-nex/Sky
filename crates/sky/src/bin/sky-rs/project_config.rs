@@ -97,11 +97,11 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
         return Err("Project instructions cannot be a writable or pinned input".into());
     }
     let workflow = if opts.flag("parent-feedback") {
-        "Use sky_submit, sky_review and sky_feedback."
+        "Use sky_submit, sky_review and sky_feedback.".to_owned()
     } else if opts.flag("codex-handoff-only") {
-        "Use sky_run_plan and return its terminal receipt."
+        sky::mcp_server::codex_terminal_call("Use sky_run_plan and return its terminal receipt.")
     } else {
-        "Use sky_run or sky_run_plan and return the terminal candidate for review."
+        sky::mcp_server::codex_terminal_call("Use sky_run or sky_run_plan and return the terminal candidate for review.")
     };
     let mut instructions = format!("{MARKER}\n## Sky delegation\n{workflow} {WORKFLOW_SUFFIX}\n{END_MARKER}\n\n").into_bytes();
     instructions.extend_from_slice(original);

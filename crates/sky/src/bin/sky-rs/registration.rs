@@ -63,7 +63,7 @@ pub fn policy_entry(
             vec![cfg.api_key_env]
         },
         startup_timeout_sec: 20,
-        tool_timeout_sec: 720,
+        tool_timeout_sec: sky::mcp_server::TERMINAL_TOOL_TIMEOUT_SECONDS as i64,
         enabled_tools: None,
     })
 }
@@ -98,7 +98,7 @@ fn session_entry(base: &Path, env_vars: Vec<String>) -> Result<Registration, Str
         ],
         env_vars,
         startup_timeout_sec: 20,
-        tool_timeout_sec: 720,
+        tool_timeout_sec: sky::mcp_server::TERMINAL_TOOL_TIMEOUT_SECONDS as i64,
         enabled_tools: None,
     })
 }
@@ -304,9 +304,9 @@ pub fn configure(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         ("client_loaded", util::s("unverified")),
         (
             "prompt",
-            util::s(
+            util::s(sky::mcp_server::codex_terminal_call(
                 "Use sky_delegate with the current absolute project path, exact files, and acceptance checks. Review the verified candidate before applying.",
-            ),
+            )),
         ),
     ]);
     if opts.flag("codex") {

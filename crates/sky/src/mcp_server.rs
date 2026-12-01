@@ -559,14 +559,34 @@ fn status_fields(entry: &JobEntry, installation: &str, delivery: Option<&JsonVal
     if let Some(f) = delivery {
         if state != "SUCCEEDED" {
             let details = f.get("result").unwrap_or(f);
-            for key in ["status", "error", "error_code", "timed_out_checks"] {
-                if let Some(value) = details.get(key) {
-                    fields.push((key.into(), value.clone()));
-                }
-            }
+            append_failure_summary(&mut fields, details);
         }
     }
     JsonValue::Object(fields)
+}
+
+/// Project only terminal diagnostics needed by the parent and guided client.
+pub fn append_failure_summary(fields: &mut Vec<(String, JsonValue)>, details: &JsonValue) {
+    for key in ["status", "error", "error_code", "next_step", "timed_out_checks"] {
+        if let Some(value) = details.get(key) {
+            fields.push((key.into(), value.clone()));
+        }
+    }
+    for key in ["check_id", "executable"] {
+        if let Some(value) = details.get(key).and_then(JsonValue::as_str) {
+            fields.push((key.into(), JsonValue::String(value.into())));
+        }
+    }
+    let Some(check) = details.get("last_failed_check") else { return };
+    let Some(id) = check.get("id").and_then(JsonValue::as_str) else { return };
+    let Some(exit) = check.get("exit_code").and_then(JsonValue::as_i64)
+        .and_then(|code| i32::try_from(code).ok()) else { return };
+    if crate::sealed::validate_id_syntax(id).is_ok() {
+        fields.push(("last_failed_check".into(), object(vec![
+            ("id", JsonValue::String(id.into())),
+            ("exit_code", JsonValue::Number(exit.to_string())),
+        ])));
+    }
 }
 
 fn ascii_json_len(compact_unicode: &str) -> usize {
@@ -617,7 +637,8 @@ fn terminal_result(entry: &JobEntry, installation: &str, legacy_final: bool) -> 
             "checks",
         ]
     } else {
-        &["status", "error", "error_code", "next_step", "timed_out_checks"]
+        append_failure_summary(&mut fields, details);
+        &[]
     };
     for key in names.iter().chain(["run_id", "worker_telemetry"].iter()) {
         if let Some(value) = details.get(key) {
@@ -2870,6 +2891,34 @@ mod tests {
         assert!(value.get("usage").is_some());
         assert!(value.get("summary_json_bytes").and_then(JsonValue::as_u64).unwrap() > 0);
         assert!(value.get("final").is_none());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn parent_status_and_result_project_only_terminal_check_evidence() {
+        let folder = temp_dir("terminal-check");
+        let installation = folder.parent().unwrap().to_str().unwrap();
+        let mut entry = JobEntry {
+            request_id: "a".into(), task: "task".into(), status_file: folder.join("status.json"),
+            folder: folder.clone(), final_receipt: None, waiting: None,
+        };
+        for (detail, expected) in [
+            (r#"{"error":"CONTEXT_LIMIT","last_failed_check":{"id":"acceptance","exit_code":127,"stderr":"CHECK_STDERR_SENTINEL"}}"#,
+             r#"{"error":"CONTEXT_LIMIT","last_failed_check":{"id":"acceptance","exit_code":127}}"#),
+            (r#"{"error":"CHECK_EXECUTABLE_MISSING","error_code":"CHECK_EXECUTABLE_MISSING","check_id":"acceptance","executable":"npm","next_step":"Install npm","stderr":"CHECK_STDERR_SENTINEL"}"#,
+             r#"{"error":"CHECK_EXECUTABLE_MISSING","error_code":"CHECK_EXECUTABLE_MISSING","check_id":"acceptance","executable":"npm","next_step":"Install npm"}"#),
+        ] {
+            entry.final_receipt = Some(object(vec![
+                ("state", JsonValue::String("FAILED".into())), ("result", parse_json(detail).unwrap()),
+            ]));
+            let expected = parse_json(expected).unwrap();
+            for reply in [job_status_json(&entry, installation), terminal_result(&entry, installation, false)] {
+                for (key, value) in expected.as_object().unwrap() {
+                    assert_eq!(reply.get(key), Some(value));
+                }
+                assert!(!stringify(&reply).contains("CHECK_STDERR_SENTINEL"));
+            }
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 

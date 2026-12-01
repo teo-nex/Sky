@@ -211,6 +211,7 @@ fn static_message_for_code(code: &str) -> &'static str {
     match code {
         "BUDGET_EXHAUSTED" => "Budget exhausted",
         "SESSION_TERMINAL" => "Session is terminal",
+        crate::checks::CHECK_EXECUTABLE_MISSING => "The acceptance check executable is missing from the configured image",
         "INVALID_REQUEST" => "Invalid request",
         "INVALID_ARGUMENTS" => "Invalid arguments",
         "INTERNAL_ERROR" => "Internal error",

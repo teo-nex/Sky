@@ -1,0 +1,1931 @@
+{
+  "method": {
+    "attempts_per_slot": 1,
+    "date_moscow": "2026-12-02",
+    "os": "Linux x86_64",
+    "benchmark_repo": "teo-nex/TeoBench",
+    "benchmark_commit": "42a954b8e09b82ccaac0245d976c35aefdebd235",
+    "sky_code": "f30798cc47ba59a019f134895af2641cf189578f",
+    "sky_version": "0.1.0-beta.4.8.6",
+    "linux_binary_sha256": "3421c3b7bffa18d860da60ef4d3bd56eaae8cc27fb90dadf29242e1757de9e8e",
+    "parent_and_solo": "codex/gpt-6.2-sol xhigh",
+    "worker": "codex/gpt-6-luna high",
+    "provider": "OmniRoute, Codex subscription route",
+    "prices_usd_per_million_fresh_cached_output": {
+      "Sol": [
+        2,
+        0.1,
+        10
+      ],
+      "Luna": [
+        0.1,
+        0.01,
+        0.5
+      ]
+    },
+    "cost": "Fixed historical API equivalents; no subscription charges observed.",
+    "time": "Wall time per trial minus external grading time; base aggregate is the median across 30 attempts including failures.",
+    "input": "Input includes cache reads. Output includes reasoning.",
+    "clock_comparison": "Parallel lanes on the same host. Single first attempt per task per arm.",
+    "integrity": "Clean scoped contexts, native external graders, per-arm prompt equality with historical base campaign; Sky used required delegation and benchmark candidate retrieval.",
+    "credit": "Independent reported comparison; Event Timeline is scored separately from the frozen Easy-Bench campaign."
+  },
+  "base": {
+    "solo": {
+      "attempts": 30,
+      "passed": 30,
+      "strict": 30,
+      "missed": [],
+      "roles": {
+        "parent": {
+          "calls": 49,
+          "input": 548777,
+          "cached": 483200,
+          "uncached": 65577,
+          "output": 12050,
+          "reasoning": 7439,
+          "total_tokens": 560827,
+          "usd": 0.299974
+        },
+        "worker": {
+          "calls": 0,
+          "input": 0,
+          "cached": 0,
+          "uncached": 0,
+          "output": 0,
+          "reasoning": 0,
+          "total_tokens": 0,
+          "usd": 0.0
+        },
+        "all": {
+          "calls": 49,
+          "input": 548777,
+          "cached": 483200,
+          "uncached": 65577,
+          "output": 12050,
+          "reasoning": 7439,
+          "total_tokens": 560827,
+          "usd": 0.299974
+        }
+      },
+      "cache_writes": 0,
+      "cost_per_accepted_usd": 0.00999913,
+      "median_delivery_seconds": 12.36,
+      "mean_delivery_seconds": 15.345,
+      "functions_wait": 0,
+      "sky_wait_run": 0,
+      "tool_720000_pragma": 0,
+      "matched_requests": 49
+    },
+    "sky": {
+      "attempts": 30,
+      "passed": 26,
+      "strict": 26,
+      "missed": [
+        "R04",
+        "R05",
+        "R06",
+        "D06"
+      ],
+      "roles": {
+        "parent": {
+          "calls": 134,
+          "input": 1760855,
+          "cached": 1518592,
+          "uncached": 242263,
+          "output": 15725,
+          "reasoning": 3589,
+          "total_tokens": 1776580,
+          "usd": 0.7936352
+        },
+        "worker": {
+          "calls": 70,
+          "input": 184682,
+          "cached": 128896,
+          "uncached": 55786,
+          "output": 17111,
+          "reasoning": 11969,
+          "total_tokens": 201793,
+          "usd": 0.01542306
+        },
+        "all": {
+          "calls": 204,
+          "input": 1945537,
+          "cached": 1647488,
+          "uncached": 298049,
+          "output": 32836,
+          "reasoning": 15558,
+          "total_tokens": 1978373,
+          "usd": 0.80905826
+        }
+      },
+      "cache_writes": 0,
+      "cost_per_accepted_usd": 0.03111763,
+      "median_delivery_seconds": 39.08,
+      "mean_delivery_seconds": 43.96,
+      "functions_wait": 0,
+      "sky_wait_run": 0,
+      "tool_720000_pragma": 31,
+      "matched_requests": 204
+    }
+  },
+  "by_family": {
+    "code": {
+      "solo": {
+        "passed": 6,
+        "usd": 0.0561956
+      },
+      "sky": {
+        "passed": 6,
+        "usd": 0.15276074
+      }
+    },
+    "data": {
+      "solo": {
+        "passed": 6,
+        "usd": 0.0365852
+      },
+      "sky": {
+        "passed": 5,
+        "usd": 0.14770234
+      }
+    },
+    "reasoning": {
+      "solo": {
+        "passed": 6,
+        "usd": 0.0805168
+      },
+      "sky": {
+        "passed": 3,
+        "usd": 0.13263186
+      }
+    },
+    "sql": {
+      "solo": {
+        "passed": 6,
+        "usd": 0.027844
+      },
+      "sky": {
+        "passed": 6,
+        "usd": 0.18141442
+      }
+    },
+    "tools": {
+      "solo": {
+        "passed": 6,
+        "usd": 0.0988324
+      },
+      "sky": {
+        "passed": 6,
+        "usd": 0.1945489
+      }
+    }
+  },
+  "paired": {
+    "sky_cheaper": [
+      "C06",
+      "R03",
+      "R05"
+    ],
+    "sky_faster": [
+      "C06"
+    ]
+  },
+  "base_tasks": {
+    "C01": {
+      "title": "Interval merge",
+      "family": "code",
+      "difficulty": "easy",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 9.234,
+        "api_usd": 0.0034624,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10939,
+            "cached": 10624,
+            "uncached": 315,
+            "output": 177,
+            "reasoning": 96,
+            "total_tokens": 11116,
+            "usd": 0.0034624
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 36.287,
+        "api_usd": 0.02702788,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51368,
+            "cached": 42496,
+            "uncached": 8872,
+            "output": 466,
+            "reasoning": 72,
+            "total_tokens": 51834,
+            "usd": 0.0266536
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5038,
+            "cached": 3328,
+            "uncached": 1710,
+            "output": 340,
+            "reasoning": 143,
+            "total_tokens": 5378,
+            "usd": 0.00037428
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "C02": {
+      "title": "First-wins deduplication",
+      "family": "code",
+      "difficulty": "easy",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 7.23,
+        "api_usd": 0.004482,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11011,
+            "cached": 9600,
+            "uncached": 1411,
+            "output": 70,
+            "reasoning": 18,
+            "total_tokens": 11081,
+            "usd": 0.004482
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 37.25,
+        "api_usd": 0.02273246,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51779,
+            "cached": 45312,
+            "uncached": 6467,
+            "output": 478,
+            "reasoning": 134,
+            "total_tokens": 52257,
+            "usd": 0.0222452
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5041,
+            "cached": 2176,
+            "uncached": 2865,
+            "output": 358,
+            "reasoning": 225,
+            "total_tokens": 5399,
+            "usd": 0.00048726
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "C03": {
+      "title": "Sliding window minima",
+      "family": "code",
+      "difficulty": "medium",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 13.147,
+        "api_usd": 0.0063784,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10927,
+            "cached": 10624,
+            "uncached": 303,
+            "output": 471,
+            "reasoning": 289,
+            "total_tokens": 11398,
+            "usd": 0.0063784
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 38.778,
+        "api_usd": 0.02632308,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51499,
+            "cached": 43776,
+            "uncached": 7723,
+            "output": 619,
+            "reasoning": 145,
+            "total_tokens": 52118,
+            "usd": 0.0260136
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5131,
+            "cached": 3968,
+            "uncached": 1163,
+            "output": 307,
+            "reasoning": 55,
+            "total_tokens": 5438,
+            "usd": 0.00030948
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "C04": {
+      "title": "Quoted bracket parser",
+      "family": "code",
+      "difficulty": "medium",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 9.588,
+        "api_usd": 0.0038484,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10947,
+            "cached": 10624,
+            "uncached": 323,
+            "output": 214,
+            "reasoning": 69,
+            "total_tokens": 11161,
+            "usd": 0.0038484
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 32.256,
+        "api_usd": 0.02587928,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51625,
+            "cached": 43776,
+            "uncached": 7849,
+            "output": 545,
+            "reasoning": 85,
+            "total_tokens": 52170,
+            "usd": 0.0255256
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5213,
+            "cached": 3968,
+            "uncached": 1245,
+            "output": 379,
+            "reasoning": 104,
+            "total_tokens": 5592,
+            "usd": 0.00035368
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "C05": {
+      "title": "Weighted interval scheduling",
+      "family": "code",
+      "difficulty": "hard",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 8.887,
+        "api_usd": 0.005812,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10971,
+            "cached": 9600,
+            "uncached": 1371,
+            "output": 211,
+            "reasoning": 91,
+            "total_tokens": 11182,
+            "usd": 0.005812
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 39.206,
+        "api_usd": 0.02766926,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51699,
+            "cached": 42752,
+            "uncached": 8947,
+            "output": 512,
+            "reasoning": 118,
+            "total_tokens": 52211,
+            "usd": 0.0272892
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4817,
+            "cached": 4096,
+            "uncached": 721,
+            "output": 534,
+            "reasoning": 275,
+            "total_tokens": 5351,
+            "usd": 0.00038006
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "C06": {
+      "title": "Bounded-edge shortest walk",
+      "family": "code",
+      "difficulty": "hard",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 63.752,
+        "api_usd": 0.0322124,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11009,
+            "cached": 10624,
+            "uncached": 385,
+            "output": 3038,
+            "reasoning": 2399,
+            "total_tokens": 14047,
+            "usd": 0.0322124
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 36.132,
+        "api_usd": 0.02312878,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51813,
+            "cached": 45568,
+            "uncached": 6245,
+            "output": 561,
+            "reasoning": 132,
+            "total_tokens": 52374,
+            "usd": 0.0226568
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5065,
+            "cached": 3328,
+            "uncached": 1737,
+            "output": 530,
+            "reasoning": 252,
+            "total_tokens": 5595,
+            "usd": 0.00047198
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "D01": {
+      "title": "First record extraction",
+      "family": "data",
+      "difficulty": "easy",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 4.194,
+        "api_usd": 0.0026564,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11121,
+            "cached": 10624,
+            "uncached": 497,
+            "output": 60,
+            "reasoning": 0,
+            "total_tokens": 11181,
+            "usd": 0.0026564
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 30.578,
+        "api_usd": 0.02612302,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 52033,
+            "cached": 43008,
+            "uncached": 9025,
+            "output": 351,
+            "reasoning": 51,
+            "total_tokens": 52384,
+            "usd": 0.0258608
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4893,
+            "cached": 3712,
+            "uncached": 1181,
+            "output": 214,
+            "reasoning": 62,
+            "total_tokens": 5107,
+            "usd": 0.00026222
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "D02": {
+      "title": "Filter and sum",
+      "family": "data",
+      "difficulty": "easy",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 8.899,
+        "api_usd": 0.0024564,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11176,
+            "cached": 10624,
+            "uncached": 552,
+            "output": 29,
+            "reasoning": 18,
+            "total_tokens": 11205,
+            "usd": 0.0024564
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 25.385,
+        "api_usd": 0.0180429,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 52201,
+            "cached": 47104,
+            "uncached": 5097,
+            "output": 290,
+            "reasoning": 21,
+            "total_tokens": 52491,
+            "usd": 0.0178044
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5101,
+            "cached": 3840,
+            "uncached": 1261,
+            "output": 148,
+            "reasoning": 38,
+            "total_tokens": 5249,
+            "usd": 0.0002385
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "D03": {
+      "title": "Highest revision, last tie",
+      "family": "data",
+      "difficulty": "medium",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 11.345,
+        "api_usd": 0.0047324,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11614,
+            "cached": 10624,
+            "uncached": 990,
+            "output": 169,
+            "reasoning": 78,
+            "total_tokens": 11783,
+            "usd": 0.0047324
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 35.902,
+        "api_usd": 0.02407758,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 54050,
+            "cached": 46592,
+            "uncached": 7458,
+            "output": 403,
+            "reasoning": 26,
+            "total_tokens": 54453,
+            "usd": 0.0236052
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5629,
+            "cached": 3328,
+            "uncached": 2301,
+            "output": 418,
+            "reasoning": 220,
+            "total_tokens": 6047,
+            "usd": 0.00047238
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "D04": {
+      "title": "Filter before revision",
+      "family": "data",
+      "difficulty": "medium",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 6.782,
+        "api_usd": 0.006248,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11804,
+            "cached": 9600,
+            "uncached": 2204,
+            "output": 88,
+            "reasoning": 47,
+            "total_tokens": 11892,
+            "usd": 0.006248
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 28.191,
+        "api_usd": 0.02355138,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 54683,
+            "cached": 47104,
+            "uncached": 7579,
+            "output": 329,
+            "reasoning": 50,
+            "total_tokens": 55012,
+            "usd": 0.0231584
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5675,
+            "cached": 3328,
+            "uncached": 2347,
+            "output": 250,
+            "reasoning": 107,
+            "total_tokens": 5925,
+            "usd": 0.00039298
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "D05": {
+      "title": "Global revision before filter",
+      "family": "data",
+      "difficulty": "hard",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 8.633,
+        "api_usd": 0.01001,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 13180,
+            "cached": 9600,
+            "uncached": 3580,
+            "output": 189,
+            "reasoning": 147,
+            "total_tokens": 13369,
+            "usd": 0.01001
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 45.636,
+        "api_usd": 0.03299528,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 60218,
+            "cached": 48128,
+            "uncached": 12090,
+            "output": 313,
+            "reasoning": 45,
+            "total_tokens": 60531,
+            "usd": 0.0321228
+          },
+          "worker": {
+            "calls": 3,
+            "input": 11647,
+            "cached": 7808,
+            "uncached": 3839,
+            "output": 821,
+            "reasoning": 625,
+            "total_tokens": 12468,
+            "usd": 0.00087248
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "D06": {
+      "title": "Independent region revisions",
+      "family": "data",
+      "difficulty": "hard",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 10.499,
+        "api_usd": 0.010482,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 13626,
+            "cached": 9600,
+            "uncached": 4026,
+            "output": 147,
+            "reasoning": 136,
+            "total_tokens": 13773,
+            "usd": 0.010482
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": false,
+        "strict": false,
+        "seconds": 34.419,
+        "api_usd": 0.02291218,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 61878,
+            "cached": 54784,
+            "uncached": 7094,
+            "output": 239,
+            "reasoning": 0,
+            "total_tokens": 62117,
+            "usd": 0.0220564
+          },
+          "worker": {
+            "calls": 3,
+            "input": 12135,
+            "cached": 7808,
+            "uncached": 4327,
+            "output": 690,
+            "reasoning": 528,
+            "total_tokens": 12825,
+            "usd": 0.00085578
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": false
+      }
+    },
+    "R01": {
+      "title": "Invoice rounding",
+      "family": "reasoning",
+      "difficulty": "easy",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 12.454,
+        "api_usd": 0.00636,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11020,
+            "cached": 9600,
+            "uncached": 1420,
+            "output": 256,
+            "reasoning": 242,
+            "total_tokens": 11276,
+            "usd": 0.00636
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 40.87,
+        "api_usd": 0.01877884,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51945,
+            "cached": 47360,
+            "uncached": 4585,
+            "output": 450,
+            "reasoning": 52,
+            "total_tokens": 52395,
+            "usd": 0.018406
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5420,
+            "cached": 4224,
+            "uncached": 1196,
+            "output": 422,
+            "reasoning": 336,
+            "total_tokens": 5842,
+            "usd": 0.00037284
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "R02": {
+      "title": "Half-open interval union",
+      "family": "reasoning",
+      "difficulty": "easy",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 7.935,
+        "api_usd": 0.003954,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10887,
+            "cached": 9600,
+            "uncached": 1287,
+            "output": 42,
+            "reasoning": 31,
+            "total_tokens": 10929,
+            "usd": 0.003954
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 30.414,
+        "api_usd": 0.02482226,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51052,
+            "cached": 42496,
+            "uncached": 8556,
+            "output": 311,
+            "reasoning": 44,
+            "total_tokens": 51363,
+            "usd": 0.0244716
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4785,
+            "cached": 2176,
+            "uncached": 2609,
+            "output": 136,
+            "reasoning": 40,
+            "total_tokens": 4921,
+            "usd": 0.00035066
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "R03": {
+      "title": "0/1 knapsack",
+      "family": "reasoning",
+      "difficulty": "medium",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 18.859,
+        "api_usd": 0.027074,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10902,
+            "cached": 0,
+            "uncached": 10902,
+            "output": 527,
+            "reasoning": 516,
+            "total_tokens": 11429,
+            "usd": 0.027074
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 70.151,
+        "api_usd": 0.01987576,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51382,
+            "cached": 46592,
+            "uncached": 4790,
+            "output": 439,
+            "reasoning": 125,
+            "total_tokens": 51821,
+            "usd": 0.0186292
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4969,
+            "cached": 2176,
+            "uncached": 2793,
+            "output": 1891,
+            "reasoning": 1781,
+            "total_tokens": 6860,
+            "usd": 0.00124656
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "R04": {
+      "title": "Obstacle path counting",
+      "family": "reasoning",
+      "difficulty": "medium",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 19.709,
+        "api_usd": 0.0079484,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10927,
+            "cached": 10624,
+            "uncached": 303,
+            "output": 628,
+            "reasoning": 617,
+            "total_tokens": 11555,
+            "usd": 0.0079484
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": false,
+        "strict": false,
+        "seconds": 34.926,
+        "api_usd": 0.02372428,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 50978,
+            "cached": 42496,
+            "uncached": 8482,
+            "output": 201,
+            "reasoning": 0,
+            "total_tokens": 51179,
+            "usd": 0.0232236
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4552,
+            "cached": 3328,
+            "uncached": 1224,
+            "output": 690,
+            "reasoning": 580,
+            "total_tokens": 5242,
+            "usd": 0.00050068
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": false
+      }
+    },
+    "R05": {
+      "title": "Minimum bijective assignment",
+      "family": "reasoning",
+      "difficulty": "hard",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 19.703,
+        "api_usd": 0.02777,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10975,
+            "cached": 0,
+            "uncached": 10975,
+            "output": 582,
+            "reasoning": 571,
+            "total_tokens": 11557,
+            "usd": 0.02777
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": false,
+        "strict": false,
+        "seconds": 78.392,
+        "api_usd": 0.02440192,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51419,
+            "cached": 43776,
+            "uncached": 7643,
+            "output": 331,
+            "reasoning": 50,
+            "total_tokens": 51750,
+            "usd": 0.0229736
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7423,
+            "cached": 6272,
+            "uncached": 1151,
+            "output": 2501,
+            "reasoning": 2389,
+            "total_tokens": 9924,
+            "usd": 0.00142832
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": false
+      }
+    },
+    "R06": {
+      "title": "Topological order count",
+      "family": "reasoning",
+      "difficulty": "hard",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 21.307,
+        "api_usd": 0.0074104,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10893,
+            "cached": 10624,
+            "uncached": 269,
+            "output": 581,
+            "reasoning": 570,
+            "total_tokens": 11474,
+            "usd": 0.0074104
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": false,
+        "strict": false,
+        "seconds": 57.364,
+        "api_usd": 0.0210288,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51110,
+            "cached": 45056,
+            "uncached": 6054,
+            "output": 340,
+            "reasoning": 47,
+            "total_tokens": 51450,
+            "usd": 0.0200136
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4858,
+            "cached": 3840,
+            "uncached": 1018,
+            "output": 1750,
+            "reasoning": 1640,
+            "total_tokens": 6608,
+            "usd": 0.0010152
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": false
+      }
+    },
+    "S01": {
+      "title": "Paid revenue including zero",
+      "family": "sql",
+      "difficulty": "easy",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 8.891,
+        "api_usd": 0.0029844,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10895,
+            "cached": 10624,
+            "uncached": 271,
+            "output": 138,
+            "reasoning": 68,
+            "total_tokens": 11033,
+            "usd": 0.0029844
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 56.287,
+        "api_usd": 0.03017738,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51747,
+            "cached": 42496,
+            "uncached": 9251,
+            "output": 706,
+            "reasoning": 285,
+            "total_tokens": 52453,
+            "usd": 0.0298116
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5129,
+            "cached": 3968,
+            "uncached": 1161,
+            "output": 420,
+            "reasoning": 262,
+            "total_tokens": 5549,
+            "usd": 0.00036578
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "S02": {
+      "title": "Latest event with tie break",
+      "family": "sql",
+      "difficulty": "easy",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 6.08,
+        "api_usd": 0.004788,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10884,
+            "cached": 9600,
+            "uncached": 1284,
+            "output": 126,
+            "reasoning": 57,
+            "total_tokens": 11010,
+            "usd": 0.004788
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 38.467,
+        "api_usd": 0.01990188,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 50977,
+            "cached": 45056,
+            "uncached": 5921,
+            "output": 307,
+            "reasoning": 0,
+            "total_tokens": 51284,
+            "usd": 0.0194176
+          },
+          "worker": {
+            "calls": 4,
+            "input": 10441,
+            "cached": 8448,
+            "uncached": 1993,
+            "output": 401,
+            "reasoning": 158,
+            "total_tokens": 10842,
+            "usd": 0.00048428
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "S03": {
+      "title": "Payments minus refunds",
+      "family": "sql",
+      "difficulty": "medium",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 12.266,
+        "api_usd": 0.0063344,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10925,
+            "cached": 10624,
+            "uncached": 301,
+            "output": 467,
+            "reasoning": 315,
+            "total_tokens": 11392,
+            "usd": 0.0063344
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 36.089,
+        "api_usd": 0.02495494,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51343,
+            "cached": 43520,
+            "uncached": 7823,
+            "output": 445,
+            "reasoning": 64,
+            "total_tokens": 51788,
+            "usd": 0.024448
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4607,
+            "cached": 1664,
+            "uncached": 2943,
+            "output": 392,
+            "reasoning": 169,
+            "total_tokens": 4999,
+            "usd": 0.00050694
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "S04": {
+      "title": "Longest consecutive-day streak",
+      "family": "sql",
+      "difficulty": "medium",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 13.448,
+        "api_usd": 0.0057824,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10899,
+            "cached": 10624,
+            "uncached": 275,
+            "output": 417,
+            "reasoning": 226,
+            "total_tokens": 11316,
+            "usd": 0.0057824
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 40.711,
+        "api_usd": 0.03057298,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51334,
+            "cached": 42496,
+            "uncached": 8838,
+            "output": 827,
+            "reasoning": 416,
+            "total_tokens": 52161,
+            "usd": 0.0301956
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4749,
+            "cached": 3328,
+            "uncached": 1421,
+            "output": 404,
+            "reasoning": 186,
+            "total_tokens": 5153,
+            "usd": 0.00037738
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "S05": {
+      "title": "Interval overlap pairs",
+      "family": "sql",
+      "difficulty": "hard",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 12.944,
+        "api_usd": 0.0038604,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10913,
+            "cached": 10624,
+            "uncached": 289,
+            "output": 222,
+            "reasoning": 124,
+            "total_tokens": 11135,
+            "usd": 0.0038604
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 67.212,
+        "api_usd": 0.05015416,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 81969,
+            "cached": 65536,
+            "uncached": 16433,
+            "output": 1000,
+            "reasoning": 401,
+            "total_tokens": 82969,
+            "usd": 0.0494196
+          },
+          "worker": {
+            "calls": 5,
+            "input": 12100,
+            "cached": 9216,
+            "uncached": 2884,
+            "output": 708,
+            "reasoning": 304,
+            "total_tokens": 12808,
+            "usd": 0.00073456
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 2,
+        "candidate_strict": true
+      }
+    },
+    "S06": {
+      "title": "Strictly ordered funnel",
+      "family": "sql",
+      "difficulty": "hard",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 9.738,
+        "api_usd": 0.0040944,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10920,
+            "cached": 10624,
+            "uncached": 296,
+            "output": 244,
+            "reasoning": 105,
+            "total_tokens": 11164,
+            "usd": 0.0040944
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 38.954,
+        "api_usd": 0.02565308,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51835,
+            "cached": 45568,
+            "uncached": 6267,
+            "output": 818,
+            "reasoning": 309,
+            "total_tokens": 52653,
+            "usd": 0.0252708
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5289,
+            "cached": 3968,
+            "uncached": 1321,
+            "output": 421,
+            "reasoning": 173,
+            "total_tokens": 5710,
+            "usd": 0.00038228
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "T01": {
+      "title": "Opaque lookup chain 1",
+      "family": "tools",
+      "difficulty": "easy",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 17.928,
+        "api_usd": 0.0123656,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 44569,
+            "cached": 42496,
+            "uncached": 2073,
+            "output": 397,
+            "reasoning": 57,
+            "total_tokens": 44966,
+            "usd": 0.0123656
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 43.514,
+        "api_usd": 0.03126248,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 77858,
+            "cached": 69120,
+            "uncached": 8738,
+            "output": 661,
+            "reasoning": 108,
+            "total_tokens": 78519,
+            "usd": 0.030998
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4810,
+            "cached": 3328,
+            "uncached": 1482,
+            "output": 166,
+            "reasoning": 52,
+            "total_tokens": 4976,
+            "usd": 0.00026448
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "T02": {
+      "title": "Opaque lookup chain 2",
+      "family": "tools",
+      "difficulty": "easy",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 22.611,
+        "api_usd": 0.0137056,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 44654,
+            "cached": 42496,
+            "uncached": 2158,
+            "output": 514,
+            "reasoning": 67,
+            "total_tokens": 45168,
+            "usd": 0.0137056
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 57.793,
+        "api_usd": 0.04131548,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 78843,
+            "cached": 66816,
+            "uncached": 12027,
+            "output": 1020,
+            "reasoning": 289,
+            "total_tokens": 79863,
+            "usd": 0.0409356
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4904,
+            "cached": 3328,
+            "uncached": 1576,
+            "output": 378,
+            "reasoning": 277,
+            "total_tokens": 5282,
+            "usd": 0.00037988
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "T03": {
+      "title": "Opaque lookup chain 3",
+      "family": "tools",
+      "difficulty": "medium",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 22.868,
+        "api_usd": 0.016618,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 44711,
+            "cached": 40960,
+            "uncached": 3751,
+            "output": 502,
+            "reasoning": 140,
+            "total_tokens": 45213,
+            "usd": 0.016618
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 50.776,
+        "api_usd": 0.03026362,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 77739,
+            "cached": 69376,
+            "uncached": 8363,
+            "output": 628,
+            "reasoning": 50,
+            "total_tokens": 78367,
+            "usd": 0.0299436
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4881,
+            "cached": 3712,
+            "uncached": 1169,
+            "output": 332,
+            "reasoning": 218,
+            "total_tokens": 5213,
+            "usd": 0.00032002
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "T04": {
+      "title": "Opaque lookup chain 4",
+      "family": "tools",
+      "difficulty": "medium",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 20.498,
+        "api_usd": 0.0194076,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 55904,
+            "cached": 50816,
+            "uncached": 5088,
+            "output": 415,
+            "reasoning": 0,
+            "total_tokens": 56319,
+            "usd": 0.0194076
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 47.77,
+        "api_usd": 0.03088026,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 77998,
+            "cached": 69376,
+            "uncached": 8622,
+            "output": 616,
+            "reasoning": 80,
+            "total_tokens": 78614,
+            "usd": 0.0303416
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7455,
+            "cached": 5376,
+            "uncached": 2079,
+            "output": 554,
+            "reasoning": 448,
+            "total_tokens": 8009,
+            "usd": 0.00053866
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "T05": {
+      "title": "Opaque lookup chain 5",
+      "family": "tools",
+      "difficulty": "hard",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 26.474,
+        "api_usd": 0.0193496,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 44689,
+            "cached": 39936,
+            "uncached": 4753,
+            "output": 585,
+            "reasoning": 159,
+            "total_tokens": 45274,
+            "usd": 0.0193496
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 68.487,
+        "api_usd": 0.03360618,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 78502,
+            "cached": 69888,
+            "uncached": 8614,
+            "output": 900,
+            "reasoning": 341,
+            "total_tokens": 79402,
+            "usd": 0.0332168
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7909,
+            "cached": 6528,
+            "uncached": 1381,
+            "output": 372,
+            "reasoning": 252,
+            "total_tokens": 8281,
+            "usd": 0.00038938
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    },
+    "T06": {
+      "title": "Opaque lookup chain 6",
+      "family": "tools",
+      "difficulty": "hard",
+      "solo": {
+        "passed": true,
+        "strict": true,
+        "seconds": 24.452,
+        "api_usd": 0.017386,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 44885,
+            "cached": 40960,
+            "uncached": 3925,
+            "output": 544,
+            "reasoning": 186,
+            "total_tokens": 45429,
+            "usd": 0.017386
+          }
+        },
+        "functions_wait": 0
+      },
+      "sky": {
+        "passed": true,
+        "strict": true,
+        "seconds": 40.602,
+        "api_usd": 0.02722088,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 77978,
+            "cached": 71168,
+            "uncached": 6810,
+            "output": 619,
+            "reasoning": 49,
+            "total_tokens": 78597,
+            "usd": 0.0269268
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5016,
+            "cached": 3328,
+            "uncached": 1688,
+            "output": 184,
+            "reasoning": 70,
+            "total_tokens": 5200,
+            "usd": 0.00029408
+          }
+        },
+        "functions_wait": 0,
+        "worker_runs": 1,
+        "candidate_strict": true
+      }
+    }
+  },
+  "extension_event_timeline": {
+    "solo": {
+      "passed": true,
+      "strict": "PASS",
+      "answer_sha256": "9aa6c337520b8ea90d89fe8ccaec2daf72c14daab8c5a33609fce56c088a58c0",
+      "seconds": 11.4928,
+      "roles": {
+        "parent": {
+          "calls": 1,
+          "input": 11821,
+          "cached": 10624,
+          "uncached": 1197,
+          "output": 418,
+          "reasoning": 107,
+          "total_tokens": 12239,
+          "usd": 0.0076364
+        },
+        "worker": {
+          "calls": 0,
+          "input": 0,
+          "cached": 0,
+          "uncached": 0,
+          "output": 0,
+          "reasoning": 0,
+          "total_tokens": 0,
+          "usd": 0.0
+        }
+      },
+      "api_usd": 0.0076364,
+      "functions_wait": 0,
+      "sky_wait_run": 0,
+      "matched_requests": 1
+    },
+    "sky": {
+      "passed": true,
+      "strict": "PASS",
+      "answer_sha256": "9aa6c337520b8ea90d89fe8ccaec2daf72c14daab8c5a33609fce56c088a58c0",
+      "seconds": 67.0393,
+      "roles": {
+        "parent": {
+          "calls": 4,
+          "input": 55069,
+          "cached": 45568,
+          "uncached": 9501,
+          "output": 611,
+          "reasoning": 67,
+          "total_tokens": 55680,
+          "usd": 0.0296688
+        },
+        "worker": {
+          "calls": 4,
+          "input": 12533,
+          "cached": 8576,
+          "uncached": 3957,
+          "output": 1111,
+          "reasoning": 782,
+          "total_tokens": 13644,
+          "usd": 0.00103696
+        }
+      },
+      "api_usd": 0.03070576,
+      "functions_wait": 0,
+      "sky_wait_run": 0,
+      "matched_requests": 8
+    }
+  },
+  "historical_base_before_wait_fix": {
+    "solo": {
+      "passed": 30,
+      "api_usd": 0.3536456,
+      "parent_calls": 48,
+      "functions_wait": 0,
+      "tasks_returning_wait": 0,
+      "median_delivery_seconds": 12.572
+    },
+    "sky": {
+      "passed": 28,
+      "api_usd": 0.88226554,
+      "parent_calls": 188,
+      "functions_wait": 54,
+      "tasks_returning_wait": 29,
+      "median_delivery_seconds": 44.759
+    }
+  },
+  "grade_archive_sha256": "1d91b8a95823f85a82ea9426b984e597b3ee01a983afc5fcc9cd4d2bb7fdd53e"
+}

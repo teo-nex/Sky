@@ -102,6 +102,7 @@ class ImageSelection(unittest.TestCase):
                     marker = base / 'runtime/engine.json'
                     marker.write_text(json.dumps({'schema': 1, 'kind': 'podman', 'binary': str(binary),
                                                  'uri': 'unix:///pinned.sock'}))
+                    marker.chmod(0o600)
                     stack.enter_context(patch.object(macos_engine, 'CONFIG', marker))
                     stack.enter_context(patch.object(macos_engine, 'validate', side_effect=lambda config: config))
                     stack.enter_context(patch.object(macos_engine, 'discover', side_effect=AssertionError('unexpected discovery')))

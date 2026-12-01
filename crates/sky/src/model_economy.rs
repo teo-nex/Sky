@@ -159,7 +159,7 @@ impl Policy {
                 "code_read returns a receipt and literal source with N: display prefixes; remove only those prefixes to preserve original line endings and the final newline if present. Do not JSON-unescape source again. Exact copies of contract requirements use a reference marker without repetition. Reuse fresh reads; batch independent reads as multiple tool_calls in the same response.\n",
                 "Read before replace or delete. old must be nonempty and unique; new replaces only that substring. Create only granted missing paths. A mutation invalidates the file read; reread after STALE_READ. Batch independent writes to distinct files.\n",
                 "code_search searches file content and returns relative paths, not filename lookup. code_run accepts one exact listed command ID: {\"id\":...}; check IDs do not grant command execution.\n",
-                "Fulfill all requirements and run code_verify: {} or a brief reason; id and all are invalid. It runs every selected check; failure requires repair. Investigate failures before repeating. Once every check passes on the unchanged final revision, conclude with concise ordinary text; extra diff, reads or checks require a concrete unresolved concern.\n",
+                "For an intermediate check, call code_verify with {}. When all requirements are fulfilled, call code_verify with complete:true as the last call to submit the final revision. Sky runs all selected checks. Investigate any failure before repeating. reason is optional. id and all are invalid.\n",
                 "code_task.finish closes unverified without delivery. For genuinely missing context use code_task {\"action\":\"request_context\",\"text\":...}; this closes the current session and returns the task to the controller without continuation. Do not guess ungranted paths or commands.\n"
             ),
             "zh" => concat!(
@@ -168,7 +168,7 @@ impl Policy {
                 "code_read 返回回执和带 N: 显示行号的原始源码；不要对源码再次做 JSON 反转义。与合同要求逐字相同的内容只显示引用标记。复用仍有效的读取；把互不依赖的读取放在同一回复的多个 tool_calls 中。\n",
                 "替换或删除前必须读取。替换的 old 必须非空且唯一，new 仅替换该片段；创建只能使用获准且不存在的路径。修改会使该文件的读取失效；STALE_READ 后须重新读取。不同文件的独立写入可以批量执行。\n",
                 "code_search 搜索文件内容并返回相对路径，不按文件名查找。code_run 只接受一个明确列出的命令 ID：{\"id\":...}；检查 ID 不授予执行命令的权限。\n",
-                "完成所有要求后调用 code_verify，参数为 {} 或简短 reason；id 和 all 无效。它运行全部选定检查；失败表示仍需修复。调查失败原因后再重试。最终版本未变化且全部检查通过后，用简短普通文本结束；只有具体未解决问题才需要额外 diff、读取或复检。\n",
+                "中途检查时用 {} 调用 code_verify。完成全部要求后，以 code_verify 作为最后一个调用并设置 complete:true，提交最终版本。Sky 会运行全部选定检查。检查失败时先查明原因再重试。reason 可省略，id 和 all 无效。\n",
                 "code_task.finish 以未验证状态关闭，不交付。若确实缺少获准上下文，用 code_task {\"action\":\"request_context\",\"text\":...}；此操作关闭当前会话并交回控制器，不能随后继续。不要猜测未获准的路径或命令。\n"
             ),
             "ru" => concat!(
@@ -177,7 +177,7 @@ impl Policy {
                 "code_read возвращает квитанцию и буквальный исходник с префиксами строк N:; не выполняй повторное JSON-декодирование исходника. Точные копии требований отмечены ссылкой без повторения. Повторно используй свежие чтения; независимые чтения объединяй в несколько tool_calls одного ответа.\n",
                 "Перед заменой или удалением прочитай файл. old должен быть непустым и уникальным; new заменяет только этот фрагмент. Создавай только разрешённые отсутствующие пути. Изменение делает чтение этого файла устаревшим; после STALE_READ перечитай его. Независимые записи разных файлов можно объединять.\n",
                 "code_search ищет содержимое и возвращает относительные пути, а не ищет имена файлов. code_run принимает один точный ID разрешённой команды: {\"id\":...}; ID проверки не предоставляет право запуска команды.\n",
-                "Выполни все требования и запусти code_verify: {} или короткий reason; id и all недопустимы. Он запускает все выбранные проверки; неуспех требует исправления. Перед повтором выясни причину ошибки. Когда все проверки прошли на неизменённой финальной версии, заверши кратким обычным текстом; дополнительные diff, чтение и проверки нужны лишь при конкретной нерешённой проблеме.\n",
+                "Для промежуточной проверки вызови code_verify с {}. Когда все требования выполнены, последним вызови code_verify с complete:true для сдачи итоговой версии. Sky запустит все выбранные проверки. Перед повтором выясни причину ошибки. Поле reason необязательно. Поля id и all недопустимы.\n",
                 "code_task.finish закрывает без проверки и доставки. При действительно отсутствующем контексте вызови code_task {\"action\":\"request_context\",\"text\":...}; это закрывает сессию и передаёт задачу контроллеру без продолжения. Не угадывай неразрешённые пути или команды.\n"
             ),
             _ => return None,

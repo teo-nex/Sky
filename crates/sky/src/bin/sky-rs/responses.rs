@@ -4,47 +4,40 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use ring::digest::{Context, SHA256};
 use sky::json::{self, JsonValue};
 
 const MAX_WIRE: usize = 4 * 1024 * 1024;
 const MAX_REPLY: usize = 256_000;
 const NAMESPACE: &str = "sky";
-const MAX_TRANSIENT_RETRIES: usize = 2;
+const MAX_CONNECT_RETRIES: usize = 2;
 const MIN_RETRY_HEADROOM: Duration = Duration::from_secs(5);
 
-enum AttemptError {
-    Transient(u16),
-    Terminal(u16),
-}
-
-impl AttemptError {
-    fn status(self) -> u16 {
-        match self {
-            Self::Transient(code) | Self::Terminal(code) => code,
-        }
-    }
-}
-
-fn is_transient_http_status(status: u16) -> bool {
-    matches!(status, 502 | 503 | 504)
+struct RequestPrefix {
+    ordinal: u64,
+    items: Vec<([u8; 32], usize)>,
+    tools: Option<[u8; 32]>,
+    reasoning: Option<[u8; 32]>,
 }
 
 pub struct Conversation {
-    reasoning: BTreeMap<String, Vec<JsonValue>>,
+    // Keyed by the worker-visible history through the matching assistant turn.
+    // This also distinguishes identical responses reached on different branches.
+    outputs: BTreeMap<Vec<u8>, (usize, Vec<JsonValue>)>,
+    previous: Option<RequestPrefix>,
     retained: usize,
     cache_key: Option<String>,
 }
 
 impl Default for Conversation {
     fn default() -> Self {
-        let mut bytes = [0u8; 16];
-        let cache_key = sky::secutil::fill_random(&mut bytes)
-            .ok()
-            .map(|()| format!("sky-{}", &sky::sha256::hex(&bytes)[..32]));
         Self {
-            reasoning: BTreeMap::new(),
+            outputs: BTreeMap::new(),
+            previous: None,
             retained: 0,
-            cache_key,
+            // Modern models route automatically. An operator can explicitly
+            // group requests for separate accounting or for legacy routing.
+            cache_key: std::env::var("SKY_PROMPT_CACHE_KEY").ok().filter(|s| !s.is_empty()),
         }
     }
 }
@@ -75,11 +68,47 @@ fn is_null_missing(value: &JsonValue, key: &str) -> bool {
     value.get(key).is_none_or(|v| matches!(v, JsonValue::Null))
 }
 
+// The worker parses tool arguments and serializes them canonically when it
+// commits a turn. Match that view without changing the original provider items.
+fn hash_message(history: &mut Context, message: &JsonValue) -> Result<(), u16> {
+    let serialized = if text_field(message, "role")? == "assistant" {
+        let mut projection = vec![JsonValue::String(
+            message.get("content").and_then(JsonValue::as_str).unwrap_or("").into(),
+        )];
+        for call in message.get("tool_calls").and_then(JsonValue::as_array).into_iter().flatten() {
+            let function = field(call, "function")?;
+            let arguments = text_field(function, "arguments")?;
+            let normalized = json::parse(arguments)
+                .map(|v| json::stringify(&v))
+                .unwrap_or_else(|_| arguments.to_owned());
+            projection.push(JsonValue::Array(vec![
+                JsonValue::String(text_field(call, "id")?.into()),
+                JsonValue::String(text_field(function, "name")?.into()),
+                JsonValue::String(normalized),
+            ]));
+        }
+        json::stringify(&JsonValue::Array(projection))
+    } else {
+        json::stringify(message)
+    };
+    history.update(serialized.as_bytes());
+    history.update(b"\n");
+    Ok(())
+}
+
 impl Conversation {
-    fn request(&self, worker: &JsonValue) -> Result<JsonValue, u16> {
+    fn request(&self, worker: &JsonValue) -> Result<(JsonValue, Context), u16> {
+        let mut history = Context::new(&SHA256);
         let mut input = Vec::new();
         for message in field(worker, "messages")?.as_array().ok_or(400u16)? {
             let role = text_field(message, "role")?;
+            hash_message(&mut history, message)?;
+            if role == "assistant" {
+                if let Some((_, items)) = self.outputs.get(history.clone().finish().as_ref()) {
+                    input.extend(items.iter().cloned());
+                    continue;
+                }
+            }
             if role == "tool" {
                 input.push(object(vec![
                     ("type", JsonValue::String("function_call_output".into())),
@@ -96,13 +125,6 @@ impl Conversation {
                 .get("tool_calls")
                 .and_then(JsonValue::as_array)
                 .unwrap_or(&empty);
-            if let Some(items) = calls
-                .first()
-                .and_then(|v| v.get("id").and_then(JsonValue::as_str))
-                .and_then(|id| self.reasoning.get(id))
-            {
-                input.extend(items.iter().cloned());
-            }
             if let Some(content) = message
                 .get("content")
                 .and_then(JsonValue::as_str)
@@ -187,23 +209,24 @@ impl Conversation {
                 object(vec![("effort", JsonValue::String(effort.into()))]),
             );
         }
-        Ok(request)
+        Ok((request, history))
     }
 
-    fn completion(&mut self, result: &JsonValue, length: bool) -> Result<Vec<u8>, u16> {
+    fn completion(
+        &mut self,
+        result: &JsonValue,
+        length: bool,
+        mut history: Context,
+        key: &str,
+    ) -> Result<Vec<u8>, u16> {
         let mut content = String::new();
         let mut calls = Vec::new();
-        let mut items = Vec::new();
         if !length {
-            for item in field(result, "output")?.as_array().ok_or(502u16)? {
+            for item in result.get("output").and_then(JsonValue::as_array).ok_or(502u16)? {
                 match item.get("type").and_then(JsonValue::as_str) {
-                    Some("reasoning") => {
-                        if item.get("encrypted_content").is_some_and(|v| v.as_str().is_some()) {
-                            items.push(item.clone());
-                        }
-                    }
+                    Some("reasoning") => {}
                     Some("message") => {
-                        for part in field(item, "content")?.as_array().ok_or(502u16)? {
+                        for part in item.get("content").and_then(JsonValue::as_array).ok_or(502u16)? {
                             match part.get("type").and_then(JsonValue::as_str) {
                                 Some("refusal") => return Err(422),
                                 Some("output_text") => {
@@ -253,22 +276,10 @@ impl Conversation {
             ("role", JsonValue::String("assistant".into())),
             ("content", JsonValue::String(content)),
         ]);
-        if let Some(first) = calls.first() {
-            if !items.is_empty() {
-                let bytes = items.iter().map(|v| json::stringify(v).len()).sum::<usize>();
-                if self.retained + bytes > MAX_WIRE {
-                    return Err(502);
-                }
-                self.retained += bytes;
-                let id = first
-                    .get("id")
-                    .and_then(JsonValue::as_str)
-                    .ok_or(502u16)?
-                    .to_owned();
-                self.reasoning.insert(id, items);
-            }
+        if !calls.is_empty() {
             set(&mut delta, "tool_calls", JsonValue::Array(calls));
         }
+        hash_message(&mut history, &delta).map_err(|_| 502u16)?;
         let event = object(vec![(
             "choices",
             JsonValue::Array(vec![object(vec![
@@ -286,8 +297,29 @@ impl Conversation {
             wire.push_str(&format!("data: {}\n\n", json::stringify(&row)));
         }
         wire.push_str("data: [DONE]\n\n");
-        if wire.len() > MAX_REPLY {
+        if wire.len() > MAX_REPLY || !sky::secutil::SecretMatcher::new(key.as_bytes()).feed(wire.as_bytes()) {
             return Err(502);
+        }
+        if !length {
+            let output = result.get("output").and_then(JsonValue::as_array).ok_or(502u16)?;
+            let bytes = output.iter().map(|item| json::stringify(item).len()).sum::<usize>();
+            let digest = history.finish();
+            // The replay cache is optional and bounded. A paid, completed turn
+            // must still reach the worker when no more history fits in memory.
+            if let Some((old_bytes, _)) = self.outputs.remove(digest.as_ref()) {
+                self.retained -= old_bytes;
+            }
+            if self.retained + bytes <= MAX_WIRE {
+                let mut items = output.clone();
+                for item in &mut items {
+                    if let JsonValue::Object(fields) = item {
+                        // This provenance field is only valid on output.
+                        fields.retain(|(name, _)| name != "created_by");
+                    }
+                }
+                self.outputs.insert(digest.as_ref().to_vec(), (bytes, items));
+                self.retained += bytes;
+            }
         }
         Ok(wire.into_bytes())
     }
@@ -297,73 +329,119 @@ impl Conversation {
         base: &Path,
         body: &[u8],
         deadline: Instant,
+        trace: Option<&Path>,
     ) -> Result<(u16, Vec<u8>), u16> {
         let worker: JsonValue = json::parse_control(std::str::from_utf8(body).map_err(|_| 400u16)?)
             .map_err(|_| 400u16)?;
-        let request = self.request(&worker)?;
+        let (request, history) = self.request(&worker)?;
         let data = json::stringify(&request).into_bytes();
         if data.len() > MAX_WIRE {
             return Err(400);
         }
         let key = super::oauth::access_token_sync(base).map_err(|error| error.status)?;
         let url = super::net::parse_url("https://api.openai.com/v1/responses").map_err(|_| 500u16)?;
-        for attempt in 0..=MAX_TRANSIENT_RETRIES {
-            match self.turn_once(&url, &key, &data, deadline) {
-                Ok(reply) => return Ok(reply),
-                Err(AttemptError::Transient(status)) if attempt < MAX_TRANSIENT_RETRIES => {
-                    let backoff = Duration::from_secs(1u64 << attempt);
-                    if deadline.saturating_duration_since(Instant::now())
-                        <= backoff + MIN_RETRY_HEADROOM
-                    {
-                        return Err(status);
-                    }
-                    std::thread::sleep(backoff);
-                }
-                Err(error) => return Err(error.status()),
-            }
-        }
-        Err(503)
+        self.send(&url, &key, (&request, &data), history, deadline, trace)
     }
 
-    fn turn_once(
+    fn record_prefix(&mut self, request: &JsonValue, trace: &Path) -> u64 {
+        use super::util::n;
+        let items: Vec<_> = request.get("input").and_then(JsonValue::as_array).into_iter().flatten()
+            .map(|item| {
+                let wire = json::stringify(item);
+                (sky::sha256::digest(wire.as_bytes()), wire.len())
+            }).collect();
+        let fingerprint = |key| request.get(key).map(|v| sky::sha256::digest(json::stringify(v).as_bytes()));
+        let tools = fingerprint("tools");
+        let reasoning = fingerprint("reasoning");
+        let previous = self.previous.as_ref();
+        let ordinal = previous.map_or(1, |p| p.ordinal + 1);
+        let matching = previous.map_or(0, |p| p.items.iter().zip(&items).take_while(|(a, b)| a == b).count());
+        super::runner::run_event(trace, "responses_prefix", vec![
+            ("request", n(ordinal)),
+            ("input_items", n(items.len() as u64)),
+            ("previous_input_items", previous.map_or(JsonValue::Null, |p| n(p.items.len() as u64))),
+            ("matching_input_items", n(matching as u64)),
+            ("matching_input_item_bytes", n(items[..matching].iter().map(|(_, size)| *size as u64).sum())),
+            ("tools_unchanged", previous.map_or(JsonValue::Null, |p| JsonValue::Bool(p.tools == tools))),
+            ("reasoning_unchanged", previous.map_or(JsonValue::Null, |p| JsonValue::Bool(p.reasoning == reasoning))),
+            ("cache_key_present", JsonValue::Bool(request.get("prompt_cache_key").is_some())),
+        ]);
+        self.previous = Some(RequestPrefix { ordinal, items, tools, reasoning });
+        ordinal
+    }
+
+    fn send(
         &mut self,
         url: &super::net::Url,
         key: &str,
-        data: &[u8],
+        (request, data): (&JsonValue, &[u8]),
+        history: Context,
         deadline: Instant,
-    ) -> Result<(u16, Vec<u8>), AttemptError> {
+        trace: Option<&Path>,
+    ) -> Result<(u16, Vec<u8>), u16> {
+        // Retry only DNS/TCP, proxy setup, or TLS. No POST bytes have been
+        // offered to the transport until after this loop exits.
+        let mut retries = 0;
+        let transport = loop {
+            match super::net::connect_for_request(url, deadline) {
+                Ok(transport) => break transport,
+                Err(error) => {
+                    let backoff = Duration::from_secs(1u64 << retries);
+                    if retries == MAX_CONNECT_RETRIES
+                        || deadline.saturating_duration_since(Instant::now()) <= backoff + MIN_RETRY_HEADROOM
+                    {
+                        return Err(error.status());
+                    }
+                    retries += 1;
+                    std::thread::sleep(backoff);
+                }
+            }
+        };
+        let dispatch = trace.map(|path| (path, self.record_prefix(request, path)));
+        let mut usage = sky::usage::Counts::default();
+        let reply = self.exchange_once(transport, url, key, data, history, deadline, &mut usage);
+        if let Some((path, ordinal)) = dispatch {
+            use super::util::n;
+            let number = |value: Option<u64>| value.map(n).unwrap_or(JsonValue::Null);
+            let status = match &reply { Ok((code, _)) => *code, Err(code) => *code };
+            super::runner::run_event(path, "responses_usage", vec![
+                ("request", n(ordinal)), ("status", n(status.into())),
+                ("input_tokens", number(usage.input)), ("cached_input_tokens", number(usage.cached)),
+                ("output_tokens", number(usage.output)), ("reasoning_tokens", number(usage.reasoning)),
+                ("usage_evidence", JsonValue::String(usage.evidence().into())),
+            ]);
+        }
+        reply
+    }
+
+    fn exchange_once(
+        &mut self,
+        transport: super::net::Transport,
+        url: &super::net::Url,
+        key: &str,
+        data: &[u8],
+        history: Context,
+        deadline: Instant,
+        usage: &mut sky::usage::Counts,
+    ) -> Result<(u16, Vec<u8>), u16> {
         let headers = vec![
             ("authorization".to_string(), format!("Bearer {key}")),
             ("content-type".to_string(), "application/json".to_string()),
             ("accept".to_string(), "text/event-stream".to_string()),
         ];
-        let mut response = super::net::exchange("POST", url, &headers, data, deadline)
-            .map_err(|e| match e.fault {
-                super::net::Fault::Timeout => AttemptError::Transient(504),
-                super::net::Fault::Connect => AttemptError::Transient(503),
-                super::net::Fault::Protocol => AttemptError::Transient(502),
-            })?;
+        let mut response = super::net::exchange_connected(
+            transport, "POST", url, &headers, data, deadline, MAX_WIRE,
+        ).map_err(|e| e.status())?;
         if response.status != 200 {
-            return Err(if is_transient_http_status(response.status) {
-                AttemptError::Transient(response.status)
-            } else {
-                AttemptError::Terminal(response.status)
-            });
+            return Err(response.status);
         }
         let mut total = 0usize;
         let mut line = Vec::new();
         let mut event = Vec::new();
-        while let Some(chunk) = response.read_chunk().map_err(|e| {
-            let status = super::net::classify(&e).status();
-            if is_transient_http_status(status) {
-                AttemptError::Transient(status)
-            } else {
-                AttemptError::Terminal(status)
-            }
-        })? {
+        while let Some(chunk) = response.read_chunk().map_err(|e| super::net::classify(&e).status())? {
             total += chunk.len();
             if total > MAX_WIRE {
-                return Err(AttemptError::Terminal(502));
+                return Err(502);
             }
             let mut offset = 0usize;
             loop {
@@ -382,12 +460,18 @@ impl Conversation {
                     event.push(b'\n');
                 } else if line.is_empty() && !event.is_empty() {
                     let msg: JsonValue = json::parse_control(
-                        std::str::from_utf8(&event).map_err(|_| AttemptError::Terminal(502))?,
+                        std::str::from_utf8(&event).map_err(|_| 502u16)?,
                     )
-                    .map_err(|_| AttemptError::Terminal(502))?;
+                    .map_err(|_| 502u16)?;
                     event.clear();
                     let result = msg.get("response").cloned().unwrap_or(JsonValue::Null);
-                    let length = match msg.get("type").and_then(JsonValue::as_str) {
+                    let kind = msg.get("type").and_then(JsonValue::as_str);
+                    if matches!(kind, Some("response.completed" | "response.failed" | "response.incomplete" | "response.cancelled" | "error")) {
+                        if let Some(raw) = result.get("usage") {
+                            *usage = sky::usage::Counts::from_provider(raw);
+                        }
+                    }
+                    let length = match kind {
                         Some("response.completed")
                             if result.get("status").and_then(JsonValue::as_str) == Some("completed") =>
                         {
@@ -419,27 +503,24 @@ impl Conversation {
                                         .and_then(JsonValue::as_str)
                                 })
                                 .or_else(|| msg.get("code").and_then(JsonValue::as_str));
-                            return Err(AttemptError::Terminal(match code {
+                            return Err(match code {
                                 Some("subscription_sharing_usage_limit_exceeded") => 429,
                                 Some("subscription_sharing_usage_unavailable") => 403,
                                 _ => 502,
-                            }));
+                            });
                         }
                         _ => {
                             line.clear();
                             continue;
                         }
                     };
-                    let out = self.completion(&result, length).map_err(AttemptError::Terminal)?;
-                    if !sky::secutil::SecretMatcher::new(key.as_bytes()).feed(&out) {
-                        return Err(AttemptError::Terminal(502));
-                    }
+                    let out = self.completion(&result, length, history, key)?;
                     return Ok((200, out));
                 }
                 line.clear();
             }
         }
-        Err(AttemptError::Transient(502))
+        Err(502)
     }
 }
 
@@ -450,13 +531,184 @@ mod audit_request_tests {
     fn chatgpt_preserves_output_budget_and_rejects_invalid_limits() {
         let mut req = json::parse_control(r#"{"model":"test","tools":[],"messages":[{"role":"user","content":"hello"}]}"#).unwrap();
         let adapter = Conversation::default();
-        assert!(adapter.request(&req).unwrap().get("max_output_tokens").is_none());
+        assert!(adapter.request(&req).unwrap().0.get("max_output_tokens").is_none());
         for limit in [1, 12000] {
             set(&mut req, "max_tokens", super::super::util::n(limit));
-            let out = adapter.request(&req).unwrap();
+            let (out, _) = adapter.request(&req).unwrap();
             assert_eq!(out.get("max_output_tokens").unwrap().as_u64(), Some(limit));
         }
         set(&mut req, "max_tokens", super::super::util::n(0));
-        assert_eq!(adapter.request(&req).unwrap_err(), 400);
+        assert!(matches!(adapter.request(&req), Err(400)));
+    }
+
+    fn parse(text: &str) -> JsonValue {
+        json::parse_control(text).unwrap()
+    }
+
+    fn worker(messages: Vec<JsonValue>) -> JsonValue {
+        object(vec![
+            ("model", JsonValue::String("fixture".into())),
+            ("tools", parse(r#"[{"type":"function","function":{"name":"read","parameters":{"properties":{"b":{},"a":{}},"type":"object"}}}]"#)),
+            ("messages", JsonValue::Array(messages)),
+        ])
+    }
+
+    #[test]
+    fn exact_replay_is_bound_to_matching_model_history() {
+        let mut adapter = Conversation { cache_key: None, ..Conversation::default() };
+        let mut messages = vec![
+            parse(r#"{"role":"system","content":"instructions"}"#),
+            parse(r#"{"role":"user","content":"task"}"#),
+        ];
+        let (first, history) = adapter.request(&worker(messages.clone())).unwrap();
+        assert_eq!(first.get("input").unwrap().as_array().unwrap()[0].get("role").unwrap().as_str(), Some("developer"));
+        assert!(first.get("prompt_cache_key").is_none());
+        let provider = parse(r#"{
+            "output":[
+                {"type":"message","role":"assistant","id":"m1","status":"completed","phase":"commentary","content":[{"type":"output_text","text":"Thinking","annotations":[]}]},
+                {"type":"reasoning","id":"r1","summary":[],"encrypted_content":"opaque1"},
+                {"type":"function_call","id":"f1","call_id":"c1","namespace":"sky","name":"read","arguments":"{ \"b\" : 2, \"a\" : 1 }"},
+                {"type":"reasoning","id":"r2","summary":[],"encrypted_content":"opaque2"},
+                {"type":"function_call","id":"f2","call_id":"c2","namespace":"sky","name":"read","arguments":"{}"}
+            ], "usage":{"input_tokens":1234,"input_tokens_details":{"cached_tokens":1200}}
+        }"#);
+        let wire = String::from_utf8(adapter.completion(&provider, false, history, "fixture-secret").unwrap()).unwrap();
+        assert!(!wire.contains("opaque"));
+        assert!(wire.contains(r#""cached_tokens":1200"#));
+        let assistant = parse(r#"{"role":"assistant","content":"Thinking","tool_calls":[
+            {"id":"c1","type":"function","function":{"name":"read","arguments":"{\"a\":1,\"b\":2}"}},
+            {"id":"c2","type":"function","function":{"name":"read","arguments":"{}"}}]}"#);
+        messages.push(assistant);
+        messages.push(parse(r#"{"role":"tool","tool_call_id":"c1","content":"file A"}"#));
+        messages.push(parse(r#"{"role":"tool","tool_call_id":"c2","content":"file B"}"#));
+        let (second, history) = adapter.request(&worker(messages.clone())).unwrap();
+        let input = second.get("input").unwrap().as_array().unwrap();
+        assert_eq!(&input[..2], &first.get("input").unwrap().as_array().unwrap()[..]);
+        assert_eq!(&input[2..7], &provider.get("output").unwrap().as_array().unwrap()[..]);
+        assert_eq!(input[7].get("output").unwrap().as_str(), Some("file A"));
+        assert_eq!(first.get("tools"), second.get("tools"));
+        let answer = parse(r#"{"output":[{"type":"message","id":"m2","created_by":"output-only","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Done"}]}]}"#);
+        adapter.completion(&answer, false, history, "fixture-secret").unwrap();
+        messages.push(parse(r#"{"role":"assistant","content":"Done"}"#));
+        messages.push(parse(r#"{"role":"user","content":"continue"}"#));
+        let (third, _) = adapter.request(&worker(messages.clone())).unwrap();
+        let input3 = third.get("input").unwrap().as_array().unwrap();
+        assert_eq!(&input3[..input.len()], input);
+        assert_eq!(input3[9].get("phase").unwrap().as_str(), Some("final_answer"));
+        assert!(input3[9].get("created_by").is_none());
+
+        // A projected tool result changes only the subsequent prefix. No stale
+        // response IDs or hidden reasoning should be spliced into a new branch.
+        set(&mut messages[3], "content", JsonValue::String("different".into()));
+        let (fork, _) = adapter.request(&worker(messages.clone())).unwrap();
+        let fork_input = fork.get("input").unwrap().as_array().unwrap();
+        assert_eq!(&fork_input[..7], &input[..7]);
+        assert!(fork_input[9].get("id").is_none());
+        set(&mut messages[2], "content", JsonValue::String("edited assistant".into()));
+        let (edited, _) = adapter.request(&worker(messages)).unwrap();
+        assert!(!json::stringify(edited.get("input").unwrap()).contains("opaque"));
+        adapter.cache_key = Some("explicit-group".into());
+        let (keyed, _) = adapter.request(&worker(vec![])).unwrap();
+        assert_eq!(keyed.get("prompt_cache_key").unwrap().as_str(), Some("explicit-group"));
+    }
+
+    #[test]
+    fn connects_after_an_initial_refusal_then_sends_one_post() {
+        use std::{io::Write, net::TcpListener, thread};
+        let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = reserved.local_addr().unwrap();
+        let url = super::super::net::parse_url(&format!("http://{addr}/")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        drop(reserved);
+        let peer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            let listener = TcpListener::bind(addr).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let head = super::super::net::read_request_head(&mut stream, 8192).unwrap();
+                        assert_eq!(head.method, "POST");
+                        stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("late listener: {e}"),
+                }
+            }
+        });
+        let mut adapter = Conversation::default();
+        let (request, history) = adapter.request(&worker(vec![])).unwrap();
+        let data = json::stringify(&request);
+        let result = adapter.send(&url, "fixture-secret", (&request, data.as_bytes()), history, deadline, None);
+        peer.join().unwrap();
+        assert_eq!(result.unwrap_err(), 403);
+    }
+
+    #[test]
+    fn every_dispatched_failure_is_terminal_and_usage_is_private() {
+        use std::{io::Write, net::TcpListener, sync::mpsc, thread};
+        let incomplete = "data: {\"type\":\"response.created\"}\n\n";
+        let failure = r#"data: {"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"},"usage":{"input_tokens":2048,"input_tokens_details":{"cached_tokens":1152},"output_tokens":10,"fixture-private-field":"never-log"}}}
+
+"#;
+        let sse = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",body.len());
+        let refused = |status| format!("HTTP/1.1 {status} Error\r\nContent-Length: 0\r\n\r\n");
+        let trace_dir = super::super::util::TempDir::new().unwrap();
+        let trace = trace_dir.path().join("events.jsonl");
+        std::fs::write(&trace, b"").unwrap();
+        let mut adapter = Conversation { cache_key: Some("private-cache-key".into()), ..Conversation::default() };
+        let mut messages = vec![parse(r#"{"role":"user","content":"private-prompt-text"}"#)];
+        for (wire, code) in [(refused(502),502u16), (refused(503),503), (refused(504),504),
+                              (String::new(),502), (sse(incomplete),502), (sse(failure),429)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = super::super::net::parse_url(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let (done, stop) = mpsc::channel();
+            let peer = thread::spawn(move || {
+                listener.set_nonblocking(true).unwrap();
+                let mut count = 0;
+                loop {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                            let head = super::super::net::read_request_head(&mut stream, 8192).unwrap();
+                            assert_eq!(head.method, "POST");
+                            count += 1;
+                            stream.write_all(wire.as_bytes()).unwrap();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if stop.recv_timeout(Duration::from_millis(5)).is_ok() { break; }
+                        }
+                        Err(e) => panic!("listener: {e}"),
+                    }
+                }
+                count
+            });
+            let (request, history) = adapter.request(&worker(messages.clone())).unwrap();
+            let data = json::stringify(&request);
+            let deadline = Instant::now()+Duration::from_secs(12);
+            let result = adapter.send(&url, "fixture-secret", (&request, data.as_bytes()), history, deadline, Some(&trace));
+            done.send(()).unwrap();
+            assert_eq!(peer.join().unwrap(), 1);
+            assert_eq!(result.unwrap_err(), code);
+            messages.push(parse(r#"{"role":"user","content":"followup"}"#));
+        }
+        let log = std::fs::read_to_string(trace).unwrap();
+        for secret in ["private-prompt-text", "private-cache-key", "fixture-secret", "never-log", "followup"] {
+            assert!(!log.contains(secret));
+        }
+        let rows: Vec<_> = log.lines().map(parse).collect();
+        assert_eq!(rows.len(), 12);
+        assert_eq!(rows[0].get("previous_input_items"), Some(&JsonValue::Null));
+        assert_eq!(rows[2].get("matching_input_items").unwrap().as_u64(), Some(1));
+        assert!(rows[2].get("matching_input_item_bytes").unwrap().as_u64().unwrap() > 0);
+        assert_eq!(rows[2].get("tools_unchanged").unwrap().as_bool(), Some(true));
+        assert_eq!(rows[2].get("reasoning_unchanged").unwrap().as_bool(), Some(true));
+        assert_eq!(rows[2].get("cache_key_present").unwrap().as_bool(), Some(true));
+        assert_eq!(rows[1].get("input_tokens"), Some(&JsonValue::Null));
+        assert_eq!(rows[11].get("cached_input_tokens").unwrap().as_u64(), Some(1152));
+        assert_eq!(rows[11].get("status").unwrap().as_u64(), Some(429));
     }
 }

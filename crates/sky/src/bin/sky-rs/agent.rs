@@ -116,6 +116,13 @@ fn create_registration(base: &Path, opts: &Opts, attached: bool) -> Result<JsonV
         ("max_jobs", n(bounded(opts, "max-jobs", 8, 64)?)),
         ("max_parallel", n(bounded(opts, "max-parallel", 2, 8)?)),
     ]);
+    if let Some(name) = opts.one("return-file") {
+        selection::validate_relative(name)?;
+        if !writes.iter().chain(&creates).any(|p| p == name) {
+            return Err("--return-file must name an exact --write or --create file".into());
+        }
+        util::set_field(&mut policy, "return_file", s(name));
+    }
     if attached {
         // Each attachment owns its own revocable policy, even for an identical scope.
         // Manual clients and concurrent attachment attempts cannot share this file.

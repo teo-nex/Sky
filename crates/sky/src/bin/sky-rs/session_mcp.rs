@@ -236,24 +236,60 @@ impl Drop for Connection {
     }
 }
 
-fn configured_model_notice(base: &Path) -> Option<(String, String)> {
-    super::config::load(base)
-        .ok()
-        .map(|cfg| (cfg.model, cfg.provider_name))
+/// Authority supplied on the operator's MCP server command line.
+struct SessionGrants {
+    models: Vec<String>,
+    context_ceiling: u64,
 }
 
-fn guide_with_model(base: &Path) -> String {
-    match configured_model_notice(base) {
-        Some((model, provider)) => format!(
-            "{GUIDE} Default worker model from config: {model} ({provider}). Pass optional 'model' on sky_delegate to override for a run."
-        ),
-        None => format!(
-            "{GUIDE} Pass optional 'model' on sky_delegate to override the configured default worker model for a run."
-        ),
+impl SessionGrants {
+    fn new(base: &Path, opts: &Opts) -> Result<Self, String> {
+        let mut models = opts.all("allow-model");
+        models.sort_unstable();
+        models.dedup();
+        if !models.is_empty() {
+            let config = super::config::load(base)?;
+            for model in &models {
+                config.with_model(model)?;
+            }
+        }
+        Ok(Self {
+            models,
+            context_ceiling: super::runner::parse_max_context_bytes(opts)?,
+        })
+    }
+
+    fn default_context(&self) -> u64 {
+        self.context_ceiling.min(sky::sealed::DEFAULT_CONTEXT_BUDGET)
+    }
+
+    fn authorize(&self, args: &JsonValue, default_context: u64) -> Result<(), String> {
+        if let Some(model) = args.get("model")
+            && !model.as_str().is_some_and(|m| self.models.iter().any(|allowed| allowed == m))
+        {
+            return Err("Model override requires an operator grant for this exact model".into());
+        }
+        let bytes = match args.get("max_context_bytes") {
+            Some(value) => value.as_u64().ok_or("Invalid max_context_bytes")?,
+            None => default_context,
+        };
+        if !(1..=self.context_ceiling).contains(&bytes) {
+            return Err(format!("max_context_bytes must be within the operator limit of 1..{}", self.context_ceiling));
+        }
+        Ok(())
     }
 }
 
-fn tools(base: &Path) -> JsonValue {
+fn guide_with_model(base: &Path) -> String {
+    match super::config::load(base) {
+        Ok(config) => format!(
+            "{GUIDE} Configured worker model: {} ({}).", config.model, config.provider_name
+        ),
+        Err(_) => GUIDE.to_owned(),
+    }
+}
+
+fn tools(base: &Path, grants: &SessionGrants) -> JsonValue {
     let id = util::obj(vec![
         ("type", util::s("string")),
         ("pattern", util::s("^[A-Za-z0-9_-]{1,64}$")),
@@ -263,12 +299,6 @@ fn tools(base: &Path) -> JsonValue {
         ("type", util::s("array")),
         ("items", string.clone()),
     ]);
-    let model_desc = match configured_model_notice(base) {
-        Some((model, provider)) => format!(
-            "Optional worker model override for this run. If omitted, runs with the configured default from config.json: {model} ({provider})."
-        ),
-        None => "Optional worker model override for this run. If omitted, uses the configured default from config.json.".to_string(),
-    };
     let mut out = vec![util::obj(vec![
         ("name", util::s("sky_delegate")),
         ("description", util::s(guide_with_model(base))),
@@ -279,38 +309,42 @@ fn tools(base: &Path) -> JsonValue {
                 ("additionalProperties", JsonValue::Bool(false)),
                 (
                     "properties",
-                    util::obj(vec![
-                        ("request_id", id.clone()),
-                        ("task", util::obj(vec![
-                            ("type", util::s("string")),
-                            ("minLength", util::n(1)),
-                            ("maxLength", util::n(selection::MAX_TASK_CHARS as u64)),
-                            ("description", util::s("Describe the goal briefly. Put longer instructions in a selected read-only file and reference its path.")),
-                        ])),
-                        ("project", string),
-                        ("model", util::obj(vec![
-                            ("type", util::s("string")),
-                            ("minLength", util::n(1)),
-                            ("description", util::s(model_desc)),
-                        ])),
-                        ("read", paths.clone()),
-                        ("write", paths.clone()),
-                        ("create", paths.clone()),
-                        ("check_inputs", paths.clone()),
-                        ("checks", paths),
-                        (
-                            "max_context_bytes",
-                            util::obj(vec![
+                    {
+                        let mut properties = util::obj(vec![
+                            ("request_id", id.clone()),
+                            ("task", util::obj(vec![
+                                ("type", util::s("string")),
+                                ("minLength", util::n(1)),
+                                ("maxLength", util::n(selection::MAX_TASK_CHARS as u64)),
+                                ("description", util::s("Describe the goal briefly. Put longer instructions in a selected read-only file and reference its path.")),
+                            ])),
+                            ("project", string),
+                            ("read", paths.clone()),
+                            ("write", paths.clone()),
+                            ("create", paths.clone()),
+                            ("check_inputs", paths.clone()),
+                            ("return_file", util::obj(vec![
+                                ("type", util::s("string")),
+                                ("description", util::s("To receive a short verified UTF-8 deliverable in this reply, name one exact write or create path (4096 bytes maximum).")),
+                            ])),
+                            ("checks", paths),
+                            ("max_context_bytes", util::obj(vec![
                                 ("type", util::s("integer")),
                                 ("minimum", util::n(1)),
-                                ("maximum", util::n(sky::sealed::MAX_CONTEXT_BUDGET)),
-                                (
-                                    "description",
-                                    util::s("Optional worker context budget in bytes (default: 192000, max: 512000)."),
-                                ),
-                            ]),
-                        ),
-                    ]),
+                                ("maximum", util::n(grants.context_ceiling)),
+                                ("default", util::n(grants.default_context())),
+                                ("description", util::s("Worker context limit in bytes.")),
+                            ])),
+                        ]);
+                        if !grants.models.is_empty() {
+                            util::set_field(&mut properties, "model", util::obj(vec![
+                                ("type", util::s("string")),
+                                ("enum", util::strings(&grants.models)),
+                                ("description", util::s("Operator-approved worker model for this request. Omit to use the configured model.")),
+                            ]));
+                        }
+                        properties
+                    },
                 ),
                 (
                     "required",
@@ -438,12 +472,18 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
                     | "write"
                     | "create"
                     | "check_inputs"
+                    | "return_file"
                     | "max_context_bytes"
                     | "model"
             )
         })
     }) {
         return Err("Unexpected delegation fields".into());
+    }
+    if let Some(value) = args.get("return_file") {
+        let name = value.as_str().ok_or("Invalid return_file")?;
+        selection::validate_relative(name)?;
+        opts.values.insert("return-file".into(), vec![name.into()]);
     }
     for (field, flag, max) in [
         ("checks", "check", 16),
@@ -567,8 +607,9 @@ fn saved_tool(registration: &JsonValue, name: &str, args: &JsonValue, id: &str) 
     })
 }
 
-pub fn serve(base: &Path) -> Result<i32, String> {
+pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
     let base = base.canonicalize().map_err(|_| "Missing installation")?;
+    let grants = SessionGrants::new(&base, opts)?;
     let mut reader = io::stdin().lock();
     let mut initialized = false;
     let mut jobs = BTreeMap::<(String,String), Job>::new();
@@ -632,7 +673,7 @@ pub fn serve(base: &Path) -> Result<i32, String> {
             }
             _ if !initialized => error_response(id, -32600, "Initialize before using tools"),
             "ping" => result_response(id, util::obj(vec![])),
-            "tools/list" => result_response(id, tools(&base)),
+            "tools/list" => result_response(id, tools(&base, &grants)),
             "tools/call" => {
                 let action = (|| -> Result<Option<JsonValue>, String> {
                     let name = params
@@ -704,7 +745,12 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                         match conn.delegated_result(ident) {
                             Ok(result) if terminal(&result) => return Ok(Some(result)),
                             Ok(_) => return Err("Saved request has no terminal receipt".into()),
-                            Err(error) if error == "Unknown request identity" && request.may_submit(&reg)? => (),
+                            Err(error) if error == "Unknown request identity" && request.may_submit(&reg)? => {
+                                // This reservation can still spend quota. Recheck its immutable
+                                // execution policy against the current operator grants.
+                                let policy = conn.tool("sky_policy", util::obj(vec![]))?;
+                                grants.authorize(&policy, sky::sealed::DEFAULT_CONTEXT_BUDGET)?;
+                            }
                             Err(error) => return Err(error),
                         }
                         if at_capacity { return Err("Session job budget exhausted".into()); }
@@ -715,7 +761,14 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                         // Pin the already resolved project, even if an input alias changes concurrently.
                         let mut canonical = args.clone();
                         util::set_field(&mut canonical,"project",util::s(&request.project));
-                        let reg = agent::init(&base, &scope(&base, &canonical)?)?;
+                        grants.authorize(&canonical, grants.default_context())?;
+                        let mut opts = scope(&base, &canonical)?;
+                        if canonical.get("max_context_bytes").is_none()
+                            && grants.default_context() < sky::sealed::DEFAULT_CONTEXT_BUDGET
+                        {
+                            opts.values.insert("max-context-bytes".into(), vec![grants.default_context().to_string()]);
+                        }
+                        let reg = agent::init(&base, &opts)?;
                         request.save(&reg, &canonical)?;
                         Connection::start(&reg)?
                     };
@@ -829,6 +882,38 @@ mod tests {
         match parse_frame(frame) {
             Ok(_) => panic!("frame must be rejected"),
             Err(response) => response,
+        }
+    }
+
+    #[test]
+    fn session_model_and_budget_require_matching_operator_grants() {
+        let base = util::TempDir::new().unwrap();
+        let config = r#"{"base_url":"http://127.0.0.1:1/v1","model":"fixture","api_key_env":"SKY_API_KEY","max_output_tokens":32}"#;
+        util::write_new(&base.path().join("config.json"), config.as_bytes(), 0o600).unwrap();
+        let mut opts = Opts::default();
+        for (allow, ceiling) in [(false, 192_000), (true, 512_000), (true, 100_000)] {
+            if allow {
+                opts.values.insert("allow-model".into(), vec!["granted".into()]);
+                opts.values.insert("max-context-bytes".into(), vec![ceiling.to_string()]);
+            }
+            let grants = SessionGrants::new(base.path(), &opts).unwrap();
+            let schema = tools(base.path(), &grants);
+            let properties = schema.get("tools").unwrap().as_array().unwrap()[0]
+                .get("inputSchema").unwrap().get("properties").unwrap();
+            assert_eq!(properties.get("model").is_some(), allow);
+            if allow {
+                assert_eq!(properties.get("model").unwrap().get("enum"), Some(&util::strings(&["granted".into()])));
+            }
+            let limit = properties.get("max_context_bytes").unwrap();
+            assert_eq!(limit.get("maximum").unwrap().as_u64(), Some(ceiling));
+            assert_eq!(limit.get("default").unwrap().as_u64(), Some(192_000.min(ceiling)));
+            let args = util::obj(vec![("model", util::s("granted")), ("max_context_bytes", util::n(ceiling))]);
+            assert_eq!(grants.authorize(&args, grants.default_context()).is_ok(), allow);
+            assert!(grants.authorize(&util::obj(vec![("model", util::s("other"))]), 1).is_err());
+            for bytes in [0, ceiling + 1] {
+                assert!(grants.authorize(&util::obj(vec![("max_context_bytes", util::n(bytes))]), grants.default_context()).is_err());
+            }
+            assert!(grants.authorize(&util::obj(vec![]), grants.default_context()).is_ok());
         }
     }
 

@@ -182,6 +182,7 @@ fn registered_worker_verifies_a_candidate_and_rejects_changed_pins() {
         "--project", project.to_str().unwrap(), "--engine", engine, "--scoped",
         "--check-input", "requirements.md", "--include-build-file", "build/rules.md",
         "--check-input", "build/rules.md", "--create", "answer.md", "--check", CHECK,
+        "--return-file", "answer.md",
     ].iter().map(|arg| arg.to_string()).collect();
     for index in 0..1648 {
         let name = format!("fixture-pinned-{index:04}.txt");
@@ -227,6 +228,12 @@ fn registered_worker_verifies_a_candidate_and_rejects_changed_pins() {
     assert_eq!(receipt.get("applied").unwrap().as_bool(), Some(false));
     let candidate = Path::new(receipt.get("candidate").unwrap().as_str().unwrap());
     assert_eq!(fs::read(candidate.join("answer.md")).unwrap(), b"OK");
+    let artifact = reply.get("verified_artifact").expect("inline requested by operator");
+    assert_eq!(artifact.get("path").and_then(JsonValue::as_str), Some("answer.md"));
+    assert_eq!(artifact.get("untrusted_content").and_then(JsonValue::as_str), Some("OK"));
+    assert_eq!(artifact.get("bytes").and_then(JsonValue::as_u64), Some(2));
+    assert_eq!(artifact.get("sha256").unwrap().as_str().unwrap(), sky::sha256::hex(b"OK"));
+    assert!(final_record.get("result").unwrap().get("verified_artifact").is_none());
     assert!(!project.join("answer.md").exists());
     eprintln!("standalone MCP accepted task: {:?}", start.elapsed());
 
@@ -260,8 +267,12 @@ struct SessionClient {
 
 impl SessionClient {
     fn open(base: &Path) -> Self {
+        Self::open_with_grants(base, &[])
+    }
+
+    fn open_with_grants(base: &Path, grants: &[&str]) -> Self {
         let mut child = Command::new(base.join("bin/sky-rs"))
-            .args(["serve", "--session-projects", "--base"]).arg(base)
+            .args(["serve", "--session-projects", "--base"]).arg(base).args(grants)
             .env("SKY_API_KEY", "synthetic-fixture-token")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let input = child.stdin.take();
@@ -294,6 +305,53 @@ impl SessionClient {
         drop(self.input.take());
         assert!(self.child.wait().unwrap().success());
     }
+}
+
+#[test]
+fn session_grants_control_new_and_reserved_requests_over_stdio() {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let root = Project(std::env::temp_dir().canonicalize().unwrap()
+        .join(format!("sky-grants-{nonce}-{}", std::process::id())));
+    let project = root.0.join("project");
+    let base = root.0.join("install");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("input.md"), "Write output").unwrap();
+    install(&base);
+    cli(&base, "setup", &["--model", "fixture", "--engine", "host"]);
+    // Only the marker is needed for policy construction. A one-byte context
+    // fails contract preflight before an engine or provider can be started.
+    fs::write(base.join("runtime/engine.json"), r#"{"engine":"docker"}"#).unwrap();
+    let project_json = json::stringify(&JsonValue::String(project.to_str().unwrap().into()));
+    let call = |extra: &str| format!(r#"{{"name":"sky_delegate","arguments":{{"project":{project_json},"request_id":"r","task":"Write output","read":["input.md"],"create":["out.txt"],"checks":["cat out.txt"]{extra}}}}}"#);
+    let with_model = call(r#","model":"permitted""#);
+    let mut client = SessionClient::open(&base);
+    for (field, message) in [(r#","model":"permitted""#, "operator grant"),
+                             (r#","max_context_bytes":192001"#, "operator limit")] {
+        let reply = client.rpc(2, "tools/call", &call(field));
+        assert_eq!(reply.get("isError").unwrap().as_bool(), Some(true));
+        assert!(json::stringify(&reply).contains(message), "{reply:?}");
+    }
+    client.close();
+
+    let mut granted = SessionClient::open_with_grants(&base, &["--allow-model", "permitted", "--max-context-bytes", "1"]);
+    let reply = granted.rpc(3, "tools/call", &with_model);
+    assert_eq!(reply.get("isError").unwrap().as_bool(), Some(true));
+    assert!(json::stringify(&reply).contains("Contract rejected during preflight"), "{reply:?}");
+    granted.close();
+    let policies: Vec<_> = fs::read_dir(base.join("policies")).unwrap()
+        .map(|p| p.unwrap().path()).collect();
+    assert_eq!(policies.len(), 1);
+    let policy = json::parse_control(&fs::read_to_string(&policies[0]).unwrap()).unwrap();
+    assert_eq!(policy.get("model").unwrap().as_str(), Some("permitted"));
+    assert_eq!(policy.get("max_context_bytes").unwrap().as_u64(), Some(1));
+
+    // The failed preflight left a binding without an accepted job. A new
+    // server must recheck the original policy against its operator grants.
+    let mut restricted = SessionClient::open(&base);
+    let reply = restricted.rpc(4, "tools/call", &with_model);
+    assert_eq!(reply.get("isError").unwrap().as_bool(), Some(true));
+    assert!(json::stringify(&reply).contains("operator grant"), "{reply:?}");
+    restricted.close();
 }
 
 #[test]

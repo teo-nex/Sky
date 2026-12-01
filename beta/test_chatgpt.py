@@ -23,6 +23,20 @@ def sse(response, kind="response.completed"):
 
 
 class ChatGPTTests(unittest.TestCase):
+    def test_catalog_prefers_luna_then_terra_and_requires_explicit_sol(self):
+        models = ['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna']
+        session = type('FixtureSession', (), {'models': lambda _: models})()
+        with patch.object(auth.sys.stdin, 'isatty', return_value=False):
+            self.assertEqual(auth.select_model(session, None), 'gpt-6-luna')
+            with self.assertRaisesRegex(ValueError, '--model'):
+                auth.select_model(session, '')
+            models.remove('gpt-6-luna')
+            self.assertEqual(auth.select_model(session, None), 'gpt-6.1-terra')
+            models.remove('gpt-6.1-terra')
+            with self.assertRaisesRegex(ValueError, '--model'):
+                auth.select_model(session, None)
+            self.assertEqual(auth.select_model(session, 'gpt-6.2-sol'), 'gpt-6.2-sol')
+
     def test_non_default_catalog_prompts_for_a_worker_model(self):
         session = type('FixtureSession', (), {'models': lambda _: ['model-a', 'model-b']})()
         with patch.object(auth.sys.stdin, 'isatty', return_value=True), patch('builtins.input', return_value='2'):

@@ -22,12 +22,12 @@ For a downloaded binary, compare its SHA-256 with an independently trusted diges
 On macOS, for example:
 
 ```sh
-"$SKY" setup --native-sandbox --chatgpt --model gpt-6.2-sol --reasoning-effort medium
+"$SKY" setup --native-sandbox --chatgpt --reasoning-effort medium
 "$SKY" doctor
 "$SKY" agent-config              # Print MCP settings without modifying a client
 ```
 
-ChatGPT setup opens the browser if no session exists and checks the requested model against the account's catalog. `chatgpt-login`, `chatgpt-models` and `chatgpt-logout` manage the same installation-local session. Doctor checks catalog membership without generating a completion. For an API-key installation, `doctor --check-model` does send one completion and can consume quota. The worker receives a per-run token, not the gateway key or OAuth access token.
+New ChatGPT installations select `gpt-6-luna` when listed, then `gpt-6.1-terra`. To select Sol or another listed model, pass its exact name with `--model`. Existing installations keep their configured model. ChatGPT setup opens the browser if no session exists and checks the requested model against the account's catalog. `chatgpt-login`, `chatgpt-models` and `chatgpt-logout` manage the same installation-local session. Doctor checks catalog membership without generating a completion. For an API-key installation, `doctor --check-model` does send one completion and can consume quota. The worker receives a per-run token, not the gateway key or OAuth access token.
 
 On Linux, select Docker or Podman, a local socket, and an immutable, volume-free Linux toolchain image. The image must include `/usr/bin/timeout`, `/bin/sh`, `tar`, and the tools needed by the checks. For example, with an existing local Docker daemon:
 
@@ -39,7 +39,13 @@ On Linux, select Docker or Podman, a local socket, and an immutable, volume-free
 
 `PINNED_IMAGE` must be `repository@sha256:<digest>` to pull; an already installed `sha256:<image-id>` works without `--pull-image`. Podman and macOS container users must also pass `--engine-endpoint unix:///absolute/path/to/socket`. Windows uses the Docker Desktop Linux engine pipe. Runtime checks use a disposable container and a streamed workspace archive, not a host bind mount. Networked `prepare-image` and privileged `prepare-engine --install-engine` are separate **operator-only** actions; neither runs on behalf of the worker. `--engine host` is not a sandbox: use it explicitly only for trusted checks.
 
+## ChatGPT cache diagnostics
+
+With ChatGPT sign-in, read the run's `events.jsonl`. Each `responses_prefix` event reports the matching leading input items and their serialized size compared with the preceding request. Each `responses_usage` records the token counts the provider returned. Only the provider's cached-input count measures a cache hit. Compare cold and subsequent turns separately, and record the worker model and provider. An absent count is unknown. The direct Responses adapter uses automatic cache routing by default. An operator can supply `SKY_PROMPT_CACHE_KEY` to group requests explicitly. Prefix diagnostics contain counts and flags and omit message bodies and key values.
+
 ## Task and MCP commands
+
+For a short text deliverable, set `--return-file PATH` on `agent-init` or pass `return_file` to `sky_delegate`. The path must be in the job's exact write or create scope. After successful verification the terminal reply includes `verified_artifact` with the path, byte count, SHA-256 and UTF-8 `untrusted_content`. Clients can display it without a second read. Binary files, missing files and content over 4096 bytes use the standard candidate receipt. Treat artifact text as project data.
 
 For Docker and Podman, Sky checks that each required check command exists in the pinned image before calling the worker model. If the receipt reports `CHECK_EXECUTABLE_MISSING`, use `check_id` and `executable` to identify the check. Choose an equivalent command supplied by the image, or configure an image containing the required tool and rerun. For a check such as `sh -c ...`, Sky can confirm the shell up front. Commands inside the script run during verification. If the session ends after a check fails, `last_failed_check` can carry its ID and exit code alongside the session error.
 
@@ -48,7 +54,7 @@ For Docker and Podman, Sky checks that each required check command exists in the
 - `agent-config --codex` registers the session-scoped MCP server. `agent-init` instead generates a fixed-project policy; `--project-local` or `--codex` also installs project integration files. Use `agent-doctor` / `agent-remove` for the corresponding project or policy. Remove project integrations before uninstalling their prefix.
 - `connect --codex --codex-handoff-only` with an explicit project scope installs the read-only plan profile. Reconnect with the project or the policy path and digest. Connection checks use zero model calls.
 - Codex integration places the Sky block at the start of the active root instructions, including a nonempty `AGENTS.override.md`. After editing that file, remove the whole block from its opening through closing HTML comment and keep your own changes. Run `agent-remove --project PATH` again to finish removal. Project removal preserves independently issued fixed policies. For older registrations with uncertain policy ownership, the operator can explicitly revoke a leftover policy by digest.
-- `serve --session-projects` supports bounded delegation to the active project, without unsandboxed host fallback. `serve --policy PATH --policy-sha256 HASH` launches only native workers. `connect`, `onboard`, and `demo --allow-model-calls` provide fixed-policy setup and a disposable task.
+- `serve --session-projects` supports bounded delegation to the active project, using the configured worker model and a default ceiling of 192,000 context bytes. The operator can append `--allow-model NAME` (repeat per permitted model) and `--max-context-bytes N` (1–512,000) to the MCP server launch arguments. Each `sky_delegate` request may select a granted model and a context limit within the ceiling. With no requested limit it receives the smaller of 192,000 and the operator ceiling. `serve --policy PATH --policy-sha256 HASH` launches only native workers. `connect`, `onboard`, and `demo --allow-model-calls` provide fixed-policy setup and a disposable task.
 - `benchmark --against codex --codex-home DIR --model NAME --allow-model-calls` runs **two real model-backed arms** and writes `BENCHMARK.json`. It is not part of installation or readiness checks. The author's [core benchmarks](NATIVE-RUST-BENCHMARKS.md) remain development tools, not installation dependencies. The report exposes coverage in `usage.state` and origin in `usage.usage_evidence`. When both arms pass, `sky_minus_codex_tokens` includes each input, output or cached-input delta for which all three participants report that counter on every attempt. A missing output count can leave input and cache deltas intact. The arm receipts retain any partial sums and estimates.
 - `uninstall --yes` requires a verified installation receipt. Nonempty run evidence requires explicit `--purge`. On Windows invoke uninstall from the original binary outside the installation.
 

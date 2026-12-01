@@ -169,6 +169,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "read",
                 "include-build-file",
                 "check",
+                "return-file",
                 "check-input",
                 "check-timeout",
                 "max-context-bytes",
@@ -191,7 +192,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
         },
         "serve" => CommandSpec {
             booleans: &["standalone", "session-projects"],
-            values: &["base", "policy", "policy-sha256"],
+            values: &["base", "policy", "policy-sha256", "allow-model", "max-context-bytes"],
             positional_run: false,
         },
         "onboard" => CommandSpec {
@@ -428,7 +429,7 @@ options:
   --max-context-bytes 1..512000  worker context budget in bytes (default: 192000)
   --apply                      apply the verified candidate to the project
   --engine ENGINE              installed engine or explicit host
-  --model MODEL                override worker model for this run (default: config.json)
+  --model MODEL                pin an operator-selected model for this policy (default: config.json)
   --scoped                     snapshot only declared inputs
   --exclude-media              omit common media files
   --read PATH                  additional exact scoped input (repeatable)
@@ -480,8 +481,9 @@ scope options:
   --check-timeout 1..120       per-check timeout (default: 120)
   --max-jobs 1..64             job budget (default: 8)
   --max-parallel 1..8          parallel worker limit (default: 2)
+  --max-context-bytes 1..512000  worker context budget in bytes (default: 192000)
   --engine ENGINE              installed engine or explicit host
-  --model MODEL                override worker model for this run (default: config.json)
+  --model MODEL                pin an operator-selected model for this policy (default: config.json)
 
 integration options:
   --codex                      install project Codex MCP settings
@@ -500,6 +502,9 @@ Remove a project integration or revoke a content-addressed policy.
         "serve" => r#"usage: sky-rs serve [-h] (--policy PATH --policy-sha256 HASH | --session-projects) [--standalone]
 
 Run the headless MCP stdio server. stdout contains only protocol messages.
+Session options:
+  --allow-model NAME           permit this worker model override (repeatable)
+  --max-context-bytes N        session context ceiling in bytes (default: 192000, max: 512000)
 "#,
         "onboard" => r#"usage: sky-rs onboard [-h] [--base DIR] [--engine ENGINE]
 
@@ -643,7 +648,10 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             if opts.one("policy").is_some() || opts.one("policy-sha256").is_some() {
                 return Err("Choose fixed policy or session projects".into());
             }
-            return session_mcp::serve(&base_path(opts)?);
+            return session_mcp::serve(&base_path(opts)?, opts);
+        }
+        if opts.one("allow-model").is_some() || opts.one("max-context-bytes").is_some() {
+            return Err("Session grants require --session-projects; set fixed policy limits with agent-init".into());
         }
         let policy = opts
             .one("policy")

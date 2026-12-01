@@ -298,16 +298,17 @@ impl Policy {
             return Err("Invalid policy.check_inputs".into());
         }
         let engine = engine.to_owned();
+        if matches!(launcher, Launcher::Package)
+            && (raw.get("model").is_some() || raw.get("max_context_bytes").is_some())
+        {
+            return Err("Per-policy model or context overrides require a standalone worker".into());
+        }
         let model = match raw.get("model") {
             None => None,
             Some(value) => {
                 let name = value
                     .as_str()
-                    .filter(|s| {
-                        !s.is_empty()
-                            && s.len() <= 128
-                            && s.bytes().all(|b| b.is_ascii_graphic())
-                    })
+                    .filter(|name| crate::model_client::valid_model_name(name))
                     .ok_or("Invalid policy.model")?;
                 Some(name.to_owned())
             }
@@ -327,6 +328,12 @@ impl Policy {
         };
         let write = str_list("write")?;
         let create = str_list("create")?;
+        if let Some(name) = raw.get("return_file") {
+            let name = name.as_str().ok_or("Invalid policy.return_file")?;
+            if !write.iter().chain(&create).any(|p| p == name) {
+                return Err("policy.return_file is outside the writable scope".into());
+            }
+        }
         let checks = str_list("checks")?;
         for name in write.iter().chain(&create) {
             if name == "AGENTS.md" || name.starts_with(".sky-agent/") || name.starts_with(".codex/") {
@@ -493,14 +500,22 @@ fn read_live_status(path: &Path) -> JsonValue {
 }
 
 fn delivered_final<'a>(entry: &'a JobEntry, installation: &str) -> Option<Cow<'a, JsonValue>> {
+    checked_delivery(entry, installation, None).map(|(record, _)| record)
+}
+
+fn checked_delivery<'a>(
+    entry: &'a JobEntry,
+    installation: &str,
+    return_file: Option<&str>,
+) -> Option<(Cow<'a, JsonValue>, Option<JsonValue>)> {
     let record = entry.final_receipt.as_ref()?;
     if record.get("state").and_then(JsonValue::as_str) != Some("SUCCEEDED") {
-        return Some(Cow::Borrowed(record));
+        return Some((Cow::Borrowed(record), None));
     }
-    if record.get("result").is_some_and(|r| {
-        crate::candidate_delivery::verify_delivery(Path::new(installation), r).is_ok()
-    }) {
-        return Some(Cow::Borrowed(record));
+    if let Some(details) = record.get("result")
+        && let Ok(artifact) = crate::candidate_delivery::verify_delivery(Path::new(installation), details, return_file)
+    {
+        return Some((Cow::Borrowed(record), artifact));
     }
     let mut failure = vec![
         ("ok".into(), JsonValue::Bool(false)),
@@ -518,10 +533,10 @@ fn delivered_final<'a>(entry: &'a JobEntry, installation: &str) -> Option<Cow<'a
             }
         }
     }
-    Some(Cow::Owned(JsonValue::Object(vec![
+    Some((Cow::Owned(JsonValue::Object(vec![
         ("state".into(), JsonValue::String("FAILED".into())),
         ("result".into(), JsonValue::Object(failure)),
-    ])))
+    ])), None))
 }
 
 fn job_status_json(entry: &JobEntry, installation: &str) -> JsonValue {
@@ -620,10 +635,10 @@ fn ascii_json_len(compact_unicode: &str) -> usize {
     len
 }
 
-fn terminal_result(entry: &JobEntry, installation: &str, legacy_final: bool) -> JsonValue {
-    let final_record = delivered_final(entry, installation)
-        .map(Cow::into_owned)
-        .unwrap_or(JsonValue::Null);
+fn terminal_result(entry: &JobEntry, installation: &str, legacy_final: bool, return_file: Option<&str>) -> JsonValue {
+    let (final_record, artifact) = checked_delivery(entry, installation, return_file)
+        .map(|(record, artifact)| (record.into_owned(), artifact))
+        .unwrap_or((JsonValue::Null, None));
     let state = final_record
         .get("state")
         .and_then(JsonValue::as_str)
@@ -662,6 +677,9 @@ fn terminal_result(entry: &JobEntry, installation: &str, legacy_final: bool) -> 
         if let Some(value) = details.get(key) {
             fields.push(((*key).to_string(), value.clone()));
         }
+    }
+    if let Some(artifact) = artifact {
+        fields.push(("verified_artifact".into(), artifact));
     }
     let compact = stringify(&JsonValue::Object(fields.clone()));
     fields.push((
@@ -1851,12 +1869,13 @@ fn complete_job(
         let (lock, _) = &**shared;
         let mut guard = lock.lock().unwrap();
         let installation = guard.policy.installation.clone();
+        let return_file = guard.policy.raw.get("return_file").and_then(JsonValue::as_str).map(str::to_owned);
         if let Some(entry) = guard.jobs.get_mut(request_id) {
             entry.final_receipt = Some(final_json);
             let waiter = entry.waiting.take();
             let result = waiter
                 .as_ref()
-                .map(|_| terminal_result(entry, &installation, true));
+                .map(|_| terminal_result(entry, &installation, true, return_file.as_deref()));
             waiter.zip(result)
         } else {
             None
@@ -1935,7 +1954,7 @@ fn spawn_job_thread(
                 .arg(max_context_bytes.to_string());
         }
         if let Some(model) = &policy.model {
-            cmd.arg("--model").arg(model);
+            cmd.arg(format!("--model={model}"));
         }
 
         for w in &policy.write {
@@ -2193,12 +2212,13 @@ fn terminal_tool_call(
     }
     let (ident, task) = submission_from_arguments(name, args)?;
     submit_job(shared, &mut guard, &ident, &task)?;
+    let return_file = guard.policy.raw.get("return_file").and_then(JsonValue::as_str).map(str::to_owned);
     let entry = guard
         .jobs
         .get_mut(&ident)
         .ok_or("Unknown request identity")?;
     if entry.final_receipt.is_some() {
-        return Ok(Some(terminal_result(entry, &install, true)));
+        return Ok(Some(terminal_result(entry, &install, true, return_file.as_deref())));
     }
     if entry.waiting.is_some() {
         return Err("A caller already awaits this job; use sky_status or sky_result".into());
@@ -2313,10 +2333,11 @@ fn handle_tool_call(
                 return Err("Unknown tool or invalid arguments".into());
             }
             let entry = guard.jobs.get(ident).ok_or("Unknown request identity")?;
-            let delivery = delivered_final(entry, &install);
             if summary_only && entry.final_receipt.is_some() {
-                return Ok(terminal_result(entry, &install, false));
+                let return_file = guard.policy.raw.get("return_file").and_then(JsonValue::as_str);
+                return Ok(terminal_result(entry, &install, false, return_file));
             }
+            let delivery = delivered_final(entry, &install);
             let mut status_obj = match status_fields(entry, &install, delivery.as_deref()) {
                 JsonValue::Object(f) => f,
                 _ => vec![],
@@ -2960,7 +2981,7 @@ mod tests {
             final_receipt: Some(final_receipt),
             waiting: None,
         };
-        let value = terminal_result(&entry, folder.parent().unwrap().to_str().unwrap(), false);
+        let value = terminal_result(&entry, folder.parent().unwrap().to_str().unwrap(), false, None);
         assert_eq!(value.get("state").and_then(JsonValue::as_str), Some("FAILED"));
         assert_eq!(value.get("error").and_then(JsonValue::as_str), Some("CHECK_TIMEOUT"));
         assert!(value.get("usage").is_some());
@@ -2991,7 +3012,7 @@ mod tests {
                 ("state", JsonValue::String("FAILED".into())), ("result", parse_json(detail).unwrap()),
             ]));
             let expected = parse_json(expected).unwrap();
-            for reply in [job_status_json(&entry, installation), terminal_result(&entry, installation, false)] {
+            for reply in [job_status_json(&entry, installation), terminal_result(&entry, installation, false, None)] {
                 for (key, value) in expected.as_object().unwrap() {
                     assert_eq!(reply.get(key), Some(value));
                 }

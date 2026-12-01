@@ -2,7 +2,7 @@
 
 For guided installation with bundled Python and ChatGPT sign-in, use the [installer guide](CHATGPT-INSTALL.md). This page describes manual setup with a local gateway.
 
-Configure a new installation for `codex/gpt-6.1-terra` and put the full
+Configure a new installation for `codex/gpt-6-luna` and put the full
 specification in a read-only project file such as `TASK.md` (up to 16,000
 UTF-8 bytes).
 

@@ -1,5 +1,6 @@
 """Linux standalone CLI regressions, using an in-process scripted SSE provider."""
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -92,6 +93,23 @@ def exercise(binary, root, provider):
         assert result["ok"] and (Path(result["candidate"]) / "new.md").read_text() == "# New\n"
         assert not (project / "new.md").exists() and not provider.script
         print(f"--create occurrences={copies} one verified candidate", flush=True)
+    # The final write and its automatic verification fit on the wire, but
+    # their replay into model history would exceed the 16 kB context budget.
+    payload = "Measured content.\n" * 1000
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    provider.script = [("create", {"path": "large.txt", "content": payload, "complete": True})]
+    result = cli(*run, "--task", "Create large.txt with the supplied content.", "--create", "large.txt",
+                 "--max-context-bytes", "16000", "--check", f"sky-file-check sha256 large.txt {digest}")
+    assert result["ok"] and not provider.script and not (project / "large.txt").exists()
+    assert (Path(result["candidate"]) / "large.txt").read_text() == payload
+    worker = json.loads((Path(result["artifacts"]) / "stdout.json").read_text())
+    assert len(worker["turns"]) == 1
+    final = worker["turns"][0]
+    assert [call["name"] for call in final["tool_calls"]] == ["code_write", "code_verify"]
+    proof = final["tool_results"][-1]
+    assert proof["checks"][0]["passed"] and proof["checks"][0]["revision"] == proof["revision"]
+    print("verified oversized final write, one model request, matching candidate", flush=True)
+
     (project / "new.md").write_text("already here\n")
     conflict = cli(*run, "--task", "Write new.md", "--create", "new.md", "--create", "new.md",
                    "--check", "sky-file-check markdown new.md", expected=2)

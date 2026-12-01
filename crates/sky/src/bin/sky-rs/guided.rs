@@ -671,13 +671,29 @@ fn explicit_scope(opts: &Opts) -> bool {
     !opts.all("check").is_empty() || !opts.all("write").is_empty() || !opts.all("create").is_empty()
 }
 
-fn check_requested_limits(opts: &Opts, policy: &JsonValue) -> Result<(), String> {
+fn check_requested_limits(base: &Path, opts: &Opts, policy: &JsonValue) -> Result<(), String> {
     for (flag, field) in [("max-jobs", "max_jobs"), ("max-parallel", "max_parallel"), ("check-timeout", "check_timeout")] {
         if let Some(requested) = opts.one(flag) {
             let actual = policy.get(field).and_then(JsonValue::as_u64).ok_or("Missing policy limit")?;
             if requested.parse::<u64>().ok() != Some(actual) {
                 return Err(format!("Existing policy sets --{flag} to {actual}; requested {requested}. Create a new policy to change its limits"));
             }
+        }
+    }
+    if opts.one("max-context-bytes").is_some() {
+        let effective = policy.get("max_context_bytes").and_then(JsonValue::as_u64)
+            .unwrap_or(sky::sealed::DEFAULT_CONTEXT_BUDGET);
+        if super::runner::parse_max_context_bytes(opts)? != effective {
+            return Err(format!("Existing policy sets --max-context-bytes to {effective}. Create a new policy to change it"));
+        }
+    }
+    if let Some(requested) = opts.one("model") {
+        let effective = match util::get_str(policy, "model") {
+            Some(model) => model.to_owned(),
+            None => config::load(base)?.model,
+        };
+        if requested != effective {
+            return Err(format!("Existing policy uses model {effective}. Create a new policy to change it"));
         }
     }
     Ok(())
@@ -707,7 +723,7 @@ fn connect_interactive(base: &Path, opts: &Opts, console: &mut Console<'_>) -> R
     let project = resolve_project(base, &supplied)?;
     if project_config::is_registered(base, &project)? {
         let connection = existing_verify(base, &project)?;
-        check_requested_limits(opts, &connection.policy)?;
+        check_requested_limits(base, opts, &connection.policy)?;
         print_next_steps(console, &connection)?;
         return success_object(&connection).map_err(FlowError::Failed);
     }
@@ -794,7 +810,7 @@ fn connect_policy(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let exe = super::install::installed_executable(base)?;
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
     let policy = sky::mcp_server::verify_standalone(&path, sha, exe.clone())?;
-    check_requested_limits(opts, &policy)?;
+    check_requested_limits(base, opts, &policy)?;
     let install = util::require_str(&policy, "installation")?;
     let install_path = Path::new(&install);
     if install_path != base.canonicalize().map_err(|e| e.to_string())? {
@@ -1176,6 +1192,25 @@ pub fn onboard(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_checks_effective_model_and_context_limit() {
+        let base = util::TempDir::new().unwrap();
+        std::fs::write(base.path().join("config.json"), r#"{"base_url":"http://127.0.0.1:1/v1","model":"configured","api_key_env":"SKY_KEY","max_output_tokens":32}"#).unwrap();
+        let empty = obj(vec![]);
+        let mut opts = Opts::default();
+        opts.values.insert("model".into(), vec!["configured".into()]);
+        opts.values.insert("max-context-bytes".into(), vec!["192000".into()]);
+        assert!(check_requested_limits(base.path(), &opts, &empty).is_ok());
+        let model = obj(vec![("model", s("granted"))]);
+        assert!(check_requested_limits(base.path(), &opts, &model).is_err());
+        opts.values.insert("model".into(), vec!["granted".into()]);
+        assert!(check_requested_limits(base.path(), &opts, &model).is_ok());
+        opts.values.insert("max-context-bytes".into(), vec!["300000".into()]);
+        assert!(check_requested_limits(base.path(), &opts, &model).is_err());
+        let full = obj(vec![("model", s("granted")), ("max_context_bytes", n(300000))]);
+        assert!(check_requested_limits(base.path(), &opts, &full).is_ok());
+    }
 
     #[test]
     fn outer_quotes_follow_python_connect() {

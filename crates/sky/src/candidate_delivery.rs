@@ -454,7 +454,11 @@ impl Receipt {
 
 /// A stored success is a pointer to mutable disk state, not proof that the
 /// candidate still exists. Recheck it before returning a candidate to a client.
-pub(crate) fn verify_delivery(install: &Path, result: &JsonValue) -> Result<(), String> {
+pub(crate) fn verify_delivery(
+    install: &Path,
+    result: &JsonValue,
+    return_file: Option<&str>,
+) -> Result<Option<JsonValue>, String> {
     let run = Path::new(field(result, "artifacts")?);
     let runs = install.join("runs");
     if run.parent() != Some(runs.as_path()) || !run.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("run-")) {
@@ -469,13 +473,58 @@ pub(crate) fn verify_delivery(install: &Path, result: &JsonValue) -> Result<(), 
         || receipt.revision != field(result, "candidate_revision")? {
         return Err("Candidate receipt changed".into());
     }
-    receipt.capture(&workspace, &[])?;
-    Ok(())
+    let names = return_file.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let mut verified = receipt.capture(&workspace, &names)?;
+    Ok(return_file.and_then(|name| {
+        let file = verified.remove(name)?;
+        if file.bytes.len() > 4096 || file.bytes.contains(&0) {
+            return None;
+        }
+        let length = file.bytes.len();
+        let text = String::from_utf8(file.bytes).ok()?;
+        Some(JsonValue::Object(vec![
+            ("path".into(), JsonValue::String(name.into())),
+            ("sha256".into(), JsonValue::String(file.sha256)),
+            ("bytes".into(), JsonValue::Number(length.to_string())),
+            ("untrusted_content".into(), JsonValue::String(text)),
+        ]))
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_delivery_returns_only_eligible_verified_bytes() {
+        let temp = std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("sky-inline-{}-{}", std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let run = temp.join("runs/run-sample");
+        let state = run.join("state");
+        let workspace = state.join("prepared/workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        for (bytes, eligible) in [
+            (vec![b'a'; 4096], true), (vec![b'a'; 4097], false), (vec![0xff], false), (vec![0], false)
+        ] {
+            let hash = sha256::hex(&bytes);
+            std::fs::write(workspace.join("out"), &bytes).unwrap();
+            let receipt = format!(r#"{{"revision":"rev","files":{{"out":"{hash}"}},"directories":[]}}"#);
+            std::fs::write(state.join("VERIFIED-CANDIDATE.json"), &receipt).unwrap();
+            let details = JsonValue::Object(vec![
+                ("artifacts".into(), JsonValue::String(run.display().to_string())),
+                ("candidate".into(), JsonValue::String(workspace.display().to_string())),
+                ("candidate_receipt_sha256".into(), JsonValue::String(sha256::hex(receipt.as_bytes()))),
+                ("candidate_revision".into(), JsonValue::String("rev".into())),
+            ]);
+            assert!(verify_delivery(&temp, &details, None).unwrap().is_none());
+            assert!(verify_delivery(&temp, &details, Some("absent")).unwrap().is_none());
+            assert_eq!(verify_delivery(&temp, &details, Some("out")).unwrap().is_some(), eligible);
+            std::fs::write(workspace.join("out"), b"modified").unwrap();
+            assert!(verify_delivery(&temp, &details, Some("out")).is_err());
+        }
+        std::fs::remove_dir_all(&temp).unwrap();
+    }
 
     #[cfg(unix)]
     #[test]

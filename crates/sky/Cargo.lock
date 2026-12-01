@@ -208,7 +208,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "sky"
-version = "0.1.0-beta.4.8.5"
+version = "0.1.0-beta.4.8.6"
 dependencies = [
  "flate2",
  "ring",

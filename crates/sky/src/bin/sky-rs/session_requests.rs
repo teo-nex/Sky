@@ -304,11 +304,16 @@ impl Request {
             return Ok(Some(reg));
         }
         if let Some((row, policy)) = &self.historical {
-            if let Some(args) = args
-                && (util::get_str(row, "task") != util::get_str(args, "task")
-                    || !legacy_scope_matches(&self.base, args, policy)?)
-            {
-                return Err("Request ID reused with different scope or task".into());
+            if let Some(args) = args {
+                // A fixed job may outlive its index. Modern policies retain the
+                // original request digest; old policies retain the effective scope.
+                let matches = match util::get_str(policy, "session").and_then(|s| s.strip_prefix("request-")) {
+                    Some(hash) if hex(hash, 64) => self.fingerprint(args) == hash,
+                    _ => legacy_scope_matches(&self.base, args, policy)?,
+                };
+                if !matches || util::get_str(row, "task") != util::get_str(args, "task") {
+                    return Err("Request ID reused with different scope or task".into());
+                }
             }
             return registration(&self.base, util::get_str(row, "policy_sha256").unwrap())
                 .map(Some);
@@ -371,6 +376,9 @@ fn legacy_scope_matches(base: &Path, args: &JsonValue, policy: &JsonValue) -> Re
         .map(|(key, _)| key.to_owned())
         .collect::<BTreeSet<_>>();
     Ok(util::get_str(policy, "project") == opts.one("project")
+        && args.get("model") == policy.get("model")
+        && args.get("max_context_bytes") == policy.get("max_context_bytes")
+        && args.get("return_file") == policy.get("return_file")
         && pins == opts.all("check-input").into_iter().collect()
         && policy.get("scoped_inputs") == Some(&util::strings(&reads))
         && [
@@ -385,6 +393,30 @@ fn legacy_scope_matches(base: &Path, args: &JsonValue, policy: &JsonValue) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_replay_binds_model_budget_and_return_file() {
+        let dir = util::TempDir::new().unwrap();
+        let base = dir.path().join("install");
+        let project = dir.path().join("project");
+        util::ensure_dir(&base.join("runtime"), 0o700).unwrap();
+        util::ensure_dir(&project, 0o700).unwrap();
+        fs::write(base.join("runtime/engine.json"), r#"{"engine":"docker"}"#).unwrap();
+        fs::write(base.join("config.json"), r#"{"base_url":"http://127.0.0.1:1/v1","model":"fixture","api_key_env":"SKY_KEY","max_output_tokens":32}"#).unwrap();
+        let mut args = util::obj(vec![("project", util::s(project.to_str().unwrap())),
+            ("checks", util::strings(&["cat example".into()])), ("create", util::strings(&["answer.txt".into()]))]);
+        let mut policy = args.clone();
+        for (key, value) in [("scoped_inputs", util::strings(&[])), ("check_inputs", util::obj(vec![])), ("write", util::strings(&[]))] {
+            util::set_field(&mut policy, key, value);
+        }
+        assert!(legacy_scope_matches(&base, &args, &policy).unwrap());
+        for (key, value) in [("model", util::s("granted")), ("max_context_bytes", util::n(222_000)), ("return_file", util::s("answer.txt"))] {
+            util::set_field(&mut args, key, value.clone());
+            assert!(!legacy_scope_matches(&base, &args, &policy).unwrap());
+            util::set_field(&mut policy, key, value);
+            assert!(legacy_scope_matches(&base, &args, &policy).unwrap());
+        }
+    }
+
     #[test]
     fn ambiguous_historical_or_corrupt_binding_fails_closed() {
         let root = std::env::temp_dir()

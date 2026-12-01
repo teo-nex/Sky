@@ -29,7 +29,7 @@ TOKEN = ISSUER + "/api/accounts/oauth/token"
 CALLBACK = "/auth/callback"
 SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 PLAN_SCOPES = {"resource.invoke", "chatgpt.tokens.use.direct"}
-PREFERRED_MODELS = ("gpt-6.1-terra", "gpt-6.1-sol", "gpt-6.2-sol")
+PREFERRED_MODELS = ("gpt-6-luna", "gpt-6.1-terra")
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -342,13 +342,13 @@ class Session:
 
 def select_model(session, selected):
     options = session.models()
-    model = selected or next((candidate for candidate in PREFERRED_MODELS if candidate in options), None)
+    model = selected if selected is not None else next((candidate for candidate in PREFERRED_MODELS if candidate in options), None)
     if model in options:
         return model
     if not options:
         raise ValueError("This ChatGPT plan did not offer any Sky models.")
     available = options[:30]
-    if not selected and sys.stdin.isatty():
+    if selected is None and sys.stdin.isatty():
         print("Choose a worker model available on your ChatGPT plan.")
         for index, option in enumerate(available, start=1):
             print(f"[{index}] {option}")

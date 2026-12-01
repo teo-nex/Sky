@@ -6,7 +6,7 @@
 
 1. Распакуйте архив целиком. Запустите **Install Sky.command** на Mac, **Install Sky.cmd** на Windows или **./install-sky.sh** в Linux.
 2. На Mac Sky использует встроенную песочницу macOS. На Windows и Linux установщик проверяет контейнерный движок и при необходимости предлагает установить Docker. Python входит в пакет.
-3. В открывшейся странице OpenAI войдите в ChatGPT и подтвердите подключение. В контейнерном режиме Sky может параллельно скачивать закреплённый образ воркера. Если рекомендуемой модели нет в каталоге, установщик предложит выбрать доступную. Sky использует [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source).
+3. В открывшейся странице OpenAI войдите в ChatGPT и подтвердите подключение. В контейнерном режиме Sky может параллельно скачивать закреплённый образ воркера. Для новой установки Sky выбирает `gpt-6-luna`, затем `gpt-6.1-terra`, если Luna отсутствует в каталоге. Если обе недоступны, выберите модель из списка или передайте `--model ИМЯ`. Sol требует явного выбора. При повторном запуске установщик сохраняет настроенную модель. Sky использует [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source).
 4. Дождитесь сообщения **Sky is ready**. `doctor` проверяет целостность, запуск песочницы, свободное место и наличие выбранной модели в каталоге вашей сессии. Он не запускает заданий и не расходует токены модели. Установщик напечатает команду для однократного подключения Sky к агенту.
 
 Установщик работает в каталоге текущего пользователя. Повторный запуск сверяет файлы и продолжает работу с этой же установкой. Для установки без авторизации и проверки песочницы передайте установщику **--install-only**, для отдельного входа через браузер — **--login-only**.
@@ -65,6 +65,6 @@ sky benchmark --against codex --codex-home ПУТЬ --model МОДЕЛЬ --allow
 
 ## English quick start
 
-Extract the archive and run the installer. Apple Silicon uses the macOS sandbox by default. Windows and Linux reuse a compatible engine or offer Docker setup where supported. Sign in to ChatGPT and wait for **Sky is ready**. Run the printed **agent-config --codex** command once, or use **agent-config** to get the stdio settings for another MCP client. Reopen your agent, open any project and ask it to use Sky. To set an ongoing preference, put the generated prompt in the agent’s global instructions.
+Extract the archive and run the installer. Apple Silicon uses the macOS sandbox by default. Windows and Linux reuse a compatible engine or offer Docker setup where supported. New installations prefer `gpt-6-luna`, followed by `gpt-6.1-terra`. Select Sol or another listed model explicitly. Sign in to ChatGPT and wait for **Sky is ready**. Run the printed **agent-config --codex** command once, or use **agent-config** to get the stdio settings for another MCP client. Reopen your agent, open any project and ask it to use Sky. To set an ongoing preference, put the generated prompt in the agent’s global instructions.
 
 The package bundles [Astral standalone CPython 3.12.16](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110) and its accompanying licenses. The Windows package includes the interpreter for Sky. GUI libraries and Python development tools stay outside the installer.

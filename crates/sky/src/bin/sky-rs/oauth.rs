@@ -453,6 +453,8 @@ pub fn models(base: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
+pub const PREFERRED_MODEL: &str = "gpt-6-luna";
+
 pub fn select_model(catalog: &[String], requested: Option<&str>) -> Result<String, String> {
     let available = |name: &str| catalog.iter().any(|m| m == name);
     if let Some(name) = requested {
@@ -460,12 +462,12 @@ pub fn select_model(catalog: &[String], requested: Option<&str>) -> Result<Strin
             .then(|| name.to_owned())
             .ok_or_else(|| format!("Model {name} is not listed for this account"));
     }
-    ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6.2-sol"]
+    [PREFERRED_MODEL, "gpt-6.1-terra"]
         .into_iter()
         .find(|name| available(name))
         .map(str::to_owned)
         .ok_or_else(|| {
-            "No preferred ChatGPT model is listed. Choose one from chatgpt-models with --model"
+            "Luna and Terra are unavailable. Choose a listed model explicitly with --model (see chatgpt-models)"
                 .into()
         })
 }
@@ -522,6 +524,17 @@ pub fn logout(base: &Path) -> Result<bool, String> {
 mod audit_session_tests {
     use super::*;
     use super::super::util;
+    #[test]
+    fn chatgpt_catalog_prefers_luna_then_terra_and_requires_explicit_sol() {
+        let catalog: Vec<String> = ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"]
+            .into_iter().map(str::to_owned).collect();
+        assert_eq!(select_model(&catalog, None).unwrap(), "gpt-6-luna");
+        assert_eq!(select_model(&catalog[..3], None).unwrap(), "gpt-6.1-terra");
+        assert!(select_model(&catalog[..2], None).unwrap_err().contains("--model"));
+        assert_eq!(select_model(&catalog[..2], Some("gpt-6.2-sol")).unwrap(), "gpt-6.2-sol");
+        assert!(select_model(&catalog[..2], Some("gpt-6-luna")).is_err());
+    }
+
     #[test]
     fn logout_repeats_only_recorded_revocation_status() {
         let dir = util::TempDir::new().unwrap();

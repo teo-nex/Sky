@@ -35,7 +35,7 @@ fn new_run_id() -> Result<String, String> {
     ))
 }
 
-fn run_event(trace: &Path, event: &str, fields: Vec<(&str, JsonValue)>) {
+pub(super) fn run_event(trace: &Path, event: &str, fields: Vec<(&str, JsonValue)>) {
     let ts_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
@@ -79,7 +79,7 @@ fn parse_check_timeout(opts: &Opts) -> Result<u64, String> {
     Ok(timeout)
 }
 
-fn parse_max_context_bytes(opts: &Opts) -> Result<u64, String> {
+pub(super) fn parse_max_context_bytes(opts: &Opts) -> Result<u64, String> {
     let max = sky::sealed::MAX_CONTEXT_BUDGET;
     let value: u64 = match opts.one("max-context-bytes") {
         None => sky::sealed::DEFAULT_CONTEXT_BUDGET,
@@ -569,6 +569,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         0o600,
     )?;
 
+    if let Some(active) = &bridge {
+        active.trace.set(trace.clone()).map_err(|_| "Provider trace already set")?;
+    }
     let (exit_code, timed_out, cancelled) = spawn_worker(
         &run,
         &trace,

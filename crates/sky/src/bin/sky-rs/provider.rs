@@ -50,6 +50,7 @@ impl Upstream {
 }
 
 pub struct Bridge {
+    pub trace: Arc<std::sync::OnceLock<PathBuf>>,
     pub url: String,
     pub token: String,
     pub omit_none_effort: bool,
@@ -125,13 +126,16 @@ impl Bridge {
         let model = model.to_owned();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let trace = Arc::new(std::sync::OnceLock::new());
+        let server_trace = Arc::clone(&trace);
         let thread = std::thread::Builder::new()
             .name("sky-provider-bridge".into())
-            .spawn(move || serve(listener, &bearer, &model, upstream, budget, flag))
+            .spawn(move || serve(listener, &bearer, &model, upstream, budget, flag, server_trace))
             .map_err(|_| "Cannot start provider bridge")?;
         Ok(Self {
             url: format!("http://127.0.0.1:{port}/v1"),
             token,
+            trace,
             omit_none_effort,
             port,
             stop,
@@ -147,6 +151,7 @@ fn serve(
     upstream: Upstream,
     budget: Duration,
     stop: Arc<AtomicBool>,
+    trace: Arc<std::sync::OnceLock<PathBuf>>,
 ) {
     // The conversation and turn counter are shared: ChatGPT continuity is
     // per-bridge, and the turn budget is global. Connections themselves run
@@ -175,8 +180,9 @@ fn serve(
         let upstream = upstream.clone();
         let bearer = bearer.clone();
         let model = model.clone();
+        let trace = Arc::clone(&trace);
         std::thread::spawn(move || {
-            serve_connection(socket, &bearer, &model, &upstream, budget, &shared);
+            serve_connection(socket, &bearer, &model, &upstream, budget, &shared, trace.get().map(PathBuf::as_path));
         });
     }
 }
@@ -188,6 +194,7 @@ fn serve_connection(
     upstream: &Upstream,
     budget: Duration,
     shared: &std::sync::Mutex<(super::responses::Conversation, usize)>,
+    trace: Option<&std::path::Path>,
 ) {
     let _ = socket.set_read_timeout(Some(LOCAL_TIMEOUT));
     let _ = socket.set_write_timeout(Some(LOCAL_TIMEOUT));
@@ -238,7 +245,7 @@ fn serve_connection(
                     return;
                 }
                 *turns += 1;
-                conversation.turn(base, &body, deadline)
+                conversation.turn(base, &body, deadline, trace)
             };
             match result {
                 Ok((status, wire)) => {

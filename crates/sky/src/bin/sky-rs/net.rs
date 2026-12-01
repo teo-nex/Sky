@@ -618,12 +618,33 @@ pub fn exchange_with_limit(
     deadline: Instant,
     body_limit: usize,
 ) -> Result<Response, NetError> {
+    let transport = connect_for_request(url, deadline)?;
+    exchange_connected(transport, method, url, headers, body, deadline, body_limit)
+}
+
+// This stage never writes the upstream HTTP request, even through a CONNECT proxy.
+pub(super) fn connect_for_request(url: &Url, deadline: Instant) -> Result<Transport, NetError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(NetError::timeout("request budget exhausted"));
     }
-    let mut transport = connect(url, remaining.min(Duration::from_secs(10)))
-        .map_err(|e| if e.contains("timed out") { NetError::timeout(e) } else { NetError::connect(e) })?;
+    connect(url, remaining.min(Duration::from_secs(10)))
+        .map_err(|e| if e.contains("timed out") { NetError::timeout(e) } else { NetError::connect(e) })
+}
+
+pub(super) fn exchange_connected(
+    mut transport: Transport,
+    method: &str,
+    url: &Url,
+    headers: &[(String, String)],
+    body: &[u8],
+    deadline: Instant,
+    body_limit: usize,
+) -> Result<Response, NetError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(NetError::timeout("request budget exhausted"));
+    }
     transport.set_timeouts(remaining);
     write_request(&mut transport, method, url, headers, body)
         .map_err(|e| classify(&e))?;

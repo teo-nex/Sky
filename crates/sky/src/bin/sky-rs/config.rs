@@ -189,7 +189,7 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
     let model = opts
         .one("model")
         .or(preset.then_some("deepseek-v4.1-flash"))
-        .or(opts.flag("chatgpt").then_some("gpt-6.2-sol"))
+        .or(opts.flag("chatgpt").then_some(super::oauth::PREFERRED_MODEL))
         .ok_or("Use setup --model to select a provider model.")?
         .to_string();
     let api_key_env = opts
@@ -714,6 +714,24 @@ mod tests {
         }).unwrap();
         assert_eq!(result.get("credentials_saved").unwrap().as_bool(), Some(saved.is_file()));
         assert!(saved.is_file());
+    }
+
+    #[test]
+    fn chatgpt_setup_preserves_existing_model_on_reinstall() {
+        let temp = util::TempDir::new().unwrap();
+        let base = temp.path().join("install");
+        super::super::install::install(&base, None).unwrap();
+        let mut opts = Opts::default();
+        opts.flags.insert("chatgpt".into());
+        opts.values.insert("engine".into(), vec!["host".into()]);
+        opts.values.insert("model".into(), vec!["gpt-6.2-sol".into()]);
+        setup_with_catalog(&base, &opts, |_| Ok(vec!["gpt-6.2-sol".into()])).unwrap();
+        let old = std::fs::read(base.join("config.json")).unwrap();
+        opts.values.remove("model");
+        let err = setup_with_catalog(&base, &opts, |_| panic!("already configured")).unwrap_err();
+        assert!(err.contains("Already configured"));
+        assert_eq!(std::fs::read(base.join("config.json")).unwrap(), old);
+        assert_eq!(load(&base).unwrap().model, "gpt-6.2-sol");
     }
 
     #[test]

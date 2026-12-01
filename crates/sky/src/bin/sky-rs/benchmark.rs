@@ -1,6 +1,7 @@
 //! Opt-in two-arm comparison using a dedicated Codex profile and disposable projects.
 use super::{Opts, agent, config, engine, guided, unique_id, util};
 use sky::json::JsonValue;
+use sky::reasoning_routing::LEVELS;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -289,16 +290,27 @@ fn exact_fixture(root: &Path, contents: &[u8], git_project: bool) -> bool {
     sample && (git == git_project)
 }
 
-/// Same set the core model configuration parser accepts
-/// (`model_client::Config::parse`); rejected before any model-backed arm starts.
-const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// Route receipts describe the serialized client request. The provider does
+/// not report the reasoning level it actually selected.
+fn worker_reasoning(configured: &str, details: &JsonValue) -> JsonValue {
+    util::obj(vec![
+        ("configured", util::s(configured)),
+        (
+            "recorded_request_fields",
+            nested(details, &["worker_telemetry", "reasoning_request_fields"])
+                .cloned()
+                .unwrap_or(JsonValue::Null),
+        ),
+        ("provider_selected", JsonValue::Null),
+    ])
+}
 
 pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
     if let Some(effort) = opts.one("reasoning-effort") {
-        if !EFFORTS.contains(&effort) {
+        if !LEVELS.contains(&effort) {
             return Err(format!(
                 "Invalid reasoning effort; use one of {}",
-                EFFORTS.join(", ")
+                LEVELS.join(", ")
             ));
         }
     }
@@ -441,11 +453,13 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
         ("sky_version", util::s(super::VERSION)),
         ("codex_model_requested", util::s(model)),
         ("codex_reasoning_effort", util::s(effort)),
+        ("codex_reasoning_effort_requested", util::s(effort)),
         ("worker_model_configured", util::s(cfg.model.clone())),
         (
             "worker_reasoning_effort",
             util::s(cfg.reasoning_effort.clone()),
         ),
+        ("worker_reasoning", worker_reasoning(&cfg.reasoning_effort, details)),
         ("codex", a),
         ("codex_sky", b),
         ("sky_minus_codex_tokens", sky_minus_codex_tokens),
@@ -464,6 +478,24 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
 #[cfg(test)]
 mod audit_grading_tests {
     use super::*;
+
+    #[test]
+    fn reasoning_effort_report_distinguishes_config_and_provider_decision() {
+        let counts = util::obj(vec![
+            ("included", util::obj(vec![])), ("omitted", util::n(6)), ("unknown", util::n(0)),
+        ]);
+        let details = util::obj(vec![("worker_telemetry", util::obj(vec![
+            ("reasoning_request_fields", counts.clone()),
+        ]))]);
+        let report = worker_reasoning("none", &details);
+        assert_eq!(report.get("configured").and_then(JsonValue::as_str), Some("none"));
+        assert_eq!(report.get("recorded_request_fields"), Some(&counts));
+        assert_eq!(report.get("provider_selected"), Some(&JsonValue::Null));
+        let legacy = worker_reasoning("high", &JsonValue::Null);
+        assert_eq!(legacy.get("recorded_request_fields"), Some(&JsonValue::Null));
+        assert_eq!(legacy.get("provider_selected"), Some(&JsonValue::Null));
+    }
+
     #[test]
     fn unrelated_event_size_does_not_change_usage_accounting() {
         let temp = util::TempDir::new().unwrap();

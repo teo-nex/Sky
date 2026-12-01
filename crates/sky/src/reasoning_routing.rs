@@ -3,7 +3,7 @@
 //! MIT attribution is preserved in docs/JEV-REASONING-LICENSE.txt.
 use crate::json::{self, JsonValue as J};
 
-const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const INVALID: &str = "INVALID_CONFIG";
 
 #[derive(Clone, Copy, Default, PartialEq)]

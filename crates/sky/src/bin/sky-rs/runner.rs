@@ -1615,6 +1615,9 @@ fn worker_observations(
     mut observe: impl FnMut(&JsonValue),
 ) -> (u64, JsonValue) {
     let mut attempts = 0u64;
+    let mut included_efforts = BTreeMap::<String, u64>::new();
+    let mut omitted_efforts = 0u64;
+    let mut unknown_efforts = 0u64;
     let mut measured = 0u64;
     let mut total = 0u64;
     let mut peak = 0u64;
@@ -1645,6 +1648,15 @@ fn worker_observations(
             let stage = event.get("stage").and_then(JsonValue::as_str);
             if kind == "reasoning_route" {
                 attempts = attempts.saturating_add(1);
+                // This receipt describes the serialized client request. A literal
+                // "none" is distinct from an absent field and from a legacy receipt.
+                match event.get("effective_effort") {
+                    Some(JsonValue::Null) => omitted_efforts += 1,
+                    Some(JsonValue::String(level)) if sky::reasoning_routing::LEVELS.contains(&level.as_str()) => {
+                        *included_efforts.entry(level.clone()).or_default() += 1;
+                    }
+                    _ => unknown_efforts += 1,
+                }
                 if let Some(size) = event
                     .get("request_bytes")
                     .and_then(JsonValue::as_u64)
@@ -1733,6 +1745,14 @@ fn worker_observations(
         ),
         ("measured_requests".to_string(), n(measured)),
     ];
+    if attempts > 0 {
+        telemetry.push(("reasoning_request_fields".into(), obj(vec![
+            ("included", JsonValue::Object(included_efforts.into_iter()
+                .map(|(level, count)| (level, n(count))).collect())),
+            ("omitted", n(omitted_efforts)),
+            ("unknown", n(unknown_efforts)),
+        ])));
+    }
     if let Some(diagnostic) = diagnostic {
         telemetry.push(("diagnostic".to_string(), diagnostic));
     }
@@ -2143,6 +2163,29 @@ mod tests {
             let (_, telemetry) = worker_observations(&path, Some(error), |_| {});
             assert_eq!(telemetry.get("diagnostic"), Some(&obj(vec![("http_status", n(status))])));
         }
+    }
+
+    #[test]
+    fn reasoning_effort_receipts_preserve_omission_and_explicit_values() {
+        let temp = util::TempDir::new().unwrap();
+        let log = temp.path().join("stderr.log");
+        fs::write(&log, concat!(
+            "{\"event\":\"reasoning_route\",\"requested_effort\":\"none\",\"effective_effort\":null}\n",
+            "{\"event\":\"reasoning_route\",\"effective_effort\":\"none\"}\n",
+            "{\"event\":\"reasoning_route\",\"effective_effort\":\"high\"}\n",
+            "{\"event\":\"reasoning_route\",\"effective_effort\":\"high\"}\n",
+            "{\"event\":\"reasoning_route\"}\n",
+            "{\"event\":\"reasoning_route\",\"effective_effort\":\"unexpected\"}\n",
+        )).unwrap();
+        let (attempts, telemetry) = worker_observations(&log, None, |_| {});
+        assert_eq!(attempts, 6);
+        assert_eq!(telemetry.get("reasoning_request_fields"), Some(&obj(vec![
+            ("included", obj(vec![("high", n(2)), ("none", n(1))])),
+            ("omitted", n(1)),
+            ("unknown", n(2)),
+        ])));
+        fs::write(&log, "").unwrap();
+        assert!(worker_observations(&log, None, |_| {}).1.get("reasoning_request_fields").is_none());
     }
 
     #[test]

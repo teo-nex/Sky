@@ -1189,12 +1189,13 @@ pub fn run_with_feedback(
                                     | "code_browser"
                                     | "code_computer"
                                     | "code_tools"
+                                    | "code_compute"
                             );
                             let code = res.get("code").and_then(|v| v.as_str());
                             let is_inv = code == Some("INVALID_ARGUMENTS");
                             let is_edit_precondition = matches!(call.name.as_str(), "code_change" | "code_write")
                                 && matches!(code, Some("PATCH_NOT_UNIQUE" | "STALE_READ" | "FILE_EXISTS" | "FILE_NOT_FOUND"));
-                            let is_read_precondition = call.name.as_str() == "code_read"
+                            let is_read_precondition = matches!(call.name.as_str(), "code_read" | "code_compute")
                                 && matches!(code, Some("FILE_NOT_FOUND" | "STALE_READ"));
                             // Scope rejection remains enforced. Only denied reads/searches
                             // may return feedback so the model can choose an admitted input.
@@ -1202,7 +1203,7 @@ pub fn run_with_feedback(
                             // A denied read/search returns no project bytes and cannot
                             // expand the scope. Keep the session alive so the model can
                             // correct its path instead of losing the whole turn.
-                            let is_denied_read = matches!(call.name.as_str(), "code_read" | "code_search")
+                            let is_denied_read = matches!(call.name.as_str(), "code_read" | "code_search" | "code_compute")
                                 && matches!(code, Some("DENIED" | "INVALID_UTF8"));
                             (is_official && is_inv) || is_edit_precondition || is_read_precondition || is_denied_read
                         } else if n == 7 {
@@ -1696,12 +1697,13 @@ pub fn run_resume(
                                     | "code_browser"
                                     | "code_computer"
                                     | "code_tools"
+                                    | "code_compute"
                             );
                             let code = res.get("code").and_then(|v| v.as_str());
                             let is_inv = code == Some("INVALID_ARGUMENTS");
                             let is_edit_precondition = matches!(call.name.as_str(), "code_change" | "code_write")
                                 && matches!(code, Some("PATCH_NOT_UNIQUE" | "STALE_READ" | "FILE_EXISTS" | "FILE_NOT_FOUND"));
-                            let is_read_precondition = call.name.as_str() == "code_read"
+                            let is_read_precondition = matches!(call.name.as_str(), "code_read" | "code_compute")
                                 && matches!(code, Some("FILE_NOT_FOUND" | "STALE_READ"));
                             // Scope rejection remains enforced. Only denied reads/searches
                             // may return feedback so the model can choose an admitted input.
@@ -1709,7 +1711,7 @@ pub fn run_resume(
                             // A denied read/search returns no project bytes and cannot
                             // expand the scope. Keep the session alive so the model can
                             // correct its path instead of losing the whole turn.
-                            let is_denied_read = matches!(call.name.as_str(), "code_read" | "code_search")
+                            let is_denied_read = matches!(call.name.as_str(), "code_read" | "code_search" | "code_compute")
                                 && matches!(code, Some("DENIED" | "INVALID_UTF8"));
                             (is_official && is_inv) || is_edit_precondition || is_read_precondition || is_denied_read
                         } else if n == 7 {

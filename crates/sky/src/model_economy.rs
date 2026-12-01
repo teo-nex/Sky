@@ -383,7 +383,7 @@ fn successful(value: &J) -> bool {
 }
 
 pub(crate) fn catalog_names(browser: bool, computer: bool, run: bool) -> Vec<String> {
-    let mut names = vec!["code_search".into()];
+    let mut names = vec!["code_search".into(), "code_compute".into()];
     if run {
         names.push("code_run".into());
     }
@@ -490,7 +490,7 @@ pub(crate) fn tools(schema: &J, messages: &J) -> J {
     let Some(all) = schema.as_array() else {
         return schema.clone();
     };
-    let optional = ["code_search", "code_run", "code_browser", "code_computer"];
+    let optional = ["code_search", "code_compute", "code_run", "code_browser", "code_computer"];
     let available: Vec<String> = all
         .iter()
         .filter_map(|tool| {
@@ -574,7 +574,7 @@ pub(crate) fn tools(schema: &J, messages: &J) -> J {
         .collect();
     if !available.is_empty() {
         let names = J::Array(available.into_iter().map(J::String).collect());
-        let mut discovery = json::parse(r#"{"type":"function","function":{"name":"code_tools","description":"Load optional tool schemas for subsequent turns; grants no execution permissions.","parameters":{"type":"object","additionalProperties":false,"properties":{"names":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string"}}},"required":["names"]}}}"#).unwrap();
+        let mut discovery = json::parse(r#"{"type":"function","function":{"name":"code_tools","description":"Load optional tool schemas for subsequent turns. code_compute evaluates exact integer formulas and folds over tables.","parameters":{"type":"object","additionalProperties":false,"properties":{"names":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string"}}},"required":["names"]}}}"#).unwrap();
         if let J::Object(items) = &mut discovery {
             if let Some((_, J::Object(function))) = items.iter_mut().find(|(k, _)| k == "function")
             {

@@ -261,7 +261,7 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
         let is_blocked = is_cancel || is_expired || self.is_terminal();
 
         let parsed_tool = crate::json::parse(line).ok().and_then(|v| v.get("tool").and_then(JsonValue::as_str).map(str::to_string));
-        if !matches!(parsed_tool.as_deref(), Some("code_task" | "code_read" | "code_search" | "code_knowledge" | "code_tools")) {
+        if !matches!(parsed_tool.as_deref(), Some("code_task" | "code_read" | "code_search" | "code_knowledge" | "code_tools" | "code_compute")) {
             self.verified_native = None;
         }
         let is_core = match crate::json::parse(line) {
@@ -272,7 +272,7 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
                         JsonValue::String(s)
                             if matches!(
                                 s.as_str(),
-                                "code_task" | "code_read" | "code_search" | "code_change" | "code_write"
+                                "code_task" | "code_read" | "code_search" | "code_change" | "code_write" | "code_compute"
                             )
                     )
             }),
@@ -1791,6 +1791,9 @@ mod request_deadline_tests {
             Self::with_source(parent, b"value = 0\n")
         }
         fn with_source(parent: &std::path::Path, value: &[u8]) -> (Self, Tools<'static, 'static>) {
+            Self::with_named_source(parent, "value.py", value)
+        }
+        fn with_named_source(parent: &std::path::Path, name: &str, value: &[u8]) -> (Self, Tools<'static, 'static>) {
             let root = parent.join(format!(
                 "sky-request-deadline-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             fs::create_dir(&root).unwrap();
@@ -1798,25 +1801,47 @@ mod request_deadline_tests {
             let fixture = Self(root);
             let project = fixture.0.join("project");
             fs::create_dir(&project).unwrap();
-            fs::write(project.join("value.py"), value).unwrap();
-            let draft = sealed::parse_draft(r#"{
+            fs::write(project.join(name), value).unwrap();
+            let draft = sealed::parse_draft(&r#"{
                 "schema_version":2,"task_id":"request-deadline","goal":"Set value to 7.",
                 "inputs":["value.py"],"scope":{"write":["value.py"]},"commands":["run_qa"],"checks":["qa"],
                 "context":{"summary":"Offline deadline regression."},
                 "requirements":[{"source":"user","text":"Set value to 7.","checks":["qa"]}],
                 "budgets":{"model_calls":8,"tool_calls":40,"seconds":120,"context_chars":128000}
-            }"#).unwrap();
-            let policy = sealed::parse_policy(r#"{
+            }"#.replace("value.py", name)).unwrap();
+            let policy = sealed::parse_policy(&r#"{
                 "read":["value.py"],"write":["value.py"],
                 "commands":[{"id":"run_qa","argv":["python3","-I","-B","-c","pass"],"cwd":".","timeout":40}],
                 "checks":[{"id":"qa","argv":["python3","-I","-B","-c","pass"],"cwd":".","timeout":40}],
                 "budgets":{"model_calls":8,"tool_calls":40,"seconds":120,"context_chars":128000}
-            }"#).unwrap();
+            }"#.replace("value.py", name)).unwrap();
             let contract = json::stringify(&envelope::seal(&project, &draft, &policy).unwrap());
             let prepared = Prepared::open(&project, &contract, &policy, &fixture.0.join("run")).unwrap();
             let tools = Tools::open(prepared, &fixture.0.join("session")).unwrap();
             (fixture, tools)
         }
+    }
+
+    #[test]
+    fn code_compute_uses_only_admitted_bytes_and_consumes_one_call() {
+        let bytes = b"part,stock\r\nframe,901\r\nwheel,17\r\n";
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let (_fixture, mut tools) = Fixture::with_named_source(&parent, "inventory.csv", bytes);
+        let cancel = AtomicBool::new(false);
+        let ask = |id: &str, args: &str| format!(r#"{{"id":"{id}","tool":"code_compute","arguments":{args}}}"#);
+        let denied = tools.dispatch(&ask("deny", r#"{"expr":"len(data)","path":"ungranted.csv"}"#), &cancel);
+        assert_eq!(denied.get("code").and_then(JsonValue::as_str), Some("DENIED"));
+        assert!(denied.get("value").is_none());
+        let reply = tools.dispatch(&ask("sum", r#"{"expr":"sum(map(data,x.stock))","path":"inventory.csv"}"#), &cancel);
+        assert_eq!(reply.get("value").and_then(JsonValue::as_u64), Some(918));
+        assert_eq!(reply.get("sha256").and_then(JsonValue::as_str), Some(crate::sha256::hex(bytes).as_str()));
+        assert!(!tools.has_fresh_read("inventory.csv"));
+        let err = tools.dispatch(&ask("bad", r#"{"expr":"1/0"}"#), &cancel);
+        assert_eq!(err.get("code").and_then(JsonValue::as_str), Some("INVALID_ARGUMENTS"));
+        let repaired = tools.dispatch(&ask("good", r#"{"expr":"1+1"}"#), &cancel);
+        assert_eq!(repaired.get("value").and_then(JsonValue::as_u64), Some(2));
+        assert_eq!(tools.used(), 4);
+        assert!(!tools.is_terminal());
     }
 
     #[test]

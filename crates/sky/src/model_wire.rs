@@ -209,7 +209,7 @@ pub(crate) fn render_in_place(view: &mut J) {
                     for call in items {
                         let name = call.get("function").and_then(|f| f.get("name")).and_then(J::as_str);
                         if let (Some(id), Some(name)) = (call.get("id").and_then(J::as_str), name) {
-                            if matches!(name, "code_read" | "code_change" | "code_write" | "code_search" | "code_run" | "code_verify" | "code_task") {
+                            if matches!(name, "code_read" | "code_change" | "code_write" | "code_search" | "code_run" | "code_verify" | "code_task" | "code_compute") {
                                 calls.push((id.to_string(), name.to_string()));
                             }
                         }

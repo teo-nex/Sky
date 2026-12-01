@@ -10,7 +10,7 @@ use crate::stream_turn::Turn;
 use crate::tool_call_id;
 use crate::worker_tools::Tools;
 
-pub const TOOL_NAMES: [&str; 11] = [
+pub const TOOL_NAMES: [&str; 12] = [
     "code_read",
     "code_search",
     "code_change",
@@ -20,6 +20,7 @@ pub const TOOL_NAMES: [&str; 11] = [
     "code_task",
     "code_knowledge",
     "code_tools",
+    "code_compute",
     "code_browser",
     "code_computer",
 ];

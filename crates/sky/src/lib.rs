@@ -33,6 +33,7 @@ pub mod json;
 pub mod live_log;
 pub mod mcp_server;
 pub mod model_client;
+mod model_compute;
 pub mod native_cli;
 pub mod tool_json_recovery;
 pub mod reasoning_routing;

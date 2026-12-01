@@ -181,6 +181,18 @@ pub fn tool_schema() -> JsonValue {
   {
     "type": "function",
     "function": {
+      "name": "code_compute",
+      "description": "Evaluate exact signed integers (128-bit). expr: optional name=expr; bindings then a final integer or integer list. Lists [a,b], 0-based indexing, + - * / % (division truncates), comparisons, if(test,yes,no), range(n), len/sum/min/max(list), set(list,index,value), map(list,expr) with x,i, fold(list,initial,expr) with acc,x,i. Optional granted JSON or header CSV/TSV file becomes data; access row.field or row[key]. Integer strings compare numerically.",
+      "parameters": {
+        "type":"object","additionalProperties":false,
+        "properties":{"expr":{"type":"string","maxLength":4096},"path":{"type":"string"}},
+        "required":["expr"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
       "name": "code_verify",
       "description": "Run ALL selected checks. {} or optional reason metadata; id/all invalid. Set complete:true only when the whole task is done: if every selected check passes, conclude without another model turn. Failed checks keep the loop open. This does not skip independent review or protected delivery.",
       "parameters": {

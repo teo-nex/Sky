@@ -620,7 +620,7 @@ pub fn validate_resume_layout(
                         };
                         match n {
                             "code_read" | "code_search" | "code_change" | "code_write" | "code_run"
-                            | "code_verify" | "code_task" | "code_browser" | "code_computer" | "code_tools" => name_seen = true,
+                            | "code_verify" | "code_task" | "code_browser" | "code_computer" | "code_tools" | "code_compute" => name_seen = true,
                             _ => return Err(INVALID_ARGUMENT),
                         }
                     }
@@ -895,6 +895,12 @@ pub fn validate_resume_arguments(
                 .map_err(|_| INVALID_ARGUMENT)?;
             return validate_resume_arguments(name, &crate::json::stringify(&single), max_bytes);
         }
+    }
+
+    if name == "code_compute" {
+        let parsed = crate::json::parse(arguments).map_err(|_| INVALID_ARGUMENT)?;
+        if crate::json::stringify(&parsed) != arguments { return Err(INVALID_ARGUMENT); }
+        return crate::model_compute::arguments(&parsed).map(|_| ()).map_err(|_| INVALID_ARGUMENT);
     }
 
     if name == "code_tools" {
@@ -1283,8 +1289,8 @@ pub fn validate_resume(
                         }
                     }
 
-                    // A failed mutation is history, not permission to execute malformed arguments.
-                    if fn_name == "code_write"
+                    // Keep a rejected call in history so its arguments can be corrected.
+                    if matches!(fn_name, "code_write" | "code_compute")
                         || (cfg!(feature = "study-atomic-edits") && fn_name == "code_change") {
                         if let Some(res_msg) = arr.get(i + 1 + call_idx) {
                             if res_msg.get("role").and_then(JsonValue::as_str) == Some("tool")

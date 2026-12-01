@@ -1154,6 +1154,7 @@ enum RvTool {
     CodeTask,
     CodeUi,
     CodeTools,
+    Compute,
 }
 fn rv_tool(name: &str) -> Result<RvTool, &'static str> {
     match name {
@@ -1166,6 +1167,7 @@ fn rv_tool(name: &str) -> Result<RvTool, &'static str> {
         "code_task" => Ok(RvTool::CodeTask),
         "code_ui" => Ok(RvTool::CodeUi),
         "code_tools" => Ok(RvTool::CodeTools),
+        "code_compute" => Ok(RvTool::Compute),
         "code_browser" => Ok(RvTool::CodeUi),
         "code_computer" => Ok(RvTool::CodeUi),
         _ => Err(PROTOCOL_ERROR),
@@ -1286,6 +1288,12 @@ pub fn validate(
     max_bytes: usize,
 ) -> Result<(), &'static str> {
     validate_budget(max_bytes)?;
+    if call.name == "code_compute" && result.get("ok").and_then(RVJ::as_bool) == Some(true) {
+        rv_tool_call_id(&call.id)?;
+        pr_public_checks(public_checks, max_bytes)?;
+        canonical_len(result, max_bytes)?;
+        return crate::model_compute::validate_success(call, result);
+    }
     if call.name == "code_tools" {
         validate_budget(max_bytes)?;
         rv_tool_call_id(&call.id)?;
@@ -1490,7 +1498,7 @@ pub fn validate(
                 }
                 rt_task_shape(act, result, max_bytes)?;
             }
-            RvTool::CodeUi | RvTool::CodeTools => return Err(PROTOCOL_ERROR),
+            RvTool::CodeUi | RvTool::CodeTools | RvTool::Compute => return Err(PROTOCOL_ERROR),
         }
     } else {
         match tool {
@@ -1537,7 +1545,8 @@ pub fn validate(
             | RvTool::CodeVerify
             | RvTool::CodeTask
             | RvTool::CodeUi
-            | RvTool::CodeTools => {
+            | RvTool::CodeTools
+            | RvTool::Compute => {
                 let kvs = pr_object(result, RV_F_ERR4, max_bytes)?;
                 let id_len = rv_str_len(pr_field(kvs, "id")?)?;
                 admit_raw_len(id_len, max_bytes)?;
@@ -1772,7 +1781,7 @@ pub fn validate(
                     _ => return Err(PROTOCOL_ERROR),
                 }
             }
-            RvTool::CodeUi | RvTool::CodeTools => return Err(PROTOCOL_ERROR),
+            RvTool::CodeUi | RvTool::CodeTools | RvTool::Compute => return Err(PROTOCOL_ERROR),
         }
     } else {
         let code_str = pr_string(pr_field(root_kvs, "code")?, 64, max_bytes)?;
@@ -1812,6 +1821,9 @@ fn trusted_error_hint(call: &crate::stream_turn::ToolCall, code: &str, message: 
         if let Some(hint) = crate::atomic_edits::trusted_failure_message(&call.arguments, message) {
             return Some(hint);
         }
+    }
+    if call.name == "code_compute" && code == "INVALID_ARGUMENTS" {
+        return crate::model_compute::trusted_hint(message).map(str::to_string);
     }
     if call.name == "code_read" && code == "INVALID_ARGUMENTS" && call.arguments.get("cursor").is_none() {
         let start = call.arguments.get("start")?.as_u64()?;
@@ -2317,6 +2329,30 @@ mod recovery_hint_tests {
                 ("tool_call_id".into(), J::String(call.id.clone())),
                 ("content".into(), J::String(json::stringify(result)))]),
         ])
+    }
+
+    #[test]
+    fn code_compute_preserves_success_and_recoverable_error_through_public_history() {
+        let mut call = call("code_compute");
+        call.arguments = json::parse(r#"{"expr":"sum(map(data,x.qty))","path":"stock.csv"}"#).unwrap();
+        let reply = json::parse(&format!(r#"{{"id":"{}","ok":true,"value":401,"path":"stock.csv","sha256":"{}"}}"#,call.id,"a".repeat(64))).unwrap();
+        let projected = project(&call,&reply,&[],128000).unwrap();
+        let messages = history(&call,&projected);
+        validate_public_history(&messages,&[],128000).unwrap();
+        let wire = json::stringify(&crate::model_wire::render(&messages));
+        assert!(wire.contains("401") && !wire.contains(&"a".repeat(64)));
+        let forged = json::parse(&json::stringify(&reply).replace("stock.csv","private.csv")).unwrap();
+        assert!(project(&call,&forged,&[],128000).is_err());
+        let forged = json::parse(&json::stringify(&reply).replace("401","{}")).unwrap();
+        assert!(project(&call,&forged,&[],128000).is_err());
+        for malformed in [r#"{}"#,r#"{"expr":""}"#,r#"{"expr":"1","path":7}"#] {
+            call.arguments = json::parse(malformed).unwrap();
+            let hint = crate::model_compute::arguments(&call.arguments).unwrap_err();
+            let raw = crate::tool_protocol::error_response_with_message(Some(&call.id),"INVALID_ARGUMENTS",Some(hint));
+            let projected = project(&call,&raw,&[],128000).unwrap();
+            assert_eq!(projected.get("message").and_then(J::as_str), Some(hint));
+            validate_public_history(&history(&call,&projected),&[],128000).unwrap();
+        }
     }
 
     #[test]

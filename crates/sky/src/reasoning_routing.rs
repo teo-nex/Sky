@@ -100,7 +100,7 @@ pub fn choose<'a>(mode: Mode, fixed: Option<&'a str>, messages: &J) -> (Option<&
                     if pass { verified = true; failed = false; unknown = false; } else { failed = true; verified = false; }
                 } else if matches!(*name, "write" | "edit" | "code_write" | "code_change" | "code_run") {
                     verified = false;
-                } else if !matches!(*name, "read" | "code_read" | "code_task" | "code_search" | "code_knowledge" | "code_tools") {
+                } else if !matches!(*name, "read" | "code_read" | "code_task" | "code_search" | "code_knowledge" | "code_tools" | "code_compute") {
                     unknown = true;
                 }
             }

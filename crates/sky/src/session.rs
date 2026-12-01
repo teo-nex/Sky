@@ -189,6 +189,7 @@ impl Session {
 
         match req.tool.as_str() {
             "code_task" => self.dispatch_code_task(&req.id, &req.arguments),
+            "code_compute" => crate::model_compute::dispatch(self, &req.id, &req.arguments),
             "code_read" => self.dispatch_code_read(&req.id, &req.arguments, read_limit),
             "code_search" => self.dispatch_code_search(&req.id, &req.arguments),
             "code_change" => crate::session_change::dispatch(self, &req.id, &req.arguments),

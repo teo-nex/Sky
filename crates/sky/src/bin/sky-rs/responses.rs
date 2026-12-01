@@ -10,10 +10,24 @@ const MAX_WIRE: usize = 4 * 1024 * 1024;
 const MAX_REPLY: usize = 256_000;
 const NAMESPACE: &str = "sky";
 
-#[derive(Default)]
 pub struct Conversation {
     reasoning: BTreeMap<String, Vec<JsonValue>>,
     retained: usize,
+    cache_key: Option<String>,
+}
+
+impl Default for Conversation {
+    fn default() -> Self {
+        let mut bytes = [0u8; 16];
+        let cache_key = sky::secutil::fill_random(&mut bytes)
+            .ok()
+            .map(|()| format!("sky-{}", &sky::sha256::hex(&bytes)[..32]));
+        Self {
+            reasoning: BTreeMap::new(),
+            retained: 0,
+            cache_key,
+        }
+    }
 }
 
 fn object(fields: Vec<(&str, JsonValue)>) -> JsonValue {
@@ -104,6 +118,13 @@ impl Conversation {
                 JsonValue::Array(vec![JsonValue::String("reasoning.encrypted_content".into())]),
             ),
         ]);
+        if let Some(cache_key) = &self.cache_key {
+            set(
+                &mut request,
+                "prompt_cache_key",
+                JsonValue::String(cache_key.clone()),
+            );
+        }
         if let Some(limit) = worker.get("max_tokens") {
             if limit.as_u64().filter(|n| *n > 0).is_none() {
                 return Err(400);

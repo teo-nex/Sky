@@ -25,12 +25,12 @@ pub struct Documents {
     pub check_ids: Vec<String>,
 }
 
-fn budgets() -> Budgets {
+fn budgets(context_chars: u64) -> Budgets {
     Budgets {
         model_calls: 32,
         tool_calls: 96,
         seconds: 600,
-        context_chars: 192_000,
+        context_chars,
     }
 }
 
@@ -43,6 +43,35 @@ pub fn build(
     requirement_source: &str,
     goal: &str,
 ) -> Result<Documents, String> {
+    build_with_context(
+        files,
+        writable,
+        commands,
+        timeout,
+        requirement,
+        requirement_source,
+        goal,
+        sky::sealed::DEFAULT_CONTEXT_BUDGET,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_with_context(
+    files: &[String],
+    writable: &[String],
+    commands: &[Vec<String>],
+    timeout: u64,
+    requirement: &str,
+    requirement_source: &str,
+    goal: &str,
+    context_chars: u64,
+) -> Result<Documents, String> {
+    if !(1..=sky::sealed::MAX_CONTEXT_BUDGET).contains(&context_chars) {
+        return Err(format!(
+            "--max-context-bytes must be in 1..{}",
+            sky::sealed::MAX_CONTEXT_BUDGET
+        ));
+    }
     if commands.is_empty() || commands.len() > 16 {
         return Err("Declare 1-16 acceptance checks".into());
     }
@@ -77,7 +106,7 @@ pub fn build(
         .zip(command_ids.iter())
         .map(|(row, id)| PolicyRow { id: id.clone(), ..row.clone() })
         .collect();
-    let budget = budgets();
+    let budget = budgets(context_chars);
     let draft = Draft {
         schema_version: 2,
         task_id: "beta-project".to_string(),
@@ -126,6 +155,10 @@ pub fn seal(
 }
 
 pub fn request(task_text: &str) -> JsonValue {
+    request_with_context(task_text, sky::sealed::DEFAULT_CONTEXT_BUDGET)
+}
+
+pub fn request_with_context(task_text: &str, max_context_bytes: u64) -> JsonValue {
     obj(vec![
         (
             "messages",
@@ -136,7 +169,7 @@ pub fn request(task_text: &str) -> JsonValue {
             obj(vec![
                 ("max_turns", n(32)),
                 ("max_tool_calls", n(96)),
-                ("max_context_bytes", n(192_000)),
+                ("max_context_bytes", n(max_context_bytes)),
             ]),
         ),
         ("timeout_ms", n(600_000)),

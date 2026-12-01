@@ -145,6 +145,15 @@ fn create_registration(base: &Path, opts: &Opts, attached: bool) -> Result<JsonV
     if let Some(session) = opts.one("session-identity") {
         util::set_field(&mut policy, "session", s(session));
     }
+    if opts.one("max-context-bytes").is_some() {
+        let context_bytes = bounded(
+            opts,
+            "max-context-bytes",
+            sky::sealed::DEFAULT_CONTEXT_BUDGET,
+            sky::sealed::MAX_CONTEXT_BUDGET,
+        )?;
+        util::set_field(&mut policy, "max_context_bytes", n(context_bytes));
+    }
     for &(key, file) in NATIVE_PINS {
         if file == "runtime/python.path"
             && !base.join(file).try_exists().map_err(|e| e.to_string())?

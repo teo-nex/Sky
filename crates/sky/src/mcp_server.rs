@@ -112,6 +112,7 @@ struct Policy {
     create: Vec<String>,
     checks: Vec<String>,
     check_timeout: u64,
+    max_context_bytes: Option<u64>,
     max_jobs: usize,
     max_parallel: usize,
 }
@@ -354,6 +355,16 @@ impl Policy {
                 .ok_or_else(|| format!("Invalid policy.{key}"))
         };
         let check_timeout = number("check_timeout")?;
+        let max_context_bytes = match raw.get("max_context_bytes") {
+            None => None,
+            Some(value) => {
+                let n = value
+                    .as_u64()
+                    .filter(|n| (1..=crate::sealed::MAX_CONTEXT_BUDGET).contains(n))
+                    .ok_or("Invalid policy.max_context_bytes")?;
+                Some(n)
+            }
+        };
         let max_jobs = number("max_jobs")?;
         let max_parallel = number("max_parallel")?;
         if !(1..=64).contains(&max_jobs)
@@ -373,6 +384,7 @@ impl Policy {
             create,
             checks,
             check_timeout,
+            max_context_bytes,
             max_jobs: max_jobs as usize,
             max_parallel: max_parallel as usize,
         })
@@ -1327,12 +1339,12 @@ fn host_check_supported(argv: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn contract_budgets() -> Budgets {
+fn contract_budgets(context_chars: u64) -> Budgets {
     Budgets {
         model_calls: 32,
         tool_calls: 96,
         seconds: 600,
-        context_chars: 192_000,
+        context_chars,
     }
 }
 
@@ -1343,6 +1355,7 @@ fn contract_documents(
     writable: &[String],
     commands: &[Vec<String>],
     timeout: u64,
+    context_chars: u64,
     task: &str,
 ) -> Result<(Draft, WorkerContractPolicy), String> {
     if commands.is_empty() || commands.len() > MAX_CHECKS {
@@ -1378,7 +1391,7 @@ fn contract_documents(
             ..row.clone()
         })
         .collect();
-    let budget = contract_budgets();
+    let budget = contract_budgets(context_chars);
     let draft = Draft {
         schema_version: 2,
         task_id: "beta-project".to_string(),
@@ -1463,6 +1476,9 @@ fn preflight_job(policy: &Policy, task: &str) -> Result<(), String> {
         &writable,
         &commands,
         policy.check_timeout,
+        policy
+            .max_context_bytes
+            .unwrap_or(crate::sealed::DEFAULT_CONTEXT_BUDGET),
         task,
     )?;
     crate::envelope::seal(Path::new(&policy.project), &draft, &worker_policy)
@@ -1893,6 +1909,10 @@ fn spawn_job_thread(
             .arg(folder.join("CANCEL"))
             .env("SKY_STATUS_FILE", &status_file)
             .stdin(Stdio::piped());
+        if let Some(max_context_bytes) = policy.max_context_bytes {
+            cmd.arg("--max-context-bytes")
+                .arg(max_context_bytes.to_string());
+        }
 
         for w in &policy.write {
             cmd.arg(format!("--write={w}"));
@@ -2769,6 +2789,7 @@ mod tests {
             create: vec![],
             checks: vec![r#"python3 -I -B -c "print(1)""#.into()],
             check_timeout: 10,
+            max_context_bytes: None,
             max_jobs: 1,
             max_parallel: 1,
         }

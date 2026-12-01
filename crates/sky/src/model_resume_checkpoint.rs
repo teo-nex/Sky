@@ -36,7 +36,7 @@ pub fn validate_binding(
 
     let turns_valid = (limits.max_turns == 0) || (1..=40).contains(&limits.max_turns);
     let tools_valid = (limits.max_tool_calls == usize::MAX) || (1..=128).contains(&limits.max_tool_calls);
-    let context_valid = (1..=192_000).contains(&limits.max_context_bytes);
+    let context_valid = (1..=crate::sealed::MAX_CONTEXT_BUDGET as usize).contains(&limits.max_context_bytes);
 
     if !turns_valid || !tools_valid || !context_valid {
         return Err(RESUME_BINDING_ERROR);

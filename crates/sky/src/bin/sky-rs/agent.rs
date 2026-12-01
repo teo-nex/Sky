@@ -154,6 +154,10 @@ fn create_registration(base: &Path, opts: &Opts, attached: bool) -> Result<JsonV
         )?;
         util::set_field(&mut policy, "max_context_bytes", n(context_bytes));
     }
+    if let Some(model) = opts.one("model") {
+        let resolved = config.with_model(model)?;
+        util::set_field(&mut policy, "model", s(resolved.model));
+    }
     for &(key, file) in NATIVE_PINS {
         if file == "runtime/python.path"
             && !base.join(file).try_exists().map_err(|e| e.to_string())?

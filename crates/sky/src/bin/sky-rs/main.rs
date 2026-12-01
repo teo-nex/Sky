@@ -111,6 +111,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "task-file",
                 "cancel-file",
                 "engine",
+                "model",
                 "read",
                 "include-build-file",
                 "scoped-input-manifest",
@@ -123,7 +124,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
         },
         "work" => CommandSpec {
             booleans: &["prepare"],
-            values: &["base", "workspace", "engine"],
+            values: &["base", "workspace", "engine", "model"],
             positional_run: false,
         },
         "watch" => CommandSpec {
@@ -174,6 +175,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "max-jobs",
                 "max-parallel",
                 "engine",
+                "model",
             ],
             positional_run: false,
         },
@@ -219,6 +221,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "max-jobs",
                 "max-parallel",
                 "engine",
+                "model",
                 "policy",
                 "policy-sha256",
             ],
@@ -425,12 +428,13 @@ options:
   --max-context-bytes 1..512000  worker context budget in bytes (default: 192000)
   --apply                      apply the verified candidate to the project
   --engine ENGINE              installed engine or explicit host
+  --model MODEL                override worker model for this run (default: config.json)
   --scoped                     snapshot only declared inputs
   --exclude-media              omit common media files
   --read PATH                  additional exact scoped input (repeatable)
   --stdio                      use the framed stdio model relay
 "#,
-        "work" => r#"usage: sky-rs work [-h] [--base DIR] [--workspace DIR] [--prepare] [--engine ENGINE]
+        "work" => r#"usage: sky-rs work [-h] [--base DIR] [--workspace DIR] [--prepare] [--engine ENGINE] [--model MODEL]
 
 Run TASK.md with files from Inputs and save a Markdown report. --prepare creates
 the workspace root and Inputs directory without running a task.
@@ -477,6 +481,7 @@ scope options:
   --max-jobs 1..64             job budget (default: 8)
   --max-parallel 1..8          parallel worker limit (default: 2)
   --engine ENGINE              installed engine or explicit host
+  --model MODEL                override worker model for this run (default: config.json)
 
 integration options:
   --codex                      install project Codex MCP settings

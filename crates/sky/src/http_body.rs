@@ -40,6 +40,8 @@ pub struct Decoder {
     state: State,
     status: Option<u16>,
     framing: Option<Framing>,
+    allow_gzip: bool,
+    gzip_encoded: bool,
     header_buf: Vec<u8>,
     headers_bytes_parsed: usize,
     body_bytes_read: usize,
@@ -60,6 +62,8 @@ impl Decoder {
             state: State::Headers,
             status: None,
             framing: None,
+            allow_gzip: false,
+            gzip_encoded: false,
             header_buf: Vec::new(),
             headers_bytes_parsed: 0,
             body_bytes_read: 0,
@@ -69,6 +73,15 @@ impl Decoder {
             chunk_ext_buf: Vec::new(),
             error: None,
         }
+    }
+
+    /// Expose a gzip content coding only to callers that decode it before use.
+    pub fn with_gzip_limit(limit: usize) -> Self {
+        Self { allow_gzip: true, ..Self::with_limit(limit) }
+    }
+
+    pub fn gzip_encoded(&self) -> bool {
+        self.gzip_encoded
     }
 
     pub fn is_complete(&self) -> bool {
@@ -354,7 +367,7 @@ impl Decoder {
         }
 
         let status_code = self.parse_status_line(status_line)?;
-        self.status = Some(status_code);
+        let mut content_encoding = None;
 
         let mut seen_cl = false;
         let mut cl_value: Option<usize> = None;
@@ -391,7 +404,11 @@ impl Decoder {
 
             let trimmed_val = trim_sp_ht(value);
 
-            if key.eq_ignore_ascii_case(b"content-length") {
+            if key.eq_ignore_ascii_case(b"content-encoding") && status_code == 200 {
+                if content_encoding.replace(trimmed_val).is_some() {
+                    return self.fail(HTTP_MALFORMED);
+                }
+            } else if key.eq_ignore_ascii_case(b"content-length") {
                 if seen_cl {
                     return self.fail(HTTP_MALFORMED);
                 }
@@ -435,10 +452,26 @@ impl Decoder {
             return self.fail(HTTP_MALFORMED);
         }
 
+        if (100..200).contains(&status_code) && status_code != 101 {
+            // Informational responses have no body. Keep the aggregate header
+            // budget and read another complete head before exposing a status.
+            if seen_cl || seen_te {
+                return self.fail(HTTP_MALFORMED);
+            }
+            return Ok(());
+        }
+        self.status = Some(status_code);
         if status_code != 200 {
             return self.fail(HTTP_STATUS_ERROR);
         }
 
+        if let Some(encoding) = content_encoding {
+            if self.allow_gzip && encoding.eq_ignore_ascii_case(b"gzip") {
+                self.gzip_encoded = true;
+            } else if !encoding.eq_ignore_ascii_case(b"identity") {
+                return self.fail(HTTP_MALFORMED);
+            }
+        }
         if seen_te {
             if !is_te_chunked {
                 return self.fail(HTTP_MALFORMED);
@@ -482,8 +515,8 @@ impl Decoder {
         };
 
         let status_code: u16 = match code_str.parse() {
-            Ok(c) => c,
-            Err(_) => return self.fail(HTTP_MALFORMED),
+            Ok(c @ 100..=599) => c,
+            _ => return self.fail(HTTP_MALFORMED),
         };
 
         if parts.len() == 3 {
@@ -611,6 +644,38 @@ mod tests {
 
         // Trailing byte rejection
         assert!(d.push(b"x").is_err());
+    }
+
+    #[test]
+    fn informational_heads_wait_for_final_response_across_any_split() {
+        let interim = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </model>\r\n\r\n";
+        let final_head = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        let wire = [interim.as_slice(), final_head.as_slice()].concat();
+        for split in 0..=wire.len() {
+            let mut decoder = Decoder::new();
+            let mut body = decoder.push(&wire[..split]).unwrap();
+            if split <= interim.len() {
+                assert_eq!(decoder.status(), None);
+            }
+            body.extend(decoder.push(&wire[split..]).unwrap());
+            decoder.finish().unwrap();
+            assert_eq!(decoder.status(), Some(200));
+            assert_eq!(body, b"ok");
+        }
+        let mut missing = Decoder::new();
+        missing.push(interim).unwrap();
+        assert_eq!(missing.finish().unwrap_err(), HTTP_TRUNCATED);
+        let mut rejected = Decoder::new();
+        rejected.push(interim).unwrap();
+        assert_eq!(rejected.push(b"HTTP/1.1 429 Rate Limited\r\n\r\n").unwrap_err(), HTTP_STATUS_ERROR);
+        assert_eq!(rejected.status(), Some(429));
+        let mut invalid = Decoder::new();
+        invalid.push(interim).unwrap();
+        assert_eq!(invalid.push(b"HTTP/1.1 600 Invalid\r\n\r\n").unwrap_err(), HTTP_MALFORMED);
+        assert_eq!(invalid.status(), None);
+        let mut bounded = Decoder::new();
+        let repeated = interim.repeat(MAX_HEADERS_BYTES / interim.len() + 1);
+        assert_eq!(bounded.push(&repeated).unwrap_err(), HTTP_OVERSIZE);
     }
 
     #[test]

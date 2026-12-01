@@ -59,6 +59,12 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 impl Root {
     /// Public creation primitive creating a new file in an EXISTING parent directory.
     pub fn create(&self, path: &str, bytes: &[u8], mode: u32) -> Result<FileSnapshot, String> {
+        self.create_preserving_xattrs(path, bytes, mode, None)
+    }
+
+    /// Restore a deleted publication with the captured attributes applied before rename.
+    pub fn create_preserving_xattrs(&self, path: &str, bytes: &[u8], mode: u32,
+        attrs: Option<&crate::file_xattrs::FileXattrs>) -> Result<FileSnapshot, String> {
         if bytes.len() > MAX_CREATE_LIMIT {
             return Err(format!(
                 "bytes length {} exceeds maximum limit {}",
@@ -86,7 +92,7 @@ impl Root {
 
         self.verify_visible_root()?;
 
-        self.do_create(path, &segments, bytes, mode, true)
+        self.do_create(path, &segments, bytes, mode, true, attrs)
     }
 
     fn do_create(
@@ -96,6 +102,7 @@ impl Root {
         bytes: &[u8],
         mode: u32,
         durable: bool,
+        attrs: Option<&crate::file_xattrs::FileXattrs>,
     ) -> Result<FileSnapshot, String> {
         let (ancestors, leaf_name) = segments.split_at(segments.len() - 1);
         let leaf_name = leaf_name[0];
@@ -163,6 +170,9 @@ impl Root {
             temp_file
                 .write_all(bytes)
                 .map_err(|e| format!("failed to write bytes to temp file: {}", e))?;
+            if let Some(attrs) = attrs {
+                attrs.copy_to_stage(&temp_file)?;
+            }
             if durable {
                 temp_file
                     .sync_all()
@@ -504,7 +514,7 @@ pub(crate) fn copy_selected(
     }
 
     let segments: Vec<&str> = path.split('/').collect();
-    let dest_snap = destination.do_create(path, &segments, &expected.bytes, expected.mode, false)?;
+    let dest_snap = destination.do_create(path, &segments, &expected.bytes, expected.mode, false, None)?;
 
     let post_source = source
         .read_with_expected(path, MAX_CREATE_LIMIT, Some(expected))?

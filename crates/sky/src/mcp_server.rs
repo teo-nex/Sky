@@ -550,6 +550,12 @@ pub fn append_failure_summary(fields: &mut Vec<(String, JsonValue)>, details: &J
             fields.push((key.into(), value.clone()));
         }
     }
+    if matches!(details.get("status").and_then(JsonValue::as_str), Some("NEEDS_CONTEXT" | "BLOCKED")) {
+        if let Some(text) = details.get("handoff_text").and_then(JsonValue::as_str)
+            .filter(|text| !text.is_empty() && text.chars().count() <= crate::session::MAX_HANDOFF_TEXT_CHARS) {
+            fields.push(("handoff_text".into(), JsonValue::String(text.into())));
+        }
+    }
     for key in ["check_id", "executable"] {
         if let Some(value) = details.get(key).and_then(JsonValue::as_str) {
             fields.push((key.into(), JsonValue::String(value.into())));
@@ -2926,6 +2932,10 @@ mod tests {
             folder: folder.clone(), final_receipt: None, waiting: None,
         };
         for (detail, expected) in [
+            (r#"{"status":"NEEDS_CONTEXT","error":"NEEDS_CONTEXT","handoff_text":"Which price?"}"#,
+             r#"{"status":"NEEDS_CONTEXT","error":"NEEDS_CONTEXT","handoff_text":"Which price?"}"#),
+            (r#"{"status":"BLOCKED","error":"BLOCKED","handoff_text":"Waiting for pricing.txt."}"#,
+             r#"{"status":"BLOCKED","error":"BLOCKED","handoff_text":"Waiting for pricing.txt."}"#),
             (r#"{"error":"CONTEXT_LIMIT","last_failed_check":{"id":"acceptance","exit_code":127,"stderr":"CHECK_STDERR_SENTINEL"}}"#,
              r#"{"error":"CONTEXT_LIMIT","last_failed_check":{"id":"acceptance","exit_code":127}}"#),
             (r#"{"error":"CHECK_EXECUTABLE_MISSING","error_code":"CHECK_EXECUTABLE_MISSING","check_id":"acceptance","executable":"npm","next_step":"Install npm","stderr":"CHECK_STDERR_SENTINEL"}"#,

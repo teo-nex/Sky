@@ -110,7 +110,7 @@ impl Selection {
         root: &Root,
         creates: &[String],
     ) -> Result<Option<String>, String> {
-        if !self.tree_names_match(project, &[])? {
+        if !self.tree_names_match(project, &[], &[])? {
             return Ok(Some("Selected source paths changed during run".into()));
         }
         for (name, before) in &self.files {
@@ -170,19 +170,20 @@ impl Selection {
         creates: &[String],
         candidates: &BTreeMap<String, FileSnapshot>,
     ) -> Result<BTreeMap<String, (String, u32, u64, u64)>, String> {
-        if !self.tree_names_match(project, creates)? {
+        let created: Vec<_> = creates.iter().filter(|name| candidates.contains_key(*name)).cloned().collect();
+        let deleted: Vec<_> = writable.iter().filter(|name| self.files.contains_key(*name) && !candidates.contains_key(*name)).cloned().collect();
+        if !self.tree_names_match(project, &created, &deleted)? {
             return Err("Selected source paths changed during apply; refusing success".into());
         }
         let mut observed = BTreeMap::new();
         for (name, before) in &self.files {
-            let expected_sha = if writable.contains(name) {
-                &candidates
-                    .get(name)
-                    .ok_or_else(|| format!("Missing candidate snapshot: {name}"))?
-                    .sha256
-            } else {
-                &before.sha256
-            };
+            if deleted.contains(name) {
+                if root.read(name, MAX_FILE as usize)?.is_some() {
+                    return Err(format!("Deleted source file reappeared during apply: {name}"));
+                }
+                continue;
+            }
+            let expected_sha = candidates.get(name).map_or(&before.sha256, |candidate| &candidate.sha256);
             let current = root
                 .read(name, MAX_FILE as usize)?
                 .ok_or_else(|| format!("Source file disappeared during apply: {name}"))?;
@@ -195,9 +196,12 @@ impl Selection {
             );
         }
         for name in creates {
-            let candidate = candidates
-                .get(name)
-                .ok_or_else(|| format!("Missing candidate snapshot: {name}"))?;
+            let Some(candidate) = candidates.get(name) else {
+                if root.read(name, MAX_FILE as usize)?.is_some() {
+                    return Err(format!("Unused create destination appeared during apply: {name}"));
+                }
+                continue;
+            };
             let current = root
                 .read(name, MAX_FILE as usize)?
                 .ok_or_else(|| format!("Created file disappeared during apply: {name}"))?;
@@ -212,15 +216,15 @@ impl Selection {
         Ok(observed)
     }
 
-    fn tree_names_match(&self, project: &Path, created: &[String]) -> Result<bool, String> {
+    fn tree_names_match(&self, project: &Path, created: &[String], deleted: &[String]) -> Result<bool, String> {
         if self.scoped {
             return Ok(true);
         }
         let mut names = Vec::new();
         walk_filtered(project, "", &mut names, 0, self.exclude_media)?;
-        names.extend(self.build.iter().cloned());
+        names.extend(self.build.iter().filter(|name| !deleted.contains(*name)).cloned());
         names.sort();
-        let mut expected: Vec<String> = self.files.keys().cloned().collect();
+        let mut expected: Vec<String> = self.files.keys().filter(|name| !deleted.contains(*name)).cloned().collect();
         expected.extend(created.iter().filter(|name| !(self.exclude_media && is_media_file(name))).cloned());
         expected.sort();
         expected.dedup();
@@ -535,6 +539,9 @@ pub fn validate_scope(
         BTreeSet::new()
     };
     for path in creates_in {
+        if !creates.insert(path.clone()) {
+            continue;
+        }
         validate_relative(path)?;
         let fold = launcher_security_name_fold(path);
         if occupied.contains(&fold) {
@@ -560,7 +567,6 @@ pub fn validate_scope(
             ));
         }
         occupied.insert(fold);
-        creates.insert(path.clone());
     }
     if writes.is_empty() && creates.is_empty() {
         return Err("Declare 1-64 distinct writable paths across --write and --create".into());

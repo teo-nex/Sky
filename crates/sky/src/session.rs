@@ -18,7 +18,7 @@ pub const FILE_NOT_FOUND: &str = "FILE_NOT_FOUND";
 pub const DENIED: &str = "DENIED";
 
 const MAX_DIFF_SUMMARY_CHARS: usize = 12_000;
-const MAX_HANDOFF_TEXT_CHARS: usize = 4_000;
+pub const MAX_HANDOFF_TEXT_CHARS: usize = 4_000;
 
 enum ReadFailure {
     UserError(&'static str),
@@ -345,6 +345,7 @@ impl Session {
         let view = match read_page_with_limit(&snap.bytes, start, end, cursor, read_limit) {
             Ok(v) => v,
             Err(ReadPageError::Code("STALE_READ")) => return Err(ReadFailure::UserError("STALE_READ")),
+            Err(ReadPageError::Code(crate::tool_text::ENCODING_ERROR)) => return Err(ReadFailure::UserError("INVALID_UTF8")),
             Err(ReadPageError::StartAfterEnd(lines)) => return Err(ReadFailure::StartAfterEnd(lines)),
             Err(_) => return Err(ReadFailure::UserError(INVALID_ARGUMENTS)),
         };
@@ -389,22 +390,40 @@ impl Session {
             Err(_) => return error_response(Some(id), INVALID_ARGUMENTS),
         };
 
+        let mut skipped_non_utf8 = 0u64;
+        let mut search_error = None;
+        let exact_path = search_scope.strip_prefix("./").unwrap_or(&search_scope);
         if self.state.scan_selected(&matching_paths, |path, bytes| {
-            matches!(builder.push(path, bytes), Ok(true))
+            match builder.push(path, bytes) {
+                Ok(stop) => stop,
+                Err(code) if code == crate::tool_text::ENCODING_ERROR && path != exact_path => {
+                    skipped_non_utf8 += 1;
+                    false
+                }
+                Err(code) => {
+                    search_error = Some(if code == crate::tool_text::ENCODING_ERROR { "INVALID_UTF8" } else { INVALID_ARGUMENTS });
+                    true
+                }
+            }
         }).is_err() {
             self.gate.close();
             return error_response(Some(id), INTEGRITY_ERROR);
         }
 
+        if let Some(code) = search_error {
+            return error_response(Some(id), code);
+        }
         let view = builder.finish();
         let rev = self.state.revision().to_string();
 
-        let fields = vec![
+        let mut fields = vec![
             ("text".to_string(), JsonValue::String(view.text)),
             ("truncated".to_string(), JsonValue::Bool(view.truncated)),
             ("revision".to_string(), JsonValue::String(rev)),
         ];
-
+        if skipped_non_utf8 > 0 {
+            fields.push(("skipped_non_utf8".into(), JsonValue::Number(skipped_non_utf8.to_string())));
+        }
         ok_response(id, fields)
     }
 

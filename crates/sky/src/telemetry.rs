@@ -35,21 +35,14 @@ pub(crate) fn value(input: Option<u64>) -> J {
 }
 
 pub(crate) fn usage(raw: Option<&J>) -> J {
-    let (input, cached, output, reasoning) = raw.map(|usage| {
-        let input = usage.get("prompt_tokens").or_else(|| usage.get("input_tokens")).and_then(J::as_u64);
-        let output = usage.get("completion_tokens").or_else(|| usage.get("output_tokens")).and_then(J::as_u64);
-        let cached = usage.get("prompt_tokens_details").or_else(|| usage.get("input_tokens_details"))
-            .and_then(|details| details.get("cached_tokens")).and_then(J::as_u64);
-        let reasoning = usage.get("completion_tokens_details").or_else(|| usage.get("output_tokens_details"))
-            .and_then(|details| details.get("reasoning_tokens")).and_then(J::as_u64);
-        (input, cached, output, reasoning)
-    }).unwrap_or_default();
+    let counts = raw.map(crate::usage::Counts::from_provider).unwrap_or_default();
     J::Object(vec![
-        ("input_tokens".into(), value(input)),
-        ("cached_input_tokens".into(), value(cached)),
-        ("uncached_input_tokens".into(), value(input.zip(cached).and_then(|(i, c)| i.checked_sub(c)))),
-        ("output_tokens".into(), value(output)),
-        ("reasoning_tokens".into(), value(reasoning)),
+        ("input_tokens".into(), value(counts.input)),
+        ("cached_input_tokens".into(), value(counts.cached)),
+        ("uncached_input_tokens".into(), value(counts.uncached)),
+        ("output_tokens".into(), value(counts.output)),
+        ("reasoning_tokens".into(), value(counts.reasoning)),
+        ("usage_evidence".into(), J::String(counts.evidence().into())),
     ])
 }
 

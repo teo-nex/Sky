@@ -12,6 +12,8 @@ pub struct CommandReceipt {
     pub wall_seconds: f64,
     pub stdout: String,
     pub stderr: String,
+    // A real capture limit invalidates the check. stdout/stderr are bounded
+    // display excerpts even when the complete output was captured.
     pub output_truncated: bool,
 }
 
@@ -568,10 +570,10 @@ mod study_impl {
             let stderr = value.get("stderr").and_then(J::as_str).ok_or(COMMAND_FAILED)?;
             let output_truncated = value.get("output_truncated").and_then(J::as_bool).ok_or(COMMAND_FAILED)?;
             if stdout.len().saturating_add(stderr.len()) > MAX_TOTAL_OUTPUT_BYTES as usize { return Err(OUTPUT_LIMIT.to_string()); }
-            let (stdout, cut_out) = truncate_unicode_lossy(stdout.as_bytes(), MAX_UNICODE_CHARS);
-            let (stderr, cut_err) = truncate_unicode_lossy(stderr.as_bytes(), MAX_UNICODE_CHARS);
+            let (stdout, _) = truncate_unicode_lossy(stdout.as_bytes(), MAX_UNICODE_CHARS);
+            let (stderr, _) = truncate_unicode_lossy(stderr.as_bytes(), MAX_UNICODE_CHARS);
             Ok(CommandReceipt { exit_code, timed_out, wall_seconds: started.elapsed().as_secs_f64(), stdout, stderr,
-                output_truncated: output_truncated || cut_out || cut_err })
+                output_truncated })
         })();
         let cleanup_out = remove_exclusive_output_file(&scratch_root, &out_path, &out_file);
         let cleanup_err = remove_exclusive_output_file(&scratch_root, &err_path, &err_file);
@@ -1284,10 +1286,10 @@ mod study_impl {
         if let Some(error) = interrupted { return Err(error); }
         check_execution(cancel, deadline)?;
 
-        let (stdout_str, trunc_out_char) = truncate_unicode_lossy(&raw_stdout, MAX_UNICODE_CHARS);
-        let (stderr_str, trunc_err_char) = truncate_unicode_lossy(&raw_stderr, MAX_UNICODE_CHARS);
+        let (stdout_str, _) = truncate_unicode_lossy(&raw_stdout, MAX_UNICODE_CHARS);
+        let (stderr_str, _) = truncate_unicode_lossy(&raw_stderr, MAX_UNICODE_CHARS);
 
-        let output_truncated = trunc_out_bytes || trunc_err_bytes || trunc_out_char || trunc_err_char;
+        let output_truncated = trunc_out_bytes || trunc_err_bytes;
 
         let exit_code = exit_status.and_then(|s| s.code());
 
@@ -1412,15 +1414,15 @@ mod study_impl {
         let (stdout_bytes, out_truncated) = read_bounded_output(&mut stdout_read, MAX_TOTAL_OUTPUT_BYTES as usize)?;
         let remaining_limit = (MAX_TOTAL_OUTPUT_BYTES as usize).saturating_sub(stdout_bytes.len());
         let (stderr_bytes, err_truncated) = read_bounded_output(&mut stderr_read, remaining_limit)?;
-        let (stdout, stdout_chars_truncated) = truncate_unicode_lossy(&stdout_bytes, MAX_UNICODE_CHARS);
-        let (stderr, stderr_chars_truncated) = truncate_unicode_lossy(&stderr_bytes, MAX_UNICODE_CHARS);
+        let (stdout, _) = truncate_unicode_lossy(&stdout_bytes, MAX_UNICODE_CHARS);
+        let (stderr, _) = truncate_unicode_lossy(&stderr_bytes, MAX_UNICODE_CHARS);
         Ok(CommandReceipt {
             exit_code: status.and_then(|s| s.code()),
             timed_out,
             wall_seconds: started.elapsed().as_secs_f64(),
             stdout,
             stderr,
-            output_truncated: out_truncated || err_truncated || stdout_chars_truncated || stderr_chars_truncated,
+            output_truncated: out_truncated || err_truncated,
         })
     }
 

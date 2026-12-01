@@ -15,6 +15,7 @@ pub mod builtin_check;
 pub mod candidate_delivery;
 pub mod checks;
 mod telemetry;
+pub mod usage;
 #[doc(hidden)]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod child_exit;

@@ -278,11 +278,8 @@ impl Conversation {
                 super::net::Fault::Connect => 503u16,
                 super::net::Fault::Protocol => 502u16,
             })?;
-        if !(200..300).contains(&response.status) {
-            return Err(match response.status {
-                400 | 401 | 403 | 429 => response.status,
-                _ => 502,
-            });
+        if response.status != 200 {
+            return Err(response.status);
         }
         let mut total = 0usize;
         let mut line = Vec::new();

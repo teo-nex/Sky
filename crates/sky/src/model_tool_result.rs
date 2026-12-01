@@ -818,7 +818,8 @@ fn pc_receipt_semantics(
     };
     let timed_out = pr_bool(pr_field(cmd_pairs, "timed_out")?)?;
     let passed = pr_bool(pr_field(pairs, "passed")?)?;
-    let expected_passed = cmd_exit == Some(0) && !timed_out;
+    let capture_limited = pr_bool(pr_field(cmd_pairs, "output_truncated")?)?;
+    let expected_passed = cmd_exit == Some(0) && !timed_out && !capture_limited;
     if passed != expected_passed {
         return Err(PROTOCOL_ERROR);
     }
@@ -1243,6 +1244,7 @@ const RV_F_READ: &[&str] = &[
     "revision",
 ];
 const RV_F_READ_PAGE: &[&str] = &["id", "ok", "path", "sha256", "text", "truncated", "revision", "next"];
+const RV_F_SEARCH_SKIPPED: &[&str] = &["id", "ok", "text", "truncated", "revision", "skipped_non_utf8"];
 const RV_F_SEARCH: &[&str] = &["id", "ok", "text", "truncated", "revision"];
 const RV_F_CHANGE: &[&str] = &[
     "id",
@@ -1360,7 +1362,16 @@ pub fn validate(
                 }
             }
             RvTool::CodeSearch => {
-                let kvs = pr_object(result, RV_F_SEARCH, max_bytes)?;
+                let fields = if let Some(skipped) = result.get("skipped_non_utf8") {
+                    let count = skipped.as_u64().ok_or(PROTOCOL_ERROR)?;
+                    if count == 0 || count > crate::candidate_delivery::MAX_FILES as u64 {
+                        return Err(PROTOCOL_ERROR);
+                    }
+                    RV_F_SEARCH_SKIPPED
+                } else {
+                    RV_F_SEARCH
+                };
+                let kvs = pr_object(result, fields, max_bytes)?;
                 let id_len = rv_str_len(pr_field(kvs, "id")?)?;
                 admit_raw_len(id_len, max_bytes)?;
                 if id_len > 256 {
@@ -1807,6 +1818,7 @@ fn trusted_error_hint(call: &crate::stream_turn::ToolCall, code: &str, message: 
         return crate::tool_text::trusted_eof_message(message?, start);
     }
     match (call.name.as_str(), code) {
+        ("code_read" | "code_search", "INVALID_UTF8") => Some(crate::tool_text::INVALID_UTF8_MESSAGE),
         ("code_read", "STALE_READ") => Some(crate::tool_text::STALE_CURSOR_MESSAGE),
         ("code_read" | "code_search", "DENIED") => Some(crate::tool_text::DENIED_READ_MESSAGE),
         ("code_write", "INVALID_ARGUMENTS")

@@ -397,14 +397,12 @@ pub fn execute_until(
             Err(reason.into())
         };
     }
-    let cut_out = stdout.chars().count() > 12000;
-    let cut_err = stderr.chars().count() > 12000;
     Ok(CommandReceipt {
         exit_code,
         timed_out,
         wall_seconds: started.elapsed().as_secs_f64(),
         stdout: stdout.chars().take(12000).collect(),
         stderr: stderr.chars().take(12000).collect(),
-        output_truncated: truncated || cut_out || cut_err,
+        output_truncated: truncated,
     })
 }

@@ -570,6 +570,12 @@ pub fn parse_control(input: &str) -> Result<JsonValue, String> {
     Parser::bounded(input, MAX_CONTROL_JSON_BYTES)?.parse()
 }
 
+/// Maximum JSONL record size accepted from the benchmark parent Codex CLI.
+pub const MAX_CODEX_EVENT_BYTES: usize = 2_000_000;
+pub fn parse_codex_event(input: &str) -> Result<JsonValue, String> {
+    Parser::bounded(input, MAX_CODEX_EVENT_BYTES)?.parse()
+}
+
 /// Local project integration receipts contain base64 backups of two 1 MiB inputs.
 pub const MAX_INTEGRATION_RECEIPT_BYTES: usize = 4 * 1024 * 1024;
 pub fn parse_integration_receipt(input: &str) -> Result<JsonValue, String> {

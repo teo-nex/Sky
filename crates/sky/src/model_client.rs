@@ -29,10 +29,12 @@ fn map_stream_turn_error(error: &str) -> String {
 }
 
 fn map_http_decode_error(decoder: &crate::http_body::Decoder, error: &str) -> String {
-    // status() is set before header validation. Only HTTP_STATUS_ERROR proves
-    // that the status line, headers and declared framing passed that validation.
+    // Classify only fully validated error responses. Keep upstream text private.
     if error != crate::http_body::HTTP_STATUS_ERROR {
         return protocol_failure("http_framing", error);
+    }
+    if let Some(status) = decoder.status() {
+        eprintln!("{{\"event\":\"model_http_status\",\"status\":{status}}}");
     }
     match decoder.status() {
         Some(401 | 403) => ERR_MODEL_AUTH_ERROR,
@@ -148,6 +150,7 @@ let deadline = deadline.into();check_cancel_and_deadline(cancel,deadline)?; let 
              Authorization: Bearer {}\r\n\
              Content-Type: application/json\r\n\
              Accept: text/event-stream\r\n\
+             Accept-Encoding: identity\r\n\
              Connection: close\r\n\
              Content-Length: {}\r\n\r\n",self.config.port,self.api_key,serialized_body.len());let mut request_bytes = Vec::with_capacity(request_headers.len()+ serialized_body.len());request_bytes.extend_from_slice(request_headers.as_bytes());request_bytes.extend_from_slice(serialized_body.as_bytes());check_cancel_and_deadline(cancel,deadline)?; let addr = SocketAddr::from(([127,0,0,1],self.config.port));let connect_timeout = compute_poll_timeout(deadline)?;let mut stream = TcpStream::connect_timeout(&addr,connect_timeout).map_err(|e| map_io_error(e,cancel,deadline))?; /*R1_BEGIN*/
 stream.set_nodelay(true).map_err(|_| ERR_NETWORK_ERROR.to_string())?;
@@ -186,7 +189,7 @@ loop {
     }
 }
 check_cancel_and_deadline(cancel, deadline)?;
-/*R5_END*/  let mut http_decoder = http_body::Decoder::new();let mut sse_decoder = sse::Decoder::new();let mut line_normalizer = SseLineEndingNormalizer::new();let mut normalize_scratch:Vec<u8> = Vec::new();let mut assembler = Assembler::new();let mut read_buf =[0u8;8192];let mut key_matcher = StreamingKeyMatcher::new(self.api_key.as_bytes());loop{check_cancel_and_deadline(cancel,deadline)?;let timeout = compute_poll_timeout(deadline)?;stream.set_read_timeout(Some(timeout)).map_err(|_| ERR_NETWORK_ERROR.to_string())?;match stream.read(&mut read_buf){/*R6_BEGIN*/
+/*R5_END*/  let mut http_decoder = http_body::Decoder::new();let mut sse_decoder = sse::Decoder::new();let mut assembler = Assembler::new();let mut read_buf =[0u8;8192];let mut key_matcher = StreamingKeyMatcher::new(self.api_key.as_bytes());loop{check_cancel_and_deadline(cancel,deadline)?;let timeout = compute_poll_timeout(deadline)?;stream.set_read_timeout(Some(timeout)).map_err(|_| ERR_NETWORK_ERROR.to_string())?;match stream.read(&mut read_buf){/*R6_BEGIN*/
 Ok(0) => {
     http_decoder.finish().map_err(|error| map_http_decode_error(&http_decoder, &error))?;
     check_cancel_and_deadline(cancel, deadline)?;
@@ -197,7 +200,7 @@ check_cancel_and_deadline(cancel, deadline)?;
 let body_bytes = http_decoder.push(&read_buf[..n])
     .map_err(|error| map_http_decode_error(&http_decoder, &error))?;
 key_matcher.feed(&body_bytes)?;
-/*R7_END*/ if !body_bytes.is_empty(){let normalized_bytes = line_normalizer.normalize(&body_bytes,&mut normalize_scratch);let events = sse_decoder.push(normalized_bytes).map_err(|e| protocol_failure("sse_decode", &e))?;for ev in events{assembler.accept(ev).map_err(|error| map_stream_turn_error(&error))?;}}/*R8_BEGIN*/
+/*R7_END*/ if !body_bytes.is_empty(){let events = sse_decoder.push(&body_bytes).map_err(|e| protocol_failure("sse_decode", &e))?;for ev in events{assembler.accept(ev).map_err(|error| map_stream_turn_error(&error))?;}}/*R8_BEGIN*/
 check_cancel_and_deadline(cancel, deadline)?;
 if http_decoder.is_complete() {
     break;
@@ -844,82 +847,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_sse_normalizer_pure_lf_is_zero_copy() {
-        let mut n = SseLineEndingNormalizer::new();
-        let mut scratch = Vec::new();
-        let input = b"data: one\n\ndata: two\n\n";
-        let out = n.normalize(input, &mut scratch);
-        assert_eq!(out, input);
-        assert!(std::ptr::eq(out.as_ptr(), input.as_ptr()));
-    }
-
-    #[test]
-    fn test_sse_normalizer_all_three_line_endings() {
-        for input in [
-            &b"data: x\n\n"[..],
-            &b"data: x\r\n\r\n"[..],
-            &b"data: x\r\r"[..],
-        ] {
-            let mut n = SseLineEndingNormalizer::new();
-            let mut scratch = Vec::new();
-            let out = n.normalize(input, &mut scratch);
-            assert_eq!(out, b"data: x\n\n", "input {:?}", input);
-        }
-    }
-
-    #[test]
-    fn test_sse_normalizer_mixed_and_repeated_endings() {
-        let mut n = SseLineEndingNormalizer::new();
-        let mut scratch = Vec::new();
-        // CR CR LF CR: bare CR, then CRLF pair, then trailing bare CR.
-        let out = n.normalize(b"a\r\r\nb\r", &mut scratch);
-        assert_eq!(out, b"a\n\nb\n");
-        assert!(n.swallow_lf);
-    }
-
-    #[test]
-    fn test_sse_normalizer_crlf_split_across_chunks() {
-        let mut n = SseLineEndingNormalizer::new();
-        let mut scratch = Vec::new();
-        let first = n.normalize(b"data: x\r", &mut scratch);
-        assert_eq!(first, b"data: x\n");
-        let second = n.normalize(b"\n\r\n", &mut scratch);
-        // The leading LF completes the CRLF pair and is swallowed; the
-        // trailing CRLF becomes one LF, dispatching the event blank line.
-        assert_eq!(second, b"\n");
-    }
-
-    #[test]
-    fn test_sse_normalizer_trailing_cr_terminates_last_line() {
-        let mut n = SseLineEndingNormalizer::new();
-        let mut scratch = Vec::new();
-        let out = n.normalize(b"data: x\r", &mut scratch);
-        assert_eq!(out, b"data: x\n");
-        // End of stream: the LF was already emitted when the CR was seen, so
-        // nothing remains buffered inside the normalizer.
-    }
-
-    #[test]
-    fn test_sse_normalizer_empty_input_keeps_pair_state() {
-        let mut n = SseLineEndingNormalizer::new();
-        let mut scratch = Vec::new();
-        assert_eq!(n.normalize(b"x\r", &mut scratch), b"x\n");
-        assert!(n.swallow_lf);
-        assert_eq!(n.normalize(b"", &mut scratch), b"");
-        assert!(n.swallow_lf, "empty chunk must not resolve the pending pair");
-        assert_eq!(n.normalize(b"\n", &mut scratch), b"");
-        assert!(!n.swallow_lf);
-    }
-
     fn decode_all(decoder_input_chunks: &[&[u8]]) -> (Vec<crate::sse::Event>, Result<(), String>) {
         let mut decoder = sse::Decoder::new();
-        let mut normalizer = SseLineEndingNormalizer::new();
-        let mut scratch = Vec::new();
         let mut events = Vec::new();
         for chunk in decoder_input_chunks {
-            let normalized = normalizer.normalize(chunk, &mut scratch);
-            match decoder.push(normalized) {
+            match decoder.push(chunk) {
                 Ok(evs) => events.extend(evs),
                 Err(e) => return (events, Err(e)),
             }
@@ -989,66 +921,6 @@ mod tests {
     }
 }
 /*R12_END*/
-
-// The event-stream specification terminates lines with CR, LF or CRLF, but
-// sse::Decoder implements only LF and CRLF and rejects a bare CR. Providers
-// are not guaranteed to avoid CR-only line endings, so normalize the byte
-// stream to pure LF before decoding: every CR becomes one LF terminator and
-// the LF of a CRLF pair is consumed with its CR. CR can never be line content
-// (the event-stream format has no escaping for it), so the rewrite preserves
-// the exact line structure required by the specification, including pairs
-// split across read chunks. The secret-leak matcher still scans the original
-// untouched bytes. Cross-file note: moving this CR branch into sse::Decoder
-// itself would cover any future decoder user; model_client is its only
-// consumer today.
-struct SseLineEndingNormalizer {
-    // The previous byte processed was a CR, already emitted as LF; a LF
-    // arriving now completes that CRLF pair and must be swallowed.
-    swallow_lf: bool,
-}
-
-impl SseLineEndingNormalizer {
-    fn new() -> Self {
-        SseLineEndingNormalizer { swallow_lf: false }
-    }
-
-    // Borrows the input unchanged when it holds no CR and no CRLF pair is
-    // split across the chunk boundary, so pure-LF streams stay zero-copy.
-    // Otherwise rewrites into scratch with bulk slice copies between CRs.
-    fn normalize<'a>(&mut self, input: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
-        if !self.swallow_lf && !input.contains(&b'\r') {
-            return input;
-        }
-        scratch.clear();
-        scratch.reserve(input.len());
-        let mut start = 0usize;
-        if self.swallow_lf {
-            if input.is_empty() {
-                return scratch;
-            }
-            self.swallow_lf = false;
-            if input[0] == b'\n' {
-                start = 1;
-            }
-        }
-        let mut copy_start = start;
-        let mut scan = start;
-        while let Some(rel) = input[scan..].iter().position(|&b| b == b'\r') {
-            let cr = scan + rel;
-            scratch.extend_from_slice(&input[copy_start..cr]);
-            scratch.push(b'\n');
-            scan = cr + 1;
-            if scan < input.len() && input[scan] == b'\n' {
-                scan += 1;
-            } else if scan == input.len() {
-                self.swallow_lf = true;
-            }
-            copy_start = scan;
-        }
-        scratch.extend_from_slice(&input[copy_start..]);
-        scratch
-    }
-}
 
 fn serialize_request(value: &JsonValue) -> String {
     let mut out = String::new();

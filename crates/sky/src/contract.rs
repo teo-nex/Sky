@@ -262,7 +262,8 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
     let num_segments = segments.len();
     let next_app_parent = match segments.as_slice() {
         ["app", ..] => Some(1),
-        ["src", "app", ..] => Some(2),
+        ["src", "app", ..] | ["Inputs", "app", ..] => Some(2),
+        ["Inputs", "src", "app", ..] => Some(3),
         _ => None,
     };
     for (idx, &seg) in segments.iter().enumerate() {
@@ -736,15 +737,18 @@ mod tests {
         for path in [
             ".editorconfig", "web/.editorconfig", "app/[lang]/page.tsx",
             "app/[[...slug]]/page.tsx", "src/app/docs/[...segments]/route.ts",
+            "Inputs/app/[lang]/page.tsx", "Inputs/src/app/docs/[[...rest]]/route.ts",
         ] {
             assert!(validate_path_syntax(path, false).is_ok(), "{path}");
             assert!(validate_path_syntax(path, true).is_err(), "{path}");
         }
         assert!(validate_private_directory_path("app/[lang]").is_ok());
+        assert!(validate_private_directory_path("Inputs/app/[lang]").is_ok());
         for path in [
             ".editorconfig/auth.json", "app/[lang]/auth.json", "app/[secret]/page.tsx",
             "app/[lang]/../page.tsx", "app/[lang]suffix/page.tsx", "app/[[lang]]/page.tsx",
             "app/[lang]/page?.tsx", "app/[l*]/page.tsx", "app/[]/page.tsx", "docs/[lang]/page.tsx",
+            "Inputs/docs/[lang]/page.tsx", "Inputs/app/[lang]/auth.json", "Inputs/app/[[lang]]/page.tsx",
         ] {
             assert!(validate_path_syntax(path, false).is_err(), "{path}");
         }

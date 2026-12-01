@@ -5,6 +5,7 @@ edition = "2024"
 license = "MPL-2.0"
 
 [dependencies]
+flate2 = "1.1.10"
 ring = "0.17"
 toml_edit = "0.22.27"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "tls12", "std"] }

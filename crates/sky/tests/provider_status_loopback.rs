@@ -162,7 +162,7 @@ fn non_sse_error_bodies_have_fixed_status_classes_and_no_retries() {
         (503, "MODEL_PROVIDER_UNAVAILABLE"), (599, "MODEL_PROVIDER_UNAVAILABLE"),
         (400, "MODEL_HTTP_ERROR"), (404, "MODEL_HTTP_ERROR"),
         (301, "MODEL_HTTP_ERROR"), (204, "MODEL_HTTP_ERROR"),
-        (418, "MODEL_HTTP_ERROR"), (100, "MODEL_HTTP_ERROR"),
+        (418, "MODEL_HTTP_ERROR"), (100, "PROTOCOL_ERROR"),
     ] {
         let body = format!("<html>PRIVATE_PROVIDER_CANARY {KEY} status says 429</html>");
         exchange(http(status, "text/html", &body), usize::MAX, expected);

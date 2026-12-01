@@ -8088,7 +8088,7 @@ pub(crate) fn native_command_capture_to_receipt(
 
     // Status mapping and status-specific admission:
     // Invalid ownership checks apply even to Cancelled.
-    let (timed_out, mut output_truncated) = match capture.status {
+    let (timed_out, output_truncated) = match capture.status {
         CaptureStatus::Completed => {
             if !capture.output_complete || capture.signals_before_reap != 0 {
                 return Err(INVALID_NATIVE_SCOPE);
@@ -8115,35 +8115,18 @@ pub(crate) fn native_command_capture_to_receipt(
         }
     };
 
-    // After all admission, convert each output independently using String::from_utf8_lossy
-    // and truncate to 12000 Unicode scalar characters via chars().take(12000).collect only when >12000;
-    // never slice UTF8 byte offsets.
-    let (stdout_str, stdout_truncated) = process_output(&capture.stdout);
-    let (stderr_str, stderr_truncated) = process_output(&capture.stderr);
-
-    if stdout_truncated || stderr_truncated {
-        output_truncated = true;
-    }
-
     Ok(crate::command::CommandReceipt {
         exit_code: capture.exit_code,
         timed_out,
         wall_seconds: capture.wall_seconds,
-        stdout: stdout_str,
-        stderr: stderr_str,
+        stdout: process_output(&capture.stdout),
+        stderr: process_output(&capture.stderr),
         output_truncated,
     })
 }
 
-fn process_output(raw: &[u8]) -> (String, bool) {
-    let lossy = String::from_utf8_lossy(raw);
-    let char_count = lossy.chars().count();
-    if char_count > 12000 {
-        let truncated: String = lossy.chars().take(12000).collect();
-        (truncated, true)
-    } else {
-        (lossy.into_owned(), false)
-    }
+fn process_output(raw: &[u8]) -> String {
+    String::from_utf8_lossy(raw).chars().take(12000).collect()
 }
 
 // Sky by NEXCORE · Created by Teo

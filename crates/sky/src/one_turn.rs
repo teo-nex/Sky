@@ -431,6 +431,13 @@ pub fn run_with_tool_limit(
         };
     }
 
+    if turn.finish_reason == "content_filter" {
+        return Outcome { rejected_tool_turn: None, content: None, reasoning_content: None,
+            finish_reason: Some(turn.finish_reason), usage: turn.usage, tool_calls: Vec::new(),
+            tool_results: Vec::new(), error: Some("CONTENT_FILTER".into()),
+        };
+    }
+
     if turn.finish_reason == "length" {
         return Outcome { rejected_tool_turn: None,
             content: Some(turn.content),

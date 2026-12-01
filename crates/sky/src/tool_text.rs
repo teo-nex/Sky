@@ -8,6 +8,7 @@ const MAX_SEARCH_MATCHES: usize = 128;
 const MAX_QUERY_CHARS: usize = 4_000;
 const MAX_PATH_BYTES: usize = 240;
 
+pub(crate) const INVALID_UTF8_MESSAGE: &str = "File content is not valid UTF-8. This operation requires UTF-8 text.";
 pub const ENCODING_ERROR: &str = "ENCODING_ERROR";
 pub const INPUT_TOO_LARGE: &str = "INPUT_TOO_LARGE";
 pub const INVALID_RANGE: &str = "INVALID_RANGE";
@@ -49,23 +50,6 @@ pub struct ReadView {
 pub struct SearchView {
     pub text: String,
     pub truncated: bool,
-}
-
-fn split_lines(s: &str) -> Vec<&str> {
-    if s.is_empty() {
-        return Vec::new();
-    }
-    let has_trailing_newline = s.ends_with('\n');
-    let mut lines: Vec<&str> = s.split('\n').collect();
-    if has_trailing_newline {
-        lines.pop();
-    }
-    for line in lines.iter_mut() {
-        if let Some(stripped) = line.strip_suffix('\r') {
-            *line = stripped;
-        }
-    }
-    lines
 }
 
 /// A continuation is scoped to the full file SHA, selected end line, and a
@@ -115,7 +99,7 @@ pub(crate) fn read_page_with_limit(
 ) -> Result<ReadView, ReadPageError> {
     if bytes.len() > MAX_INPUT_BYTES { return Err(ReadPageError::Code(INPUT_TOO_LARGE)); }
     let s = std::str::from_utf8(bytes).map_err(|_| ReadPageError::Code(ENCODING_ERROR))?;
-    let lines = split_lines(s);
+    let lines: Vec<_> = s.split_inclusive('\n').collect();
     let total = lines.len() as u64;
     let (st, column, en) = if let Some(raw) = cursor {
         if start.is_some() || end.is_some() { return Err(ReadPageError::Code(INVALID_RANGE)); }
@@ -141,6 +125,8 @@ pub(crate) fn read_page_with_limit(
         let skip = if line_num == st { column-1 } else { 0 };
         let count = line.chars().count() as u64;
         if skip > count { return Err(ReadPageError::Code(INVALID_RANGE)); }
+        // Older cursors can point just beyond the last unterminated line.
+        if skip == count { continue; }
         let prefix = format!("{}: ", line_num);
         let prefix_len = prefix.chars().count();
         // Never clip a display prefix or emit a prefix without making progress.
@@ -155,13 +141,11 @@ pub(crate) fn read_page_with_limit(
         let take = remaining.min(max_chars-used);
         out.extend(line.chars().skip(skip as usize).take(take));
         used += take;
-        if take < remaining || used == max_chars {
+        if take < remaining {
             let next = ReadCursor { sha256: crate::sha256::hex(bytes), line: line_num,
                 column: skip+take as u64+1, end: en }.encode();
             return Ok(ReadView { text: out, truncated: true, next: Some(next) });
         }
-        out.push('\n');
-        used += 1;
     }
     Ok(ReadView { text: out, truncated: false, next: None })
 }
@@ -207,9 +191,8 @@ impl SearchBuilder {
         }
 
         let s = std::str::from_utf8(bytes).map_err(|_| ENCODING_ERROR.to_string())?;
-        let lines = split_lines(s);
-
-        for (idx, line) in lines.iter().enumerate() {
+        for (idx, raw) in s.split_terminator('\n').enumerate() {
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
             if line.contains(&self.query) {
                 if self.matches_count >= MAX_SEARCH_MATCHES {
                     self.truncated = true;
@@ -263,7 +246,7 @@ mod tests {
     fn test_read_view_crlf_and_empty() {
         let text = b"foo\r\nbar\r\nbaz";
         let view = read_view(text, Some(2), Some(3)).unwrap();
-        assert_eq!(view.text, "2: bar\n3: baz\n");
+        assert_eq!(view.text, "2: bar\r\n3: baz");
         assert!(!view.truncated);
 
         let empty = b"";
@@ -272,6 +255,25 @@ mod tests {
         assert!(!v_empty.truncated);
 
         assert!(read_view(empty, Some(2), None).is_err());
+    }
+
+    #[test]
+    fn read_pages_round_trip_line_endings_and_unterminated_last_line() {
+        for source in ["no final LF", "a\r\nb\nc\r\n", "a\r\nb\nc\r", "\r\n\n"] {
+            for limit in 5..=15 {
+                let mut recovered = String::new();
+                let mut cursor = None;
+                loop {
+                    let page = read_page_with_limit(source.as_bytes(), None, None, cursor.as_deref(), limit).unwrap();
+                    for line in page.text.split_inclusive('\n') {
+                        recovered.push_str(line.split_once(": ").unwrap().1);
+                    }
+                    cursor = page.next;
+                    if cursor.is_none() { break; }
+                }
+                assert_eq!(source, recovered);
+            }
+        }
     }
 
     #[test]

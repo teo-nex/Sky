@@ -21,6 +21,20 @@ fn bounded(opts: &Opts, key: &str, default: u64, max: u64) -> Result<u64, String
 }
 
 pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
+    create_registration(base, opts, false)
+}
+
+pub fn init_attached(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
+    let registration = create_registration(base, opts, true)?;
+    if let Err(error) = super::project_config::attach(base, opts, &registration) {
+        super::remove_orphan_policy(base, &registration)
+            .map_err(|cleanup| format!("{error}; failed to remove orphan policy: {cleanup}"))?;
+        return Err(error);
+    }
+    Ok(registration)
+}
+
+fn create_registration(base: &Path, opts: &Opts, attached: bool) -> Result<JsonValue, String> {
     let base = base.canonicalize().map_err(|e| e.to_string())?;
     let config = config::load(&base)?;
     let project = Path::new(opts.one("project").ok_or("--project is required")?)
@@ -102,6 +116,11 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         ("max_jobs", n(bounded(opts, "max-jobs", 8, 64)?)),
         ("max_parallel", n(bounded(opts, "max-parallel", 2, 8)?)),
     ]);
+    if attached {
+        // Each attachment owns its own revocable policy, even for an identical scope.
+        // Manual clients and concurrent attachment attempts cannot share this file.
+        util::set_field(&mut policy, "integration_id", s(super::unique_id()));
+    }
     if scoped {
         util::set_field(&mut policy, "scoped_inputs", strings(&names));
     }
@@ -142,7 +161,7 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let folder = base.join("policies");
     util::ensure_dir(&folder, 0o700)?;
     let path = folder.join(format!("{sha}.json"));
-    if !path.try_exists().map_err(|e| e.to_string())? {
+    if attached || !path.try_exists().map_err(|e| e.to_string())? {
         util::write_new(&path, bytes.as_bytes(), 0o600)?;
     }
     verify_standalone(&path, &sha, exe.clone())?;
@@ -198,19 +217,6 @@ pub(super) fn registration(
             ]),
         ),
     ]))
-}
-
-/// Explains the content-addressed policy left behind when a caller cannot
-/// complete the separate project-attachment transaction. The policy may have
-/// existed before this attempt, so this helper deliberately does not delete it;
-/// it names the exact digest and path that the operator can inspect or revoke.
-pub(super) fn unattached_policy_error(registration: &JsonValue, error: &str) -> String {
-    let sha = util::require_str(registration, "policy_sha256").unwrap_or_else(|_| "unknown".into());
-    let path = util::require_str(registration, "policy").unwrap_or_else(|_| "unknown".into());
-    format!(
-        "Project integration failed: {error}. The content-addressed policy {sha} remains at {path}; \
-         if no client uses it, revoke it with agent-remove --yes --policy-sha256 {sha}."
-    )
 }
 
 pub fn remove(base: &Path, opts: &Opts) -> Result<JsonValue, String> {

@@ -408,7 +408,7 @@ pub fn write_request(
     body: &[u8],
 ) -> Result<(), String> {
     let mut head = format!(
-        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept-Encoding: gzip, identity\r\nContent-Length: {}\r\n",
         method,
         url.path,
         url.authority(),
@@ -430,6 +430,25 @@ pub fn write_request(
         .map_err(|e| io_failure(e, "send request"))
 }
 
+// The HTTP framing decoder separately limits the encoded body size. Limit
+// the expanded bytes as they are written and drain them on each network read.
+struct DecodedBytes {
+    pending: Vec<u8>,
+    remaining: usize,
+}
+
+impl Write for DecodedBytes {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if data.len() > self.remaining {
+            return Err(std::io::Error::other("decoded response exceeds size limit"));
+        }
+        self.pending.extend_from_slice(data);
+        self.remaining -= data.len();
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
 pub struct Response {
     pub status: u16,
     decoder: sky::http_body::Decoder,
@@ -439,6 +458,7 @@ pub struct Response {
     prefetched: Vec<u8>,
     /// Non-200 response: headers valid, body inaccessible through the decoder.
     error_status: bool,
+    gzip: Option<flate2::write::MultiGzDecoder<DecodedBytes>>,
 }
 
 impl Response {
@@ -479,6 +499,26 @@ impl Response {
     /// Reads some body bytes, returning `None` at end of body. Bytes are
     /// delivered incrementally so SSE streams reach the worker in real time.
     pub fn read_chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
+        if self.gzip.is_none() {
+            return self.read_framed_chunk();
+        }
+        loop {
+            let input = self.read_framed_chunk()?;
+            let decoder = self.gzip.as_mut().expect("active gzip decoder");
+            let Some(bytes) = input else {
+                decoder.try_finish().map_err(|_| "invalid or truncated gzip response")?;
+                let output = std::mem::take(&mut decoder.get_mut().pending);
+                self.gzip = None;
+                return Ok((!output.is_empty()).then_some(output));
+            };
+            decoder.write_all(&bytes).map_err(|_| "invalid or oversized gzip response")?;
+            if !decoder.get_ref().pending.is_empty() {
+                return Ok(Some(std::mem::take(&mut decoder.get_mut().pending)));
+            }
+        }
+    }
+
+    fn read_framed_chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
         if self.decoder.status().is_none() && !self.error_status {
             self.await_headers()?;
         }
@@ -589,13 +629,19 @@ pub fn exchange_with_limit(
         .map_err(|e| classify(&e))?;
     let mut response = Response {
         status: 0,
-        decoder: sky::http_body::Decoder::with_limit(body_limit),
+        decoder: sky::http_body::Decoder::with_gzip_limit(body_limit),
         stream: transport,
         deadline,
         prefetched: Vec::new(),
         error_status: false,
+        gzip: None,
     };
     response.await_headers().map_err(|e| classify(&e))?;
+    if response.decoder.gzip_encoded() {
+        response.gzip = Some(flate2::write::MultiGzDecoder::new(DecodedBytes {
+            pending: Vec::new(), remaining: body_limit,
+        }));
+    }
     response.status = response
         .decoder
         .status()
@@ -965,6 +1011,39 @@ mod audit_transport_tests {
         });
         assert!(connect_via(&parse_url("https://fixture.test").unwrap(), Duration::from_secs(3), Some(&proxy)).is_err());
         peer.join().unwrap();
+    }
+
+    #[test]
+    fn negotiates_gzip_and_limits_decoded_bytes() {
+        use flate2::{Compression, write::GzEncoder};
+        let payload = b"data: fragment\n\n".repeat(256);
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+        gzip.write_all(&payload).unwrap();
+        let encoded = gzip.finish().unwrap();
+        for (limit, trim, succeeds) in [(payload.len(), 0, true), (512, 0, false), (payload.len(), 3, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = parse_url(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let bytes = encoded[..encoded.len() - trim].to_vec();
+            let peer = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = read_request_head(&mut socket, 8192).unwrap();
+                assert!(request.headers.iter().any(|(name, value)|
+                    name == "accept-encoding" && value == b"gzip, identity"));
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n", bytes.len()).unwrap();
+                for chunk in bytes.chunks(7) {
+                    if socket.write_all(chunk).is_err() { break; }
+                }
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut response = exchange_with_limit("GET", &url, &[], &[], deadline, limit).unwrap();
+            let decoded = response.read_to_end(payload.len());
+            if succeeds {
+                assert_eq!(decoded.unwrap(), payload);
+            } else {
+                assert!(decoded.is_err());
+            }
+            peer.join().unwrap();
+        }
     }
 
     #[test]

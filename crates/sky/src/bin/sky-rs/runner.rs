@@ -283,7 +283,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let task_file = opts.one("task-file");
     let task_stdin = if opts.flag("task-stdin") {
         use std::io::Read;
-        if opts.one("task").is_some() || opts.flag("stdio") {
+        if task_file.is_some() || opts.one("task").is_some() || opts.flag("stdio") {
             return Err("Conflicting task input modes".into());
         }
         let mut bytes = Vec::new();
@@ -610,6 +610,15 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         Some("DEADLINE_EXCEEDED" | "CHECK_TIMEOUT") => Some("TIMEOUT"),
         _ => None,
     };
+    let handoff = if !ok && error.as_deref() == Some("SESSION_TERMINAL") {
+        accepted_handoff(&response)
+    } else {
+        None
+    };
+    if let Some((reason, _)) = handoff {
+        status = Some(reason);
+        error = Some(reason.into());
+    }
     let mut checks_exceeded = Vec::new();
     if !ok && error.as_deref().is_none_or(|code| code == "INCOMPLETE_SUBMISSION") {
         checks_exceeded = timed_out_checks(&response, &docs.check_ids);
@@ -662,6 +671,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             .unwrap_or(JsonValue::Null)
     };
     let seconds = started.elapsed().as_secs_f64();
+    let candidate = run.join("state/prepared/workspace");
     let mut result = obj(vec![
         ("ok", JsonValue::Bool(ok && apply_error.is_none())),
         ("version", s(VERSION)),
@@ -670,7 +680,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         (
             "candidate",
             if ok {
-                s(run.join("state/prepared/workspace").display().to_string())
+                s(candidate.display().to_string())
             } else {
                 JsonValue::Null
             },
@@ -696,6 +706,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     if let Some(status) = status {
         util::set_field(&mut result, "status", s(status));
     }
+    if let Some((_, text)) = handoff {
+        util::set_field(&mut result, "handoff_text", s(text));
+    }
     if error.as_deref() == Some(sky::checks::CHECK_EXECUTABLE_MISSING) {
         util::set_field(&mut result, "status", s("FAILED"));
         error_code = Some(sky::checks::CHECK_EXECUTABLE_MISSING);
@@ -710,6 +723,13 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             util::set_field(&mut result, "executable", s(&row.argv[0]));
         }
         util::set_field(&mut result, "next_step", s(MISSING_TOOL_HINT));
+    }
+    if ok && apply_error.is_none()
+        && let Some(report) = opts.one("workspace-report")
+        && writable_snaps.contains_key(report)
+    {
+        let directory = if applied { &project } else { &candidate };
+        util::set_field(&mut result, "report", s(directory.join(report).display().to_string()));
     }
     if let Some(code) = error_code {
         util::set_field(&mut result, "error_code", s(code));
@@ -734,15 +754,10 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
                 s(receipt.sha256.clone()),
             );
         }
-        let changed = writable_snaps
-            .iter()
-            .filter(|(name, candidate)| {
-                selection
-                    .files
-                    .get(*name)
-                    .is_none_or(|original| original.sha256 != candidate.sha256)
-            })
-            .count();
+        let changed = scope.writable.iter().filter(|name| {
+            selection.files.get(*name).map(|file| &file.sha256)
+                != writable_snaps.get(*name).map(|file| &file.sha256)
+        }).count();
         util::set_field(&mut result, "changed_file_count", n(changed as u64));
         if let Some(verification) = verification {
             let rows = verification
@@ -1384,6 +1399,32 @@ fn verification_matches_receipt(verification: &JsonValue, revision: &str) -> boo
             })
 }
 
+/// Only an acknowledged terminal call can publish a worker message to the parent.
+fn accepted_handoff(response: &JsonValue) -> Option<(&'static str, &str)> {
+    let turn = response.get("turns")?.as_array()?.last()?;
+    let calls = turn.get("tool_calls")?.as_array()?;
+    let results = turn.get("tool_results")?.as_array()?;
+    calls.iter().zip(results).find_map(|(call, result)| {
+        let id = call.get("id")?.as_str()?;
+        let args = call.get("arguments")?;
+        if call.get("name")?.as_str()? != "code_task" || result.get("id")?.as_str()? != id
+            || !result.get("ok")?.as_bool()? {
+            return None;
+        }
+        let status = match (args.get("action")?.as_str()?, result.get("status")?.as_str()?) {
+            ("request_context", "needs_context") => "NEEDS_CONTEXT",
+            ("blocked", "blocked") => "BLOCKED",
+            _ => return None,
+        };
+        let text = result.get("text")?.as_str()?;
+        if text != args.get("text")?.as_str()? || text.is_empty()
+            || text.chars().count() > sky::session::MAX_HANDOFF_TEXT_CHARS {
+            return None;
+        }
+        Some((status, text))
+    })
+}
+
 fn check_backend_failed(response: &JsonValue) -> bool {
     response
         .get("turns")
@@ -1423,15 +1464,8 @@ fn validate_verified(
     if observed != check_ids.iter().cloned().collect() {
         return Err("Acceptance checks differ from the sealed selection".into());
     }
-    let expected_files: BTreeSet<&str> = selection
-        .files
-        .keys()
-        .map(String::as_str)
-        .chain(creates.iter().map(String::as_str))
-        .collect();
-    let actual_files: BTreeSet<&str> = receipt.files.keys().map(String::as_str).collect();
-    if actual_files != expected_files {
-        return Err("Candidate file set changed".into());
+    if receipt.files.keys().any(|name| !selection.files.contains_key(name) && !creates.contains(name)) {
+        return Err("Candidate contains a file outside the selected paths and create grants".into());
     }
     for (name, baseline) in selection.baselines() {
         if !writable.contains(&name) && receipt.files.get(&name) != Some(&baseline) {
@@ -1443,11 +1477,6 @@ fn validate_verified(
         return Err("Candidate workspace missing".into());
     }
     let snaps = receipt.capture(&candidate, writable)?;
-    for name in writable {
-        if !snaps.contains_key(name) {
-            return Err(format!("Candidate is missing writable file: {name}"));
-        }
-    }
     Ok((receipt, snaps))
 }
 
@@ -1603,6 +1632,14 @@ fn worker_observations(
                     total = total.saturating_add(size);
                     peak = peak.max(size);
                 }
+            } else if kind == "model_http_status" && matches!(error,
+                Some("MODEL_HTTP_ERROR" | "MODEL_AUTH_ERROR" | "MODEL_RATE_LIMITED" | "MODEL_PROVIDER_UNAVAILABLE")
+            ) {
+                if let Some(status) = event.get("status").and_then(JsonValue::as_u64)
+                    .filter(|status| (100..=599).contains(status))
+                {
+                    diagnostic = Some(obj(vec![("http_status", n(status))]));
+                }
             } else if error == Some(sky::checks::CHECK_EXECUTABLE_MISSING)
                 && kind == "check_executable_missing"
             {
@@ -1684,31 +1721,20 @@ fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
     let turns = response.get("turns").and_then(JsonValue::as_array);
     let mut known = [0u64; 3];
     let mut counts = [0u64; 3];
+    let mut estimated = 0u64;
+    let mut reported = 0u64;
     if let Some(turns) = turns {
         for turn in turns {
             let Some(usage) = turn.get("usage") else {
                 continue;
             };
-            let details = usage
-                .get("prompt_tokens_details")
-                .filter(|details| json_truthy(*details))
-                .or_else(|| usage.get("input_tokens_details"));
-            let cached = details
-                .and_then(|d| d.get("cached_tokens"))
-                .and_then(JsonValue::as_u64);
-            let input_tokens = match usage.get("prompt_tokens") {
-                Some(value) => Some(value),
-                None => usage.get("input_tokens"),
-            };
-            let output_tokens = match usage.get("completion_tokens") {
-                Some(value) => Some(value),
-                None => usage.get("output_tokens"),
-            };
-            let values = [
-                input_tokens.and_then(JsonValue::as_u64),
-                output_tokens.and_then(JsonValue::as_u64),
-                cached,
-            ];
+            let normalized = sky::usage::Counts::from_provider(usage);
+            match normalized.evidence() {
+                "estimated" => estimated += 1,
+                "reported" => reported += 1,
+                _ => (),
+            }
+            let values = [normalized.input, normalized.output, normalized.cached];
             for (index, value) in values.into_iter().enumerate() {
                 if let Some(value) = value {
                     known[index] = known[index].saturating_add(value);
@@ -1742,6 +1768,15 @@ fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
     }
     obj(vec![
         ("state", s(state)),
+        ("usage_evidence", s(match (estimated > 0, reported > 0) {
+            (true, true) => "mixed",
+            (true, false) => "estimated",
+            (false, true) if reported == attempts => "reported",
+            _ => "unknown",
+        })),
+        ("estimated_attempts", n(estimated)),
+        ("reported_attempts", n(reported)),
+        ("unknown_usage_attempts", n(attempts - estimated - reported)),
         ("observed_attempts", n(attempts)),
         ("input_tokens", val(0)),
         ("output_tokens", val(1)),
@@ -1768,6 +1803,21 @@ fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handoff_requires_an_acknowledged_matching_terminal_call() {
+        let valid = r#"{"turns":[{"tool_calls":[{"id":"t","name":"code_task","arguments":{"action":"request_context","text":"Which price?"}}],"tool_results":[{"id":"t","ok":true,"text":"Which price?","status":"needs_context"}]}]}"#;
+        assert_eq!(accepted_handoff(&util::parse_json(valid).unwrap()), Some(("NEEDS_CONTEXT", "Which price?")));
+        for (old, new) in [
+            ("\"ok\":true", "\"ok\":false"),
+            ("\"status\":\"needs_context\"", "\"status\":\"blocked\""),
+            ("\"action\":\"request_context\"", "\"action\":\"status\""),
+            ("\"ok\":true,\"text\":\"Which price?\"", "\"ok\":true,\"text\":\"other text\""),
+            ("\"id\":\"t\",\"ok\"", "\"id\":\"other\",\"ok\""),
+        ] {
+            assert_eq!(accepted_handoff(&util::parse_json(&valid.replace(old, new)).unwrap()), None);
+        }
+    }
 
     #[test]
     fn a_disappeared_configured_python_is_reported_by_path() {
@@ -2016,6 +2066,27 @@ mod tests {
     }
 
     #[test]
+    fn worker_usage_keeps_cache_alias_and_mixed_provenance() {
+        let response = util::parse_json(r#"{"turns":[{"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_cache_hit_tokens":42,"prompt_cache_miss_tokens":58}},{"usage":{"prompt_tokens":100,"completion_tokens":20,"estimated":true,"prompt_tokens_details":{"cached_tokens":42}}}]}"#).unwrap();
+        let usage = worker_usage(&response,2);
+        for (key,n) in [("cached_input_tokens",84),("estimated_attempts",1),("reported_attempts",1)] {
+            assert_eq!(usage.get(key).unwrap().as_u64(),Some(n));
+        }
+        assert_eq!(usage.get("state").unwrap().as_str(),Some("complete"));
+        assert_eq!(usage.get("usage_evidence").unwrap().as_str(),Some("mixed"));
+    }
+
+    #[test]
+    fn worker_usage_preserves_unknown_origin_even_with_complete_counts() {
+        let response = util::parse_json(r#"{"turns":[{"usage":{"prompt_tokens":3,"completion_tokens":2}},
+            {"usage":{"prompt_tokens":3,"completion_tokens":2,"usage_evidence":"unrecognized"}}]}"#).unwrap();
+        let usage = worker_usage(&response, 2);
+        assert_eq!(usage.get("state").unwrap().as_str(), Some("complete"));
+        assert_eq!(usage.get("usage_evidence").unwrap().as_str(), Some("unknown"));
+        assert_eq!(usage.get("unknown_usage_attempts").unwrap().as_u64(), Some(1));
+    }
+
+    #[test]
     fn worker_usage_counts_route_attempts_and_omits_unmeasured_known_tokens() {
         let response = util::parse_json(
             r#"{"turns":[{"usage":{"prompt_tokens":10,"completion_tokens":20}}]}"#,
@@ -2029,6 +2100,18 @@ mod tests {
         assert_eq!(known.get("input_tokens").and_then(JsonValue::as_u64), Some(10));
         assert_eq!(known.get("output_tokens").and_then(JsonValue::as_u64), Some(20));
         assert!(known.get("cached_input_tokens").is_none());
+    }
+
+    #[test]
+    fn http_diagnostic_records_only_valid_numeric_status() {
+        let temp = super::util::TempDir::new().unwrap();
+        let path = temp.path().join("worker.stderr");
+        for (status, error) in [(404, "MODEL_HTTP_ERROR"), (413, "MODEL_HTTP_ERROR"),
+            (422, "MODEL_HTTP_ERROR"), (503, "MODEL_PROVIDER_UNAVAILABLE")] {
+            fs::write(&path, format!(r#"{{"event":"model_http_status","status":{status},"body":"private"}}"#)).unwrap();
+            let (_, telemetry) = worker_observations(&path, Some(error), |_| {});
+            assert_eq!(telemetry.get("diagnostic"), Some(&obj(vec![("http_status", n(status))])));
+        }
     }
 
     #[test]

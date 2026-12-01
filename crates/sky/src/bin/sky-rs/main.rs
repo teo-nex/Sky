@@ -200,6 +200,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "scoped",
                 "exclude-media",
                 "parent-feedback",
+                "codex",
                 "codex-handoff-only",
             ],
             values: &[
@@ -610,23 +611,6 @@ fn valid_run_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
 }
 
-fn existing_policy_names(base: &Path) -> Result<BTreeSet<String>, String> {
-    let folder = base.join("policies");
-    let entries = match std::fs::read_dir(&folder) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(BTreeSet::new());
-        }
-        Err(error) => return Err(format!("Cannot inspect policies: {error}")),
-    };
-    let mut names = BTreeSet::new();
-    for entry in entries {
-        let entry = entry.map_err(|error| format!("Cannot inspect policies: {error}"))?;
-        names.insert(entry.file_name().to_string_lossy().into_owned());
-    }
-    Ok(names)
-}
-
 fn remove_orphan_policy(base: &Path, registration: &sky::json::JsonValue) -> Result<(), String> {
     let policy = util::require_str(registration, "policy")?;
     let sha = util::require_str(registration, "policy_sha256")?;
@@ -755,27 +739,11 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         }
         "agent-init" => {
             let integrate = opts.flag("codex") || opts.flag("project-local");
-            let preexisting = if integrate {
-                existing_policy_names(&base)?
+            let reg = if integrate {
+                agent::init_attached(&base, opts)?
             } else {
-                BTreeSet::new()
+                agent::init(&base, opts)?
             };
-            let reg = agent::init(&base, opts)?;
-            if integrate {
-                if let Err(error) = project_config::attach(&base, opts, &reg) {
-                    if let Ok(sha) = util::require_str(&reg, "policy_sha256") {
-                        let name = format!("{sha}.json");
-                        if !preexisting.contains(&name) {
-                            if let Err(cleanup) = remove_orphan_policy(&base, &reg) {
-                                return Err(format!(
-                                    "{error}; failed to remove orphan policy: {cleanup}"
-                                ));
-                            }
-                        }
-                    }
-                    return Err(error);
-                }
-            }
             print_json(&reg);
             Ok(0)
         }

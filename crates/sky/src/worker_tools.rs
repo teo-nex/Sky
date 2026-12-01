@@ -1788,6 +1788,9 @@ mod request_deadline_tests {
             Self::open_in(&std::env::temp_dir().canonicalize().unwrap())
         }
         fn open_in(parent: &std::path::Path) -> (Self, Tools<'static, 'static>) {
+            Self::with_source(parent, b"value = 0\n")
+        }
+        fn with_source(parent: &std::path::Path, value: &[u8]) -> (Self, Tools<'static, 'static>) {
             let root = parent.join(format!(
                 "sky-request-deadline-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             fs::create_dir(&root).unwrap();
@@ -1795,7 +1798,7 @@ mod request_deadline_tests {
             let fixture = Self(root);
             let project = fixture.0.join("project");
             fs::create_dir(&project).unwrap();
-            fs::write(project.join("value.py"), "value = 0\n").unwrap();
+            fs::write(project.join("value.py"), value).unwrap();
             let draft = sealed::parse_draft(r#"{
                 "schema_version":2,"task_id":"request-deadline","goal":"Set value to 7.",
                 "inputs":["value.py"],"scope":{"write":["value.py"]},"commands":["run_qa"],"checks":["qa"],
@@ -1862,6 +1865,23 @@ mod request_deadline_tests {
         tools.set_request_deadline(Deadline::At(Instant::now() + Duration::from_secs(26)));
         let result = tools.dispatch(r#"{"id":"verify","tool":"code_verify","arguments":{}}"#, &cancel);
         assert_eq!(result.get("ok"), Some(&JsonValue::Bool(true)), "{}", json::stringify(&result));
+    }
+
+    #[test]
+    fn exact_read_and_search_report_non_utf8_while_directory_search_counts_it() {
+        let (_fixture, mut tools) = Fixture::with_source(&std::env::temp_dir().canonicalize().unwrap(), b"marker\ncaf\xe9\n");
+        let cancel = AtomicBool::new(false);
+        for request in [
+            r#"{"id":"read","tool":"code_read","arguments":{"path":"value.py"}}"#,
+            r#"{"id":"search","tool":"code_search","arguments":{"query":"marker","path":"./value.py"}}"#,
+        ] {
+            let result = tools.dispatch(request, &cancel);
+            assert_eq!(result.get("code").and_then(JsonValue::as_str), Some("INVALID_UTF8"));
+            assert!(result.get("text").is_none());
+        }
+        let result = tools.dispatch(r#"{"id":"dir","tool":"code_search","arguments":{"query":"marker","path":"."}}"#, &cancel);
+        assert_eq!(result.get("ok").and_then(JsonValue::as_bool), Some(true));
+        assert_eq!(result.get("skipped_non_utf8").and_then(JsonValue::as_u64), Some(1));
     }
 
     #[test]

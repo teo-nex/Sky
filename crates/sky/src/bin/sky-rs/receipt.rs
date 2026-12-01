@@ -22,6 +22,7 @@ use super::selection::{Selection, MAX_FILE};
 use super::util::{ensure_dir, n, obj, s, save_json, strings, write_new};
 
 enum Written {
+    Deleted { name: String },
     Created { name: String, sha: String, mode: u32 },
     Replaced { name: String, sha: String, mode: u32 },
 }
@@ -129,7 +130,7 @@ fn validate_candidate_workspace_mode(
 impl Written {
     fn name(&self) -> String {
         match self {
-            Self::Created { name, .. } | Self::Replaced { name, .. } => name.clone(),
+            Self::Created { name, .. } | Self::Replaced { name, .. } | Self::Deleted { name } => name.clone(),
         }
     }
 }
@@ -165,9 +166,14 @@ fn plan_document(
             })
             .collect(),
     );
+    let created: Vec<_> = creates.iter().filter(|name| receipt.files.contains_key(*name)).cloned().collect();
+    let deleted: Vec<_> = writable.iter()
+        .filter(|name| selection.files.contains_key(*name) && !receipt.files.contains_key(*name))
+        .cloned().collect();
     obj(vec![
         ("source", s(project.display().to_string())),
-        ("created", strings(creates)),
+        ("created", strings(&created)),
+        ("deleted", strings(&deleted)),
         ("paths", paths),
     ])
 }
@@ -195,18 +201,8 @@ fn revalidate_candidate_workspace(
     let fresh = receipt
         .capture(workspace, writable)
         .map_err(|e| format!("Candidate workspace changed since verification; refusing apply: {e}"))?;
-    for name in writable {
-        let before = candidate_snaps
-            .get(name)
-            .ok_or_else(|| format!("Missing candidate snapshot: {name}"))?;
-        match fresh.get(name) {
-            Some(now) if now == before => {}
-            _ => {
-                return Err(format!(
-                    "Candidate workspace file changed since verification; refusing apply: {name}"
-                ))
-            }
-        }
+    if &fresh != candidate_snaps {
+        return Err("Candidate workspace file changed since verification; refusing apply".into());
     }
     Ok(())
 }
@@ -235,13 +231,13 @@ pub fn apply(
     // Preflight every destination before the first write.
     selection.verify_source(project, &root)?;
     for name in writable {
-        let candidate = candidate_snaps
-            .get(name)
-            .ok_or_else(|| format!("Missing candidate snapshot: {name}"))?;
-        if receipt.files.get(name) != Some(&candidate.sha256) {
+        let candidate = candidate_snaps.get(name);
+        if receipt.files.get(name) != candidate.map(|file| &file.sha256) {
             return Err(format!("Candidate changed before application: {name}"));
         }
-        validate_candidate_workspace_mode(name, candidate, selection, creates)?;
+        if let Some(candidate) = candidate {
+            validate_candidate_workspace_mode(name, candidate, selection, creates)?;
+        }
         if creates.contains(name) {
             if fs::symlink_metadata(project.join(name)).is_ok() {
                 return Err(format!("Create destination appeared before apply: {name}"));
@@ -293,7 +289,21 @@ pub fn apply(
     let mut hidden_temps: BTreeMap<String, String> = BTreeMap::new();
     let result = (|| -> Result<(), String> {
         for name in writable {
-            let candidate = &candidate_snaps[name];
+            let Some(candidate) = candidate_snaps.get(name) else {
+                if let Some(original) = selection.files.get(name) {
+                    let removal = remove_with_expected_mode(&root, name, &original.sha256, original.mode);
+                    if removal.is_ok() || removal.as_ref().is_err_and(|error| error.is_left_mutated()) {
+                        written.push(Written::Deleted { name: name.clone() });
+                    }
+                    if let Err(error) = removal {
+                        if let Some(recovery) = error.recovery {
+                            hidden_temps.insert(name.clone(), recovery);
+                        }
+                        return Err(error.message);
+                    }
+                }
+                continue;
+            };
             if creates.contains(name) {
                 // Match the Python launcher: new files are published 0644, not
                 // the private 0600 mode used inside the candidate workspace.
@@ -351,7 +361,7 @@ pub fn apply(
 
         // Fresh readback of every applied path, including its permission bits.
         for name in writable {
-            let candidate = &candidate_snaps[name];
+            let Some(candidate) = candidate_snaps.get(name) else { continue };
             let expected_mode = if creates.contains(name) {
                 0o644
             } else {
@@ -395,6 +405,14 @@ pub fn apply(
             let rollback = match item {
                 Written::Created { name, sha, mode } => {
                     remove_with_expected_mode(&root, name, sha, *mode)
+                }
+                Written::Deleted { name } => {
+                    let original = &selection.files[name];
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let restored = root.create_preserving_xattrs(name, &original.bytes, original.mode, original_xattrs.get(name));
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    let restored = root.create(name, &original.bytes, original.mode);
+                    restored.map(|_| ()).map_err(MutationError::not_exchanged)
                 }
                 Written::Replaced { name, sha, mode } => {
                     replace_preserving_mode(&root, name, sha, *mode, &selection.files[name].bytes)
@@ -535,12 +553,14 @@ mod tests {
     #[test]
     fn apply_preserves_attributes_on_publication_and_rollback() {
         for force_rollback in [false, true] {
-            check_apply_with_attributes(force_rollback);
+            for delete in [false, true] {
+                check_apply_with_attributes(force_rollback, delete);
+            }
         }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn check_apply_with_attributes(force_rollback: bool) {
+    fn check_apply_with_attributes(force_rollback: bool, delete: bool) {
         use rustix::fs::{XattrFlags, setxattr};
         use std::os::unix::fs::PermissionsExt;
 
@@ -570,17 +590,18 @@ mod tests {
         setxattr(project.join("a.sh"), tag_name, tag, XattrFlags::empty()).unwrap();
         let selection = crate::selection::select_with(&project, None, false, &[]).unwrap();
 
-        fs::write(workspace.join("a.sh"), b"candidate a").unwrap();
+        if !delete {
+            fs::write(workspace.join("a.sh"), b"candidate a").unwrap();
+            fs::set_permissions(workspace.join("a.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
         fs::write(workspace.join("b.txt"), b"candidate b").unwrap();
-        fs::set_permissions(workspace.join("a.sh"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(workspace.join("b.txt"), fs::Permissions::from_mode(0o644)).unwrap();
         let candidate_root = Root::open(&fs::canonicalize(&workspace).unwrap()).unwrap();
         let mut candidates = BTreeMap::new();
         for name in ["a.sh", "b.txt"] {
-            candidates.insert(
-                name.to_string(),
-                candidate_root.read(name, MAX_FILE as usize).unwrap().unwrap(),
-            );
+            if let Some(snapshot) = candidate_root.read(name, MAX_FILE as usize).unwrap() {
+                candidates.insert(name.to_string(), snapshot);
+            }
         }
         let mut rows = String::new();
         for (name, snap) in &candidates {
@@ -606,14 +627,20 @@ mod tests {
             assert_eq!(fs::read(project.join("b.txt")).unwrap(), b"original b");
         } else {
             result.unwrap();
-            assert_eq!(fs::read(project.join("a.sh")).unwrap(), b"candidate a");
+            if delete {
+                assert!(!project.join("a.sh").exists());
+            } else {
+                assert_eq!(fs::read(project.join("a.sh")).unwrap(), b"candidate a");
+            }
         }
-        let attrs = FileXattrs::read(&fs::File::open(project.join("a.sh")).unwrap()).unwrap();
-        assert_eq!(attrs.0.get(tag_name.as_bytes()).unwrap(), tag);
+        if !delete || force_rollback {
+            let attrs = FileXattrs::read(&fs::File::open(project.join("a.sh")).unwrap()).unwrap();
+            assert_eq!(attrs.0.get(tag_name.as_bytes()).unwrap(), tag);
+            assert_eq!(fs::metadata(project.join("a.sh")).unwrap().permissions().mode() & 0o777, 0o755);
+        }
         let sidecar = crate::util::read_json(&run.join("original-xattrs/a.sh"), 16_384).unwrap();
         assert_eq!(sidecar.get(&sky::b64::encode_standard(tag_name.as_bytes())).unwrap().as_str(),
                    Some(sky::b64::encode_standard(tag).as_str()));
-        assert_eq!(fs::metadata(project.join("a.sh")).unwrap().permissions().mode() & 0o777, 0o755);
         assert_eq!(fs::metadata(project.join("b.txt")).unwrap().permissions().mode() & 0o777, 0o644);
         for name in ["a.sh", "b.txt"] {
             let backup = run.join("originals").join(name);

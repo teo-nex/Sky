@@ -240,3 +240,19 @@ fn native_truncation_and_context_budget_remain_enforced() {
     assert!(results::project(&call(), &input, &["qa".into()], 64).is_err());
     assert!(results::validate_public_history(&history(&out), &["qa".into()], 64).is_err());
 }
+
+#[test]
+fn a_zero_exit_with_a_real_capture_limit_is_an_authentic_failed_check() {
+    let ids = ["qa".into()];
+    let revision = "a".repeat(64);
+    let mut check = receipt("qa", true, "partial output", "");
+    let mut command = check.get("command").unwrap().clone();
+    set(&mut command, "output_truncated", J::Bool(true));
+    set(&mut check, "command", command);
+    assert_eq!(
+        results::pr_receipts(&J::Array(vec![check.clone()]), &ids, &revision, MAX),
+        Err(PROTOCOL_ERROR)
+    );
+    set(&mut check, "passed", J::Bool(false));
+    assert!(results::pr_receipts(&J::Array(vec![check]), &ids, &revision, MAX).is_ok());
+}

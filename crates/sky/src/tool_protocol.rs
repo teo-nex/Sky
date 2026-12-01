@@ -214,6 +214,7 @@ fn static_message_for_code(code: &str) -> &'static str {
         crate::checks::CHECK_EXECUTABLE_MISSING => "The acceptance check executable is missing from the configured image",
         "INVALID_REQUEST" => "Invalid request",
         "INVALID_ARGUMENTS" => "Invalid arguments",
+        "INVALID_UTF8" => crate::tool_text::INVALID_UTF8_MESSAGE,
         "INTERNAL_ERROR" => "Internal error",
         "INTERNAL_RESPONSE" => "Internal response error",
         _ => "Request failed",

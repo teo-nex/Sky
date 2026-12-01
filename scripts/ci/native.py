@@ -143,6 +143,15 @@ def build(args, result):
          str(job), result["commit"], args.image],
         source, env, job / "smoke.log", timeout=250,
     )
+    if result["platform"] == "linux-x86_64":
+        result["phase"] = "installed-cli-regressions"
+        installed = job / "acceptance" / "install" / "bin" / executable
+        for suite in ("project_connection_cli", "worker_file_contract_cli", "work_and_check_cli"):
+            run_logged(
+                [sys.executable, "-E", "-s", "-B", str(source / "crates/sky/tests" / (suite + ".py")),
+                 "--binary", str(installed)],
+                source, env, job / (suite + ".log"), timeout=180,
+            )
     result.update(version=version, archive=archive.name, archive_sha256=sha256(archive),
                   binary_sha256=digest, phase="passed")
 

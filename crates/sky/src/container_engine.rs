@@ -1112,21 +1112,18 @@ fn execute_profile_mode(
     let row_is_binding = model_end.is_none_or(|end| row_end <= end);
 
     let timeout_receipt = |out: Vec<u8>, err: Vec<u8>| -> CommandReceipt {
-        // Partial output is preserved bounded, never discarded. Truncation
-        // means capture-limit or presentation clipping, never the timeout
-        // itself, exactly like the Python transport's output_limited flag.
-        let byte_limited = out.len() > OUT_LIMIT || err.len() > OUT_LIMIT;
+        // Preserve the capture-limit flag independently of the display excerpt.
+        let byte_limited = out.len().saturating_add(err.len()) > OUT_LIMIT;
         let stdout_raw = strip_probe(&out).map(|(_, rest)| rest).unwrap_or(&out);
         let stdout = String::from_utf8_lossy(stdout_raw);
         let stderr = String::from_utf8_lossy(&err);
-        let clipped = stdout.chars().count() > 12000 || stderr.chars().count() > 12000;
         CommandReceipt {
             exit_code: None,
             timed_out: true,
             wall_seconds: start.elapsed().as_secs_f64(),
             stdout: stdout.chars().take(12000).collect(),
             stderr: stderr.chars().take(12000).collect(),
-            output_truncated: byte_limited || clipped,
+            output_truncated: byte_limited,
         }
     };
 
@@ -1405,14 +1402,13 @@ fn execute_profile_mode(
             }
             let stdout = String::from_utf8_lossy(rest);
             let stderr = String::from_utf8_lossy(&err);
-            let clipped = stdout.chars().count() > 12000 || stderr.chars().count() > 12000;
             Ok(CommandReceipt {
                 exit_code: if timed_out { None } else { Some(exit_code) },
                 timed_out,
                 wall_seconds: start.elapsed().as_secs_f64(),
                 stdout: stdout.chars().take(12000).collect(),
                 stderr: stderr.chars().take(12000).collect(),
-                output_truncated: clipped,
+                output_truncated: false,
             })
         }
     }

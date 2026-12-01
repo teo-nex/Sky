@@ -713,14 +713,25 @@ def worker_usage(response, stderr, *, attempts=None):
     known = {name: 0 for name in wanted}
     counts = {name: 0 for name in wanted}
     turns = response.get('turns') or []
+    estimated = reported = 0
     for turn in turns:
         usage = turn.get('usage')
         if not isinstance(usage, dict):
             continue
         details = usage.get('prompt_tokens_details') or usage.get('input_tokens_details')
         cached = details.get('cached_tokens') if isinstance(details, dict) else None
+        if cached is None:
+            cached = usage.get('prompt_cache_hit_tokens')
         values = (usage.get('prompt_tokens', usage.get('input_tokens')),
                   usage.get('completion_tokens', usage.get('output_tokens')), cached)
+        detail = usage.get('completion_tokens_details') or usage.get('output_tokens_details')
+        other_counts = (usage.get('prompt_cache_miss_tokens'), detail.get('reasoning_tokens') if isinstance(detail, dict) else None)
+        if any(type(value) is int and value >= 0 for value in values + other_counts):
+            origin = usage.get('usage_evidence', 'reported')
+            if usage.get('estimated') is True or origin in ('estimated', 'mixed'):
+                estimated += 1
+            elif origin in ('provider', 'reported'):
+                reported += 1
         for name, value in zip(wanted, values):
             if type(value) is int and value >= 0:
                 known[name] += value
@@ -728,6 +739,9 @@ def worker_usage(response, stderr, *, attempts=None):
     attempts = max(attempts, len(turns))
     complete = bool(attempts) and all(counts[name] == attempts for name in wanted[:2])
     return {'state': 'complete' if complete else 'partial' if any(counts.values()) else 'unknown',
+            'usage_evidence': 'mixed' if estimated and reported else 'estimated' if estimated else 'reported' if reported and reported == attempts else 'unknown',
+            'estimated_attempts': estimated, 'reported_attempts': reported,
+            'unknown_usage_attempts': attempts - estimated - reported,
             'observed_attempts': attempts, 'input_tokens': known['input_tokens'] if complete else None,
             'output_tokens': known['output_tokens'] if complete else None,
             'cached_input_tokens': known['cached_input_tokens']

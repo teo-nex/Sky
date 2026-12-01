@@ -38,25 +38,29 @@ fn seconds_number(value: f64) -> JsonValue {
 fn usage(log: &Path, successful: bool) -> Result<JsonValue, String> {
     let mut reader = BufReader::new(File::open(log).map_err(|_| "Missing Codex events")?);
     let (mut started, mut completed, mut clean) = (0, 0, successful);
+    let (mut reported, mut estimated) = (0, 0);
     let (mut counts, mut known) = ([0; 3], [0u64; 3]);
     let mut line = Vec::new();
     loop {
         line.clear();
         if (&mut reader)
-            .take(2_000_001)
+            .take(sky::json::MAX_CODEX_EVENT_BYTES as u64 + 1)
             .read_until(b'\n', &mut line)
             .map_err(|_| "Cannot read Codex events")?
             == 0
         {
             break;
         }
-        if line.len() > 2_000_000 {
+        if line.len() > sky::json::MAX_CODEX_EVENT_BYTES {
             clean = false;
-            break;
+            if !line.ends_with(b"\n") {
+                reader.skip_until(b'\n').map_err(|_| "Cannot read Codex events")?;
+            }
+            continue;
         }
         let row = std::str::from_utf8(&line)
             .ok()
-            .and_then(|text| sky::json::parse_control(text).ok());
+            .and_then(|text| sky::json::parse_codex_event(text).ok());
         let Some(row) = row else {
             clean = false;
             continue;
@@ -66,6 +70,13 @@ fn usage(log: &Path, successful: bool) -> Result<JsonValue, String> {
             Some("turn.failed") => clean = false,
             Some("turn.completed") => {
                 completed += 1;
+                if let Some(raw) = row.get("usage") {
+                    match sky::usage::Counts::from_provider(raw).evidence() {
+                        "reported" => reported += 1,
+                        "estimated" => estimated += 1,
+                        _ => {}
+                    }
+                }
                 for (i, k) in TOKENS.iter().enumerate() {
                     if let Some(n) = nested(&row, &["usage", *k]).and_then(JsonValue::as_u64) {
                         known[i] = known[i].checked_add(n).ok_or("Token count overflow")?;
@@ -105,13 +116,28 @@ fn usage(log: &Path, successful: bool) -> Result<JsonValue, String> {
     } else {
         "unknown"
     };
+    let evidence = if estimated > 0 && reported > 0 {
+        "mixed"
+    } else if estimated > 0 {
+        "estimated"
+    } else if turns > 0 && reported == turns {
+        "reported"
+    } else {
+        "unknown"
+    };
     let mut fields = vec![
         ("turns", JsonValue::Number(turns.to_string())),
         ("known_tokens", known_tokens),
+        ("usage_evidence", util::s(evidence)),
     ];
     fields.extend(token_fields);
     fields.push(("state", util::s(state)));
     Ok(util::obj(fields))
+}
+
+fn measured_usage(usage: &JsonValue) -> bool {
+    usage.get("state").and_then(JsonValue::as_str) == Some("complete")
+        && usage.get("usage_evidence").and_then(JsonValue::as_str) == Some("reported")
 }
 
 fn arm(
@@ -377,12 +403,11 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
         && b.get("accepted").and_then(JsonValue::as_bool) == Some(true);
     let mut combined_tokens = JsonValue::Object(vec![]);
     let mut delta = JsonValue::Object(vec![]);
+    let team_measured = b.get("usage").is_some_and(measured_usage)
+        && details.get("usage").is_some_and(measured_usage);
+    let solo_measured = a.get("usage").is_some_and(measured_usage);
     for k in TOKENS {
-        let combined = if nested(&b, &["usage", "state"]).and_then(JsonValue::as_str)
-            == Some("complete")
-            && nested(details, &["usage", "state"]).and_then(JsonValue::as_str)
-                == Some("complete")
-        {
+        let combined = if team_measured {
             nested(&b, &["usage", k])
                 .and_then(JsonValue::as_u64)
                 .zip(nested(details, &["usage", k]).and_then(JsonValue::as_u64))
@@ -406,7 +431,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
     util::set_field(&mut b, "combined_tokens", combined_tokens);
     let delta_complete =
         is_number(delta.get("input_tokens")) && is_number(delta.get("output_tokens"));
-    let sky_minus_codex_tokens = if passed && delta_complete {
+    let sky_minus_codex_tokens = if passed && solo_measured && delta_complete {
         delta
     } else {
         JsonValue::Null
@@ -442,6 +467,60 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
 #[cfg(test)]
 mod audit_grading_tests {
     use super::*;
+    #[test]
+    fn unrelated_event_size_does_not_change_usage_accounting() {
+        let temp = util::TempDir::new().unwrap();
+        let log = temp.path().join("codex.events.jsonl");
+        let done = r#"{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":20,"cached_input_tokens":0}}"#;
+        for size in [1_000_000, 1_100_000] {
+            let item = format!(r#"{{"type":"item.completed","output":"{}"}}"#, "x".repeat(size));
+            let started = r#"{"type":"turn.started"}"#;
+            let good = format!("{started}\n{item}\n{done}\n");
+            fs::write(&log, &good).unwrap();
+            let counts = usage(&log, true).unwrap();
+            assert_eq!(counts.get("state").and_then(JsonValue::as_str), Some("complete"));
+            assert_eq!(counts.get("input_tokens").and_then(JsonValue::as_u64), Some(100));
+            assert_eq!(counts.get("output_tokens").and_then(JsonValue::as_u64), Some(20));
+            fs::write(&log, good + r#"{"type":"turn.completed","usage":{"input_tokens":"#).unwrap();
+            let partial = usage(&log, true).unwrap();
+            assert_eq!(partial.get("state").and_then(JsonValue::as_str), Some("partial"));
+            assert!(matches!(partial.get("input_tokens"), Some(JsonValue::Null)));
+            assert_eq!(nested(&partial, &["known_tokens", "input_tokens"]).and_then(JsonValue::as_u64), Some(100));
+        }
+    }
+
+    #[test]
+    fn oversized_event_preserves_later_known_counts_without_claiming_completeness() {
+        let temp = util::TempDir::new().unwrap();
+        let log = temp.path().join("codex.events.jsonl");
+        let done = r#"{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}"#;
+        for extra in [0, 100] {
+            let item = "x".repeat(sky::json::MAX_CODEX_EVENT_BYTES + extra);
+            fs::write(&log, format!("{item}\n{done}\n")).unwrap();
+            let counts = usage(&log, true).unwrap();
+            assert_eq!(counts.get("state").and_then(JsonValue::as_str), Some("partial"));
+            assert_eq!(nested(&counts, &["known_tokens", "input_tokens"]).and_then(JsonValue::as_u64), Some(10));
+            assert!(matches!(counts.get("input_tokens"), Some(JsonValue::Null)));
+        }
+    }
+
+    #[test]
+    fn estimated_usage_is_preserved_but_ineligible_for_measured_deltas() {
+        let temp = util::TempDir::new().unwrap();
+        let log = temp.path().join("codex.events.jsonl");
+        let done = r#"{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2,"estimated":true}}"#;
+        for (events, evidence) in [
+            (done.to_owned(), "estimated"),
+            (format!("{done}\n{}", done.replace("true", "false")), "mixed"),
+        ] {
+            fs::write(&log, events).unwrap();
+            let counts = usage(&log, true).unwrap();
+            assert_eq!(counts.get("state").and_then(JsonValue::as_str), Some("complete"));
+            assert_eq!(counts.get("usage_evidence").and_then(JsonValue::as_str), Some(evidence));
+            assert!(!measured_usage(&counts));
+        }
+    }
+
     #[test]
     fn checks_entire_fixed_fixture_for_solo_parent_and_candidate() {
         for git_project in [true, false] {

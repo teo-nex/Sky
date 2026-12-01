@@ -484,6 +484,7 @@ struct SseSecretScanner<'a> {
     pending: VecDeque<PendingSegment>,
     current: Vec<u8>,
     blank_line: bool,
+    previous_cr: bool,
     line_bytes: usize,
     bom_done: bool,
     bom_matched: usize,
@@ -504,6 +505,7 @@ impl<'a> SseSecretScanner<'a> {
             pending: VecDeque::new(),
             current: Vec::new(),
             blank_line: true,
+            previous_cr: false,
             line_bytes: 0,
             bom_done: false,
             bom_matched: 0,
@@ -550,14 +552,19 @@ impl<'a> SseSecretScanner<'a> {
                 }
                 self.bom_done = true;
             }
-            if byte == b'\n' {
+            if self.previous_cr {
+                self.previous_cr = false;
+                if byte == b'\n' { continue; }
+            }
+            if matches!(byte, b'\r' | b'\n') {
+                self.previous_cr = byte == b'\r';
                 if self.blank_line {
                     let segment = std::mem::take(&mut self.current);
                     self.complete_segment(segment, false)?;
                 }
                 self.blank_line = true;
                 self.line_bytes = 0;
-            } else if byte != b'\r' {
+            } else {
                 if self.line_bytes >= sky::sse::MAX_LINE_BYTES {
                     return Err(());
                 }
@@ -824,14 +831,8 @@ fn forward(
     };
     if response.status != 200 {
         eprintln!("bridge forward upstream status {}", response.status);
-        // Pass through only the statuses the worker can meaningfully
-        // classify; everything else is provider-unavailable.
-        let code = if matches!(response.status, 400 | 401 | 403 | 429) {
-            response.status
-        } else {
-            502
-        };
-        reject(socket, code);
+        // Forward the numeric status alone; the upstream body may be private.
+        reject(socket, response.status);
         return Err(());
     }
     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").map_err(|_| ())?;
@@ -884,6 +885,16 @@ mod tests {
             out.extend_from_slice(&segment);
         }
         Ok(out)
+    }
+
+    #[test]
+    fn scanner_handles_all_sse_terminators_across_chunks() {
+        for separator in ["\r", "\n", "\r\n"] {
+            let wire = format!("data: {{\"choices\":[]}}{separator}{separator}data: [DONE]{separator}{separator}");
+            for chunk_size in [1,2,7,wire.len()] {
+                assert_eq!(collect_scanner_output(&mut SseSecretScanner::new(KEY),wire.as_bytes(),chunk_size).unwrap(), wire.as_bytes());
+            }
+        }
     }
 
     #[test]

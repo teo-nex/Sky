@@ -88,121 +88,46 @@ impl Decoder {
                 } else {
                     let prefix = std::mem::take(pending);
                     self.bom_state = BomState::Done;
-                    for p in prefix {
-                        if let Err(err) = self.process_byte(p, &mut events) {
-                            self.poisoned = true;
-                            return Err(err);
-                        }
-                    }
+                    self.line_buf.extend_from_slice(&prefix);
                     break;
                 }
             }
         }
 
-        // Bulk scan: complete lines are dispatched straight from the input
-        // slice; only a line split across chunks (or a CR split from its LF)
-        // pays a copy into line_buf. Boundary, limit, poison and CR/LF
-        // semantics are exactly those of process_byte: LINE_LIMIT_EXCEEDED
-        // poisons at the same byte, a bare CR errors identically, CR itself
-        // never dispatches (dispatch happens on the LF that follows it), and
-        // pending_cr consumes one byte at a time.
+        // A CR ends the line immediately. Suppress one following LF, including
+        // across chunk boundaries, so CRLF never creates an extra blank line.
         while idx < bytes.len() {
             if self.pending_cr {
-                let b = bytes[idx];
-                idx += 1;
-                if let Err(err) = self.process_byte(b, &mut events) {
-                    self.poisoned = true;
-                    return Err(err);
+                self.pending_cr = false;
+                if bytes[idx] == b'\n' {
+                    idx += 1;
+                    continue;
                 }
-                continue;
             }
             let window = &bytes[idx..];
-            let split = window.iter().position(|&b| b == b'\n' || b == b'\r');
-            let end = split.unwrap_or(window.len());
-            let borrowed = self.line_buf.is_empty()
-                && end > 0
-                && match split {
-                    Some(i) if window[i] == b'\n' => true,
-                    Some(_) => end + 1 < window.len() && window[end + 1] == b'\n',
-                    None => false,
-                };
-            if !borrowed && end > 0 {
-                let allowed = MAX_LINE_BYTES - self.line_buf.len();
-                if end > allowed {
-                    self.line_buf.extend_from_slice(&window[..allowed]);
-                    self.poisoned = true;
-                    return Err("LINE_LIMIT_EXCEEDED".to_string());
-                }
-                self.line_buf.extend_from_slice(&window[..end]);
-            }
-            let Some(term_at) = split else {
-                idx += end;
-                continue;
-            };
-            // Same limit boundary as per-byte pushing: a line of exactly
-            // MAX_LINE_BYTES dispatches, one byte more errors first.
-            if borrowed && end > MAX_LINE_BYTES {
+            let end = window.iter().position(|&b| b == b'\n' || b == b'\r').unwrap_or(window.len());
+            if end > MAX_LINE_BYTES - self.line_buf.len() {
                 self.poisoned = true;
-                return Err("LINE_LIMIT_EXCEEDED".to_string());
+                return Err("LINE_LIMIT_EXCEEDED".into());
             }
-            match window[term_at] {
-                b'\n' => {
-                    if borrowed {
-                        if let Err(err) = self.dispatch_line_bytes(&window[..end], &mut events) {
-                            self.poisoned = true;
-                            return Err(err);
-                        }
-                    } else if let Err(err) = self.dispatch_line(&mut events) {
-                        self.poisoned = true;
-                        return Err(err);
-                    }
-                    idx += end + 1;
-                }
-                _ => {
-                    if borrowed {
-                        // Complete CRLF line inside the chunk: dispatch
-                        // borrowed and consume both terminator bytes.
-                        if let Err(err) = self.dispatch_line_bytes(&window[..end], &mut events) {
-                            self.poisoned = true;
-                            return Err(err);
-                        }
-                        idx += end + 2;
-                    } else {
-                        // CR not pairable inside this chunk: buffer the split
-                        // line and keep per-byte pending_cr handling.
-                        self.pending_cr = true;
-                        idx += end + 1;
-                    }
-                }
+            if end == window.len() {
+                self.line_buf.extend_from_slice(window);
+                break;
             }
-        }
-
-        Ok(events)
-    }
-
-    fn process_byte(&mut self, b: u8, events: &mut Vec<Event>) -> Result<(), String> {
-        if self.pending_cr {
-            self.pending_cr = false;
-            if b == b'\n' {
-                self.dispatch_line(events)?;
-                return Ok(());
+            let result = if self.line_buf.is_empty() {
+                self.dispatch_line_bytes(&window[..end], &mut events)
             } else {
-                return Err("BARE_CR_UNSUPPORTED".to_string());
+                self.line_buf.extend_from_slice(&window[..end]);
+                self.dispatch_line(&mut events)
+            };
+            if let Err(error) = result {
+                self.poisoned = true;
+                return Err(error);
             }
+            self.pending_cr = window[end] == b'\r';
+            idx += end + 1;
         }
-
-        if b == b'\r' {
-            self.pending_cr = true;
-            Ok(())
-        } else if b == b'\n' {
-            self.dispatch_line(events)
-        } else {
-            if self.line_buf.len() >= MAX_LINE_BYTES {
-                return Err("LINE_LIMIT_EXCEEDED".to_string());
-            }
-            self.line_buf.push(b);
-            Ok(())
-        }
+        Ok(events)
     }
 
     fn dispatch_line(&mut self, events: &mut Vec<Event>) -> Result<(), String> {
@@ -291,7 +216,7 @@ impl Decoder {
             }
         }
 
-        if !self.line_buf.is_empty() || self.pending_cr || self.has_data || self.current_event.is_some() {
+        if !self.line_buf.is_empty() || self.has_data || self.current_event.is_some() {
             self.poisoned = true;
             return Err("STREAM_TRUNCATED".to_string());
         }
@@ -313,6 +238,20 @@ mod tests {
         assert_eq!(evs[0].data, "hello world");
         assert_eq!(evs[0].event, None);
         assert!(decoder.finish().is_ok());
+    }
+
+    #[test]
+    fn cr_lf_and_crlf_match_across_every_split() {
+        for sep in ["\r", "\n", "\r\n"] {
+            let bytes = format!("data: a{sep}data: b{sep}{sep}data: c{sep}{sep}");
+            for i in 0..=bytes.len() {
+                let mut decoder = Decoder::new();
+                let mut events = decoder.push(&bytes.as_bytes()[..i]).unwrap();
+                events.extend(decoder.push(&bytes.as_bytes()[i..]).unwrap());
+                decoder.finish().unwrap();
+                assert_eq!(events.iter().map(|event| event.data.as_str()).collect::<Vec<_>>(), ["a\nb", "c"]);
+            }
+        }
     }
 
     #[test]
@@ -403,12 +342,7 @@ mod tests {
         assert!(decoder.finish().is_ok());
     }
 
-    /// Byte-at-a-time feeding drives the decoder exactly like the original
-    /// per-byte implementation (one-byte windows never borrow, pending_cr
-    /// consumes through process_byte), so it is the reference semantics the
-    /// bulk-scan fast paths must reproduce. Every interesting input below is
-    /// replayed through many chunkings and must produce byte-identical event
-    /// streams, error strings and finish() outcomes.
+    /// Rechunking the same wire bytes must preserve events, errors and EOF.
     #[test]
     fn test_chunked_feeding_matches_byte_at_a_time() {
         let inputs: Vec<Vec<u8>> = vec![

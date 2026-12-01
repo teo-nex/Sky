@@ -347,6 +347,18 @@ class RepositoryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'read-only'):
                 validate_scope(project, selected, ['build/spec.txt'], [], ['python3 code.py'])
 
+    def test_worker_usage_preserves_cache_and_estimate_provenance(self):
+        usage = {'prompt_tokens': 100, 'completion_tokens': 20, 'prompt_cache_hit_tokens': 42}
+        result = sky.worker_usage({'turns': [{'usage': usage}, {'usage': dict(usage, estimated=True)}]},
+                                  None, attempts=2)
+        self.assertEqual((result['state'], result['usage_evidence']), ('complete', 'mixed'))
+        self.assertEqual((result['reported_attempts'], result['estimated_attempts']), (1, 1))
+        self.assertEqual(result['cached_input_tokens'], 84)
+        unknown = sky.worker_usage({'turns': [{'usage': usage}, {'usage': dict(usage, usage_evidence='other')}]},
+                                   None, attempts=2)
+        self.assertEqual((unknown['state'], unknown['usage_evidence'], unknown['unknown_usage_attempts']),
+                         ('complete', 'unknown', 1))
+
     def test_worker_telemetry_separates_wire_bytes_from_usage_and_filters_diagnostics(self):
         with tempfile.TemporaryDirectory() as directory:
             stderr = Path(directory) / 'stderr.log'

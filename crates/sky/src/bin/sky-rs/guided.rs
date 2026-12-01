@@ -413,41 +413,38 @@ fn resolve_project(base: &Path, supplied: &str) -> Result<PathBuf, String> {
     Ok(project)
 }
 
-fn integration_receipt(base: &Path, project: &Path) -> Result<Option<JsonValue>, String> {
-    let text = project.to_str().ok_or("Non-Unicode project path")?;
-    let record = base
-        .join("integrations")
-        .join(sky::sha256::hex(text.as_bytes()));
-    if record.symlink_metadata().is_err() {
-        return Ok(None);
-    }
-    util::read_json(&record.join("integration.json"), 4 * 1024 * 1024).map(Some)
-}
-
 fn verify_registration(
     base: &Path,
     project: &Path,
     registration: &JsonValue,
-) -> Result<JsonValue, String> {
+    expected: &JsonValue,
+) -> Result<(), String> {
+    if expected.get("project").and_then(JsonValue::as_str) != project.to_str() {
+        return Err("Unexpected project in the fixed policy".into());
+    }
     let runs = base.join("runs");
     util::ensure_dir(&runs, 0o700)?;
     let log = runs.join(format!("connect-{}.log", unique_id()));
     let mut client = McpClient::start(base, registration, project, log)?;
-    let tools = client.send("tools/list", obj(vec![]), MCP_TIMEOUT_SECONDS)?;
-    let policy = client.call_tool("sky_policy", MCP_TIMEOUT_SECONDS, obj(vec![]))?;
-    let has_run = tools
-        .get("tools")
-        .and_then(JsonValue::as_array)
-        .is_some_and(|tools| {
-            tools
-                .iter()
-                .any(|tool| tool.get("name").and_then(JsonValue::as_str) == Some("sky_run"))
-        });
-    let project_text = project.to_str().ok_or("Non-Unicode project path")?;
-    if !has_run || policy.get("project").and_then(JsonValue::as_str) != Some(project_text) {
-        return Err("Sky MCP did not return the expected project policy or tool".into());
+    let list = client.send("tools/list", obj(vec![]), MCP_TIMEOUT_SECONDS)?;
+    let tools = list.get("tools").and_then(JsonValue::as_array).ok_or("Missing MCP tools")?;
+    let has = |name| tools.iter().any(|tool| tool.get("name").and_then(JsonValue::as_str) == Some(name));
+    if expected.get("handoff_only").and_then(JsonValue::as_bool) == Some(true) {
+        let allowed = ["sky_run_plan", "sky_status", "sky_result", "sky_cancel"];
+        if tools.len() != allowed.len() || !allowed.into_iter().all(has) {
+            return Err("Sky MCP did not return the expected handoff-only tools".into());
+        }
+    } else {
+        let run = if expected.get("parent_feedback").and_then(JsonValue::as_bool) == Some(true) {
+            "sky_submit"
+        } else {
+            "sky_run"
+        };
+        if !has(run) || client.call_tool("sky_policy", MCP_TIMEOUT_SECONDS, obj(vec![]))? != *expected {
+            return Err("Sky MCP did not return the expected project policy or tool".into());
+        }
     }
-    Ok(policy)
+    Ok(())
 }
 
 struct VerifiedConnection {
@@ -458,10 +455,7 @@ struct VerifiedConnection {
 }
 
 fn init_attach(base: &Path, scope: &Opts) -> Result<(JsonValue, PathBuf), String> {
-    let registration = agent::init(base, scope)?;
-    if let Err(error) = project_config::attach(base, scope, &registration) {
-        return Err(agent::unattached_policy_error(&registration, &error));
-    }
+    let registration = agent::init_attached(base, scope)?;
     let project = Path::new(scope.one("project").ok_or("Missing project")?)
         .canonicalize()
         .map_err(|e| e.to_string())?;
@@ -471,9 +465,12 @@ fn init_attach(base: &Path, scope: &Opts) -> Result<(JsonValue, PathBuf), String
 fn attach_verify(base: &Path, scope: &Opts) -> Result<VerifiedConnection, String> {
     let (registration, project) = init_attach(base, scope)?;
     let project_text = project.to_str().ok_or("Non-Unicode project path")?;
-    // This is the Rust counterpart of Python's agent.doctor call after init.
-    project_config::inspect(base, project_text, false)?;
-    let policy = verify_registration(base, &project, &registration)?;
+    let inspected = project_config::inspect(base, project_text, false)?;
+    if inspected.get("policy_sha256") != registration.get("policy_sha256") {
+        return Err("Project registration changed during setup; reconnect to verify the current policy".into());
+    }
+    let policy = inspected.get("policy").cloned().ok_or("Missing inspected policy")?;
+    verify_registration(base, &project, &registration, &policy)?;
     Ok(VerifiedConnection {
         registration,
         project,
@@ -485,11 +482,10 @@ fn attach_verify(base: &Path, scope: &Opts) -> Result<VerifiedConnection, String
 fn existing_verify(
     base: &Path,
     project: &Path,
-    receipt: &JsonValue,
 ) -> Result<VerifiedConnection, String> {
     let project_text = project.to_str().ok_or("Non-Unicode project path")?;
     let inspected = project_config::inspect(base, project_text, false)?;
-    let sha = receipt
+    let sha = inspected
         .get("policy_sha256")
         .and_then(JsonValue::as_str)
         .ok_or("Invalid integration receipt")?;
@@ -502,17 +498,9 @@ fn existing_verify(
         &exe,
         if cfg.chatgpt { "" } else { &cfg.api_key_env },
     )?;
-    let codex = inspected
-        .get("policy")
-        .and_then(|policy| policy.get("native_subagents_disabled_in_project_config"))
-        .and_then(JsonValue::as_bool)
-        .unwrap_or_else(|| {
-            receipt
-                .get("targets")
-                .and_then(|targets| targets.get(".codex/config.toml"))
-                .is_some()
-        });
-    let policy = verify_registration(base, project, &registration)?;
+    let codex = inspected.get("codex").and_then(JsonValue::as_bool).ok_or("Missing project client")?;
+    let policy = inspected.get("policy").cloned().ok_or("Missing inspected policy")?;
+    verify_registration(base, project, &registration, &policy)?;
     Ok(VerifiedConnection {
         registration,
         project: project.to_path_buf(),
@@ -683,13 +671,29 @@ fn explicit_scope(opts: &Opts) -> bool {
     !opts.all("check").is_empty() || !opts.all("write").is_empty() || !opts.all("create").is_empty()
 }
 
-fn print_next_steps(console: &mut Console<'_>, codex: bool) -> Result<(), String> {
-    if codex {
+fn check_requested_limits(opts: &Opts, policy: &JsonValue) -> Result<(), String> {
+    for (flag, field) in [("max-jobs", "max_jobs"), ("max-parallel", "max_parallel"), ("check-timeout", "check_timeout")] {
+        if let Some(requested) = opts.one(flag) {
+            let actual = policy.get(field).and_then(JsonValue::as_u64).ok_or("Missing policy limit")?;
+            if requested.parse::<u64>().ok() != Some(actual) {
+                return Err(format!("Existing policy sets --{flag} to {actual}; requested {requested}. Create a new policy to change its limits"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_next_steps(console: &mut Console<'_>, connection: &VerifiedConnection) -> Result<(), String> {
+    if connection.codex {
         console.line("Reload this folder as a trusted project in Codex.")?;
     } else {
         console.line("Add the stdio command and args above to your MCP client, then reload it.")?;
     }
-    console.line("Ask your agent to call sky_policy, then delegate a small task inside the approved scope.")
+    if connection.policy.get("handoff_only").and_then(JsonValue::as_bool) == Some(true) {
+        console.line("Ask your agent to use sky_run_plan and return its terminal receipt.")
+    } else {
+        console.line("Ask your agent to call sky_policy, then delegate a small task inside the approved scope.")
+    }
 }
 
 fn connect_interactive(base: &Path, opts: &Opts, console: &mut Console<'_>) -> Result<JsonValue, FlowError> {
@@ -701,13 +705,18 @@ fn connect_interactive(base: &Path, opts: &Opts, console: &mut Console<'_>) -> R
         return Ok(cancelled());
     }
     let project = resolve_project(base, &supplied)?;
-    if let Some(receipt) = integration_receipt(base, &project)? {
-        let connection = existing_verify(base, &project, &receipt)?;
-        print_next_steps(console, connection.codex)?;
+    if project_config::is_registered(base, &project)? {
+        let connection = existing_verify(base, &project)?;
+        check_requested_limits(opts, &connection.policy)?;
+        print_next_steps(console, &connection)?;
         return success_object(&connection).map_err(FlowError::Failed);
     }
 
-    let answer = console.ask("Parent client [1] Codex (default)  [2] Other stdio MCP: ")?;
+    let answer = if opts.flag("codex") {
+        "1".into()
+    } else {
+        console.ask("Parent client [1] Codex (default)  [2] Other stdio MCP: ")?
+    };
     let client = if answer.is_empty() { "1".into() } else { answer };
     if client != "1" && client != "2" {
         return Err("Choose 1 for Codex or 2 for manual MCP".into());
@@ -723,17 +732,17 @@ fn connect_interactive(base: &Path, opts: &Opts, console: &mut Console<'_>) -> R
     if check.is_empty() {
         return Err("An acceptance command is required".into());
     }
-    let inputs = comma_paths(&console.ask("Pin read-only acceptance files, comma separated (optional): ")?);
-    let scoped = console.confirm("Use only declared files in the worker snapshot? [y/N] ")?;
-    let reads = if scoped {
-        comma_paths(&console.ask("Additional input files, comma separated (optional): ")?)
-    } else {
-        Vec::new()
-    };
+    let mut inputs = opts.all("check-input");
+    inputs.extend(comma_paths(&console.ask("Pin read-only acceptance files, comma separated (optional): ")?));
+    let scoped = opts.flag("scoped") || console.confirm("Use only declared files in the worker snapshot? [y/N] ")?;
+    let mut reads = opts.all("read");
+    if scoped {
+        reads.extend(comma_paths(&console.ask("Additional input files, comma separated (optional): ")?));
+    }
 
     console.line(&format!(
         "\nSky will update {} and create integration metadata in {}.",
-        project.join("AGENTS.md").display(),
+        project.join(project_config::instructions_target(&project, codex)?).display(),
         base.join("integrations").display()
     ))?;
     if codex {
@@ -755,7 +764,10 @@ fn connect_interactive(base: &Path, opts: &Opts, console: &mut Console<'_>) -> R
         return Ok(cancelled());
     }
 
-    let mut scope = Opts::default();
+    let mut scope = Opts {
+        values: opts.values.clone(),
+        flags: opts.flags.clone(),
+    };
     scope.values.insert(
         "project".into(),
         vec![project.to_str().ok_or("Non-Unicode project path")?.into()],
@@ -771,10 +783,8 @@ fn connect_interactive(base: &Path, opts: &Opts, console: &mut Console<'_>) -> R
     if codex {
         scope.flags.insert("codex".into());
     }
-    copy_engine(opts, &mut scope);
-
     let connection = attach_verify(base, &scope)?;
-    print_next_steps(console, codex)?;
+    print_next_steps(console, &connection)?;
     success_object(&connection).map_err(FlowError::Failed)
 }
 
@@ -782,7 +792,9 @@ fn connect_policy(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let path = Path::new(opts.one("policy").ok_or("--policy is required")?);
     let sha = opts.one("policy-sha256").ok_or("--policy-sha256 is required")?;
     let exe = super::install::installed_executable(base)?;
-    let policy = sky::mcp_server::verify_standalone(path, sha, exe.clone())?;
+    let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let policy = sky::mcp_server::verify_standalone(&path, sha, exe.clone())?;
+    check_requested_limits(opts, &policy)?;
     let install = util::require_str(&policy, "installation")?;
     let install_path = Path::new(&install);
     if install_path != base.canonicalize().map_err(|e| e.to_string())? {
@@ -790,13 +802,13 @@ fn connect_policy(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     }
     let cfg = config::load(install_path)?;
     let mut registration = agent::registration(
-        path,
+        &path,
         sha,
         &exe,
         if cfg.chatgpt { "" } else { &cfg.api_key_env },
     )?;
     let project = PathBuf::from(util::require_str(&policy, "project")?);
-    verify_registration(install_path, &project, &registration)?;
+    verify_registration(install_path, &project, &registration, &policy)?;
     util::set_field(&mut registration, "project", s(util::require_str(&policy, "project")?));
     util::set_field(&mut registration, "mcp_stdio", s("verified"));
     util::set_field(&mut registration, "model_calls", n(0));

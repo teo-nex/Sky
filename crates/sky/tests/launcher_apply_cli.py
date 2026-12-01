@@ -14,11 +14,7 @@ class Model(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def do_POST(self):
-        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        tools = {tool["function"]["name"] for tool in request["tools"]}
-        turn = self.server.turn
-        self.server.turn += 1
+    def next_call(self, request, tools, turn):
         if turn == 0:
             name = "code_write" if "code_write" in tools else "write"
             args = {"path": "answer.md", "content": "OK\n"}
@@ -29,7 +25,18 @@ class Model(BaseHTTPRequestHandler):
                 self.server.task.write_text("A newer task\n")
         else:
             self.send_error(400, "Unexpected model turn")
+            return None
+        return name, args
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        tools = {tool["function"]["name"] for tool in request["tools"]}
+        turn = self.server.turn
+        self.server.turn += 1
+        next_call = self.next_call(request, tools, turn)
+        if next_call is None:
             return
+        name, args = next_call
         call = {"index": 0, "id": f"step{turn}", "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)}}
         frames = [

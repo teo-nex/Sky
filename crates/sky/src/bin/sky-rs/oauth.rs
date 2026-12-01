@@ -39,29 +39,52 @@ impl HttpsOnly for Result<net::Url, String> {
     }
 }
 
+#[derive(Debug)]
+pub struct TokenError {
+    pub status: u16,
+    detail: String,
+}
+
+impl From<String> for TokenError {
+    fn from(detail: String) -> Self { Self { status: 503, detail } }
+}
+
+impl From<TokenError> for String {
+    fn from(error: TokenError) -> Self { error.detail }
+}
+
+impl TokenError {
+    fn upstream(status: u16) -> Self {
+        let downstream = match status {
+            400 | 401 => 401, 403 | 429 | 503 | 504 => status, _ => 502,
+        };
+        Self { status: downstream, detail: format!("OpenAI HTTP {status}") }
+    }
+}
+
 fn document(
     method: &str,
     url: &net::Url,
     headers: &[(String, String)],
     body: &[u8],
-) -> Result<JsonValue, String> {
+) -> Result<JsonValue, TokenError> {
     let deadline = Instant::now() + Duration::from_secs(25);
     let mut response = net::exchange(method, url, headers, body, deadline)
-        .map_err(|_| "Cannot reach OpenAI".to_string())?;
+        .map_err(|error| TokenError { status: error.status(), detail: "Cannot reach OpenAI".into() })?;
     if !(200..300).contains(&response.status) {
-        return Err(format!("OpenAI HTTP {}", response.status));
+        return Err(TokenError::upstream(response.status));
     }
     let data = response
         .read_to_end(REPLY_CAP)
-        .map_err(|_| "Cannot read OpenAI reply".to_string())?;
+        .map_err(|error| TokenError { status: net::classify(&error).status(), detail: "Cannot read OpenAI reply".into() })?;
     if data.is_empty() {
         return Ok(JsonValue::Null);
     }
-    json::parse_control(std::str::from_utf8(&data).map_err(|_| "Invalid OpenAI JSON")?)
-        .map_err(|_| "Invalid OpenAI JSON".into())
+    json::parse_control(std::str::from_utf8(&data).map_err(|_| TokenError { status: 502, detail: "Invalid OpenAI JSON".into() })?)
+        .map_err(|_| TokenError { status: 502, detail: "Invalid OpenAI JSON".into() })
 }
 
-fn post_form(url: &net::Url, fields: &[(&str, &str)]) -> Result<JsonValue, String> {
+fn post_form(url: &net::Url, fields: &[(&str, &str)]) -> Result<JsonValue, TokenError> {
     let owned: Vec<(String, String)> = fields
         .iter()
         .map(|(name, value)| (name.to_string(), value.to_string()))
@@ -383,7 +406,7 @@ pub fn login(base: &Path, change: bool) -> Result<(), String> {
     session.save(&creds)
 }
 
-pub fn access_token_sync(base: &Path) -> Result<String, String> {
+pub fn access_token_sync(base: &Path) -> Result<String, TokenError> {
     let session = Session::open(base)?;
     let mut creds = session.load()?;
     if creds
@@ -394,7 +417,7 @@ pub fn access_token_sync(base: &Path) -> Result<String, String> {
     {
         return Ok(string(&creds, "access_token")?.into());
     }
-    let refresh = string(&creds, "refresh_token").map_err(|_| "Run chatgpt-login first")?;
+    let refresh = string(&creds, "refresh_token").map_err(|_| TokenError { status: 401, detail: "Run chatgpt-login first".into() })?;
     let data = post_form(
         &endpoint(TOKEN)?,
         &[
@@ -455,7 +478,7 @@ pub fn logout(base: &Path) -> Result<bool, String> {
     let session = Session::open(base)?;
     let creds = session.load()?;
     let Some(token) = creds.get("refresh_token").and_then(JsonValue::as_str) else {
-        return Ok(true);
+        return Ok(creds.get("remote_revocation_confirmed").and_then(JsonValue::as_bool).unwrap_or(false));
     };
     let id = string(&creds, "client_id")?;
     let confirmed = (|| -> Result<(), String> {
@@ -486,10 +509,40 @@ pub fn logout(base: &Path) -> Result<bool, String> {
     })()
     .is_ok();
     let mut cleared = JsonValue::Object(vec![]);
+    set(&mut cleared, "remote_revocation_confirmed", JsonValue::Bool(confirmed));
     set(&mut cleared, "client_id", JsonValue::String(id.into()));
     if let Some(subject) = creds.get("subject").cloned() {
         set(&mut cleared, "subject", subject);
     }
     session.save(&cleared)?;
     Ok(confirmed)
+}
+
+#[cfg(test)]
+mod audit_session_tests {
+    use super::*;
+    use super::super::util;
+    #[test]
+    fn logout_repeats_only_recorded_revocation_status() {
+        let dir = util::TempDir::new().unwrap();
+        assert!(!logout(dir.path()).unwrap());
+        for confirmed in [false, true] {
+            Session::open(dir.path()).unwrap().save(&util::obj(vec![
+                ("remote_revocation_confirmed", JsonValue::Bool(confirmed))
+            ])).unwrap();
+            for _ in 0..2 {
+                assert_eq!(logout(dir.path()).unwrap(), confirmed);
+            }
+        }
+    }
+
+    #[test]
+    fn oauth_distinguishes_storage_auth_and_upstream_status() {
+        let dir = util::TempDir::new().unwrap();
+        assert_eq!(access_token_sync(dir.path()).unwrap_err().status, 401);
+        assert_eq!(access_token_sync(&dir.path().join("missing-install")).unwrap_err().status, 503);
+        for (upstream, expected) in [(400,401), (401,401), (403,403), (429,429), (500,502), (503,503), (504,504)] {
+            assert_eq!(TokenError::upstream(upstream).status, expected);
+        }
+    }
 }

@@ -15,8 +15,10 @@ cancel=Path(sys.argv[sys.argv.index('--cancel-file')+1])
 assert '--task-stdin' in sys.argv
 task=sys.stdin.buffer.read().decode('utf-8')
 (cancel.parent/'worker-task.sha256').write_text(hashlib.sha256(task.encode()).hexdigest())
+policy = Path(sys.argv[sys.argv.index('--mcp-input-policy') + 1]).read_bytes()
+assert hashlib.sha256(policy).hexdigest() == sys.argv[sys.argv.index('--mcp-input-policy-sha256') + 1]
 if task == 'media':
- assert '--exclude-media' in sys.argv
+ assert json.loads(policy)['exclude_media']
 if task == 'wait':
  while not cancel.exists():time.sleep(.02)
  print(json.dumps({'ok':False,'error':'CANCELLED'}));sys.exit(1)
@@ -117,7 +119,7 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   manager.threads[0].join(timeout=10)
   self.assertFalse(manager.threads[0].is_alive())
   folder=manager.jobs['scoped']['folder']
-  self.assertEqual(sky.read(folder/'SCOPED-INPUTS.json'),['acceptance.py','code.py'])
+  self.assertEqual(sky.read(manager.path)['scoped_inputs'],['acceptance.py','code.py'])
   self.assertEqual(manager.result({'request_id':'scoped'})['state'],'SUCCEEDED')
  def test_full_project_admission_rejects_before_reserving_job_and_returns_compact_result(self):
   self.args.max_jobs=1

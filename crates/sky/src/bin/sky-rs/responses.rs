@@ -104,6 +104,12 @@ impl Conversation {
                 JsonValue::Array(vec![JsonValue::String("reasoning.encrypted_content".into())]),
             ),
         ]);
+        if let Some(limit) = worker.get("max_tokens") {
+            if limit.as_u64().filter(|n| *n > 0).is_none() {
+                return Err(400);
+            }
+            set(&mut request, "max_output_tokens", limit.clone());
+        }
         let mut tools = Vec::new();
         for tool in field(worker, "tools")?.as_array().ok_or(400u16)? {
             if tool.get("type").and_then(JsonValue::as_str) != Some("function") {
@@ -259,7 +265,7 @@ impl Conversation {
         if data.len() > MAX_WIRE {
             return Err(400);
         }
-        let key = super::oauth::access_token_sync(base).map_err(|_| 401u16)?;
+        let key = super::oauth::access_token_sync(base).map_err(|error| error.status)?;
         let url = super::net::parse_url("https://api.openai.com/v1/responses").map_err(|_| 500u16)?;
         let headers = vec![
             ("authorization".to_string(), format!("Bearer {key}")),
@@ -281,7 +287,7 @@ impl Conversation {
         let mut total = 0usize;
         let mut line = Vec::new();
         let mut event = Vec::new();
-        while let Some(chunk) = response.read_chunk().map_err(|_| 502u16)? {
+        while let Some(chunk) = response.read_chunk().map_err(|e| super::net::classify(&e).status())? {
             total += chunk.len();
             if total > MAX_WIRE {
                 return Err(502);
@@ -361,5 +367,23 @@ impl Conversation {
             }
         }
         Err(502)
+    }
+}
+
+#[cfg(test)]
+mod audit_request_tests {
+    use super::*;
+    #[test]
+    fn chatgpt_preserves_output_budget_and_rejects_invalid_limits() {
+        let mut req = json::parse_control(r#"{"model":"test","tools":[],"messages":[{"role":"user","content":"hello"}]}"#).unwrap();
+        let adapter = Conversation::default();
+        assert!(adapter.request(&req).unwrap().get("max_output_tokens").is_none());
+        for limit in [1, 12000] {
+            set(&mut req, "max_tokens", super::super::util::n(limit));
+            let out = adapter.request(&req).unwrap();
+            assert_eq!(out.get("max_output_tokens").unwrap().as_u64(), Some(limit));
+        }
+        set(&mut req, "max_tokens", super::super::util::n(0));
+        assert_eq!(adapter.request(&req).unwrap_err(), 400);
     }
 }

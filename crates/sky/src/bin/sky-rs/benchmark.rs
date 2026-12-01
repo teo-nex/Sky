@@ -210,6 +210,30 @@ fn arm(
     ]))
 }
 
+/// Both projects start with exactly sample.py and Git metadata. The
+/// verified candidate contains the same user files without Git metadata.
+fn exact_fixture(root: &Path, contents: &[u8], git_project: bool) -> bool {
+    if !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
+    let Ok(items) = fs::read_dir(root) else { return false; };
+    let mut sample = false;
+    let mut git = false;
+    for item in items {
+        let Ok(item) = item else { return false; };
+        let Ok(kind) = item.file_type() else { return false; };
+        if item.file_name() == "sample.py" && kind.is_file() {
+            sample = item.metadata().is_ok_and(|m| m.len() == contents.len() as u64)
+                && fs::read(item.path()).is_ok_and(|bytes| bytes == contents);
+        } else if item.file_name() == ".git" && git_project && kind.is_dir() {
+            git = true;
+        } else {
+            return false;
+        }
+    }
+    sample && (git == git_project)
+}
+
 /// Same set the core model configuration parser accepts
 /// (`model_client::Config::parse`); rejected before any model-backed arm starts.
 const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -299,7 +323,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
         scope.values.insert(k.into(), vec![v.to_owned()]);
     }
     let reg = agent::init(&base, &scope)?;
-    guided::call(&reg, "sky_policy", util::obj(vec![]))?;
+    guided::call(&base, &reg, "sky_policy", util::obj(vec![]))?;
     let entry: JsonValue = sky::json::parse_control(&sky::json::stringify(
         reg.get("mcp").ok_or("Invalid registration")?,
     ))
@@ -307,11 +331,11 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
     eprintln!("Benchmark evidence: {}", root.display());
     let mut a = arm(&bin, &home, &solo, model, effort, None)?;
     let solo_accepted = a.get("returncode").and_then(JsonValue::as_i64) == Some(0)
-        && fs::read(solo.join("sample.py")).is_ok_and(|v| v == b"VALUE = 7\n")
-        && fs::read_dir(&solo).map_err(|e| e.to_string())?.count() == 2;
+        && exact_fixture(&solo, b"VALUE = 7\n", true);
     util::set_field(&mut a, "accepted", JsonValue::Bool(solo_accepted));
     let mut b = arm(&bin, &home, &team, model, effort, Some(&entry))?;
     let final_record = guided::call(
+        &base,
         &reg,
         "sky_result",
         util::obj(vec![("request_id", util::s(ID))]),
@@ -330,12 +354,11 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
             .get("candidate_receipt_sha256")
             .and_then(JsonValue::as_str)
             .is_some()
-        && fs::read(team.join("sample.py")).is_ok_and(|v| v == guided::SAMPLE.as_bytes())
+        && exact_fixture(&team, guided::SAMPLE.as_bytes(), true)
         && details
             .get("candidate")
             .and_then(JsonValue::as_str)
-            .and_then(|p| fs::read(Path::new(p).join("sample.py")).ok())
-            .is_some_and(|v| v == b"VALUE = 7\n");
+            .is_some_and(|p| exact_fixture(Path::new(p), b"VALUE = 7\n", false));
     util::set_field(&mut b, "accepted", JsonValue::Bool(team_accepted));
     util::set_field(
         &mut b,
@@ -391,6 +414,8 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
     let report = util::obj(vec![
         ("schema", util::n(1)),
         ("task", util::s("value-assignment-exact-v1")),
+        ("codex_delivery", util::s("edited_project")),
+        ("sky_delivery", util::s("verified_candidate")),
         ("sky_version", util::s(super::VERSION)),
         ("codex_model_requested", util::s(model)),
         ("codex_reasoning_effort", util::s(effort)),
@@ -412,4 +437,26 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
     )?;
     println!("{report}");
     Ok(if passed { 0 } else { 2 })
+}
+
+#[cfg(test)]
+mod audit_grading_tests {
+    use super::*;
+    #[test]
+    fn checks_entire_fixed_fixture_for_solo_parent_and_candidate() {
+        for git_project in [true, false] {
+            let dir = util::TempDir::new().unwrap();
+            if git_project { fs::create_dir(dir.path().join(".git")).unwrap(); }
+            fs::write(dir.path().join("sample.py"), b"value").unwrap();
+            assert!(exact_fixture(dir.path(), b"value", git_project));
+            assert!(!exact_fixture(dir.path(), b"other", git_project));
+            for extra in ["extra.txt", ".hidden"] {
+                fs::write(dir.path().join(extra), b"").unwrap();
+                assert!(!exact_fixture(dir.path(), b"value", git_project));
+                fs::remove_file(dir.path().join(extra)).unwrap();
+            }
+            fs::create_dir(dir.path().join("artifacts")).unwrap();
+            assert!(!exact_fixture(dir.path(), b"value", git_project));
+        }
+    }
 }

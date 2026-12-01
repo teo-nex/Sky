@@ -22,6 +22,7 @@ use super::{Opts, VERSION};
 
 #[derive(Debug, Clone)]
 pub struct ConfigFile {
+    pub provider_name: String,
     pub chatgpt: bool,
     turn_seconds: u64,
     pub base_url: String,
@@ -34,7 +35,7 @@ pub struct ConfigFile {
 impl ConfigFile {
     fn validate(&self) -> Result<(), String> {
         let mut worker = self.clone();
-        if self.base_url.starts_with("https://") {
+        if self.provider_name != "gateway" || self.base_url.starts_with("https://") {
             provider::endpoint(&self.base_url)?;
             worker.base_url = "http://127.0.0.1:1/v1".into();
         }
@@ -103,6 +104,8 @@ pub fn parse_text(text: &str) -> Result<ConfigFile, String> {
     // The core config parser is the single validator for routes, key names,
     // model names, token limits and reasoning effort.
     let config = ConfigFile {
+        provider_name: raw.get("provider").and_then(JsonValue::as_str)
+            .unwrap_or(if base_url.starts_with("https://") { "custom" } else { "gateway" }).to_owned(),
         chatgpt: raw.get("provider").and_then(JsonValue::as_str) == Some("chatgpt"),
         turn_seconds: turn_budget(
             raw.get("model_turn_seconds")
@@ -188,6 +191,9 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
         None => turn_budget(None)?,
     };
     let config = ConfigFile {
+        provider_name: if opts.flag("chatgpt") { "chatgpt" } else {
+            opts.one("provider").unwrap_or(if base_url.starts_with("https://") { "custom" } else { "gateway" })
+        }.to_owned(),
         chatgpt: opts.flag("chatgpt"),
         turn_seconds,
         base_url,
@@ -298,7 +304,27 @@ fn write_setup_item(path: &Path, bytes: &[u8], written: &mut Vec<PathBuf>) -> Re
     Ok(())
 }
 
+fn credentials_saved(base: &Path) -> Result<bool, String> {
+    let doc = crate::oauth_store::Session::open(base)?.load()?;
+    Ok(doc.get("refresh_token").and_then(JsonValue::as_str).is_some_and(|s| !s.is_empty()))
+}
+
+fn chatgpt_catalog(base: &Path) -> Result<Vec<String>, String> {
+    if !credentials_saved(base)? {
+        super::oauth::login(base, false)?;
+    }
+    super::oauth::models(base)
+}
+
 pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
+    setup_with_catalog(base, opts, chatgpt_catalog)
+}
+
+fn setup_with_catalog(
+    base: &Path,
+    opts: &Opts,
+    chatgpt_catalog: fn(&Path) -> Result<Vec<String>, String>,
+) -> Result<JsonValue, String> {
     let requested = opts.one("engine");
     let container = requested.filter(|s| matches!(*s, "podman" | "docker"));
     if requested
@@ -332,13 +358,25 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         );
     }
     let mut config = create_config(opts)?;
+    super::install::verify(base)
+        .map_err(|error| format!("Expected an installed Sky prefix at {}: {error}", base.display()))?;
     let config_path = base.join("config.json");
     if config_path.exists() {
         return Err(
             "Already configured; use a fresh installation to change the beta configuration.".into(),
         );
     }
-    util::ensure_dir(base, 0o700)?;
+    let python = match opts.one("python") {
+        Some(value) => {
+            if value.contains(['\r', '\n']) {
+                return Err("Python path must fit on one line".into());
+            }
+            let path = std::path::absolute(value).map_err(|e| format!("Invalid Python path {value}: {e}"))?;
+            Some(sky::command::checked_python(&path)?.to_owned())
+        }
+        None => engine::find_executable("python3")
+            .filter(|path| sky::command::checked_python(path).is_ok()),
+    };
     util::ensure_dir(&base.join("runtime"), 0o700)?;
 
     let engine_name = container.unwrap_or(if native { "native_macos" } else { "host" });
@@ -392,20 +430,10 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         ])
     };
     if config.chatgpt {
-        let authenticated =
-            {
-                let doc = crate::oauth_store::Session::open(base)?.load()?;
-                doc.get("refresh_token").and_then(JsonValue::as_str).is_some()
-            };
-        if !authenticated {
-            super::oauth::login(base, false)?;
-        }
-        config.model = super::oauth::select_model(
-            &super::oauth::models(base)?,
-            opts.one("model"),
-        )?;
+        config.model = super::oauth::select_model(&chatgpt_catalog(base)?, opts.one("model"))?;
         config.validate()?;
     }
+    let saved = config.chatgpt && credentials_saved(base)?;
     // Python setup contract (beta/sky.py): write config.json LAST, tolerate
     // an identical partial prefix, and unwind everything written if setup
     // fails — a failed setup must not wedge the installation.
@@ -415,10 +443,6 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         engine_bytes.push(b'\n');
         write_setup_item(&base.join("runtime/engine.json"), &engine_bytes, &mut written)?;
 
-        let python = opts
-            .one("python")
-            .map(PathBuf::from)
-            .or_else(|| engine::find_executable("python3"));
         if let Some(python) = python {
             let text = format!("{}\n", python.display());
             write_setup_item(&base.join("runtime/python.path"), text.as_bytes(), &mut written)?;
@@ -428,6 +452,9 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         if config.chatgpt {
             util::set_field(&mut stored, "provider", s("chatgpt"));
             util::set_field(&mut stored, "model_turn_seconds", n(config.turn_seconds));
+        } else if config.provider_name != "gateway" {
+            util::set_field(&mut stored, "provider", s(&config.provider_name));
+            util::set_field(&mut stored, "upstream_url", s(&config.base_url));
         }
         let mut config_bytes = sky::json::stringify(&stored).into_bytes();
         config_bytes.push(b'\n');
@@ -453,7 +480,7 @@ pub fn setup(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
             "docker_required",
             JsonValue::Bool(container == Some("docker")),
         ),
-        ("credentials_saved", JsonValue::Bool(false)),
+        ("credentials_saved", JsonValue::Bool(saved)),
     ]))
 }
 
@@ -543,10 +570,7 @@ pub fn doctor(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let availability = engine::detect();
     let installed = engine::installed(base);
     let key_available = if config.chatgpt {
-        {
-                let doc = crate::oauth_store::Session::open(base)?.load()?;
-                doc.get("refresh_token").and_then(JsonValue::as_str).is_some()
-            }
+        credentials_saved(base)?
     } else {
         std::env::var_os(&config.api_key_env).is_some_and(|value| !value.is_empty())
     };
@@ -650,6 +674,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chatgpt_setup_reports_credentials_saved_by_first_session() {
+        let temp = util::TempDir::new().unwrap();
+        let base = temp.path().join("install");
+        super::super::install::install(&base, None).unwrap();
+        let mut opts = Opts::default();
+        opts.flags.insert("chatgpt".into());
+        opts.values.insert("engine".into(), vec!["host".into()]);
+        opts.values.insert("model".into(), vec!["fixture".into()]);
+        let saved = base.join("auth/chatgpt.json");
+        assert!(!saved.exists());
+        let result = setup_with_catalog(&base, &opts, |base| {
+            let session = crate::oauth_store::Session::open(base)?;
+            session.save(&obj(vec![("refresh_token", s("synthetic-test-only"))]))?;
+            Ok(vec!["fixture".into()])
+        }).unwrap();
+        assert_eq!(result.get("credentials_saved").unwrap().as_bool(), Some(saved.is_file()));
+        assert!(saved.is_file());
+    }
+
+    #[test]
     fn chatgpt_uses_fixed_route_without_gateway_key() {
         let mut opts = Opts::default();
         opts.flags.insert("chatgpt".into());
@@ -707,5 +751,23 @@ mod tests {
             "amd64"
         };
         assert_eq!(expected_image_architecture(), expected);
+    }
+}
+
+#[cfg(test)]
+mod audit_provider_tests {
+    use super::*;
+    #[test]
+    fn explicit_custom_provider_keeps_its_identity_and_endpoint() {
+        for base_url in ["http://localhost:9000/v1/", "http://127.0.0.1:8080/nested/v2", "http://[::1]:9090/v1"] {
+            let raw = obj(vec![("provider",s("custom")), ("base_url",s("http://127.0.0.1:1/v1")),
+                ("upstream_url", s(base_url)), ("model",s("fixture")), ("api_key_env",s("SKY_API_KEY")), ("max_output_tokens",n(32))]);
+            let config = parse_text(&raw.to_string()).unwrap();
+            assert_eq!(config.provider_name, "custom");
+            assert_eq!(config.base_url, base_url);
+        }
+        for url in ["https://example.test/v1?x=y", "http://example.test/v1"] {
+            assert!(provider::endpoint(url).is_err());
+        }
     }
 }

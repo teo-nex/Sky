@@ -97,15 +97,35 @@ pub struct Selection {
 
 impl Selection {
     pub fn verify_source(&self, project: &Path, root: &Root) -> Result<(), String> {
-        self.verify_tree_names(project, &[])?;
+        if let Some(reason) = self.source_change(project, root, &[])? {
+            return Err(format!("{reason}; refusing apply"));
+        }
+        Ok(())
+    }
+
+    /// A mismatch is observed drift. A read or traversal failure leaves drift unknown.
+    pub fn source_change(
+        &self,
+        project: &Path,
+        root: &Root,
+        creates: &[String],
+    ) -> Result<Option<String>, String> {
+        if !self.tree_names_match(project, &[])? {
+            return Ok(Some("Selected source paths changed during run".into()));
+        }
         for (name, before) in &self.files {
             let current = root.read(name, MAX_FILE as usize)?;
             if !current.is_some_and(|file| file.sha256 == before.sha256 && file.mode == before.mode)
             {
-                return Err(format!("Source changed during run; refusing apply: {name}"));
+                return Ok(Some(format!("Source changed during run: {name}")));
             }
         }
-        Ok(())
+        for name in creates {
+            if root.read(name, MAX_FILE as usize)?.is_some() {
+                return Ok(Some(format!("Create destination appeared during run: {name}")));
+            }
+        }
+        Ok(None)
     }
 
     /// Late whole-source validation after an apply write loop. Existing files
@@ -150,7 +170,9 @@ impl Selection {
         creates: &[String],
         candidates: &BTreeMap<String, FileSnapshot>,
     ) -> Result<BTreeMap<String, (String, u32, u64, u64)>, String> {
-        self.verify_tree_names(project, creates)?;
+        if !self.tree_names_match(project, creates)? {
+            return Err("Selected source paths changed during apply; refusing success".into());
+        }
         let mut observed = BTreeMap::new();
         for (name, before) in &self.files {
             let expected_sha = if writable.contains(name) {
@@ -190,22 +212,29 @@ impl Selection {
         Ok(observed)
     }
 
-    fn verify_tree_names(&self, project: &Path, created: &[String]) -> Result<(), String> {
+    fn tree_names_match(&self, project: &Path, created: &[String]) -> Result<bool, String> {
         if self.scoped {
-            return Ok(());
+            return Ok(true);
         }
         let mut names = Vec::new();
         walk_filtered(project, "", &mut names, 0, self.exclude_media)?;
         names.extend(self.build.iter().cloned());
         names.sort();
         let mut expected: Vec<String> = self.files.keys().cloned().collect();
-        expected.extend(created.iter().cloned());
+        expected.extend(created.iter().filter(|name| !(self.exclude_media && is_media_file(name))).cloned());
         expected.sort();
         expected.dedup();
-        if names != expected {
-            return Err("Selected source paths changed during run; refusing apply".into());
+        Ok(names == expected)
+    }
+
+    pub fn snapshot_scope(&self) -> &'static str {
+        if self.scoped {
+            "explicit"
+        } else if self.exclude_media {
+            "project-without-media"
+        } else {
+            "project"
         }
-        Ok(())
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -242,7 +271,7 @@ pub fn validate_relative(name: &str) -> Result<(), String> {
     validate_input(name, false)
 }
 
-fn validate_input(name: &str, allow_build: bool) -> Result<(), String> {
+pub(super) fn validate_input(name: &str, allow_build: bool) -> Result<(), String> {
     if name.is_empty()
         || name.len() > 240
         || name.contains('\\')
@@ -300,6 +329,15 @@ pub(super) fn walk(
     walk_filtered(project, relative, out, depth, false)
 }
 
+fn is_media_file(name: &str) -> bool {
+    Path::new(name).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+        matches!(ext.to_ascii_lowercase().as_str(),
+            "aac" | "avif" | "bmp" | "flac" | "gif" | "ico" | "jpeg" | "jpg" |
+            "m4a" | "m4v" | "mkv" | "mov" | "mp3" | "mp4" | "ogg" | "ogv" |
+            "png" | "tif" | "tiff" | "wav" | "webm" | "webp")
+    })
+}
+
 fn walk_filtered(
     project: &Path,
     relative: &str,
@@ -338,38 +376,7 @@ fn walk_filtered(
         if meta.is_dir() {
             walk_filtered(project, &child_rel, out, depth + 1, media)?;
         } else if meta.is_file() {
-            if media
-                && Path::new(&name)
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| {
-                        matches!(
-                            s.to_ascii_lowercase().as_str(),
-                            "aac"
-                                | "avif"
-                                | "bmp"
-                                | "flac"
-                                | "gif"
-                                | "ico"
-                                | "jpeg"
-                                | "jpg"
-                                | "m4a"
-                                | "m4v"
-                                | "mkv"
-                                | "mov"
-                                | "mp3"
-                                | "mp4"
-                                | "ogg"
-                                | "ogv"
-                                | "png"
-                                | "tif"
-                                | "tiff"
-                                | "wav"
-                                | "webm"
-                                | "webp"
-                        )
-                    })
-            {
+            if media && is_media_file(&name) {
                 continue;
             }
             out.push(child_rel);
@@ -521,7 +528,8 @@ pub fn validate_scope(
         selection
             .files
             .keys()
-            .filter_map(|name| Path::new(name).parent().map(|p| project.join(p)))
+            .flat_map(|name| Path::new(name).ancestors().skip(1))
+            .map(|dir| project.join(dir))
             .collect()
     } else {
         BTreeSet::new()
@@ -669,6 +677,62 @@ pub fn validate_task(task: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_read_authorizes_creates_in_ancestors_only() {
+        let temp = super::super::util::TempDir::new().unwrap();
+        let project = temp.path();
+        fs::create_dir_all(project.join("src/sub")).unwrap();
+        fs::create_dir(project.join("other")).unwrap();
+        fs::write(project.join("src/sub/data.txt"), b"hello").unwrap();
+        let selection = select(project, Some(&["src/sub/data.txt".into()])).unwrap();
+        for name in ["src/sub/new.txt", "src/out.txt", "out.txt"] {
+            validate_scope(project, &selection, &[], &[name.into()], true).unwrap();
+        }
+        assert!(validate_scope(project, &selection, &[], &["other/out.txt".into()], true).is_err());
+    }
+
+    #[test]
+    fn filtered_tree_still_verifies_explicitly_created_media() {
+        let temp = super::super::util::TempDir::new().unwrap();
+        let project = temp.path();
+        fs::write(project.join("input.txt"), b"input").unwrap();
+        fs::write(project.join("unselected.png"), b"old media").unwrap();
+        let selection = select_with(project, None, true, &[]).unwrap();
+        let names = vec!["chart.PNG".into()];
+        fs::write(project.join("chart.PNG"), b"verified").unwrap();
+        super::super::util::set_mode(&project.join("chart.PNG"), 0o644).unwrap();
+        let root = Root::open(project).unwrap();
+        let candidate = root.read("chart.PNG", MAX_FILE as usize).unwrap().unwrap();
+        let candidates = BTreeMap::from([("chart.PNG".into(), candidate)]);
+        selection.verify_applied_source(project, &root, &names, &names, &candidates).unwrap();
+        fs::write(project.join("chart.PNG"), b"changed").unwrap();
+        assert!(selection.verify_applied_source(project, &root, &names, &names, &candidates).is_err());
+    }
+
+    #[test]
+    fn selection_metadata_records_scope_and_engine() {
+        use super::super::engine::Engine;
+        let temp = super::super::util::TempDir::new().unwrap();
+        let project = temp.path();
+        fs::write(project.join("data.txt"), b"input").unwrap();
+        let names = ["data.txt".into()];
+        for (explicit, filter, scope) in [(None, false, "project"), (None, true, "project-without-media"),
+            (Some(names.as_slice()), false, "explicit")] {
+            let selection = select_with(project, explicit, filter, &[]).unwrap();
+            for (engine, dependencies) in [
+                (Engine::Host, "local host toolchain"),
+                (Engine::NativeMacos, "local macOS toolchain"),
+                (Engine::Docker, "operator-pinned image; offline at runtime"),
+                (Engine::Podman, "operator-pinned image; offline at runtime")
+            ] {
+                let row = super::super::contract::selection_document(project, &[], selection.snapshot_scope(), &[], engine);
+                assert_eq!(row.get("snapshot_scope").unwrap().as_str(), Some(scope));
+                assert_eq!(row.get("execution_engine").unwrap().as_str(), Some(engine.name()));
+                assert_eq!(row.get("dependency_source").unwrap().as_str(), Some(dependencies));
+            }
+        }
+    }
 
     #[test]
     fn relative_boundary_matches_public_rules() {

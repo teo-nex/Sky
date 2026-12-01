@@ -14,6 +14,7 @@ use std::path::Path;
 
 pub use sky::candidate_delivery::{load, Receipt};
 use sky::json::JsonValue;
+use sky::file_xattrs::FileXattrs;
 use sky::native_fs::{FileSnapshot, Root};
 use sky::native_mutation::MutationError;
 
@@ -23,6 +24,16 @@ use super::util::{ensure_dir, n, obj, s, save_json, strings, write_new};
 enum Written {
     Created { name: String, sha: String, mode: u32 },
     Replaced { name: String, sha: String, mode: u32 },
+}
+
+fn source_xattrs(root: &Root, name: &str, snap: &FileSnapshot) -> Result<FileXattrs, String> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return root.read_xattrs(name, snap);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (root, name, snap);
+        Ok(FileXattrs::default())
+    }
 }
 
 fn replace_preserving_mode(
@@ -220,6 +231,7 @@ pub fn apply(
     // re-validate the exact workspace before any mutation.
     revalidate_candidate_workspace(&run.join("state/prepared/workspace"), candidate_snaps, receipt, writable)?;
 
+    let mut original_xattrs = BTreeMap::new();
     // Preflight every destination before the first write.
     selection.verify_source(project, &root)?;
     for name in writable {
@@ -249,6 +261,18 @@ pub fn apply(
             if let Some(parent) = backup.parent() {
                 ensure_dir(parent, 0o700)?;
             }
+            let attrs = source_xattrs(&root, name, &current)?;
+            if !attrs.0.is_empty() {
+                // Inert sidecars also represent ACLs/system labels without granting
+                // any permissions to the private crash-recovery copies.
+                let sidecar = run.join("original-xattrs").join(name);
+                ensure_dir(sidecar.parent().ok_or("Invalid xattr backup path")?, 0o700)?;
+                let entries = attrs.0.iter().map(|(key, value)| {
+                    (sky::b64::encode_standard(key), s(sky::b64::encode_standard(value)))
+                }).collect();
+                save_json(&sidecar, &JsonValue::Object(entries))?;
+            }
+            original_xattrs.insert(name.clone(), attrs);
             write_new(&backup, &current.bytes, 0o600)?;
         }
     }
@@ -342,6 +366,11 @@ pub fn apply(
             if current.mode != expected_mode {
                 return Err(format!("Applied file mode mismatch: {name}"));
             }
+            if let Some(attrs) = original_xattrs.get(name) {
+                if source_xattrs(&root, name, &current)? != *attrs {
+                    return Err(format!("Applied file extended attributes mismatch: {name}"));
+                }
+            }
         }
 
         // Late whole-source staleness gate before recording success: detect
@@ -409,10 +438,11 @@ pub fn apply(
                     .read(name, MAX_FILE as usize)
                     .ok()
                     .flatten()
-                    .is_some_and(|snap| snap.sha256 == original.sha256 && snap.mode == original.mode);
+                    .is_some_and(|snap| snap.sha256 == original.sha256 && snap.mode == original.mode
+                        && source_xattrs(&root, name, &snap).ok().as_ref() == original_xattrs.get(name));
                 if !reversed {
                     let mut conflict = format!(
-                        "{name}: destination not restored to original content/mode; recover original from persistent backup '{}'",
+                        "{name}: original content, mode or extended attributes not restored; recover original from persistent backup '{}'",
                         originals.join(name).display()
                     );
                     if let Some(temp) = hidden_temps.get(name) {
@@ -501,9 +531,17 @@ mod tests {
         assert_eq!(last_check_ids(&response).into_iter().collect::<Vec<_>>(), ["acceptance"]);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn apply_preserves_baseline_modes_and_writes_persistent_originals() {
+    fn apply_preserves_attributes_on_publication_and_rollback() {
+        for force_rollback in [false, true] {
+            check_apply_with_attributes(force_rollback);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn check_apply_with_attributes(force_rollback: bool) {
+        use rustix::fs::{XattrFlags, setxattr};
         use std::os::unix::fs::PermissionsExt;
 
         let temp = crate::util::TempDir::new().unwrap();
@@ -524,6 +562,12 @@ mod tests {
         fs::write(project.join("b.txt"), b"original b").unwrap();
         fs::set_permissions(project.join("a.sh"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(project.join("b.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+        #[cfg(target_os = "macos")]
+        let tag_name = "com.apple.metadata:_kMDItemUserTags";
+        #[cfg(target_os = "linux")]
+        let tag_name = "user.review_tag";
+        let tag = b"review\0tag";
+        setxattr(project.join("a.sh"), tag_name, tag, XattrFlags::empty()).unwrap();
         let selection = crate::selection::select_with(&project, None, false, &[]).unwrap();
 
         fs::write(workspace.join("a.sh"), b"candidate a").unwrap();
@@ -551,9 +595,24 @@ mod tests {
         let receipt = load(&state).unwrap();
         let writable = vec!["a.sh".to_string(), "b.txt".to_string()];
 
-        apply(&project, &run, &candidates, &selection, &receipt, &writable, &[]).unwrap();
-
-        assert_eq!(fs::read(project.join("a.sh")).unwrap(), b"candidate a");
+        // An existing status prevents the final create-new publication, after both writes.
+        if force_rollback {
+            fs::write(run.join("APPLY-STATUS.json"), b"occupied").unwrap();
+        }
+        let result = apply(&project, &run, &candidates, &selection, &receipt, &writable, &[]);
+        if force_rollback {
+            assert!(result.unwrap_err().contains("source changes rolled back"));
+            assert_eq!(fs::read(project.join("a.sh")).unwrap(), b"original a");
+            assert_eq!(fs::read(project.join("b.txt")).unwrap(), b"original b");
+        } else {
+            result.unwrap();
+            assert_eq!(fs::read(project.join("a.sh")).unwrap(), b"candidate a");
+        }
+        let attrs = FileXattrs::read(&fs::File::open(project.join("a.sh")).unwrap()).unwrap();
+        assert_eq!(attrs.0.get(tag_name.as_bytes()).unwrap(), tag);
+        let sidecar = crate::util::read_json(&run.join("original-xattrs/a.sh"), 16_384).unwrap();
+        assert_eq!(sidecar.get(&sky::b64::encode_standard(tag_name.as_bytes())).unwrap().as_str(),
+                   Some(sky::b64::encode_standard(tag).as_str()));
         assert_eq!(fs::metadata(project.join("a.sh")).unwrap().permissions().mode() & 0o777, 0o755);
         assert_eq!(fs::metadata(project.join("b.txt")).unwrap().permissions().mode() & 0o777, 0o644);
         for name in ["a.sh", "b.txt"] {

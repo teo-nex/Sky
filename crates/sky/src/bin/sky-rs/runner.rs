@@ -132,13 +132,7 @@ fn terminal_failure_result(
         ("model", s(config.model.clone())),
         (
             "model_provider",
-            s(if config.chatgpt {
-                "chatgpt"
-            } else if config.base_url.starts_with("https://") {
-                "custom"
-            } else {
-                "gateway"
-            }),
+            s(&config.provider_name),
         ),
         (
             "run_id",
@@ -147,7 +141,7 @@ fn terminal_failure_result(
         ("check_backend", s(check_backend)),
         ("telemetry_file", s("events.jsonl")),
         ("worker_telemetry", worker_telemetry),
-        ("source_changed_without_apply", JsonValue::Bool(false)),
+        ("source_changed_without_apply", JsonValue::Null),
         ("usage", usage),
         ("status", s("FAILED")),
     ]);
@@ -321,7 +315,8 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             selection::MAX_CHECKS
         ));
     }
-    let pinned = parse_pinned(opts.one("pinned-check-inputs").unwrap_or("{}"))?;
+    let build_files = opts.all("include-build-file");
+    let pinned = parse_pinned(opts.one("pinned-check-inputs").unwrap_or("{}"), &build_files)?;
     let scoped = opts.flag("scoped");
     let reads = opts.all("read");
     let input_names = scoped_names(opts, &reads, &writes, task_file, &pinned, scoped)?;
@@ -329,7 +324,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         &project,
         input_names.as_deref(),
         opts.flag("exclude-media"),
-        &opts.all("include-build-file"),
+        &build_files,
     )?;
     let scope = selection::validate_scope(&project, &selection, &writes, &creates, scoped)?;
 
@@ -423,7 +418,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         .collect();
     util::save_json_unsynced(
         &run.join("SELECTION.json"),
-        &contract::selection_document(&project, &baseline_pairs, scoped, &commands, engine.name()),
+        &contract::selection_document(&project, &baseline_pairs, selection.snapshot_scope(), &commands, engine),
     )?;
 
     let docs = contract::build(
@@ -658,6 +653,14 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             }
         });
     let usage = worker_usage(&response, attempts);
+    let source_changed = if applied {
+        JsonValue::Bool(false)
+    } else {
+        sky::native_fs::Root::open(&project)
+            .and_then(|root| selection.source_change(&project, &root, &scope.creates))
+            .map(|change| JsonValue::Bool(change.is_some()))
+            .unwrap_or(JsonValue::Null)
+    };
     let seconds = started.elapsed().as_secs_f64();
     let mut result = obj(vec![
         ("ok", JsonValue::Bool(ok && apply_error.is_none())),
@@ -678,13 +681,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         ("model", s(config.model.clone())),
         (
             "model_provider",
-            s(if config.chatgpt {
-                "chatgpt"
-            } else if config.base_url.starts_with("https://") {
-                "custom"
-            } else {
-                "gateway"
-            }),
+            s(&config.provider_name),
         ),
         (
             "run_id",
@@ -693,7 +690,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         ("check_backend", s(check_backend)),
         ("telemetry_file", s("events.jsonl")),
         ("worker_telemetry", worker_telemetry),
-        ("source_changed_without_apply", JsonValue::Bool(false)),
+        ("source_changed_without_apply", source_changed),
         ("usage", usage),
     ]);
     if let Some(status) = status {
@@ -858,14 +855,47 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     }
 }
 
-fn parse_pinned(text: &str) -> Result<BTreeMap<String, String>, String> {
+/// Expand only input-selection options from the exact policy admitted by the parent.
+pub(super) fn expand_mcp_inputs(opts: &mut Opts) -> Result<(), String> {
+    let (path, sha) = match (opts.one("mcp-input-policy"), opts.one("mcp-input-policy-sha256")) {
+        (None, None) => return Ok(()),
+        (Some(path), Some(sha)) => (path, sha),
+        _ => return Err("Missing MCP input policy or digest".into()),
+    };
+    let bytes = sky::contract::read_control_file(Path::new(path))?;
+    if sky::sha256::hex(bytes.as_bytes()) != sha {
+        return Err("MCP input policy digest mismatch".into());
+    }
+    let raw = util::parse_json(&bytes)?;
+    raw.as_object().ok_or("Invalid MCP input policy")?;
+    for (field, flag) in [("scoped_inputs", "read"), ("include_build_files", "include-build-file")] {
+        if let Some(value) = raw.get(field) {
+            let names = value.as_array().ok_or("Invalid MCP input list")?.iter()
+                .map(|row| row.as_str().map(str::to_owned).ok_or("Invalid MCP input path"))
+                .collect::<Result<Vec<_>, _>>()?;
+            opts.values.insert(flag.into(), names);
+            if field == "scoped_inputs" {
+                opts.flags.insert("scoped".into());
+            }
+        }
+    }
+    if let Some(pins) = raw.get("check_inputs") {
+        opts.values.insert("pinned-check-inputs".into(), vec![sky::json::stringify(pins)]);
+    }
+    if raw.get("exclude_media").and_then(JsonValue::as_bool) == Some(true) {
+        opts.flags.insert("exclude-media".into());
+    }
+    Ok(())
+}
+
+fn parse_pinned(text: &str, build_files: &[String]) -> Result<BTreeMap<String, String>, String> {
     let value = util::parse_json(text)?;
     let fields = value
         .as_object()
         .ok_or("Invalid pinned acceptance inputs")?;
     let mut pinned = BTreeMap::new();
     for (name, hash) in fields {
-        selection::validate_relative(name)?;
+        selection::validate_input(name, build_files.contains(name))?;
         pinned.insert(
             name.clone(),
             hash.as_str()
@@ -1009,6 +1039,18 @@ fn snapshot_files(
     })
 }
 
+fn configured_python(base: &Path) -> Result<Option<PathBuf>, String> {
+    let file = base.join("runtime/python.path");
+    let Some((bytes, _)) = util::read_operator_file(&file, 8192)? else {
+        return Ok(None);
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|_| format!("Invalid UTF-8 in {}", file.display()))?;
+    let mut lines = text.lines();
+    let path = lines.next().filter(|s| !s.is_empty() && lines.next().is_none())
+        .ok_or_else(|| format!("Invalid configured Python path in {}", file.display()))?;
+    Ok(Some(sky::command::checked_python(Path::new(path))?.to_owned()))
+}
+
 fn spawn_worker(
     run: &Path,
     events: &Path,
@@ -1085,15 +1127,13 @@ fn spawn_worker(
         command.env("SKY_STANDALONE_OCI", base.join("runtime/engine.json"));
     }
     if matches!(engine, Engine::NativeMacos | Engine::Host) {
-        if let Ok(text) = fs::read_to_string(base.join("runtime/python.path")) {
-            if let Some(path) = text.lines().next().map(str::trim).filter(|p| !p.is_empty()) {
-                let variable = if engine == Engine::NativeMacos {
-                    "SKY_STANDALONE_PYTHON"
-                } else {
-                    "SKY_NATIVE_PYTHON"
-                };
-                command.env(variable, path);
-            }
+        if let Some(python) = configured_python(base)? {
+            let variable = if engine == Engine::NativeMacos {
+                "SKY_STANDALONE_PYTHON"
+            } else {
+                "SKY_NATIVE_PYTHON"
+            };
+            command.env(variable, python);
         }
     }
     let child = command
@@ -1728,6 +1768,20 @@ fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disappeared_configured_python_is_reported_by_path() {
+        let temp = util::TempDir::new().unwrap();
+        let runtime = temp.path().join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        let python = temp.path().join("chosen-python");
+        fs::write(&python, b"fixture").unwrap();
+        util::set_mode(&python, 0o700).unwrap();
+        fs::write(runtime.join("python.path"), format!("{}\n", python.display())).unwrap();
+        assert_eq!(configured_python(temp.path()).unwrap().as_ref(), Some(&python));
+        fs::remove_file(&python).unwrap();
+        assert!(configured_python(temp.path()).unwrap_err().contains(python.to_str().unwrap()));
+    }
 
     #[test]
     fn host_checks_require_python_shape() {

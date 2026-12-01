@@ -9,6 +9,7 @@ Measures:
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -24,7 +25,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST_BIN = ROOT / "crates/sky/target/release/sky"
-PKG_DIR = Path("/tmp/sky-native-build/sky-0.1.0-beta.4-macos-arm64")
 
 
 def stats_ms(samples: list[float]) -> dict:
@@ -33,7 +33,7 @@ def stats_ms(samples: list[float]) -> dict:
         "runs": len(s),
         "min_ms": round(s[0], 2),
         "median_ms": round(statistics.median(s), 2),
-        "p95_ms": round(s[int(len(s) * 0.95) if len(s) > 1 else 0], 2),
+        "p95_ms": round(s[(95 * len(s) - 1) // 100], 2),
         "max_ms": round(s[-1], 2),
     }
 
@@ -125,8 +125,12 @@ def bench_e2e_native_run(install_dir: Path, proj_dir: Path, port: int, runs: int
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package", type=Path, required=True, help="Extracted legacy package containing install.py")
+    package = parser.parse_args().package.resolve()
+    if not (package / "install.py").is_file():
+        parser.error("--package must contain install.py")
     assert RUST_BIN.is_file(), f"Build release binary first: {RUST_BIN}"
-    assert PKG_DIR.is_dir(), f"Package directory missing: {PKG_DIR}"
 
     turn_state = {"n": 0}
 
@@ -166,11 +170,11 @@ def main():
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
 
-    work = Path(tempfile.mkdtemp(prefix="sky-bench-", dir="/private/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="sky-bench-")).resolve()
     install_dir = work / "install"
     proj_dir = work / "project"
     try:
-        subprocess.run([sys.executable, "-I", "-B", str(PKG_DIR / "install.py"), "--prefix", str(install_dir)],
+        subprocess.run([sys.executable, "-I", "-B", str(package / "install.py"), "--prefix", str(install_dir)],
                        capture_output=True, text=True, check=True)
         subprocess.run([sys.executable, "-I", "-B", str(install_dir / "sky.py"), "setup",
                         "--native-sandbox", "--model", "mock-model", "--base-url", f"http://127.0.0.1:{port}/v1"],

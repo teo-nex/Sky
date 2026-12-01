@@ -255,7 +255,8 @@ impl Root {
     pub fn read_metadata(&self, relative: &str) -> Result<Option<(u64, u64, u32, u64, i64, i64, i64, i64)>, String> {
         validate_path_syntax(relative, false)?;
         self.verify_visible_root()?;
-        let res = self.do_read_metadata(relative);
+        let res = self.open_metadata_file(relative)
+            .map(|opened| opened.map(|(_, meta)| metadata_parts(&meta)));
         let root_recheck = self.verify_visible_root();
         match (res, root_recheck) {
             (Err(e), _) => Err(e),
@@ -264,7 +265,23 @@ impl Root {
         }
     }
 
-    fn do_read_metadata(&self, relative: &str) -> Result<Option<(u64, u64, u32, u64, i64, i64, i64, i64)>, String> {
+    /// Bind the attribute capture to the same ordinary inode just read by the caller.
+    pub fn read_xattrs(&self, relative: &str, snap: &FileSnapshot) -> Result<crate::file_xattrs::FileXattrs, String> {
+        validate_path_syntax(relative, false)?;
+        self.verify_visible_root()?;
+        let (file, before) = self.open_metadata_file(relative)?
+            .ok_or("File disappeared before extended attributes were read")?;
+        if (before.dev(), before.ino(), before.mode() & 0o7777) != (snap.dev, snap.inode, snap.mode) {
+            return Err("Source changed before extended attributes were read".into());
+        }
+        let attributes = crate::file_xattrs::FileXattrs::read(&file)?;
+        if self.read_metadata(relative)? != Some(metadata_parts(&before)) {
+            return Err("Source changed while reading extended attributes".into());
+        }
+        Ok(attributes)
+    }
+
+    fn open_metadata_file(&self, relative: &str) -> Result<Option<(File, std::fs::Metadata)>, String> {
         let segments: Vec<&str> = relative.split('/').collect();
         if segments.is_empty() {
             return Err("empty relative path segments".to_string());
@@ -353,7 +370,7 @@ impl Root {
                 meta.mode()
             ));
         }
-        Ok(Some(metadata_parts(&meta)))
+        Ok(Some((leaf_file, meta)))
     }
 
     fn do_read(&self, relative: &str, max_bytes: usize) -> Result<Option<FileSnapshot>, String> {

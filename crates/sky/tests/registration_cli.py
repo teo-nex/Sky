@@ -1,0 +1,130 @@
+"""Codex registration and uninstall regressions. Run with a standalone sky-rs binary."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+BINARY = Path(sys.argv[1]).resolve()
+
+
+def cli(binary, profile, *args, ok=True):
+    env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
+    env.update(CODEX_HOME=str(profile), HOME=str(profile.parent), USERPROFILE=str(profile.parent))
+    result = subprocess.run([binary, *args], env=env, capture_output=True, text=True, timeout=60)
+    if ok:
+        assert result.returncode == 0, (args, result.stderr)
+        return json.loads(result.stdout)
+    assert result.returncode != 0, (args, result.stdout)
+    return result.stderr
+
+
+def start_registered(entry, profile):
+    # No model call. tools/list proves the recorded command and arguments work
+    # after removing the temporary distribution binary.
+    requests = [
+        {"id": 1, "jsonrpc": "2.0", "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"id": 2, "jsonrpc": "2.0", "method": "tools/list", "params": {}},
+    ]
+    reply = subprocess.run([entry["command"], *entry["args"]],
+                           input="".join(json.dumps(r) + "\n" for r in requests),
+                           capture_output=True, text=True, timeout=30,
+                           env={"PATH": os.environ["PATH"], "CODEX_HOME": str(profile),
+                                "HOME": str(profile.parent), "USERPROFILE": str(profile.parent),
+                                **{k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}})
+    assert reply.returncode == 0, reply.stderr
+    responses = [json.loads(line) for line in reply.stdout.splitlines()]
+    assert any(r.get("id") == 2 and r.get("result", {}).get("tools") for r in responses), responses
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp).resolve()
+    outer = root / BINARY.name
+    shutil.copy2(BINARY, outer)
+    base = root / "install, first"
+    profile = root / "first profile"
+    profile.mkdir()
+    target = profile / "config.toml"
+    cli(outer, profile, "install", "--prefix", base)
+    cli(outer, profile, "setup", "--base", base, "--engine", "host", "--model", "fixture")
+    register = ("agent-config", "--base", base, "--codex")
+
+    for conflict in ('[mcp_servers."sky"]\ncommand = "foreign"\n',
+                     '[mcp_servers . sky]\ncommand = "foreign"\n',
+                     'mcp_servers = { sky = { command = "foreign" } }\n'):
+        assert tomllib.loads(conflict)["mcp_servers"]["sky"]["command"] == "foreign"
+        target.write_bytes(conflict.encode())
+        cli(outer, profile, *register, ok=False)
+        assert target.read_bytes() == conflict.encode()
+    print("K07: three valid conflicting forms preserved byte-for-byte", flush=True)
+
+    original = (b'# operator profile\n[projects."/a"]\ntrust_level = "trusted"\n'
+                b'[projects."/b"]\ntrust_level = "trusted"\n'
+                b'[mcp_servers.other] # keep\ncommand = "other"\n')
+    target.write_bytes(original)
+    result = cli(outer, profile, *register)
+    before = target.read_bytes()
+    doc = tomllib.loads(before.decode())
+    assert doc["projects"] == {p: {"trust_level": "trusted"} for p in ("/a", "/b")}
+    assert doc["mcp_servers"]["other"] == {"command": "other"}
+    session = doc["mcp_servers"]["sky"]
+    installed = base / "bin" / ("sky-rs.exe" if os.name == "nt" else "sky-rs")
+    assert result["mcp"] == session and os.path.samefile(session["command"], installed)
+    assert os.path.samefile(session["args"][-1], base)
+    header = "[mcp_servers.sky]\n"
+    prefix, fields = before.decode().split(header)
+    reordered = (prefix + header + "\n".join(reversed(fields.splitlines())) + "\n").encode()
+    target.write_bytes(reordered)
+    assert tomllib.loads(reordered.decode()) == doc
+    cli(outer, profile, *register)
+    assert target.read_bytes() == reordered
+    print("K09/K12/K13: two trusted projects, reordered fields, comma in one argument", flush=True)
+
+    second = root / "second profile"
+    second.mkdir()
+    inline = second / "config.toml"
+    inline.write_text('mcp_servers = { other = { command = "keep" } } # preserve\n')
+    cli(outer, second, *register)
+    cli(outer, second, *register)
+    assert tomllib.loads(inline.read_text())["mcp_servers"] == {"other": {"command": "keep"}, "sky": session}
+    project = root / "project"
+    project.mkdir()
+    (project / "rules.md").write_text("Complete the fixture.\n")
+    policy = cli(outer, profile, "agent-init", "--base", base, "--project", project,
+                 "--engine", "host", "--codex", "--scoped", "--read", "rules.md",
+                 "--create", "answer.md", "--check", "sky-file-check markdown answer.md")
+    fixed = tomllib.loads((project / ".codex/config.toml").read_text())["mcp_servers"]["sky"]
+    assert fixed == policy["mcp"] and os.path.samefile(fixed["command"], installed)
+    outer.unlink()
+    start_registered(session, profile)
+    start_registered(fixed, profile)
+    print("K24: session and fixed-policy commands answered tools/list after archive removal", flush=True)
+
+    # Recreate an external copy for Windows, which locks running executables.
+    shutil.copy2(BINARY, outer)
+    cli(outer, profile, "agent-remove", "--base", base, "--project", project)
+    later = b'\n[mcp_servers.new]\ncommand = "later" # preserve\n'
+    with target.open("ab") as output:
+        output.write(later)
+    expected = tomllib.loads(target.read_text())
+    del expected["mcp_servers"]["sky"]
+    # Replacing a recorded entry with a different installation must preserve it.
+    replacement = inline.read_text().replace(session["command"].replace("\\", "\\\\"), "another-install")
+    assert replacement != inline.read_text()
+    inline.write_text(replacement)
+    cli(outer, root / "uninstall profile", "uninstall", "--base", base, "--yes", "--purge")
+    assert not base.exists() and inline.read_text() == replacement
+    assert tomllib.loads(target.read_text()) == expected
+    assert original in target.read_bytes() and later.strip() in target.read_bytes()
+
+    base = root / "second install"
+    cli(outer, profile, "install", "--prefix", base)
+    cli(outer, profile, "setup", "--base", base, "--engine", "host", "--model", "fixture")
+    cli(outer, profile, "agent-config", "--base", base, "--codex")
+    result = tomllib.loads(target.read_text())
+    assert os.path.samefile(Path(result["mcp_servers"].pop("sky")["command"]).parent.parent, base)
+    assert result == expected
+    print("K25: uninstall with another CODEX_HOME, preserve unrelated servers, re-register in new prefix")

@@ -26,20 +26,21 @@ fn rpc(id: u64, method: &str, params: JsonValue) -> String {
     ]))
 }
 
-/// Only runs the current executable; the MCP configuration is output for
-/// clients, not an executable path to trust on input.
+/// Launch the verified binary in the operator-selected installation. The public
+/// MCP settings may be displayed to clients but do not select this executable.
 ///
 /// This compact helper is retained for the benchmark, which starts exactly one
 /// short-lived operation per connection. The guided flows below use
 /// [`McpClient`], which keeps stdin open while a long-running job is active.
 pub(super) fn call(
+    base: &Path,
     registration: &JsonValue,
     tool: &str,
     arguments: JsonValue,
 ) -> Result<JsonValue, String> {
     let policy = util::require_str(registration, "policy")?;
     let sha = util::require_str(registration, "policy_sha256")?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = super::install::installed_executable(base)?;
     let mut child = Command::new(exe)
         .args([
             "serve",
@@ -144,7 +145,7 @@ struct McpClient {
 }
 
 impl McpClient {
-    fn start(registration: &JsonValue, project: &Path, log: PathBuf) -> Result<Self, String> {
+    fn start(base: &Path, registration: &JsonValue, project: &Path, log: PathBuf) -> Result<Self, String> {
         let policy = util::require_str(registration, "policy")?;
         let sha = util::require_str(registration, "policy_sha256")?;
         let stderr = OpenOptions::new()
@@ -152,7 +153,7 @@ impl McpClient {
             .append(true)
             .open(&log)
             .map_err(|e| format!("Cannot open MCP log {}: {e}", log.display()))?;
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = super::install::installed_executable(base)?;
         let mut child = Command::new(exe)
             .args([
                 "serve",
@@ -431,7 +432,7 @@ fn verify_registration(
     let runs = base.join("runs");
     util::ensure_dir(&runs, 0o700)?;
     let log = runs.join(format!("connect-{}.log", unique_id()));
-    let mut client = McpClient::start(registration, project, log)?;
+    let mut client = McpClient::start(base, registration, project, log)?;
     let tools = client.send("tools/list", obj(vec![]), MCP_TIMEOUT_SECONDS)?;
     let policy = client.call_tool("sky_policy", MCP_TIMEOUT_SECONDS, obj(vec![]))?;
     let has_run = tools
@@ -493,7 +494,7 @@ fn existing_verify(
         .and_then(JsonValue::as_str)
         .ok_or("Invalid integration receipt")?;
     let path = base.join("policies").join(format!("{sha}.json"));
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = super::install::installed_executable(base)?;
     let cfg = config::load(base)?;
     let registration = agent::registration(
         &path,
@@ -777,13 +778,16 @@ fn connect_interactive(base: &Path, opts: &Opts, console: &mut Console<'_>) -> R
     success_object(&connection).map_err(FlowError::Failed)
 }
 
-fn connect_policy(opts: &Opts) -> Result<JsonValue, String> {
+fn connect_policy(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let path = Path::new(opts.one("policy").ok_or("--policy is required")?);
     let sha = opts.one("policy-sha256").ok_or("--policy-sha256 is required")?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = super::install::installed_executable(base)?;
     let policy = sky::mcp_server::verify_standalone(path, sha, exe.clone())?;
     let install = util::require_str(&policy, "installation")?;
     let install_path = Path::new(&install);
+    if install_path != base.canonicalize().map_err(|e| e.to_string())? {
+        return Err("Policy belongs to another installation".into());
+    }
     let cfg = config::load(install_path)?;
     let mut registration = agent::registration(
         path,
@@ -814,7 +818,7 @@ fn connect_direct_scope(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
 
 fn connect_impl(base: &Path, opts: &Opts, console: &mut Console<'_>) -> Result<JsonValue, FlowError> {
     if opts.one("policy").is_some() {
-        return connect_policy(opts).map_err(FlowError::Failed);
+        return connect_policy(base, opts).map_err(FlowError::Failed);
     }
     if explicit_scope(opts) {
         return connect_direct_scope(base, opts).map_err(FlowError::Failed);
@@ -1085,7 +1089,7 @@ pub fn demo(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let log = root.join("mcp.log");
     eprintln!("Running one Sky job in {}.", project.display());
     io::stderr().flush().map_err(|e| e.to_string())?;
-    let mut client = McpClient::start(&registration, &project, log)?;
+    let mut client = McpClient::start(&base, &registration, &project, log)?;
     let reply = client.call_tool(
         "sky_run",
         SKY_RUN_TIMEOUT_SECONDS,

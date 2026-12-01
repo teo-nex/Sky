@@ -278,15 +278,9 @@ fn resolve_executable(
     }
 
     if argv0 == "python3" {
-        if let Ok(py_env) = std::env::var("SKY_NATIVE_PYTHON") {
-            let py_path = PathBuf::from(&py_env);
-            if let Ok(canonical) = std::fs::canonicalize(&py_path) {
-                if let Ok(meta) = std::fs::symlink_metadata(&canonical) {
-                    if meta.file_type().is_file() && (meta.mode() & 0o111) != 0 {
-                        return Ok((canonical, false));
-                    }
-                }
-            }
+        if let Some(path) = std::env::var_os("SKY_NATIVE_PYTHON") {
+            let chosen = crate::command::checked_python(Path::new(&path))?;
+            return Ok((chosen.canonicalize().map_err(|e| format!("{}: {e}", chosen.display()))?, false));
         }
     }
 
@@ -469,7 +463,8 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
         {
             // The standalone launcher has no bundled runtime. Never expand the
             // Seatbelt read policy to accommodate its configured interpreter.
-            let python = std::fs::canonicalize(path).map_err(|_| INVALID_COMMAND)?;
+            let chosen = crate::command::checked_python(Path::new(&path))?;
+            let python = chosen.canonicalize().map_err(|e| format!("{}: {e}", chosen.display()))?;
             if !TRUSTED_BIN_PREFIXES.iter().any(|prefix| python.starts_with(prefix)) {
                 return Err(INVALID_COMMAND.into());
             }

@@ -114,6 +114,8 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "include-build-file",
                 "scoped-input-manifest",
                 "pinned-check-inputs",
+                "mcp-input-policy",
+                "mcp-input-policy-sha256",
                 "parent-feedback-control",
             ],
             positional_run: false,
@@ -333,6 +335,9 @@ fn parse(raw: &[String]) -> Result<(String, Opts), String> {
             return Err(format!("unknown option '--{name}' for command '{command}'"));
         }
         index += 1;
+    }
+    if command == "run" {
+        runner::expand_mcp_inputs(&mut opts)?;
     }
     Ok((command, opts))
 }
@@ -568,7 +573,7 @@ fn owned_installation_base_path(opts: &Opts) -> Result<PathBuf, String> {
 }
 
 fn dispatch_base_path(command: &str, opts: &Opts) -> Result<PathBuf, String> {
-    if matches!(command, "verify" | "uninstall") {
+    if matches!(command, "setup" | "verify" | "uninstall") {
         owned_installation_base_path(opts)
     } else {
         base_path(opts)
@@ -693,17 +698,7 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             let target = match opts.one("run") {
                 Some(id) if valid_run_id(id) => runs.join(id),
                 Some(_) => return Err("Invalid run ID".into()),
-                None => std::fs::read_dir(&runs)
-                    .map_err(|e| e.to_string())?
-                    .filter_map(Result::ok)
-                    .filter(|e| {
-                        valid_run_id(&e.file_name().to_string_lossy())
-                            && e.file_type().is_ok_and(|t| t.is_dir())
-                            && e.path().join("events.jsonl").is_file()
-                    })
-                    .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
-                    .ok_or("No runs with recorded events yet.")?
-                    .path(),
+                None => live_log::latest_run(&runs)?,
             };
             if !target.is_dir() {
                 return Err("Run does not exist".into());
@@ -789,7 +784,7 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
                 print_json(&project_config::inspect(&base, project, false)?);
                 return Ok(0);
             }
-            print_json(&agent::doctor(opts)?);
+            print_json(&agent::doctor(&base, opts)?);
             Ok(0)
         }
         "setup" => {

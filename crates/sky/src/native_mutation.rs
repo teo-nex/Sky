@@ -336,6 +336,7 @@ pub use crate::native_mutation_error::{MutationError, MutationProgress};
 /// Everything staged and captured during the pre-exchange phase of a replace,
 /// needed to perform the atomic swap and to verify or reverse it afterwards.
 struct ReplacePrepared {
+    xattrs: crate::file_xattrs::FileXattrs,
     parent_file: File,
     c_temp: CString,
     c_leaf: CString,
@@ -423,6 +424,7 @@ impl Root {
             .map_err(MutationError::not_exchanged)?;
 
         let ReplacePrepared {
+            xattrs,
             parent_file,
             c_temp,
             c_leaf,
@@ -462,7 +464,7 @@ impl Root {
         // From here the candidate bytes are already published at the destination.
         self.finish_replace(
             path, expected_sha256, bytes, ancestors, &parent_file, &c_temp, &c_leaf,
-            &temp_name, &orig_meta, new_dev, new_ino, stage_mode, parent_dev, parent_ino,
+            &temp_name, &orig_meta, &xattrs, new_dev, new_ino, stage_mode, parent_dev, parent_ino,
         )
     }
 
@@ -540,6 +542,7 @@ impl Root {
             return Err("target identity changed since read".to_string());
         }
 
+        let xattrs = crate::file_xattrs::FileXattrs::read(&orig_file)?;
         let orig_meta = CapturedMeta::from_file_meta(&orig_meta_raw);
         let stage_mode = expected_mode.unwrap_or(orig_meta.mode & 0o777);
 
@@ -599,6 +602,7 @@ impl Root {
             temp_file
                 .write_all(bytes)
                 .map_err(|e| format!("failed to write bytes to temp file: {}", e))?;
+            xattrs.copy_to_stage(&temp_file)?;
             temp_file
                 .sync_all()
                 .map_err(|e| format!("failed to sync temp file: {}", e))?;
@@ -629,6 +633,9 @@ impl Root {
                 .read(path, MAX_REPLACE_LIMIT)?
                 .ok_or_else(|| "target disappeared before swap".to_string())?;
 
+            if crate::file_xattrs::FileXattrs::read(&orig_file)? != xattrs {
+                return Err("Target extended attributes changed before swap".into());
+            }
             if current_target_snap.sha256 != expected_sha256
                 || current_target_snap.dev != orig_meta.dev
                 || current_target_snap.inode != orig_meta.ino
@@ -652,6 +659,7 @@ impl Root {
             .map_err(|_| "leaf name contains NUL byte".to_string())?;
 
         Ok(ReplacePrepared {
+            xattrs,
             parent_file,
             c_temp,
             c_leaf,
@@ -680,6 +688,7 @@ impl Root {
         c_leaf: &CString,
         temp_name: &str,
         orig_meta: &CapturedMeta,
+        xattrs: &crate::file_xattrs::FileXattrs,
         new_dev: u64,
         new_ino: u64,
         stage_mode: u32,
@@ -736,6 +745,12 @@ impl Root {
                 || final_backup_meta.len() != orig_meta.size
             {
                 return Err("final backup identity conflict immediately before unlink".to_string());
+            }
+
+            if crate::file_xattrs::FileXattrs::read(&final_backup_file)? != *xattrs
+                || self.read_xattrs(path, &post_snap)? != *xattrs
+            {
+                return Err("File extended attributes changed during swap".into());
             }
 
             let unlink_res = unsafe { unlinkat(parent_file.as_raw_fd(), c_temp.as_ptr(), 0) };

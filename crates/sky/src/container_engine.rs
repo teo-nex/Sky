@@ -39,7 +39,9 @@ printf '%s\n' 'SKY-PROBE-v1-END'"#;
 const CHECK: &str = r#"mkdir -p /work/project /work/home /work/tmp /work/cargo
 cd /work/project
 tar -xf -
-if test -d /opt/sky/cargo/registry; then cp -R /opt/sky/cargo/registry /work/cargo/; fi
+for cache in registry git; do
+    if test -d "/opt/sky/cargo/$cache"; then cp -R "/opt/sky/cargo/$cache" /work/cargo/ || exit 1; fi
+done
 if test -f /opt/sky/node-deps/project.sha256 && sha256sum -c /opt/sky/node-deps/project.sha256 >/dev/null 2>&1; then
     ln -s /opt/sky/node-deps/project/node_modules node_modules
 fi
@@ -79,6 +81,12 @@ fn hash(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Accept Docker and Podman inspect output, and store one canonical digest.
+pub fn image_digest(id: &str) -> Option<&str> {
+    let digest = id.strip_prefix("sha256:").unwrap_or(id);
+    hash(digest).then_some(digest)
 }
 
 fn valid_image(image: &str) -> bool {
@@ -433,13 +441,14 @@ pub fn provision(
     let id = field(img, "Id")
         .and_then(|v| v.as_str())
         .ok_or("Missing image ID")?;
-    if !id.strip_prefix("sha256:").is_some_and(hash) {
-        return Err("Invalid image ID".into());
+    let digest = image_digest(id).ok_or("Invalid image ID")?;
+    if image.strip_prefix("sha256:").is_some_and(|pin| pin != digest) {
+        return Err("Pinned base image changed".into());
     }
     set_field(
         &mut doc,
         "image_id",
-        crate::json::JsonValue::String(id.into()),
+        crate::json::JsonValue::String(format!("sha256:{digest}")),
     );
     Ok(doc)
 }
@@ -769,7 +778,7 @@ fn attest_container(
     check(
         "image_id",
         if podman {
-            format!("sha256:{}", observed_image.trim_start_matches("sha256:")) == id
+            image_digest(observed_image).is_some_and(|digest| Some(digest) == id.strip_prefix("sha256:"))
         } else {
             observed_image == id
         },
@@ -1167,7 +1176,7 @@ fn execute_profile_mode(
         let image = index(&rows, 0);
         let image_env = validate_image_shape(image)?;
         let observed_id = field(image, "Id").and_then(|v| v.as_str()).unwrap_or("");
-        if observed_id.trim_start_matches("sha256:") != id.trim_start_matches("sha256:") {
+        if image_digest(observed_id) != id.strip_prefix("sha256:") {
             return Err("Pinned image does not match the installed image".into());
         }
         let arch = field(image, "Architecture")
@@ -1412,6 +1421,42 @@ fn execute_profile_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn prepared_cargo_cache_checks_a_locked_git_dependency_offline() {
+        // Relocate the production check script's two mount points into a
+        // disposable directory. No daemon or remote dependency is required.
+        let worker = format!("IFS=; set -f\n{}", CHECK
+            .replace("/work", "${R}/work")
+            .replace("/opt/sky", "${R}/opt/sky"));
+        let out = Command::new("/bin/sh")
+            .args(["-eu", "-c", r#"
+R=$(mktemp -d "${TMPDIR:-/tmp}/sky-cargo.XXXXXXXX")
+trap 'rm -rf "$R"' EXIT
+export R GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export CARGO_HOME="$R/opt/sky/cargo" CARGO_TARGET_DIR="$R/target"
+mkdir -p "$R/dep/src" "$R/project/src"
+printf '[package]\nname="dep"\nversion="0.1.0"\nedition="2021"\n' > "$R/dep/Cargo.toml"
+printf 'pub fn value() -> u8 { 1 }\n' > "$R/dep/src/lib.rs"
+git -C "$R/dep" init -q
+git -C "$R/dep" add .
+git -C "$R/dep" -c user.name=Sky -c user.email=sky@example.invalid commit -qm fixture
+printf '[package]\nname="sample"\nversion="0.1.0"\nedition="2021"\n[dependencies]\ndep={git="file://%s/dep"}\n' "$R" > "$R/project/Cargo.toml"
+printf 'pub fn value() -> u8 { dep::value() }\n' > "$R/project/src/lib.rs"
+cd "$R/project"
+"$CARGO" generate-lockfile
+"$CARGO" fetch --locked
+mv "$R/dep" "$R/removed-dependency"
+export CARGO_HOME="$R/work/cargo" CARGO_NET_OFFLINE=true
+tar -cf - Cargo.toml Cargo.lock src | /bin/sh -eu -c "$SKY_CHECK_SCRIPT" sky-check "$CARGO" check --offline --locked
+"#])
+            .env("CARGO", env!("CARGO"))
+            .env_remove("CARGO_NET_OFFLINE")
+            .env("SKY_CHECK_SCRIPT", worker)
+            .output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
 
     #[cfg(unix)]
     #[test]

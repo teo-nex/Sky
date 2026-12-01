@@ -613,7 +613,9 @@ class Manager:
                 if previous['task'] != task or previous.get('scope', {}) != scope:
                     raise ValueError('Request identity reused for a different task')
                 return self.status({'request_id': ident})
-            if len(self.jobs) >= self.policy['max_jobs']:
+            receipts = (job.get('final', {}) for job in self.jobs.values())
+            if sum(not (r.get('state') == 'FAILED' and r.get('worker_started') is False)
+                   for r in receipts) >= self.policy['max_jobs']:
                 raise ValueError('Project submission budget exhausted; no automatic reset')
             if sum('final' not in j for j in self.jobs.values()) >= self.policy['max_parallel']:
                 raise ValueError('Parallel job limit reached; no hidden queue')
@@ -706,20 +708,18 @@ class Manager:
                 command.append('--' + key + '=' + name)
         for check in p['checks']:
             command.append('--check=' + check)
-        if p.get('check_inputs'):
-            command.append('--pinned-check-inputs=' + json.dumps(p['check_inputs']))
         if p.get('parent_feedback'):
             command.extend(['--parent-feedback-control', str(folder)])
-        if p.get('exclude_media'):
-            command.append('--exclude-media')
-        for name in p.get('include_build_files', ()):
-            command.append('--include-build-file=' + name)
+        proc = None
         try:
-            if 'scoped_inputs' in p:
-                manifest = folder / 'SCOPED-INPUTS.json'
-                write(manifest, json_bytes(p['scoped_inputs']))
-                command.extend(['--scoped', '--scoped-input-manifest', str(manifest)])
-            _mcp_log('job_start', request_id=ident, folder=str(folder), live_log=str(self.sky.BASE / 'runs/latest.log'))
+            path, digest = self.path, self.expected
+            if path is None:
+                path = folder / 'INPUT-POLICY.json'
+                data = json_bytes(p)
+                write(path, data)
+                digest = hashlib.sha256(data).hexdigest()
+            command.extend(['--mcp-input-policy', str(path), '--mcp-input-policy-sha256', digest])
+            _mcp_log('job_start', request_id=ident, folder=str(folder))
             with (folder / 'stdout.json').open('xb') as out, (folder / 'stderr.log').open('xb') as err:
                 proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=out, stderr=err, shell=False)
                 j['process'] = proc
@@ -734,6 +734,8 @@ class Manager:
                      'exit_code': rc, 'result': result, 'finished_at': time.time(), 'retries': 0}
         except Exception as e:
             final = {'state': 'FAILED', 'error': type(e).__name__, 'finished_at': time.time(), 'retries': 0}
+            if proc is None:
+                final['worker_started'] = False
         try:
             write(folder / 'FINAL.json', json_bytes(final))
         except OSError:
@@ -812,9 +814,15 @@ class Manager:
             state = final['state']
         else:
             state = 'AWAITING_REVIEW' if self.pending(j) is not None else 'RUNNING'
+        log = j['folder'] / 'stderr.log'
+        run_id = (final or {}).get('result', {}).get('run_id')
+        if isinstance(run_id, str) and re.fullmatch(r'run-[0-9a-f]{32}', run_id):
+            events = self.sky.BASE / 'runs' / run_id / 'events.jsonl'
+            if events.is_file() and events.resolve() == events:
+                log = events
         value = {'request_id': j['request']['request_id'], 'state': state,
                  'cancel_requested': (j['folder'] / 'CANCEL').exists(), 'retries': 0,
-                 'live_log': str(self.sky.BASE / 'runs/latest.log'),
+                 'live_log': str(log) if log.is_file() else None,
                  'job_stderr': str(j['folder'] / 'stderr.log')}
         if final is not None and state != 'SUCCEEDED':
             details = final.get('result', final)

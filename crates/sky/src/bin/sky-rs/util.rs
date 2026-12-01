@@ -114,20 +114,35 @@ pub fn read_text(path: &Path, max: usize) -> Result<String, String> {
 
 /// Reads an operator-managed directory entry independently of worker path policy.
 pub fn read_operator_file(path: &Path, max: usize) -> Result<Option<(Vec<u8>, u32)>, String> {
+    Ok(read_operator_handle(path, max)?.map(|(_, bytes, mode)| (bytes, mode)))
+}
+
+fn read_operator_handle(path: &Path, max: usize) -> Result<Option<(fs::File, Vec<u8>, u32)>, String> {
     reject_symlink_components(path)?;
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => meta,
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => (),
         Ok(_) => return Err(format!("'{}' must be an ordinary file", path.display())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
-    };
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        use rustix::fs::OFlags;
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+    }
+    let file = options.open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(format!("'{}' must be an ordinary file", path.display()));
+    }
     if meta.len() > max as u64 {
         return Err(format!("'{}' exceeds {max} bytes", path.display()));
     }
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .and_then(|file| file.take(max as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|error| error.to_string())?;
+    (&file).take(max as u64 + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
     if bytes.len() > max {
         return Err(format!("'{}' exceeds {max} bytes", path.display()));
     }
@@ -139,7 +154,7 @@ pub fn read_operator_file(path: &Path, max: usize) -> Result<Option<(Vec<u8>, u3
     };
     #[cfg(not(unix))]
     let mode = 0o600;
-    Ok(Some((bytes, mode)))
+    Ok(Some((file, bytes, mode)))
 }
 
 /// Publishes operator settings only if the previous content still matches.
@@ -158,18 +173,18 @@ pub fn write_operator_file(
     };
     let parent = path.parent().ok_or("Invalid settings destination")?;
     require_real_dir(parent)?;
-    let current = || -> Result<u32, String> {
-        let (previous, mode) = read_operator_file(path, max)?.ok_or("Settings disappeared")?;
+    let current = || -> Result<(u32, sky::file_xattrs::FileXattrs), String> {
+        let (file, previous, mode) = read_operator_handle(path, max)?.ok_or("Settings disappeared")?;
         if sky::sha256::hex(&previous) != expected {
             return Err("Settings changed during registration; retry".into());
         }
-        Ok(mode)
+        Ok((mode, sky::file_xattrs::FileXattrs::read(&file)?))
     };
-    let mode = current()?;
-    let staged = stage_file(parent, bytes, mode, true)?;
+    let previous = current()?;
+    let staged = stage_file(parent, bytes, previous.0, true, Some(&previous.1))?;
     let result = (|| {
-        if current()? != mode {
-            return Err("Settings permissions changed during registration; retry".into());
+        if current()? != previous {
+            return Err("Settings metadata changed during registration; retry".into());
         }
         fs::rename(&staged, path).map_err(|error| error.to_string())
     })();
@@ -204,7 +219,7 @@ pub fn save_json_unsynced(path: &Path, value: &JsonValue) -> Result<(), String> 
     write_new_unsynced(path, &data, 0o600)
 }
 
-fn stage_file(parent: &Path, bytes: &[u8], mode: u32, sync: bool) -> Result<PathBuf, String> {
+fn stage_file(parent: &Path, bytes: &[u8], mode: u32, sync: bool, attrs: Option<&sky::file_xattrs::FileXattrs>) -> Result<PathBuf, String> {
     for _ in 0..8 {
         let temporary = parent.join(format!(".sky-stage-{}", random_suffix()?));
         let mut options = OpenOptions::new();
@@ -237,6 +252,9 @@ fn stage_file(parent: &Path, bytes: &[u8], mode: u32, sync: bool) -> Result<Path
             }
             #[cfg(not(unix))]
             let _ = mode;
+            if let Some(attrs) = attrs {
+                attrs.copy_to_stage(&file)?;
+            }
             if sync {
                 file.sync_all()
                     .map_err(|e| format!("cannot sync '{}': {e}", temporary.display()))?;
@@ -301,7 +319,7 @@ fn write_new_inner(path: &Path, bytes: &[u8], mode: u32, sync: bool) -> Result<(
         return Err("Invalid file destination".into());
     }
     require_real_dir(parent)?;
-    let temporary = stage_file(parent, bytes, mode, sync)?;
+    let temporary = stage_file(parent, bytes, mode, sync, None)?;
     let published = fs::hard_link(&temporary, path)
         .map_err(|e| format!("cannot create '{}': {e}", path.display()));
     let _ = fs::remove_file(&temporary);

@@ -21,7 +21,7 @@ Measured on **macOS ARM64 (`darwin-arm64`, Apple Silicon)** using the reproducib
 
 Command:
 ```sh
-python3 -I -B benchmarks/native_rust_bench.py
+python3 -I -B benchmarks/native_rust_bench.py --package "/path/to/extracted/sky-beta.4-package"
 ```
 
 | Benchmark | Native Rust (`sky`) | Python Wrapper (`sky.py`) | Speedup |

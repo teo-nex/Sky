@@ -62,6 +62,36 @@ fn validate_events_file(target: &Path) -> Result<PathBuf, String> {
     fs::canonicalize(&trace).map_err(|error| format!("Cannot resolve Sky events file: {error}"))
 }
 
+/// The first published event identifies the start; later writes (including
+/// RESULT.json) must not reorder overlapping runs.
+pub fn latest_run(runs: &Path) -> Result<PathBuf, String> {
+    let entries = fs::read_dir(runs).map_err(|error| error.to_string())?;
+    entries.filter_map(Result::ok).filter_map(|entry| {
+        let path = entry.path();
+        if !super::valid_run_id(&entry.file_name().to_string_lossy()) {
+            return None;
+        }
+        let trace = validate_events_file(&path).ok()?;
+        let mut reader = BufReader::new(File::open(trace).ok()?);
+        let line = read_line_capped(&mut reader).ok()?;
+        if line.len() > MAX_EVENT_LINE_BYTES || !line.ends_with(b"\n") {
+            return None;
+        }
+        let row = sky::json::parse_control(std::str::from_utf8(&line).ok()?).ok()?;
+        let event_ts = row.get("ts_ms")?.as_u64()?;
+        let start = if row.get("event")?.as_str()? == "run_start" {
+            event_ts
+        } else {
+            // Older/partial logs may begin with another event. The trace's
+            // creation time is unaffected by subsequent writes to the run.
+            reader.get_ref().metadata().ok()?.created().ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(event_ts, |elapsed| elapsed.as_millis() as u64)
+        };
+        Some((start, path))
+    }).max().map(|(_, path)| path).ok_or_else(|| "No runs with recorded events yet.".into())
+}
+
 /// Print complete event lines unchanged. In follow mode, stop at `run_done`;
 /// if no terminal event was written, a finished `RESULT.json` still ends the wait.
 pub fn run_watch(target: &Path, once: bool) -> Result<i32, String> {
@@ -107,6 +137,19 @@ pub fn run_watch(target: &Path, once: bool) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latest_run_orders_overlapping_tasks_by_start() {
+        let temp = super::super::util::TempDir::new().unwrap();
+        let old = temp.path().join(format!("run-{:032x}", 2));
+        let new = temp.path().join(format!("run-{:032x}", 1));
+        for (path, start) in [(&old, 70_000), (&new, 90_000)] {
+            fs::create_dir(path).unwrap();
+            fs::write(path.join("events.jsonl"), format!("{{\"event\":\"run_start\",\"ts_ms\":{start}}}\n")).unwrap();
+        }
+        fs::write(old.join("RESULT.json"), b"{}").unwrap();
+        assert_eq!(latest_run(temp.path()).unwrap(), new);
+    }
 
     #[test]
     fn capped_reader_accepts_exact_limit_and_rejects_one_more() {

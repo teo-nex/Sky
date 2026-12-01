@@ -8,7 +8,7 @@ use super::util::{obj, s};
 use super::{Opts, VERSION, util};
 use sky::json::JsonValue;
 
-fn executable() -> &'static str {
+pub(super) fn executable() -> &'static str {
     if cfg!(windows) {
         "bin/sky-rs.exe"
     } else {
@@ -205,6 +205,11 @@ pub fn verify(prefix: &Path) -> Result<JsonValue, String> {
     ]))
 }
 
+pub fn installed_executable(base: &Path) -> Result<PathBuf, String> {
+    verify(base)?;
+    Ok(base.canonicalize().map_err(|e| e.to_string())?.join(executable()))
+}
+
 fn logical_install_name(relative: &Path) -> Result<String, String> {
     let mut parts = Vec::new();
     for component in relative.components() {
@@ -274,14 +279,17 @@ pub fn uninstall(prefix: &Path, opts: &Opts) -> Result<JsonValue, String> {
                 .strip_prefix("policies/")
                 .and_then(|s| s.strip_suffix(".json"))
                 .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+            let codex_record = name.strip_prefix("codex-registrations/")
+                .and_then(|s| s.strip_suffix(".json"))
+                .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
             if kind.is_dir()
                 && (matches!(
                     name.as_str(),
-                    "runs" | "policies" | "auth" | "bin" | "runtime" | "integrations"
+                    "runs" | "policies" | "auth" | "bin" | "runtime" | "integrations" | super::registration::RECORD_DIR
                 ) || name.starts_with("runs/"))
             {
                 todo.push(path);
-            } else if (kind.is_file() && (allowed.contains(name.as_str()) || policy))
+            } else if (kind.is_file() && (allowed.contains(name.as_str()) || policy || codex_record))
                 || (name.starts_with("runs/") && !kind.is_dir())
             {
                 files.push(path);
@@ -290,6 +298,7 @@ pub fn uninstall(prefix: &Path, opts: &Opts) -> Result<JsonValue, String> {
             }
         }
     }
+    super::registration::detach(&root)?;
     if root.join("auth/chatgpt.json").exists() {
         if !super::oauth::logout(&root)? {
             eprintln!(

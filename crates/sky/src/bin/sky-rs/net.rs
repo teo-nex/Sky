@@ -116,16 +116,16 @@ impl Url {
 
 pub enum Transport {
     Plain(TcpStream),
-    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+    Tls(Box<StreamOwned<ClientConnection, Transport>>),
 }
 
 impl Transport {
     pub fn set_timeouts(&self, remaining: Duration) {
         let stream = match self {
             Transport::Plain(s) => s,
-            Transport::Tls(s) => &s.sock,
+            Transport::Tls(s) => return s.sock.set_timeouts(remaining),
         };
-        let cap = remaining.max(Duration::from_millis(250));
+        let cap = remaining.max(Duration::from_millis(1));
         let _ = stream.set_read_timeout(Some(cap));
         let _ = stream.set_write_timeout(Some(cap));
     }
@@ -217,6 +217,7 @@ fn tls_config() -> Result<Arc<ClientConfig>, String> {
 }
 
 struct ProxySpec {
+    https: bool,
     host: String,
     port: u16,
     auth: Option<String>,
@@ -257,31 +258,36 @@ fn no_proxy_bypass(host: &str) -> bool {
 /// Deliberate secure divergence: loopback destinations are never proxied —
 /// loopback is local by definition and worker bridges must be immune to
 /// ambient proxy configuration.
-fn proxy_for(url: &Url) -> Option<ProxySpec> {
+fn proxy_for(url: &Url) -> Result<Option<ProxySpec>, String> {
     if !url.https || url.is_loopback() || no_proxy_bypass(&url.host) {
-        return None;
+        return Ok(None);
     }
-    let raw = proxy_env("HTTPS_PROXY")?;
-    let rest = raw.strip_prefix("http://").or_else(|| raw.strip_prefix("https://")).unwrap_or(&raw);
-    let rest = rest.split('/').next()?;
-    if rest.is_empty() {
-        return None;
+    proxy_env("HTTPS_PROXY").as_deref().map(parse_proxy).transpose()
+}
+
+fn parse_proxy(raw: &str) -> Result<ProxySpec, String> {
+    let (scheme, address) = raw.split_once("://").unwrap_or(("http", raw));
+    if !matches!(scheme, "http" | "https") || address.contains(['?', '#', '\\'])
+        || address.trim_end_matches('/').contains('/')
+        || address.bytes().any(|b| b.is_ascii_control() || b == b' ')
+    {
+        return Err("Invalid HTTP proxy configuration".into());
     }
-    let (auth, hostport) = match rest.rsplit_once('@') {
-        Some((userinfo, hostport)) => {
-            let encoded = sky::b64::encode_standard(userinfo.as_bytes());
-            (Some(encoded), hostport)
-        }
-        None => (None, rest),
+    let authority = address.trim_end_matches('/');
+    let (auth, hostport) = match authority.rsplit_once('@') {
+        Some((auth, hostport)) => (Some(sky::b64::encode_standard(auth.as_bytes())), hostport),
+        None => (None, authority),
     };
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() => (h.to_string(), p.parse::<u16>().ok()?),
-        _ => (hostport.to_string(), 80),
-    };
-    if host.is_empty() {
-        return None;
+    let parsed = parse_url(&format!("{scheme}://{hostport}"))?;
+    Ok(ProxySpec { https: parsed.https, host: parsed.host, port: parsed.port, auth })
+}
+
+fn io_failure(error: std::io::Error, operation: &str) -> String {
+    if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
+        format!("{operation} timed out")
+    } else {
+        format!("{operation} failed")
     }
-    Some(ProxySpec { host, port, auth })
 }
 
 fn tcp_connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
@@ -301,14 +307,14 @@ fn tcp_connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, St
         }
     }
     stream.ok_or_else(|| {
-        format!("cannot connect: {}", last_err.map(|e| e.to_string()).unwrap_or_default())
+        last_err.map(|e| io_failure(e, "connect")).unwrap_or_else(|| "cannot connect".into())
     })
 }
 
 /// Establishes a CONNECT tunnel through the proxy to the target authority.
 /// Only an exact 200 status is accepted, matching Python http.client tunnel
 /// semantics; the response head is capped at 8 KiB.
-fn connect_tunnel(stream: &mut TcpStream, url: &Url, proxy: &ProxySpec) -> Result<(), String> {
+fn connect_tunnel(stream: &mut Transport, url: &Url, proxy: &ProxySpec) -> Result<(), String> {
     let authority = format!(
         "{}:{}",
         if url.host.contains(':') && !url.host.starts_with('[') {
@@ -318,24 +324,18 @@ fn connect_tunnel(stream: &mut TcpStream, url: &Url, proxy: &ProxySpec) -> Resul
         },
         url.port
     );
-    let mut head = format!("CONNECT {authority} HTTP/1.1
-Host: {authority}
-");
+    let mut head = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
     if let Some(auth) = &proxy.auth {
-        head.push_str(&format!("Proxy-Authorization: Basic {auth}
-"));
+        head.push_str(&format!("Proxy-Authorization: Basic {auth}\r\n"));
     }
-    head.push_str("
-");
+    head.push_str("\r\n");
     stream
         .write_all(head.as_bytes())
         .and_then(|_| stream.flush())
-        .map_err(|_| "cannot send CONNECT".to_string())?;
+        .map_err(|e| io_failure(e, "CONNECT request"))?;
     let mut buf = Vec::with_capacity(1024);
     let mut byte = [0u8; 1];
-    while !buf.ends_with(b"
-
-") {
+    while !buf.ends_with(b"\r\n\r\n") {
         if buf.len() >= 8192 {
             return Err("oversized CONNECT response".into());
         }
@@ -343,7 +343,7 @@ Host: {authority}
             Ok(0) => return Err("proxy closed CONNECT".into()),
             Ok(_) => buf.push(byte[0]),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err("cannot read CONNECT response".into()),
+            Err(e) => return Err(io_failure(e, "CONNECT response")),
         }
     }
     let head_text = std::str::from_utf8(&buf).map_err(|_| "invalid CONNECT response".to_string())?;
@@ -362,32 +362,38 @@ Host: {authority}
 /// is only valid for loopback destinations; callers must enforce that rule
 /// before asking for a non-TLS transport.
 pub fn connect(url: &Url, timeout: Duration) -> Result<Transport, String> {
-    let proxy = proxy_for(url);
-    let (host, port) = match &proxy {
+    connect_via(url, timeout, proxy_for(url)?.as_ref())
+}
+
+fn connect_via(url: &Url, timeout: Duration, proxy: Option<&ProxySpec>) -> Result<Transport, String> {
+    let (host, port) = match proxy {
         Some(p) => (p.host.as_str(), p.port),
         None => (url.host.as_str(), url.port),
     };
-    let mut stream = tcp_connect(host, port, timeout)?;
+    let stream = tcp_connect(host, port, timeout)?;
     let _ = stream.set_nodelay(true);
     stream
         .set_read_timeout(Some(timeout))
         .and_then(|_| stream.set_write_timeout(Some(timeout)))
         .map_err(|_| "cannot configure socket timeouts".to_string())?;
-    if let Some(p) = &proxy {
+    let mut stream = Transport::Plain(stream);
+    if let Some(p) = proxy {
+        if p.https {
+            stream = tls_transport(stream, &p.host)?;
+        }
         connect_tunnel(&mut stream, url, p)?;
     }
-    if !url.https {
-        return Ok(Transport::Plain(stream));
-    }
-    let name = ServerName::try_from(url.host.trim_start_matches('[').trim_end_matches(']').to_string())
+    if url.https { tls_transport(stream, &url.host) } else { Ok(stream) }
+}
+
+fn tls_transport(stream: Transport, host: &str) -> Result<Transport, String> {
+    let name = ServerName::try_from(host.to_string())
         .map_err(|_| "invalid TLS server name".to_string())?;
     let conn = ClientConnection::new(tls_config()?, name).map_err(|_| "cannot initialise TLS".to_string())?;
     let mut tls = StreamOwned::new(conn, stream);
     // Drive the handshake to completion eagerly so connect errors surface here.
     while tls.conn.is_handshaking() {
-        if tls.conn.complete_io(&mut tls.sock).is_err() {
-            return Err("TLS handshake failed".into());
-        }
+        tls.conn.complete_io(&mut tls.sock).map_err(|e| io_failure(e, "TLS handshake"))?;
     }
     Ok(Transport::Tls(Box::new(tls)))
 }
@@ -421,7 +427,7 @@ pub fn write_request(
         .write_all(head.as_bytes())
         .and_then(|_| stream.write_all(body))
         .and_then(|_| stream.flush())
-        .map_err(|_| "cannot send request".to_string())
+        .map_err(|e| io_failure(e, "send request"))
 }
 
 pub struct Response {
@@ -442,7 +448,13 @@ impl Response {
         while self.decoder.status().is_none() {
             self.stream
                 .set_timeouts(self.deadline.saturating_duration_since(Instant::now()));
-            let n = self.stream.read(&mut buf).map_err(|_| "cannot read response".to_string())?;
+            let n = self.stream.read(&mut buf).map_err(|error| {
+                if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
+                    "response timed out".to_string()
+                } else {
+                    "cannot read response".to_string()
+                }
+            })?;
             if n == 0 {
                 return Err("truncated response headers".into());
             }
@@ -532,6 +544,9 @@ pub struct NetError {
 }
 
 impl NetError {
+    pub fn status(&self) -> u16 {
+        match self.fault { Fault::Timeout => 504, Fault::Connect => 503, Fault::Protocol => 502 }
+    }
     pub fn timeout(detail: impl Into<String>) -> Self {
         NetError { fault: Fault::Timeout, detail: detail.into() }
     }
@@ -568,7 +583,7 @@ pub fn exchange_with_limit(
         return Err(NetError::timeout("request budget exhausted"));
     }
     let mut transport = connect(url, remaining.min(Duration::from_secs(10)))
-        .map_err(NetError::connect)?;
+        .map_err(|e| if e.contains("timed out") { NetError::timeout(e) } else { NetError::connect(e) })?;
     transport.set_timeouts(remaining);
     write_request(&mut transport, method, url, headers, body)
         .map_err(|e| classify(&e))?;
@@ -588,7 +603,7 @@ pub fn exchange_with_limit(
     Ok(response)
 }
 
-fn classify(error: &str) -> NetError {
+pub(super) fn classify(error: &str) -> NetError {
     if error.contains("timed out") || error.contains("deadline") || error.contains("budget") {
         NetError::timeout(error.to_string())
     } else {
@@ -905,4 +920,72 @@ mod exchange_tests {
         assert!(body.is_empty());
     }
 
+}
+
+#[cfg(test)]
+mod audit_transport_tests {
+    use super::*;
+    use std::{net::TcpListener, thread};
+
+    #[test]
+    fn http_proxy_uses_standard_connect_and_preserves_tunnel_data() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let peer = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let expected = b"CONNECT fixture.test:443 HTTP/1.1\r\nHost: fixture.test:443\r\n\r\n";
+            let mut received = vec![0; expected.len()];
+            socket.read_exact(&mut received).unwrap();
+            assert_eq!(received, expected);
+            socket.write_all(b"HTTP/1.1 200 Connection established\r\n\r\nok").unwrap();
+        });
+        let mut stream = Transport::Plain(TcpStream::connect(addr).unwrap());
+        stream.set_timeouts(Duration::from_secs(3));
+        connect_tunnel(&mut stream, &parse_url("https://fixture.test").unwrap(), &parse_proxy("http://localhost").unwrap()).unwrap();
+        let mut data = [0; 2];
+        stream.read_exact(&mut data).unwrap();
+        assert_eq!(&data, b"ok");
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn https_proxy_uses_tls_before_tunnelling() {
+        assert_eq!(parse_proxy("https://localhost").unwrap().port, 443);
+        assert_eq!(parse_proxy("http://localhost").unwrap().port, 80);
+        assert!(parse_proxy("socks5://example.test").is_err());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = parse_proxy(&format!("https://{}", listener.local_addr().unwrap())).unwrap();
+        let peer = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut record = [0u8; 3];
+            socket.read_exact(&mut record).unwrap();
+            assert_eq!(&record[..2], &[0x16, 0x03]);
+        });
+        assert!(connect_via(&parse_url("https://fixture.test").unwrap(), Duration::from_secs(3), Some(&proxy)).is_err());
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn distinguishes_header_and_body_timeout_from_invalid_response() {
+        for (wire, code) in [("", 504), ("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n", 504), ("invalid\r\n\r\n", 502)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = parse_url(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let peer = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                read_request_head(&mut socket, 8192).unwrap();
+                socket.write_all(wire.as_bytes()).unwrap();
+                if code == 504 { thread::sleep(Duration::from_millis(220)); }
+            });
+            let deadline = Instant::now() + Duration::from_millis(120);
+            let error = match exchange("GET", &url, &[], &[], deadline) {
+                Ok(mut response) => classify(&response.read_to_end(40).unwrap_err()),
+                Err(error) => error,
+            };
+            assert_eq!(error.status(), code);
+            peer.join().unwrap();
+        }
+    }
 }

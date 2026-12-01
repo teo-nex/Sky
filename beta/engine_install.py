@@ -39,6 +39,22 @@ def local_env():
     return env
 
 
+def local_engine_command(*, windows_executable=None, macos_selection=None):
+    if sys.platform == 'darwin':
+        from macos_engine import command_prefix, selected_engine
+        return command_prefix(macos_selection if macos_selection is not None else selected_engine())
+    if sys.platform == 'win32':
+        from oci_windows import DAEMON, DOCKER_PATH_FILE, configured_docker, discover_docker
+        if windows_executable is None:
+            marker = Path(__file__).parent / 'runtime' / DOCKER_PATH_FILE
+            windows_executable = configured_docker() if os.path.lexists(marker) else discover_docker()
+        return [str(windows_executable), '--host=' + DAEMON]
+    from oci_linux import DOCKER, DAEMON
+    if not Path(DOCKER).is_file():
+        raise ValueError('Local Docker Engine is required. Run the Sky installer to prepare it.')
+    return [DOCKER, '--host=' + DAEMON]
+
+
 def probe(command, seconds=8):
     return subprocess.run(command, env=local_env(), stdin=subprocess.DEVNULL,
                           capture_output=True, timeout=seconds)

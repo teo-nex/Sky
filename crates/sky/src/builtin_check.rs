@@ -26,7 +26,7 @@ pub(crate) fn run(argv: &[String], paths: &CommandPaths) -> Result<CommandReceip
             std::str::from_utf8(&file.bytes)
                 .is_ok_and(|text| !text.trim().is_empty() && !text.contains('\0'))
         } else {
-            file.sha256 == argv[3]
+            file.sha256.eq_ignore_ascii_case(&argv[3])
         }
     });
     Ok(CommandReceipt {
@@ -41,4 +41,49 @@ pub(crate) fn run(argv: &[String], paths: &CommandPaths) -> Result<CommandReceip
         },
         output_truncated: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    #[test]
+    fn sha256_acceptance_handles_hex_case_and_rejects_mismatch() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sky-hash-check-{}-{nonce}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("answer.md"), b"OK\n").unwrap();
+        let paths = CommandPaths {
+            workspace: root.clone(),
+            scratch: root.clone(),
+            extra_read: vec![],
+        };
+        let lower = crate::sha256::hex(b"OK\n");
+        let mixed = lower[..32].to_ascii_uppercase() + &lower[32..];
+        for (hash, exit) in [
+            (lower.clone(), 0),
+            (lower.to_ascii_uppercase(), 0),
+            (mixed, 0),
+            ("0".repeat(64), 1),
+        ] {
+            let argv = vec![
+                "sky-file-check".into(),
+                "sha256".into(),
+                "answer.md".into(),
+                hash,
+            ];
+            assert_eq!(run(&argv, &paths).unwrap().exit_code, Some(exit));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 }

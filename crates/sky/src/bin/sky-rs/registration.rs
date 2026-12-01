@@ -1,6 +1,7 @@
 //! Safe, idempotent registration of a stdio MCP server in a Codex profile.
-use super::{Opts, config, util};
+use super::{Opts, config, install, util};
 use sky::json::JsonValue;
+use toml_edit::{DocumentMut, Item, TableLike};
 const MAX_CONFIG_BYTES: usize = 1_048_576;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +20,10 @@ impl Registration {
             ("command", util::s(&self.command)),
             ("args", util::strings(&self.args)),
             ("env_vars", util::strings(&self.env_vars)),
-            ("startup_timeout_sec", util::n(self.startup_timeout_sec as u64)),
+            (
+                "startup_timeout_sec",
+                util::n(self.startup_timeout_sec as u64),
+            ),
             ("tool_timeout_sec", util::n(self.tool_timeout_sec as u64)),
         ]);
         if let Some(tools) = &self.enabled_tools {
@@ -32,10 +36,17 @@ impl Registration {
 /// Per-project fixed-policy registration, mirroring Python beta/agent.py
 /// mcp_entry(): the parent client launches a server pinned to exactly one
 /// project's policy, not the multi-project session server.
-pub fn policy_entry(base: &Path, policy_path: &str, policy_sha256: &str) -> Result<Registration, String> {
+pub fn policy_entry(
+    base: &Path,
+    policy_path: &str,
+    policy_sha256: &str,
+) -> Result<Registration, String> {
     let cfg = config::load(base)?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let command = exe.to_str().ok_or("Executable path is not UTF-8")?.to_string();
+    let exe = install::installed_executable(base)?;
+    let command = exe
+        .to_str()
+        .ok_or("Executable path is not UTF-8")?
+        .to_string();
     Ok(Registration {
         command,
         args: vec![
@@ -46,7 +57,11 @@ pub fn policy_entry(base: &Path, policy_path: &str, policy_sha256: &str) -> Resu
             "--policy-sha256".into(),
             policy_sha256.into(),
         ],
-        env_vars: if cfg.chatgpt { Vec::new() } else { vec![cfg.api_key_env] },
+        env_vars: if cfg.chatgpt {
+            Vec::new()
+        } else {
+            vec![cfg.api_key_env]
+        },
         startup_timeout_sec: 20,
         tool_timeout_sec: 720,
         enabled_tools: None,
@@ -55,8 +70,23 @@ pub fn policy_entry(base: &Path, policy_path: &str, policy_sha256: &str) -> Resu
 
 pub fn entry(base: &Path) -> Result<Registration, String> {
     let cfg = config::load(base)?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let command = exe.to_str().ok_or("Executable path is not UTF-8")?.to_string();
+    install::verify(base)?;
+    session_entry(
+        base,
+        if cfg.chatgpt {
+            Vec::new()
+        } else {
+            vec![cfg.api_key_env]
+        },
+    )
+}
+
+fn session_entry(base: &Path, env_vars: Vec<String>) -> Result<Registration, String> {
+    let exe = base.join(install::executable());
+    let command = exe
+        .to_str()
+        .ok_or("Executable path is not UTF-8")?
+        .to_string();
     let base = base.to_str().ok_or("Installation path is not UTF-8")?;
     Ok(Registration {
         command,
@@ -66,7 +96,7 @@ pub fn entry(base: &Path) -> Result<Registration, String> {
             "--base".into(),
             base.into(),
         ],
-        env_vars: if cfg.chatgpt { Vec::new() } else { vec![cfg.api_key_env] },
+        env_vars,
         startup_timeout_sec: 20,
         tool_timeout_sec: 720,
         enabled_tools: None,
@@ -96,9 +126,172 @@ pub fn block(entry: &Registration) -> Result<String, String> {
 pub fn append(original: &[u8], addition: &str) -> Result<Vec<u8>, String> {
     let prior = std::str::from_utf8(original).map_err(|_| "Client configuration is not UTF-8")?;
     let text = format!("{prior}\n\n{addition}");
-    super::toml_mini::audit(&text)
+    text.parse::<DocumentMut>()
         .map_err(|_| "Codex configuration conflicts with Sky; merge manually")?;
     Ok(text.into_bytes())
+}
+
+pub fn parse(text: &str) -> Result<DocumentMut, String> {
+    text.parse().map_err(|_| "Invalid Codex TOML".into())
+}
+
+pub fn sky_entry(doc: &DocumentMut) -> Result<Option<&Item>, String> {
+    match doc.get("mcp_servers") {
+        None => Ok(None),
+        Some(servers) => Ok(servers
+            .as_table_like()
+            .ok_or("Codex mcp_servers must be a table")?
+            .get("sky")),
+    }
+}
+
+// Compare the values Sky emits. Table order, quoting, comments and inline
+// versus standard table syntax do not affect the registration's meaning.
+fn matches_entry(current: &Item, wanted: &dyn TableLike) -> bool {
+    let Some(table) = current.as_table_like() else {
+        return false;
+    };
+    table.len() == wanted.len()
+        && wanted.iter().all(|(key, value)| {
+            let Some(actual) = table.get(key) else {
+                return false;
+            };
+            if let Some(text) = value.as_str() {
+                actual.as_str() == Some(text)
+            } else if let Some(number) = value.as_integer() {
+                actual.as_integer() == Some(number)
+            } else if let Some(array) = value.as_array() {
+                actual.as_array().is_some_and(|other| {
+                    other
+                        .iter()
+                        .map(|v| v.as_str())
+                        .eq(array.iter().map(|v| v.as_str()))
+                })
+            } else {
+                false
+            }
+        })
+}
+
+pub const RECORD_DIR: &str = "codex-registrations";
+
+fn profile_path() -> Result<PathBuf, String> {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(|s| PathBuf::from(s).join(".codex"))
+        })
+        .ok_or("Missing Codex home")?;
+    if !home.is_absolute() {
+        return Err("Codex home must be absolute".into());
+    }
+    Ok(home.join("config.toml"))
+}
+
+fn record_name(path: &Path) -> Result<String, String> {
+    let path = path.to_str().ok_or("Codex config path must be UTF-8")?;
+    Ok(format!("{}.json", sky::sha256::hex(path.as_bytes())))
+}
+
+fn record_profile(
+    base: &Path,
+    path: &Path,
+    env_vars: &[String],
+    created: bool,
+) -> Result<(), String> {
+    let folder = base.join(RECORD_DIR);
+    util::ensure_dir(&folder, 0o700)?;
+    let dest = folder.join(record_name(path)?);
+    let old = util::read_operator_file(&dest, MAX_CONFIG_BYTES)?;
+    let mut created = created;
+    if let Some((bytes, _)) = &old {
+        let record = util::parse_json(
+            std::str::from_utf8(bytes).map_err(|_| "Invalid Codex registration receipt")?,
+        )?;
+        if util::get_str(&record, "path") != path.to_str() {
+            return Err("Mismatched Codex registration receipt".into());
+        }
+        created = record
+            .get("created")
+            .and_then(JsonValue::as_bool)
+            .ok_or("Invalid Codex receipt")?;
+        if record.get("env_vars") == Some(&util::strings(env_vars)) {
+            return Ok(());
+        }
+    }
+    let record = util::obj(vec![
+        (
+            "path",
+            util::s(path.to_str().ok_or("Invalid Codex config path")?),
+        ),
+        ("env_vars", util::strings(env_vars)),
+        ("created", JsonValue::Bool(created)),
+    ]);
+    let hash = old.as_ref().map(|(bytes, _)| sky::sha256::hex(bytes));
+    util::write_operator_file(
+        &dest,
+        record.to_string().as_bytes(),
+        hash.as_deref(),
+        MAX_CONFIG_BYTES,
+        0o600,
+    )
+}
+
+fn configure_profile(
+    base: &Path,
+    path: &Path,
+    addition: &str,
+    env_vars: &[String],
+) -> Result<(), String> {
+    let home = path.parent().ok_or("Missing Codex home")?;
+    util::ensure_dir(home, 0o700)?;
+    // Store a normalized path so uninstall works with another CODEX_HOME.
+    let path = home
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        .join("config.toml");
+    let old = util::read_operator_file(&path, MAX_CONFIG_BYTES)?;
+    let original = old
+        .as_ref()
+        .map(|(bytes, _)| bytes.as_slice())
+        .unwrap_or_default();
+    let mut doc = parse(std::str::from_utf8(original).map_err(|_| "Invalid Codex configuration")?)?;
+    let wanted_doc = parse(addition)?;
+    let wanted = sky_entry(&wanted_doc)?
+        .and_then(Item::as_table_like)
+        .ok_or("Invalid MCP block")?;
+    let update = match sky_entry(&doc)? {
+        Some(current) if matches_entry(current, wanted) => None,
+        Some(_) => return Err("Existing Sky registration differs; merge manually".into()),
+        None => {
+            if let Ok(bytes) = append(original, addition) {
+                Some(bytes)
+            } else {
+                // A sealed inline mcp_servers table cannot be extended by
+                // appending another header. Insert in its existing syntax.
+                let servers = doc
+                    .get_mut("mcp_servers")
+                    .and_then(Item::as_table_like_mut)
+                    .ok_or("Codex configuration conflicts with Sky; merge manually")?;
+                servers.insert("sky", sky_entry(&wanted_doc)?.unwrap().clone());
+                let text = doc.to_string();
+                let check = parse(&text)?;
+                if !sky_entry(&check)?.is_some_and(|entry| matches_entry(entry, wanted)) {
+                    return Err("Cannot write Sky registration".into());
+                }
+                Some(text.into_bytes())
+            }
+        }
+    };
+    // Persist the intended cleanup before publishing anything outside the
+    // installation. A retry or uninstall can recover an interrupted write.
+    record_profile(base, &path, env_vars, old.is_none())?;
+    if let Some(bytes) = update {
+        let expected = old.as_ref().map(|(bytes, _)| sky::sha256::hex(bytes));
+        util::write_operator_file(&path, &bytes, expected.as_deref(), MAX_CONFIG_BYTES, 0o600)?;
+    }
+    Ok(())
 }
 
 pub fn configure(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
@@ -111,40 +304,14 @@ pub fn configure(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         ("client_loaded", util::s("unverified")),
         (
             "prompt",
-            util::s("Use sky_delegate with the current absolute project path, exact files, and acceptance checks. Review the verified candidate before applying."),
+            util::s(
+                "Use sky_delegate with the current absolute project path, exact files, and acceptance checks. Review the verified candidate before applying.",
+            ),
         ),
     ]);
     if opts.flag("codex") {
-        let home = std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                    .map(|s| PathBuf::from(s).join(".codex"))
-            })
-            .ok_or("Missing Codex home")?;
-        if !home.is_absolute() {
-            return Err("Codex home must be absolute".into());
-        }
-        util::ensure_dir(&home, 0o700)?;
-        let path = home.join("config.toml");
-        let old = util::read_operator_file(&path, MAX_CONFIG_BYTES)?;
-        let content = old.as_ref().map(|(bytes, _)| bytes.as_slice()).unwrap_or(&[]);
-        let text = std::str::from_utf8(content).map_err(|_| "Invalid Codex configuration")?;
-        super::toml_mini::audit(text).map_err(|_| "Invalid Codex TOML")?;
-        let current = super::toml_mini::parse_table(text, "mcp_servers.sky")
-            .map_err(|_| "Existing Sky registration differs; merge manually")?;
-        let wanted = super::toml_mini::parse_table(&addition, "mcp_servers.sky")
-            .map_err(|_| "Invalid MCP block")?
-            .ok_or("Invalid MCP block")?;
-        match current {
-            None => {
-                let bytes = append(content, &addition)?;
-                let expected = old.as_ref().map(|(bytes, _)| sky::sha256::hex(bytes));
-                util::write_operator_file(&path, &bytes, expected.as_deref(), MAX_CONFIG_BYTES, 0o600)?;
-            }
-            Some(rows) if rows == wanted => {}
-            Some(_) => return Err("Existing Sky registration differs; merge manually".into()),
-        }
+        let path = profile_path()?;
+        configure_profile(&base, &path, &addition, &entry.env_vars)?;
         util::set_field(
             &mut result,
             "configured_path",
@@ -152,4 +319,150 @@ pub fn configure(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         );
     }
     Ok(result)
+}
+
+fn detach_profile(path: &Path, addition: &str, created: bool) -> Result<(), String> {
+    let Some((bytes, _)) = util::read_operator_file(path, MAX_CONFIG_BYTES)? else {
+        return Ok(());
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|_| "Invalid Codex configuration")?;
+    let mut doc = parse(text)?;
+    let wanted_doc = parse(addition)?;
+    let wanted = sky_entry(&wanted_doc)?
+        .and_then(Item::as_table_like)
+        .ok_or("Invalid Codex receipt")?;
+    let Some(current) = sky_entry(&doc)? else {
+        return Ok(());
+    };
+    if !matches_entry(current, wanted) {
+        // A replacement belonging to a different installation is the operator's.
+        if current.get("command").and_then(Item::as_str)
+            != wanted.get("command").and_then(Item::as_str)
+        {
+            return Ok(());
+        }
+        return Err(format!(
+            "Sky registration in {} was edited; remove its entry before uninstall",
+            path.display()
+        ));
+    }
+    let updated = if let Some(before) = text.strip_suffix(&format!("\n\n{addition}")) {
+        // The common case restores the original file bytes, including CRLF.
+        before.to_string()
+    } else {
+        doc.get_mut("mcp_servers")
+            .and_then(Item::as_table_like_mut)
+            .ok_or("Invalid Codex receipt")?
+            .remove("sky");
+        doc.to_string()
+    };
+    if sky_entry(&parse(&updated)?)?.is_some() {
+        return Err("Cannot safely remove Sky registration".into());
+    }
+    let hash = sky::sha256::hex(&bytes);
+    if created && updated.is_empty() {
+        util::remove_operator_file(path, &hash, MAX_CONFIG_BYTES)
+    } else {
+        util::write_operator_file(
+            path,
+            updated.as_bytes(),
+            Some(&hash),
+            MAX_CONFIG_BYTES,
+            0o600,
+        )
+    }
+}
+
+pub fn detach(base: &Path) -> Result<(), String> {
+    let folder = base.join(RECORD_DIR);
+    if folder.try_exists().map_err(|e| e.to_string())? {
+        for entry in std::fs::read_dir(&folder).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let record = util::read_json(&entry.path(), MAX_CONFIG_BYTES)?;
+            let path = PathBuf::from(util::require_str(&record, "path")?);
+            if !path.is_absolute()
+                || path.file_name() != Some("config.toml".as_ref())
+                || entry.file_name() != std::ffi::OsStr::new(&record_name(&path)?)
+            {
+                return Err("Invalid Codex registration receipt path".into());
+            }
+            let env_vars = record
+                .get("env_vars")
+                .and_then(JsonValue::as_array)
+                .ok_or("Invalid Codex receipt")?
+                .iter()
+                .map(|v| v.as_str().map(String::from).ok_or("Invalid Codex receipt"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let addition = block(&session_entry(base, env_vars)?)?;
+            let created = record
+                .get("created")
+                .and_then(JsonValue::as_bool)
+                .ok_or("Invalid Codex receipt")?;
+            detach_profile(&path, &addition, created)?;
+        }
+    } else if base.join("config.json").is_file() {
+        // Older versions wrote no receipt. Recognize their exact session
+        // registration in the active profile and leave foreign entries alone.
+        if let Ok(path) = profile_path() {
+            if let Some((bytes, _)) = util::read_operator_file(&path, MAX_CONFIG_BYTES)? {
+                // Without a receipt there is no ownership claim on an
+                // unrelated, malformed or non-TOML profile.
+                let saved = std::str::from_utf8(&bytes)
+                    .ok()
+                    .and_then(|text| parse(text).ok());
+                let saved_command = saved
+                    .as_ref()
+                    .and_then(|doc| sky_entry(doc).ok().flatten())
+                    .and_then(|item| item.get("command"))
+                    .and_then(Item::as_str);
+                let exe = base.join(install::executable());
+                if saved_command.is_some() && saved_command == exe.to_str() {
+                    detach_profile(&path, &block(&entry(base)?)?, false)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_registration_compares_semantics_and_preserves_conflicts() {
+        let cfg = Registration {
+            command: "/test, sky".into(),
+            args: vec!["serve".into(), "/with,comma".into()],
+            env_vars: vec![],
+            startup_timeout_sec: 20,
+            tool_timeout_sec: 720,
+            enabled_tools: None,
+        };
+        let printed = block(&cfg).unwrap();
+        let wanted = parse(&printed).unwrap();
+        let wanted = sky_entry(&wanted)
+            .unwrap()
+            .unwrap()
+            .as_table_like()
+            .unwrap();
+        let fields = "args = ['serve', '/with,comma'], tool_timeout_sec = 720, env_vars = [], command = '/test, sky', startup_timeout_sec = 20";
+        let inline = format!("mcp_servers = {{ 'sky' = {{ {fields} }} }}");
+        let doc = parse(&inline).unwrap();
+        assert!(matches_entry(sky_entry(&doc).unwrap().unwrap(), wanted));
+        for original in [
+            "[mcp_servers.'sky']\ncommand = 'other'",
+            "[ mcp_servers . sky ]\ncommand = 'other'",
+            "mcp_servers = { sky = { command = 'other' } }",
+        ] {
+            let doc = parse(original).unwrap();
+            assert!(!matches_entry(sky_entry(&doc).unwrap().unwrap(), wanted));
+            assert!(append(original.as_bytes(), &printed).is_err());
+        }
+        let trust =
+            "[projects.'/a']\ntrust_level='trusted'\n[projects.'/b']\ntrust_level='trusted'";
+        let out = append(trust.as_bytes(), &printed).unwrap();
+        let doc = parse(std::str::from_utf8(&out).unwrap()).unwrap();
+        assert_eq!(doc["projects"].as_table().unwrap().len(), 2);
+    }
 }

@@ -80,12 +80,15 @@ def load_engine():
         raise ValueError('Engine configuration must be an operator-owned regular file')
     return validate(json.loads(CONFIG.read_text()))
 
+def selected_engine():
+    return load_engine() if os.path.lexists(CONFIG) else discover()
+
 def command_prefix(e):
     validate(e)
     return [e['binary'],'--url',e['uri']] if e['kind']=='podman' else [e['binary'],'--host',e['uri']]
 
-def invoke(args):
-    e=load_engine() if CONFIG.exists() else discover()
+def invoke(args, engine=None):
+    e=selected_engine() if engine is None else engine
     env = os.environ.copy()
     env.pop('DOCKER_HOST', None)
     env.pop('DOCKER_CONTEXT', None)

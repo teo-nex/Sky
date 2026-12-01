@@ -1,5 +1,6 @@
 //! Explicit trusted-project dependency preparation. Never invoked during inference.
 use super::{Opts, selection, util};
+use sky::container_engine::image_digest;
 use sky::json::JsonValue;
 use std::fs;
 use std::path::Path;
@@ -24,6 +25,13 @@ fn inspect(cli: &sky::container_engine::Engine, name: &str) -> Result<JsonValue,
         .unwrap_or(JsonValue::Null))
 }
 
+fn inspected_digest(row: &JsonValue) -> Result<&str, String> {
+    row.get("Id")
+        .and_then(JsonValue::as_str)
+        .and_then(image_digest)
+        .ok_or_else(|| "Invalid inspected image ID".into())
+}
+
 /// Remove the random base tag this run created, without ever deleting the
 /// pinned base image itself. `image rm` on the final tag of an image deletes
 /// the image, so pruning happens only when the image carries at least one tag
@@ -32,7 +40,7 @@ fn inspect(cli: &sky::container_engine::Engine, name: &str) -> Result<JsonValue,
 /// destroyed user content is not.
 fn prune_base_tag(cli: &sky::container_engine::Engine, tag: &str, image_id: &str) {
     let Ok(row) = inspect(cli, tag) else { return };
-    if row.get("Id").and_then(JsonValue::as_str) != Some(image_id) {
+    if inspected_digest(&row).ok() != image_id.strip_prefix("sha256:") {
         return;
     }
     let real_tags = row
@@ -84,7 +92,8 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
     let image_id = cfg
         .get("image_id")
         .and_then(JsonValue::as_str)
-        .ok_or("Missing pinned base image")?;
+        .filter(|id| id.starts_with("sha256:") && image_digest(id).is_some())
+        .ok_or("Missing or invalid pinned base image")?;
     let image = cfg
         .get("image")
         .and_then(JsonValue::as_str)
@@ -112,7 +121,8 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
     );
     let out = output
         .parent()
-        .ok_or("Invalid output")?
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
         .canonicalize()
         .map_err(|e| e.to_string())?
         .join(output.file_name().ok_or("Invalid output")?);
@@ -156,7 +166,7 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         util::ensure_dir(path.parent().ok_or("Invalid source")?, 0o700)?;
         util::write_new(&path, &snap.bytes, 0o644)?;
     }
-    if inspect(&cli, image)?.get("Id").and_then(JsonValue::as_str) != Some(image_id) {
+    if Some(inspected_digest(&inspect(&cli, image)?)?) != image_digest(image_id) {
         return Err("Pinned base image changed".into());
     }
     let reference = if image.starts_with("sha256:") {
@@ -231,7 +241,15 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         sky::json::stringify(&inputs).as_bytes(),
         0o600,
     )?;
-    let log = fs::File::create_new(out.join("build.log")).map_err(|e| e.to_string())?;
+    let log_path = out.join("build.log");
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let log = options.open(&log_path).map_err(|e| e.to_string())?;
     let status = cli
         .command()
         .args(["build", "--pull=false", "-t", tag])
@@ -241,10 +259,21 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         .stderr(log)
         .status()
         .map_err(|_| "Cannot execute image build")?;
-    if !status.success()
-        || inspect(&cli, &reference)?.get("Id").and_then(JsonValue::as_str) != Some(image_id)
-    {
-        return Err("Build failed or base changed; inspect build.log".into());
+    if !status.success() {
+        // Preserve the log separately so cleanup removes the source snapshot
+        // and a retry can reuse --output. Hard-link creation never clobbers a
+        // previous diagnostic. On filesystems without links, keep the context.
+        let saved = out.with_file_name(format!("sky-build-{}.log", super::unique_id()));
+        let saved = if fs::hard_link(&log_path, &saved).is_ok() {
+            saved
+        } else {
+            cleanup.keep = true;
+            log_path
+        };
+        return Err(format!("Build failed ({status}); inspect {}", saved.display()));
+    }
+    if Some(inspected_digest(&inspect(&cli, &reference)?)?) != image_digest(image_id) {
+        return Err("Pinned base image changed during build".into());
     }
     let result = inspect(&cli, tag)?;
     if result
@@ -260,8 +289,8 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         sky::json::stringify(&result).as_bytes(),
         0o600,
     )?;
-    let result_id = result.get("Id").cloned().unwrap_or(JsonValue::Null);
-    let evidence = out.to_str().expect("path contains invalid UTF-8 characters");
+    let result_id = util::s(format!("sha256:{}", inspected_digest(&result)?));
+    let evidence = out.to_str().ok_or("Output path is not valid UTF-8")?;
     // The evidence directory is published from here on; the unwind below only
     // prunes the random base tag once it is no longer needed by anything.
     cleanup.keep = true;

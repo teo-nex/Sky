@@ -8,17 +8,14 @@ import argparse,hashlib,json,re,shutil,subprocess,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT));sys.path.insert(0,str(ROOT/'runtime'))
+from engine_install import local_engine_command, local_env
 from sky import selected
-def engine_command():
-    if sys.platform=='darwin':
-        from macos_engine import discover,command_prefix
-        return command_prefix(discover())
-    return ['docker']
 
 def main(a):
     if not re.fullmatch(r'sky-[a-z0-9][a-z0-9_.-]*:[a-z0-9][a-z0-9_.-]*',a.tag):raise ValueError('Use an owned sky-NAME:VERSION tag')
-    cli=engine_command()
-    base=json.loads(subprocess.check_output([*cli,'image','inspect',a.base]))[0]
+    cli = local_engine_command()
+    env = local_env()
+    base=json.loads(subprocess.check_output([*cli,'image','inspect',a.base], env=env))[0]
     if len(base['Id'])==64:base['Id']='sha256:'+base['Id']
     import platform
     arch='arm64' if sys.platform=='darwin' and platform.machine().lower() in ('arm64','aarch64') else 'amd64'
@@ -35,7 +32,7 @@ def main(a):
     ref=a.base
     if a.base.startswith('sha256:'):
         ref='sky-base:'+hashlib.sha256(str(out).encode()).hexdigest()[:24]
-        subprocess.run([*cli,'tag',base['Id'],ref],check=True)
+        subprocess.run([*cli,'tag',base['Id'],ref],check=True,env=env)
     lines=['FROM '+ref,'USER root','COPY source /opt/sky/dependency-source','WORKDIR /opt/sky/dependency-source']
     rows=[]
     if 'package.json' in files:
@@ -53,10 +50,12 @@ def main(a):
     if not any(n in files for n in ['package.json','Cargo.toml','go.mod']):raise ValueError('No supported root dependency manifest found; supply a custom pinned image instead')
     lines+=['WORKDIR /'];(out/'node-manifest.json').write_text(json.dumps(rows));(out/'Dockerfile').write_text('\n'.join(lines)+'\n')
     (out/'INPUTS.json').write_text(json.dumps({'base_id':base['Id'],'project_files':inputs,'allow_unlocked':a.allow_unlocked,'legacy_peer_deps':a.legacy_peer_deps},indent=2))
-    with (out/'build.log').open('xb') as log:r=subprocess.run([*cli,'build','--tag',a.tag,str(out)],stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
+    with (out/'build.log').open('xb') as log:r=subprocess.run([*cli,'build','--tag',a.tag,str(out)],stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,env=env)
     if r.returncode:raise ValueError('Dependency build failed; inspect '+str(out/'build.log'))
-    observed=json.loads(subprocess.check_output([*cli,'image','inspect',ref]))[0];assert observed['Id'].removeprefix('sha256:')==base['Id'].removeprefix('sha256:'),'Base image changed during build'
-    im=json.loads(subprocess.check_output([*cli,'image','inspect',a.tag]))[0]
+    observed=json.loads(subprocess.check_output([*cli,'image','inspect',ref], env=env))[0]
+    if observed['Id'].removeprefix('sha256:') != base['Id'].removeprefix('sha256:'):
+        raise ValueError('Base image changed during build')
+    im=json.loads(subprocess.check_output([*cli,'image','inspect',a.tag], env=env))[0]
     if len(im['Id'])==64:im['Id']='sha256:'+im['Id']
     if im['Config'].get('Volumes'):raise ValueError('Result has unsupported volumes')
     (out/'IMAGE.json').write_text(json.dumps(im,indent=2))

@@ -13,6 +13,10 @@ use std::sync::{
 use std::thread;
 use std::time::Duration;
 
+#[path = "session_requests.rs"]
+mod requests;
+use requests::Request;
+
 const GUIDE: &str = concat!(
     "Delegate one task and wait for a candidate for review. ",
     "If the task, exact paths, and checks are known, call directly; the worker reads the source. ",
@@ -422,26 +426,11 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
 
 struct Job {
     rpc_id: JsonValue,
-    args: JsonValue,
-    registration: JsonValue,
     connection: Arc<Mutex<Option<Connection>>>,
     active: Arc<AtomicBool>,
 }
 
 impl Job {
-    fn with_connection<T>(
-        &self,
-        action: impl FnOnce(&mut Connection) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let mut connection = self.connection.lock().map_err(|_| "Worker stopped")?;
-        match connection.as_mut() {
-            Some(connection) => action(connection),
-            // Reload saved jobs only on demand. The fixed server still
-            // validates the persisted candidate before returning evidence.
-            None => action(&mut Connection::start(&self.registration)?),
-        }
-    }
-
     fn cancel(&self, request_id: &str) {
         if self.active.load(Ordering::Acquire)
             && let Ok(mut connection) = self.connection.lock()
@@ -476,6 +465,29 @@ fn content(result: Result<JsonValue, String>) -> JsonValue {
         ("isError", JsonValue::Bool(is_error)),
     ])
 }
+fn saved_tool(registration: &JsonValue, name: &str, args: &JsonValue, id: &str) -> Result<JsonValue, String> {
+    let mut connection = Connection::start(registration)?;
+    let result = if name == "sky_delegate" {
+        connection.delegated_result(id).and_then(|result| {
+            if matches!(result.get("state").and_then(JsonValue::as_str),
+                Some("SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED")) {
+                Ok(result)
+            } else {
+                Err("Saved request has no terminal receipt".into())
+            }
+        })
+    } else {
+        connection.tool(name, args.clone())
+    };
+    result.map_err(|error| {
+        if error == "Unknown request identity" || error == "Unknown request ID" {
+            "Saved session request has no recoverable worker record; inspect its policy and job evidence".into()
+        } else {
+            error
+        }
+    })
+}
+
 pub fn serve(base: &Path) -> Result<i32, String> {
     let base = base.canonicalize().map_err(|_| "Missing installation")?;
     let mut reader = io::stdin().lock();
@@ -558,28 +570,56 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                                     .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
                         })
                         .ok_or("Invalid request ID")?;
-                    if name != "sky_delegate" {
-                        if !matches!(name, "sky_result" | "sky_status" | "sky_cancel") {
-                            return Err("Unknown tool".into());
-                        }
-                        let job = jobs.get(ident).ok_or("Unknown request ID")?;
-                        return job
-                            .with_connection(|connection| connection.tool(name, args.clone()))
-                            .map(Some);
+                    if !matches!(name, "sky_delegate" | "sky_result" | "sky_status" | "sky_cancel") {
+                        return Err("Unknown tool".into());
                     }
-                    let task = args
-                        .get("task")
-                        .and_then(JsonValue::as_str)
-                        .ok_or("Missing task")?;
-                    selection::validate_task(task)?;
-                    if let Some(job) = jobs.get(ident) {
-                        // Canonical serialization keeps retries independent of input key order.
-                        if json::stringify(&job.args) != json::stringify(args) {
-                            return Err("Request ID reused with different scope or task".into());
+                    let delegate = name == "sky_delegate";
+                    let task = if delegate {
+                        let task = util::get_str(args, "task").ok_or("Missing task")?;
+                        selection::validate_task(task)?;
+                        task
+                    } else {
+                        if let Some(job) = jobs.get(ident) {
+                            let mut conn = job.connection.lock().map_err(|_| "Worker stopped")?;
+                            if let Some(conn) = conn.as_mut() {
+                                return conn.tool(name, args.clone()).map(Some);
+                            }
                         }
-                        return job
-                            .with_connection(|connection| connection.delegated_result(ident))
-                            .map(Some);
+                        ""
+                    };
+
+                    let request = Request::open(&base, ident)?;
+                    waiters.retain(|t: &thread::JoinHandle<()>| !t.is_finished());
+                    if !request.try_lock()? {
+                        if !delegate {
+                            return Err("Request is being handled by another session".into());
+                        }
+                        if waiters.len() >= 64 {
+                            return Err("Too many pending delegation calls".into());
+                        }
+                        // A replay waits asynchronously for the original owner. It
+                        // only reads the durable receipt and can never submit work.
+                        let (args, id, ident, closed) = (args.clone(), id.clone(), ident.to_owned(), closed.clone());
+                        waiters.push(thread::spawn(move || {
+                            let result = (|| {
+                                while !request.try_lock()? {
+                                    if closed.load(Ordering::Acquire) {
+                                        return Err("Session closed while awaiting the request".into());
+                                    }
+                                    thread::sleep(Duration::from_millis(50));
+                                }
+                                let reg = request.lookup(Some(&args))?.ok_or("No saved job for reserved request")?;
+                                saved_tool(&reg, "sky_delegate", &args, &ident)
+                            })();
+                            send(&id, content(result));
+                        }));
+                        return Ok(None);
+                    }
+                    if let Some(reg) = request.lookup(delegate.then_some(args))? {
+                        return saved_tool(&reg, name, args, ident).map(Some);
+                    }
+                    if !delegate {
+                        return Err("Unknown request ID".into());
                     }
                     if jobs.len() >= 64
                         || jobs.values().any(|j| j.active.load(Ordering::Acquire))
@@ -587,6 +627,7 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                         return Err("Session job budget exhausted".into());
                     }
                     let reg = agent::init(&base, &scope(&base, args)?)?;
+                    request.save(&reg, args)?;
                     let mut conn = Connection::start(&reg)?;
                     conn.tool(
                         "sky_submit",
@@ -601,13 +642,11 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                         ident.into(),
                         Job {
                             rpc_id: id.clone(),
-                            args: args.clone(),
-                            registration: reg,
                             connection: conn.clone(),
                             active: active.clone(),
                         },
                     );
-                    let (id, ident, closed) = (id.clone(), ident.to_owned(), closed.clone());
+                    let (id, ident) = (id.clone(), ident.to_owned());
                     waiters.push(thread::spawn(move || {
                         let result = loop {
                             let result = conn
@@ -632,13 +671,14 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                                 Ok(r)
                                     if r.get("state").and_then(JsonValue::as_str)
                                         == Some("RUNNING")
-                                        && !closed.load(Ordering::Acquire) =>
+                                        =>
                                 {
                                     thread::sleep(Duration::from_millis(250))
                                 }
                                 other => break other,
                             }
                         };
+                        drop(request);
                         active.store(false, Ordering::Release);
                         send(&id, content(result));
                     }));

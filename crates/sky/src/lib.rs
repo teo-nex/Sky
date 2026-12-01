@@ -25,6 +25,7 @@ mod container_input;
 pub mod contract;
 pub mod envelope;
 pub mod file_state;
+pub mod file_xattrs;
 pub mod http_body;
 pub mod independent_review;
 pub mod json;

@@ -111,7 +111,6 @@ struct Policy {
     write: Vec<String>,
     create: Vec<String>,
     checks: Vec<String>,
-    scope_args: Vec<String>,
     check_timeout: u64,
     max_jobs: usize,
     max_parallel: usize,
@@ -212,35 +211,6 @@ fn verify_worker_binary(installation: &str, binary: &Path, raw: &JsonValue) -> R
 }
 
 impl Policy {
-    fn scope_args(raw: &JsonValue) -> Result<Vec<String>, String> {
-        let mut args = Vec::new();
-        if let Some(names) = raw.get("scoped_inputs") {
-            args.push("--scoped".into());
-            for name in names.as_array().ok_or("Invalid policy.scoped_inputs")? {
-                args.push(format!(
-                    "--read={}",
-                    name.as_str().ok_or("Invalid scoped path")?
-                ));
-            }
-        }
-        if let Some(pins) = raw.get("check_inputs") {
-            pins.as_object().ok_or("Invalid policy.check_inputs")?;
-            args.push(format!("--pinned-check-inputs={}", stringify(pins)));
-        }
-        if raw.get("exclude_media").and_then(JsonValue::as_bool) == Some(true) {
-            args.push("--exclude-media".into());
-        }
-        if let Some(names) = raw.get("include_build_files") {
-            for name in names.as_array().ok_or("Invalid policy.include_build_files")? {
-                args.push(format!(
-                    "--include-build-file={}",
-                    name.as_str().ok_or("Invalid build path")?
-                ));
-            }
-        }
-        Ok(args)
-    }
-
     fn load_and_verify(path: &Path, expected_sha: &str, launcher: &Launcher, verify_binary: bool) -> Result<Self, String> {
         let text = crate::contract::read_control_file(path)?;
         let actual_sha = sha256::hex(text.as_bytes());
@@ -322,7 +292,9 @@ impl Policy {
                 return Err(format!("{key} policies require the Python MCP adapter"));
             }
         }
-        let scope_args = Self::scope_args(&raw)?;
+        if raw.get("check_inputs").is_some_and(|pins| pins.as_object().is_none()) {
+            return Err("Invalid policy.check_inputs".into());
+        }
         let engine = engine.to_owned();
         let str_list = |key: &str| -> Result<Vec<String>, String> {
             let arr = raw
@@ -400,7 +372,6 @@ impl Policy {
             write,
             create,
             checks,
-            scope_args,
             check_timeout,
             max_jobs: max_jobs as usize,
             max_parallel: max_parallel as usize,
@@ -540,7 +511,14 @@ fn status_fields(entry: &JobEntry, installation: &str, delivery: Option<&JsonVal
         None => "RUNNING".to_string(),
     };
     let cancel_requested = entry.folder.join("CANCEL").exists();
-    let live_log = PathBuf::from(installation).join("runs/latest.log");
+    let stderr = entry.folder.join("stderr.log");
+    let runs = Path::new(installation).join("runs");
+    let live_log = delivery.and_then(|r| r.get("result")?.get("run_id")?.as_str())
+        .filter(|id| id.strip_prefix("run-").is_some_and(|hex| hex.len() == 32
+            && hex.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))))
+        .map(|id| runs.join(id).join("events.jsonl"))
+        .filter(|p| p.is_file() && p.canonicalize().ok().as_ref() == Some(p))
+        .or_else(|| (stderr.is_file() && stderr.canonicalize().ok().as_ref() == Some(&stderr)).then_some(stderr));
     let mut fields = vec![
         ("request_id".into(), JsonValue::String(entry.request_id.clone())),
         ("state".into(), JsonValue::String(state.clone())),
@@ -548,7 +526,7 @@ fn status_fields(entry: &JobEntry, installation: &str, delivery: Option<&JsonVal
         ("retries".into(), JsonValue::Number("0".into())),
         (
             "live_log".into(),
-            JsonValue::String(live_log.display().to_string()),
+            live_log.map(|p| JsonValue::String(p.display().to_string())).unwrap_or(JsonValue::Null),
         ),
         (
             "job_stderr".into(),
@@ -634,6 +612,7 @@ fn terminal_result(entry: &JobEntry, installation: &str, legacy_final: bool) -> 
             "candidate_revision",
             "candidate_receipt_sha256",
             "changed_file_count",
+            "source_changed_without_apply",
             "checks",
         ]
     } else {
@@ -1860,7 +1839,7 @@ fn spawn_job_thread(
     request_id: String,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let (policy, cmd_result, folder, task, status_file) = {
+        let (policy, cmd_result, folder, task, status_file, policy_path, policy_sha) = {
             let guard = shared.0.lock().unwrap();
             let entry = &guard.jobs[&request_id];
             (
@@ -1869,6 +1848,8 @@ fn spawn_job_thread(
                 entry.folder.clone(),
                 entry.task.clone(),
                 entry.status_file.clone(),
+                guard.policy_path.clone(),
+                guard.policy_sha.clone(),
             )
         };
 
@@ -1888,6 +1869,7 @@ fn spawn_job_thread(
                     object(vec![
                         ("state", JsonValue::String("FAILED".into())),
                         ("error", JsonValue::String(error)),
+                        ("worker_started", JsonValue::Bool(false)),
                         ("finished_at", JsonValue::Number(epoch_seconds_lexeme())),
                         ("retries", JsonValue::Number("0".into())),
                     ]),
@@ -1915,7 +1897,8 @@ fn spawn_job_thread(
         for chk in &policy.checks {
             cmd.arg(format!("--check={chk}"));
         }
-        cmd.args(&policy.scope_args);
+        cmd.arg("--mcp-input-policy").arg(policy_path)
+            .arg("--mcp-input-policy-sha256").arg(policy_sha);
         if policy.raw.get("parent_feedback").and_then(JsonValue::as_bool) == Some(true) {
             cmd.arg("--parent-feedback-control").arg(&folder);
         }
@@ -1983,6 +1966,7 @@ fn spawn_job_thread(
                     Err(e) => object(vec![
                         ("state", JsonValue::String("FAILED".into())),
                         ("error", JsonValue::String(format!("Spawn failed: {e}"))),
+                        ("worker_started", JsonValue::Bool(false)),
                         ("finished_at", JsonValue::Number(epoch_seconds_lexeme())),
                         ("retries", JsonValue::Number("0".into())),
                     ]),
@@ -1994,6 +1978,7 @@ fn spawn_job_thread(
                     "error",
                     JsonValue::String("Could not create job output files".into()),
                 ),
+                ("worker_started", JsonValue::Bool(false)),
                 ("finished_at", JsonValue::Number(epoch_seconds_lexeme())),
                 ("retries", JsonValue::Number("0".into())),
             ]),
@@ -2068,7 +2053,13 @@ fn submit_job(
         }
         return Ok(());
     }
-    if guard.jobs.len() >= guard.policy.max_jobs {
+    // An explicit pre-spawn failure keeps its receipt for idempotent replay.
+    // Missing or interrupted receipts still reserve a submission.
+    if guard.jobs.values().filter(|job| {
+        !job.final_receipt.as_ref().is_some_and(|r|
+            r.get("state").and_then(JsonValue::as_str) == Some("FAILED") &&
+            r.get("worker_started").and_then(JsonValue::as_bool) == Some(false))
+    }).count() >= guard.policy.max_jobs {
         return Err("Project submission budget exhausted; no automatic reset".into());
     }
     let active = guard
@@ -2085,11 +2076,15 @@ fn submit_job(
     // spending the lifetime budget.
     preflight_job(&guard.policy, task)?;
 
-    guard.seq += 1;
-    let folder = guard
-        .root
-        .join(format!("job-{}-{}", live_log::now_ms(), guard.seq));
-    fs::create_dir(&folder).map_err(|e| format!("Cannot create job folder: {e}"))?;
+    let folder = loop {
+        guard.seq += 1;
+        let folder = guard.root.join(format!("job-{}-{}", live_log::now_ms(), guard.seq));
+        match fs::create_dir(&folder) {
+            Ok(()) => break folder,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Cannot create job folder: {e}")),
+        }
+    };
     let req_json = object(vec![
         ("request_id", JsonValue::String(ident.into())),
         ("task", JsonValue::String(task.into())),
@@ -2729,23 +2724,6 @@ mod tests {
         assert!(plan_props.iter().any(|(key, _)| key == "steps"));
     }
 
-    #[test]
-    fn scoped_worker_receives_read_paths_and_pins() {
-        let policy = parse_json(
-            r#"{"scoped_inputs":["src/main.py","test qa.py"],"check_inputs":{"test qa.py":"digest"}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            Policy::scope_args(&policy).unwrap(),
-            [
-                "--scoped",
-                "--read=src/main.py",
-                "--read=test qa.py",
-                r#"--pinned-check-inputs={"test qa.py":"digest"}"#,
-            ]
-        );
-    }
-
     fn temp_dir(label: &str) -> PathBuf {
         let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "sky-mcp-unit-{label}-{}-{}",
@@ -2780,7 +2758,6 @@ mod tests {
             write: vec!["code.py".into()],
             create: vec![],
             checks: vec![r#"python3 -I -B -c "print(1)""#.into()],
-            scope_args: vec![],
             check_timeout: 10,
             max_jobs: 1,
             max_parallel: 1,
@@ -2826,6 +2803,48 @@ mod tests {
         assert!(guard.jobs.is_empty());
         assert_eq!(fs::read_dir(&runs).unwrap().count(), 0);
         drop(guard);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pre_spawn_failure_releases_budget_even_after_restart() {
+        let root = temp_dir("spawn-error");
+        let project = root.join("project");
+        let runs = root.join("runs");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&runs).unwrap();
+        fs::write(project.join("code.py"), "pass").unwrap();
+        let state = |jobs| Arc::new((Mutex::new(ServerState {
+            launcher: Launcher::Standalone(root.join("absent-worker")),
+            policy_path: root.join("policy.json"),
+            policy_sha: "policy".into(),
+            policy: fixture_policy(&project, &root, JsonValue::Object(vec![])),
+            root: runs.clone(), jobs, threads: Vec::new(), closing: false, seq: 0,
+        }), Condvar::new()));
+        let first = state(BTreeMap::new());
+        let run = |server: &Arc<(Mutex<ServerState>, Condvar)>, id| {
+            let handle = {
+                let mut guard = server.0.lock().unwrap();
+                submit_job(server, &mut guard, id, "Edit code.py").unwrap();
+                guard.threads.pop().unwrap()
+            };
+            handle.join().unwrap();
+            let guard = server.0.lock().unwrap();
+            let receipt = guard.jobs[id].final_receipt.as_ref().unwrap();
+            assert_eq!(receipt.get("worker_started").and_then(JsonValue::as_bool), Some(false));
+            assert!(receipt.get("error").unwrap().as_str().unwrap().contains("Spawn failed"));
+        };
+        run(&first, "first");
+        drop(first);
+        let (_lease, saved) = jobs::open(&runs, "policy").unwrap();
+        let restarted = state(saved);
+        {
+            let mut guard = restarted.0.lock().unwrap();
+            submit_job(&restarted, &mut guard, "first", "Edit code.py").unwrap();
+            assert!(guard.threads.is_empty(), "replaying a failed request cannot spawn again");
+        }
+        run(&restarted, "second");
+        drop(_lease);
         fs::remove_dir_all(root).unwrap();
     }
 

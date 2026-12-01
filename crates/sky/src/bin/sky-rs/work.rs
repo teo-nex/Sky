@@ -1,6 +1,16 @@
 use super::{Opts, runner, selection, unique_id, util};
 use std::path::{Path, PathBuf};
 
+fn workspace_path(requested: &Path) -> Result<PathBuf, String> {
+    let parent = requested
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    Ok(parent.join(requested.file_name().ok_or("Invalid workspace")?))
+}
+
 pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
@@ -9,12 +19,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
         .one("workspace")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join("Sky"));
-    let parent = requested
-        .parent()
-        .ok_or("Invalid workspace")?
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    let project = parent.join(requested.file_name().ok_or("Invalid workspace")?);
+    let project = workspace_path(&requested)?;
     let base = base.canonicalize().map_err(|e| e.to_string())?;
     if project == home || project.starts_with(&base) || base.starts_with(&project) {
         return Err("Choose a dedicated workspace outside the installation".into());
@@ -65,4 +70,17 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
         names.iter().map(|s| format!("Inputs/{s}")).collect(),
     );
     runner::run(&base, &run).map(|(_, code)| code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_and_dot_relative_workspaces_resolve_identically() {
+        let expected = std::env::current_dir().unwrap().canonicalize().unwrap().join("workspace");
+        for name in ["workspace", "./workspace"] {
+            assert_eq!(workspace_path(Path::new(name)).unwrap(), expected);
+        }
+    }
 }

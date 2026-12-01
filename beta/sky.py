@@ -64,21 +64,14 @@ def verify():
         p=BASE/name
         if Path(name).is_absolute() or '..' in Path(name).parts or not p.resolve().is_relative_to(BASE) or p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1 or digest(p)!=sha:raise ValueError('Package integrity failed: '+name)
     return manifest
-def docker(*args, windows_executable=None):
+def docker(*args, windows_executable=None, macos_selection=None):
     if sys.platform=='darwin':
         from macos_engine import invoke
-        return invoke(args)
-    from engine_install import local_env
-    if sys.platform=='win32':
-        from oci_windows import DAEMON, discover_docker
-        executable = windows_executable if windows_executable is not None else discover_docker()
-    else:
-        from oci_linux import DAEMON, DOCKER
-        executable = DOCKER
-        if not Path(executable).is_file():
-            raise ValueError('Local Docker Engine is required. Run the Sky installer to prepare it.')
+        return invoke(args, macos_selection)
+    from engine_install import local_engine_command, local_env
+    command = local_engine_command(windows_executable=windows_executable)
     timeout = 600 if args and args[0] == 'pull' else 90
-    return subprocess.run([str(executable),'--host='+DAEMON,*args], env=local_env(),
+    return subprocess.run([*command, *args], env=local_env(), stdin=subprocess.DEVNULL,
                           capture_output=True,text=True,timeout=timeout)
 def model_config(a):
     effort=getattr(a,'reasoning_effort','high')
@@ -211,8 +204,12 @@ def setup(a):
                   'download_and_account_can_overlap': False}
     else:
         if sys.platform=='win32':
-            from oci_windows import DOCKER_PATH_FILE, discover_docker
-            docker_options['windows_executable']=discover_docker()
+            from engine_install import local_engine_command
+            from oci_windows import DOCKER_PATH_FILE
+            docker_options['windows_executable'] = local_engine_command()[0]
+        elif sys.platform == 'darwin':
+            from macos_engine import selected_engine
+            docker_options['macos_selection'] = selected_engine()
         image,timing=prepare_setup(a,config,chatgpt,docker_options)
         from platform import machine
         architecture='arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'amd64'
@@ -237,14 +234,13 @@ def setup(a):
         else:
             if sys.platform=='darwin':
                 from image_profile_macos import make_profile
-                from macos_engine import CONFIG, discover, load_engine
-                items.append((BASE/'runtime/engine.json', load_engine() if CONFIG.exists() else discover()))
+                items.append((BASE/'runtime/engine.json', docker_options['macos_selection']))
             else:
                 from image_profile import make_profile
             profile=make_profile(image,runs)
         items.extend([(BASE/'runtime/profile.json',profile),
                       (BASE/'runtime/python.path',str(Path(sys.executable).resolve())+'\n')])
-        if docker_options:
+        if 'windows_executable' in docker_options:
             items.append((BASE/'runtime'/DOCKER_PATH_FILE,str(docker_options['windows_executable'])+'\n'))
         for target, value in items:
             canonical(target, existing=False)
@@ -849,8 +845,34 @@ def apply_candidate(project, candidate, run_dir, baseline, modes, writable, crea
         for temporary in temporaries:
             temporary.unlink(missing_ok=True)
 
+@contextmanager
+def run_journal(trace, **fields):
+    run_event(trace, 'run_start', **fields)
+    try:
+        yield
+    except BaseException as error:
+        # Keep the original CLI error. Either terminal marker can release a
+        # follower when writing the other one fails.
+        result_path = trace.parent / 'RESULT.json'
+        if not result_path.exists():
+            status = 'CANCELLED' if isinstance(error, KeyboardInterrupt) else 'FAILED'
+            failure = {'ok': False, 'status': status, 'error': type(error).__name__,
+                       'run_id': trace.parent.name, 'artifacts': str(trace.parent)}
+            try:
+                save(result_path, failure)
+            except OSError:
+                pass
+            run_event(trace, 'run_done', ok=False, status=status, error=failure['error'])
+        raise
+
+
 def run(a):
-    from agent import read_task, validate_scope, validate_task
+    with ExitStack() as journal:
+        return run_task(a, journal)
+
+
+def run_task(a, journal):
+    from agent import ordinary, read_task, validate_scope, validate_task
 
     inline_task = a.task
     if getattr(a, 'task_stdin', False):
@@ -861,6 +883,21 @@ def run(a):
     if project==BASE or project.is_relative_to(BASE) or BASE.is_relative_to(project):raise ValueError('Project and installation must be disjoint')
     require_run_space(BASE)
     task_file=getattr(a,'task_file',None)
+    policy_path = getattr(a, 'mcp_input_policy', None)
+    policy_sha = getattr(a, 'mcp_input_policy_sha256', None)
+    if policy_path is not None or policy_sha is not None:
+        if not policy_path or not policy_sha:
+            raise ValueError('Missing MCP input policy or digest')
+        with ordinary(Path(policy_path)).open('rb') as stream:
+            data = stream.read(1_048_577)
+        if len(data) > 1_048_576 or hashlib.sha256(data).hexdigest() != policy_sha:
+            raise ValueError('Invalid MCP input policy length or digest')
+        policy = json.loads(data)
+        if 'scoped_inputs' in policy:
+            a.scoped, a.read = True, policy['scoped_inputs']
+        a.include_build_file = policy.get('include_build_files', [])
+        a.exclude_media = policy.get('exclude_media', False)
+        a.pinned_check_inputs = json.dumps(policy.get('check_inputs', {}))
     pinned=json.loads(getattr(a, 'pinned_check_inputs', '{}'))
     if not isinstance(pinned,dict):
         raise ValueError('Invalid pinned acceptance inputs')
@@ -891,8 +928,8 @@ def run(a):
     run=BASE/'runs'/('run-'+uuid.uuid4().hex);run.mkdir(mode=0o700);public=run/'project';public.mkdir()
     trace = run/'events.jsonl'
     write_new(trace, b'')
-    run_event(trace, 'run_start', check_backend='macos-seatbelt' if native else 'oci',
-              apply_requested=a.apply, checks=len(check_ids))
+    journal.enter_context(run_journal(trace, check_backend='macos-seatbelt' if native else 'oci',
+                                      apply_requested=a.apply, checks=len(check_ids)))
     with run_phase(trace, 'snapshot', selected_files=len(files), writable_files=len(writable)):
         for n,p in files.items():
             d=public/n;d.parent.mkdir(parents=True,exist_ok=True);snapshot_file(p,d)
@@ -1158,6 +1195,8 @@ def main():
     r.add_argument('--read', action='append', default=[], help='Additional exact input path (requires --scoped)')
     r.add_argument('--include-build-file', action='append', default=[], help='Include an exact read-only file under build/')
     r.add_argument('--scoped-input-manifest', help=argparse.SUPPRESS)
+    r.add_argument('--mcp-input-policy', help=argparse.SUPPRESS)
+    r.add_argument('--mcp-input-policy-sha256', help=argparse.SUPPRESS)
     r.add_argument('--pinned-check-inputs',default='{}',help=argparse.SUPPRESS)
     r.add_argument('--parent-feedback-control',help=argparse.SUPPRESS)
     u=sub.add_parser('uninstall');u.add_argument('--yes',action='store_true');u.add_argument('--purge',action='store_true')

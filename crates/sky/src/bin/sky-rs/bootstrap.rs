@@ -6,10 +6,10 @@ use std::io::Write;
 use std::path::Path;
 #[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-fn step(program: &Path, args: &[&str]) -> Result<(), String> {
+fn run_step(program: &Path, args: &[&str]) -> Result<ExitStatus, String> {
     let mut child = Command::new(program)
         .args(args)
         .spawn()
@@ -17,11 +17,7 @@ fn step(program: &Path, args: &[&str]) -> Result<(), String> {
     let end = Instant::now() + Duration::from_secs(600);
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            return if status.success() {
-                Ok(())
-            } else {
-                Err(format!("{} exited with {status}", program.display()))
-            };
+            return Ok(status);
         }
         if Instant::now() >= end {
             let _ = child.kill();
@@ -29,6 +25,28 @@ fn step(program: &Path, args: &[&str]) -> Result<(), String> {
             return Err("Engine setup step timed out; inspect the system before retrying".into());
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn step(program: &Path, args: &[&str]) -> Result<(), String> {
+    let status = run_step(program, args)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{} exited with {status}", program.display()))
+    }
+}
+
+const ENGINE_READY: &str = "Wait for the local engine, then run setup with a pinned Linux image.";
+
+#[cfg(any(windows, test))]
+fn wsl_setup_next(code: Option<i32>) -> Result<&'static str, String> {
+    match code {
+        Some(0 | 3010 | 1641) => {
+            Ok("Restart Windows after enabling WSL2, then rerun engine setup.")
+        }
+        Some(code) => Err(format!("WSL setup exited with code {code}")),
+        None => Err("WSL setup was interrupted".into()),
     }
 }
 
@@ -47,10 +65,7 @@ fn download(url: &str, file: &Path, expected: &str, limit: u64) -> Result<(), St
     let mut output = fs::File::create_new(file).map_err(|e| e.to_string())?;
     let mut size = 0u64;
     let mut sha = digest::Context::new(&digest::SHA256);
-    while let Some(chunk) = res
-        .read_chunk()
-        .map_err(|_| "Incomplete engine download")?
-    {
+    while let Some(chunk) = res.read_chunk().map_err(|_| "Incomplete engine download")? {
         size += chunk.len() as u64;
         if size > limit {
             return Err("Engine download exceeds size limit".into());
@@ -70,8 +85,68 @@ fn download(url: &str, file: &Path, expected: &str, limit: u64) -> Result<(), St
     output.sync_all().map_err(|e| e.to_string())
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn active_apt_source(path: &Path, origin: &str) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let matches_uri = |uri: &str| uri.trim_end_matches('/') == origin;
+    if path.extension().and_then(|ext| ext.to_str()) == Some("list") {
+        return text.lines().any(|line| {
+            let line = line.split('#').next().unwrap_or("").trim();
+            let Some(("deb", tail)) = line.split_once(char::is_whitespace) else {
+                return false;
+            };
+            let tail = tail.trim_start();
+            let fields = if tail.starts_with('[') {
+                let Some((_, rest)) = tail.split_once(']') else {
+                    return false;
+                };
+                rest
+            } else {
+                tail
+            };
+            fields.split_whitespace().next().is_some_and(matches_uri)
+        });
+    }
+    // Deb822 options apply to their own stanza; values may continue on
+    // indented lines. A stanza is enabled by default.
+    let mut enabled = true;
+    let (mut binary, mut docker) = (false, false);
+    let mut field = String::new();
+    for line in text.lines().chain(std::iter::once("")) {
+        if line.trim().is_empty() {
+            if enabled && binary && docker {
+                return true;
+            }
+            (enabled, binary, docker) = (true, false, false);
+            field.clear();
+            continue;
+        }
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let value = if line.starts_with(char::is_whitespace) {
+            line.trim()
+        } else if let Some((name, value)) = line.split_once(':') {
+            field = name.to_ascii_lowercase();
+            value.trim()
+        } else {
+            field.clear();
+            continue;
+        };
+        match field.as_str() {
+            "enabled" if value.eq_ignore_ascii_case("no") => enabled = false,
+            "types" => binary |= value.split_whitespace().any(|v| v == "deb"),
+            "uris" => docker |= value.split_whitespace().any(matches_uri),
+            _ => {}
+        }
+    }
+    false
+}
+
 #[cfg(target_os = "linux")]
-fn prepare() -> Result<(), String> {
+fn prepare() -> Result<&'static str, String> {
     let sudo = Path::new("/usr/bin/sudo");
     if !Path::new("/usr/bin/docker").is_file() {
         let text =
@@ -108,10 +183,7 @@ fn prepare() -> Result<(), String> {
                 )
             }));
         }
-        if !sources
-            .iter()
-            .any(|p| fs::read_to_string(p).is_ok_and(|s| s.contains(&origin)))
-        {
+        if !sources.iter().any(|p| active_apt_source(p, &origin)) {
             let temp = super::util::TempDir::new()?;
             let key = temp.path().join("docker.asc");
             download(
@@ -166,11 +238,11 @@ fn prepare() -> Result<(), String> {
     }
     step(sudo, &["/usr/bin/systemctl", "start", "docker"])?;
     // Group membership is a separate, root-equivalent grant. Never silently add the user.
-    Ok(())
+    Ok(ENGINE_READY)
 }
 
 #[cfg(target_os = "macos")]
-fn prepare() -> Result<(), String> {
+fn prepare() -> Result<&'static str, String> {
     if !Path::new("/Applications/Docker.app").is_dir() {
         if std::env::consts::ARCH != "aarch64" {
             return Err("Pinned automatic installation requires Apple Silicon".into());
@@ -222,11 +294,12 @@ fn prepare() -> Result<(), String> {
     step(
         Path::new("/usr/bin/open"),
         &["-a", "/Applications/Docker.app"],
-    )
+    )?;
+    Ok(ENGINE_READY)
 }
 
 #[cfg(windows)]
-fn prepare() -> Result<(), String> {
+fn prepare() -> Result<&'static str, String> {
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?);
     let app = local.join("Programs/DockerDesktop/Docker Desktop.exe");
     let global = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("Missing ProgramFiles")?)
@@ -238,7 +311,7 @@ fn prepare() -> Result<(), String> {
         let sys = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
             .join("System32");
         if step(&sys.join("wsl.exe"), &["--status"]).is_err() {
-            step(
+            let status = run_step(
                 &sys.join("WindowsPowerShell/v1.0/powershell.exe"),
                 &[
                     "-NoProfile",
@@ -247,7 +320,7 @@ fn prepare() -> Result<(), String> {
                     "$p=Start-Process (Join-Path $env:SystemRoot 'System32\\wsl.exe') -ArgumentList '--install','--no-distribution' -Verb RunAs -PassThru -Wait; exit $p.ExitCode",
                 ],
             )?;
-            return Err("Restart Windows after enabling WSL2, then rerun engine setup".into());
+            return wsl_setup_next(status.code());
         }
         let temp = super::util::TempDir::new()?;
         let exe = temp.path().join("Docker Desktop Installer.exe");
@@ -262,16 +335,82 @@ fn prepare() -> Result<(), String> {
     Command::new(if app.is_file() { app } else { global })
         .spawn()
         .map_err(|_| "Cannot start Docker Desktop")?;
-    Ok(())
+    Ok(ENGINE_READY)
 }
 
 pub fn run(opts: &Opts) -> Result<i32, String> {
     if !opts.flag("install-engine") {
         return Err("Pass --install-engine to authorize Docker installation/start and OS permission prompts".into());
     }
-    prepare()?;
+    let next = prepare()?;
     println!(
-        "{{\"ok\":true,\"next\":\"Wait for the local engine, then run setup with a pinned Linux image.\"}}"
+        "{}",
+        super::util::obj(vec![
+            ("ok", sky::json::JsonValue::Bool(true)),
+            ("next", super::util::s(next)),
+        ])
     );
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apt_requires_an_enabled_binary_source_with_the_exact_docker_uri() {
+        let temp = super::super::util::TempDir::new().unwrap();
+        let uri = "https://download.docker.com/linux/debian";
+        for (ext, entry, active) in [
+            ("list", format!("# deb {uri} bookworm stable\n"), false),
+            ("list", format!("deb-src {uri} bookworm stable\n"), false),
+            (
+                "list",
+                format!("deb https://elsewhere.test/ stable main # {uri}\n"),
+                false,
+            ),
+            ("list", format!("deb {uri}-other stable main\n"), false),
+            (
+                "list",
+                format!("deb [arch=amd64 signed-by=/key] {uri}/ bookworm stable\n"),
+                true,
+            ),
+            (
+                "sources",
+                format!("Types: deb\nURIs: {uri}\nEnabled: no\n"),
+                false,
+            ),
+            (
+                "sources",
+                format!(
+                    "Types: deb-src\nURIs: {uri}\n\nTypes: deb\nURIs: https://elsewhere.test/\n"
+                ),
+                false,
+            ),
+            (
+                "sources",
+                format!(
+                    "Types: deb\nURIs: {uri}\nEnabled: no\n\nTypes: deb-src deb\nURIs:\n {uri}/\n"
+                ),
+                true,
+            ),
+        ] {
+            let path = temp.path().join(format!("docker.{ext}"));
+            fs::write(&path, &entry).unwrap();
+            assert_eq!(active_apt_source(&path, uri), active, "{entry}");
+        }
+    }
+
+    #[test]
+    fn wsl_reports_reboot_after_success_and_propagates_installation_errors() {
+        for code in [0, 3010, 1641] {
+            assert!(
+                wsl_setup_next(Some(code))
+                    .unwrap()
+                    .contains("Restart Windows")
+            );
+        }
+        assert!(wsl_setup_next(Some(1603)).unwrap_err().contains("1603"));
+        assert!(wsl_setup_next(None).is_err());
+    }
 }

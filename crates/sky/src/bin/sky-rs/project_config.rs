@@ -1,7 +1,7 @@
 //! Optional project integration. Originals and expected digests live in the
 //! installation, never in a project-controlled rollback document.
 use super::{Opts, registration, util};
-use sky::json::JsonValue;
+use sky::json::{JsonValue, MAX_INTEGRATION_RECEIPT_BYTES};
 use sky::native_fs::Root;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -91,11 +91,9 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
         };
         let bytes = old.as_ref().map(|(bytes, _)| bytes.as_slice()).unwrap_or(&[]);
         let text = std::str::from_utf8(bytes).map_err(|_| "Invalid Codex config")?;
-        let audit = super::toml_mini::audit(text).map_err(|_| "Invalid Codex TOML")?;
-        let has = |name: &str| {
-            audit.top_keys.iter().any(|k| k == name) || audit.tables.iter().any(|t| t == name)
-        };
-        if has("features") || audit.tables.iter().any(|t| t == "mcp_servers.sky") {
+        let doc = super::registration::parse(text)?;
+        let has = |name: &str| doc.contains_key(name);
+        if has("features") || super::registration::sky_entry(&doc)?.is_some() {
             return Err("Existing Codex features or Sky entry require manual merge".into());
         }
         let policy_path = util::require_str(registration, "policy")?;
@@ -128,12 +126,6 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
         )?;
         updates.push((TARGETS[1], old, out));
     }
-    util::ensure_dir(
-        record.parent().ok_or("Invalid integration directory")?,
-        0o700,
-    )?;
-    fs::create_dir(&record).map_err(|e| e.to_string())?;
-    util::set_mode(&record, 0o700)?;
     let mut target_rows = Vec::new();
     for (name, old, bytes) in &updates {
         let before = old
@@ -159,30 +151,45 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
         ("targets", targets.clone()),
         ("created_codex", JsonValue::Bool(new_codex)),
     ]);
-    util::write_new(
-        &record.join("integration.json"),
-        sky::json::stringify(&receipt).as_bytes(),
-        0o600,
-    )?;
-    if new_codex {
-        fs::create_dir(&codex).map_err(|e| e.to_string())?;
+    let document = sky::json::stringify(&receipt);
+    if document.len() > MAX_INTEGRATION_RECEIPT_BYTES {
+        return Err("Integration receipt exceeds size limit".into());
     }
-    for (index, (name, old, bytes)) in updates.iter().enumerate() {
-        let expected = old.as_ref().map(|(bytes, _)| sky::sha256::hex(bytes));
-        let outcome = operator_write(&project, name, bytes, expected.as_deref());
-        if let Err(err) = outcome {
-            for (prev, _, _) in updates[..index].iter().rev() {
-                let row = targets.get(prev).ok_or("Invalid integration receipt")?;
-                restore(&project, prev, row)?;
-            }
-            if new_codex {
-                let _ = fs::remove_dir(&codex);
-            }
-            fs::remove_file(record.join("integration.json"))
-                .and_then(|_| fs::remove_dir(&record))
-                .map_err(|e| e.to_string())?;
-            return Err(err);
+    util::ensure_dir(record.parent().ok_or("Invalid integration directory")?, 0o700)?;
+    fs::create_dir(&record).map_err(|e| e.to_string())?;
+    let receipt_path = record.join("integration.json");
+    let mut wrote_receipt = false;
+    let mut created_codex = false;
+    let mut installed = 0;
+    let result = (|| -> Result<(), String> {
+        util::set_mode(&record, 0o700)?;
+        util::write_new(&receipt_path, document.as_bytes(), 0o600)?;
+        wrote_receipt = true;
+        if new_codex {
+            fs::create_dir(&codex).map_err(|e| e.to_string())?;
+            created_codex = true;
         }
+        for (name, old, bytes) in &updates {
+            let expected = old.as_ref().map(|(bytes, _)| sky::sha256::hex(bytes));
+            operator_write(&project, name, bytes, expected.as_deref())?;
+            installed += 1;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        // Keep the receipt if a target cannot be restored; removal can resume later.
+        for (name, _, _) in updates[..installed].iter().rev() {
+            let row = targets.get(name).ok_or("Invalid integration receipt")?;
+            restore(&project, name, row)?;
+        }
+        if created_codex {
+            let _ = fs::remove_dir(&codex);
+        }
+        if wrote_receipt {
+            fs::remove_file(receipt_path).map_err(|e| e.to_string())?;
+        }
+        fs::remove_dir(&record).map_err(|e| e.to_string())?;
+        return Err(error);
     }
     Ok(())
 }
@@ -193,9 +200,9 @@ pub fn inspect(base: &Path, project: &str, remove: bool) -> Result<sky::json::Js
         .map_err(|e| e.to_string())?;
     let dir = record_dir(base, &project)?;
     let document = Root::open(&dir)?
-        .read("integration.json", 4 * 1024 * 1024)?
+        .read("integration.json", MAX_INTEGRATION_RECEIPT_BYTES)?
         .ok_or("Missing integration receipt")?;
-    let record: JsonValue = sky::json::parse_control(
+    let record = sky::json::parse_integration_receipt(
         std::str::from_utf8(&document.bytes).map_err(|_| "Invalid integration receipt")?,
     )
     .map_err(|_| "Invalid integration receipt")?;
@@ -209,31 +216,59 @@ pub fn inspect(base: &Path, project: &str, remove: bool) -> Result<sky::json::Js
         .ok_or("Invalid policy digest")?;
     let folder = base.join("policies");
     let name = format!("{hash}.json");
+    let mut installed = Vec::new();
     for target in TARGETS {
         if let Some(row) = record.get("targets").and_then(|rows| rows.get(target)) {
-            let (bytes, _) = util::read_operator_file(&project.join(target), MAX_MANAGED_BYTES)?
-                .ok_or("Managed project file disappeared")?;
-            if row.get("installed").and_then(JsonValue::as_str) != Some(sky::sha256::hex(&bytes).as_str()) {
+            let current = util::read_operator_file(&project.join(target), MAX_MANAGED_BYTES)?;
+            let digest = row.get("installed").and_then(JsonValue::as_str)
+                .ok_or("Invalid integration receipt")?;
+            if current.as_ref().is_some_and(|(bytes, _)| sky::sha256::hex(bytes) == digest) {
+                installed.push((target, row));
+                continue;
+            }
+            // An interrupted attach/remove can leave targets in their original state.
+            let original = match row.get("before") {
+                Some(JsonValue::Null) => None,
+                Some(JsonValue::String(text)) => Some(
+                    sky::b64::decode_standard(text).map_err(|_| "Invalid integration backup")?
+                ),
+                _ => return Err("Invalid integration receipt".into()),
+            };
+            if !remove || current.as_ref().map(|(bytes, _)| bytes) != original.as_ref() {
                 return Err(format!("Managed {target} changed; merge manually"));
             }
         }
     }
-    let policy = sky::mcp_server::verify_standalone(
-        &folder.join(&name),
-        hash,
-        std::env::current_exe().map_err(|e| e.to_string())?,
-    )?;
-    if remove {
-        for target in TARGETS.into_iter().rev() {
-            if let Some(row) = record.get("targets").and_then(|rows| rows.get(target)) {
-                restore(&project, target, row)?;
+    let path = folder.join(&name);
+    let policy = if remove {
+        // Restoration uses the operator receipt. Runtime pins only govern execution.
+        match util::read_operator_file(&path, sky::json::MAX_CONTROL_JSON_BYTES)? {
+            Some((bytes, _)) => {
+                if sky::sha256::hex(&bytes) != hash {
+                    return Err("Policy SHA mismatch; review it before removal".into());
+                }
+                sky::json::parse_control(std::str::from_utf8(&bytes).map_err(|_| "Invalid policy")?)?
             }
+            None => JsonValue::Null, // The policy may already have been revoked.
+        }
+    } else {
+        sky::mcp_server::verify_standalone(
+            &path,
+            hash,
+            super::install::installed_executable(base)?,
+        )?
+    };
+    if remove {
+        for (target, row) in installed.into_iter().rev() {
+            restore(&project, target, row)?;
         }
         if record.get("created_codex").and_then(JsonValue::as_bool) == Some(true) {
             let _ = fs::remove_dir(project.join(".codex"));
         }
-        util::remove_operator_file(&folder.join(&name), hash, 4 * 1024 * 1024)?;
-        util::remove_operator_file(&dir.join("integration.json"), &document.sha256, 4 * 1024 * 1024)?;
+        if policy != JsonValue::Null {
+            util::remove_operator_file(&path, hash, sky::json::MAX_CONTROL_JSON_BYTES)?;
+        }
+        util::remove_operator_file(&dir.join("integration.json"), &document.sha256, MAX_INTEGRATION_RECEIPT_BYTES)?;
         fs::remove_dir(dir).map_err(|e| e.to_string())?;
     }
     Ok(util::obj(vec![

@@ -53,6 +53,25 @@ exit 0"#.into()],
     Ok(())
 }
 
+/// Validate an explicit interpreter without changing its spelling: resolving
+/// a venv's executable symlink can select the global Python environment.
+pub fn checked_python(path: &std::path::Path) -> Result<&std::path::Path, String> {
+    let executable = std::fs::metadata(path).is_ok_and(|meta| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        { meta.is_file() }
+    });
+    if executable {
+        Ok(path)
+    } else {
+        Err(format!("Configured Python is missing or not executable: {}", path.display()))
+    }
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub fn execute_until(_row: &PolicyRow, _paths: &CommandPaths,
     _cancel: &std::sync::atomic::AtomicBool, _deadline: crate::model_client::Deadline,
@@ -1316,12 +1335,12 @@ mod study_impl {
         let tmp = home.join("tmp");
         fs::create_dir_all(&tmp).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
 
-        let python = std::env::var_os("SKY_NATIVE_PYTHON")
-            .map(PathBuf::from)
-            .filter(|p| p.is_file())
-            .or_else(|| ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
-                .into_iter().map(PathBuf::from).find(|p| p.is_file()))
-            .ok_or_else(|| format!("{COMMAND_FAILED}: python3 not found for host check"))?;
+        let python = match std::env::var_os("SKY_NATIVE_PYTHON") {
+            Some(path) => checked_python(Path::new(&path))?.to_owned(),
+            None => ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+                .into_iter().map(PathBuf::from).find(|path| checked_python(path).is_ok())
+                .ok_or_else(|| format!("{COMMAND_FAILED}: python3 not found for host check"))?,
+        };
 
         let (_, stdout_file) = create_exclusive_output_file(&scratch.0, "stdout")?;
         let (_, stderr_file) = create_exclusive_output_file(&scratch.0, "stderr")?;

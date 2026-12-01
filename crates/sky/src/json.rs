@@ -570,6 +570,12 @@ pub fn parse_control(input: &str) -> Result<JsonValue, String> {
     Parser::bounded(input, MAX_CONTROL_JSON_BYTES)?.parse()
 }
 
+/// Local project integration receipts contain base64 backups of two 1 MiB inputs.
+pub const MAX_INTEGRATION_RECEIPT_BYTES: usize = 4 * 1024 * 1024;
+pub fn parse_integration_receipt(input: &str) -> Result<JsonValue, String> {
+    Parser::bounded(input, MAX_INTEGRATION_RECEIPT_BYTES)?.parse()
+}
+
 /// Terminal worker responses only. The worker-side emit contract caps its own
 /// output at 4 MiB (model_cli encode budget); the runner must be able to parse
 /// up to that exact boundary — everything the worker can legally emit.

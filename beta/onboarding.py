@@ -133,7 +133,7 @@ def connect_prompt(sky, args):
         args = argparse.Namespace(project=str(project))
         policy = agent.doctor(sky, args)['policy']
         entry = agent.mcp_entry(sky, owned / 'policy.json', agent.sha(owned / 'policy.json'),
-                                policy.get('parent_feedback', False))
+                                policy.get('parent_feedback', False), policy.get('handoff_only', False))
         codex = policy['native_subagents_disabled_in_project_config']
     else:
         client = ask('Parent client [1] Codex (default)  [2] Other stdio MCP: ') or '1'
@@ -164,14 +164,18 @@ def connect_prompt(sky, args):
         configuration = scope(project, write=write, checks=[check], create=create,
                               check_inputs=inputs, scoped=scoped, read=reads, codex=codex)
         entry = agent.init(sky, configuration)['mcp']
-        agent.doctor(sky, configuration)
+        policy = agent.doctor(sky, configuration)['policy']
     # Logs are kept with Sky, outside the project. The handshake starts no model.
     log = sky.BASE / 'runs' / ('connect-' + uuid.uuid4().hex + '.log')
     with mcp_client(entry, project, log) as send:
-        tools = send('tools/list', {})['tools']
-        policy = call_tool(send, 'sky_policy')
-        if not any(tool['name'] == 'sky_run' for tool in tools) or policy['project'] != str(project):
-            raise ValueError('Sky MCP did not return the expected project policy or tool')
+        names = {tool['name'] for tool in send('tools/list', {})['tools']}
+        handoff = policy.get('handoff_only', False)
+        feedback = policy.get('parent_feedback', False)
+        expected = {tool['name'] for tool in agent.tools(feedback, handoff)}
+        if not expected.issubset(names) or (handoff and names != expected):
+            raise ValueError('Sky MCP did not return the expected project tools')
+        if not handoff and call_tool(send, 'sky_policy')['project'] != str(project):
+            raise ValueError('Sky MCP did not return the expected project policy')
     print_json({'ok': True, 'project': str(project), 'model_calls': 0, 'mcp_stdio': 'verified',
                 'parent_client_loaded': 'unverified',
                 'manual_mcp': None if codex else {'sky': entry}})
@@ -179,7 +183,12 @@ def connect_prompt(sky, args):
         print('Reload this folder as a trusted project in Codex.')
     else:
         print('Add the stdio command and args above to your MCP client, then reload it.')
-    print('Ask your agent to call sky_policy, then delegate a small task inside the approved scope.')
+    if handoff:
+        print('Ask your agent to submit the approved steps with sky_run_plan.')
+    elif feedback:
+        print('Ask your agent to call sky_policy and submit a task with sky_submit for review.')
+    else:
+        print('Ask your agent to call sky_policy, then delegate a small task inside the approved scope.')
     return 0
 
 

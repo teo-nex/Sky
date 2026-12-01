@@ -185,9 +185,9 @@ pub fn task_input_document(name: &str, sha: &str) -> JsonValue {
 pub fn selection_document(
     source: &Path,
     baselines: &[(String, String)],
-    scoped: bool,
+    snapshot_scope: &str,
     commands: &[Vec<String>],
-    engine: &str,
+    engine: super::engine::Engine,
 ) -> JsonValue {
     let selected = obj(
         baselines
@@ -201,13 +201,19 @@ pub fn selection_document(
             .map(|argv| strings(argv))
             .collect(),
     );
+    use super::engine::Engine;
+    let dependencies = match engine {
+        Engine::Host => "local host toolchain",
+        Engine::NativeMacos => "local macOS toolchain",
+        Engine::Docker | Engine::Podman => "operator-pinned image; offline at runtime",
+    };
     obj(vec![
         ("source", s(source.display().to_string())),
         ("selected_files", selected),
-        ("snapshot_scope", s(if scoped { "explicit" } else { "project" })),
+        ("snapshot_scope", s(snapshot_scope)),
         ("checks", checks),
-        ("execution_engine", s(engine)),
-        ("dependency_source", s("host/native checks; no container required")),
+        ("execution_engine", s(engine.name())),
+        ("dependency_source", s(dependencies)),
         ("build_workspace", s("private scratch or disposable workspace copy")),
         ("preload_sources", JsonValue::Bool(false)),
     ])

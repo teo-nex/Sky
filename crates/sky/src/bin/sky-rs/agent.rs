@@ -136,6 +136,7 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         let text = sky::contract::read_control_file(&base.join(file))?;
         util::set_field(&mut policy, key, s(sky::sha256::hex(text.as_bytes())));
     }
+    let exe = super::install::installed_executable(&base)?;
     let bytes = sky::json::stringify(&policy);
     let sha = sky::sha256::hex(bytes.as_bytes());
     let folder = base.join("policies");
@@ -144,7 +145,6 @@ pub fn init(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     if !path.try_exists().map_err(|e| e.to_string())? {
         util::write_new(&path, bytes.as_bytes(), 0o600)?;
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     verify_standalone(&path, &sha, exe.clone())?;
     registration(
         &path,
@@ -246,12 +246,12 @@ pub fn remove(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     ]))
 }
 
-pub fn doctor(opts: &Opts) -> Result<JsonValue, String> {
+pub fn doctor(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let path = Path::new(opts.one("policy").ok_or("--policy is required")?);
     let sha = opts
         .one("policy-sha256")
         .ok_or("--policy-sha256 is required")?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = super::install::installed_executable(base)?;
     let policy = verify_standalone(path, sha, exe)?;
     Ok(obj(vec![
         ("ok", JsonValue::Bool(true)),

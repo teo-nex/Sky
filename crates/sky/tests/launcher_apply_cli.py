@@ -52,9 +52,11 @@ def exercise(binary, root, model):
     model.task.write_text("Create answer.md containing OK.\n")
     answer = project / "answer.md"
     base = root / "install"
-    subprocess.run([binary, "setup", "--base", base, "--model", "fixture", "--base-url",
-                    f"http://127.0.0.1:{model.server_port}/v1"], check=True, capture_output=True)
+    subprocess.run([binary, "install", "--prefix", base], check=True, capture_output=True)
+    binary = base / "bin" / ("sky-rs.exe" if os.name == "nt" else "sky-rs")
     engine = "native" if sys.platform == "darwin" else "host"
+    subprocess.run([binary, "setup", "--base", base, "--engine", engine, "--model", "fixture", "--base-url",
+                    f"http://127.0.0.1:{model.server_port}/v1"], check=True, capture_output=True)
     check = (
         'python3 -I -B -c "from pathlib import Path; '
         "assert Path('answer.md').read_text().strip() == 'OK'\""
@@ -62,16 +64,21 @@ def exercise(binary, root, model):
     command = [binary, "run", "--engine", engine, "--base", base, "--project", project,
                "--task-file", "TASK.md", "--create", "answer.md", "--check", check]
     env = dict(os.environ, SKY_API_KEY="offline-fixture-token")
-    for scenario in ("preview", "stale", "apply"):
+    for scenario in ("preview", "stale_preview", "stale_apply", "apply"):
+        model.task.write_text("Create answer.md containing OK.\n")
         model.turn = 0
-        model.edit_during_run = scenario == "stale"
-        result = subprocess.run(command + ([] if scenario == "preview" else ["--apply"]),
+        model.edit_during_run = scenario.startswith("stale")
+        result = subprocess.run(command + (["--apply"] if scenario.endswith("apply") else []),
                                 env=env, capture_output=True, text=True, timeout=45)
         receipt = json.loads(result.stdout)
         assert receipt.get("submitted"), receipt
         assert receipt["changed_file_count"] == 1, receipt
         assert len(receipt["candidate_receipt_sha256"]) == 64, receipt
-        if scenario == "stale":
+        assert receipt["source_changed_without_apply"] == model.edit_during_run, receipt
+        if scenario == "stale_preview":
+            assert model.task.read_text() == "A newer task\n"
+            assert (Path(receipt["candidate"]) / "TASK.md").read_text() == "Create answer.md containing OK.\n"
+        if scenario == "stale_apply":
             assert result.returncode != 0 and receipt["status"] == "FAILED", receipt
             assert "Source changed" in receipt["error"] and not answer.exists(), receipt
         else:

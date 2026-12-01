@@ -1832,6 +1832,7 @@ fn trusted_error_hint(call: &crate::stream_turn::ToolCall, code: &str, message: 
     match (call.name.as_str(), code) {
         ("code_read" | "code_search", "INVALID_UTF8") => Some(crate::tool_text::INVALID_UTF8_MESSAGE),
         ("code_read", "STALE_READ") => Some(crate::tool_text::STALE_CURSOR_MESSAGE),
+        ("code_write", "STALE_READ") => Some("No bytes were written. Read the current file first. If the intended replacement still fits its contents, retry the same content. Reconcile any intervening changes before writing."),
         ("code_read" | "code_search", "DENIED") => Some(crate::tool_text::DENIED_READ_MESSAGE),
         ("code_write", "INVALID_ARGUMENTS")
             if call.arguments.get("content").and_then(PPJ::as_str) == Some("")
@@ -2368,6 +2369,20 @@ mod recovery_hint_tests {
         let wire = crate::model_wire::render(&messages);
         let content = wire.as_array().unwrap().last().unwrap().get("content").unwrap().as_str().unwrap();
         assert_eq!(json::parse(content).unwrap().get("message"), projected.get("message"));
+    }
+
+    #[test]
+    fn stale_write_recovery_reaches_the_worker_and_preserves_old_receipts() {
+        let call = call("code_write");
+        let raw = failure("STALE_READ", "external details");
+        let projected = project(&call, &raw, &[], 128000).unwrap();
+        let message = projected.get("message").and_then(J::as_str).unwrap();
+        assert!(message.contains("retry the same content") && !message.contains("external details"));
+        let messages = history(&call, &projected);
+        validate_public_history(&messages, &[], 128000).unwrap();
+        assert!(json::stringify(&crate::model_wire::render(&messages)).contains(message));
+        let legacy = json::parse(r#"{"code":"STALE_READ","id":"recovery-1","ok":false}"#).unwrap();
+        validate_public_history(&history(&call, &legacy), &[], 128000).unwrap();
     }
 
     #[test]

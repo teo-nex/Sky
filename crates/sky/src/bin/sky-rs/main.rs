@@ -123,7 +123,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
             positional_run: false,
         },
         "work" => CommandSpec {
-            booleans: &["prepare"],
+            booleans: &["prepare", "reuse"],
             values: &["base", "workspace", "engine", "model"],
             positional_run: false,
         },
@@ -435,10 +435,15 @@ options:
   --read PATH                  additional exact scoped input (repeatable)
   --stdio                      use the framed stdio model relay
 "#,
-        "work" => r#"usage: sky-rs work [-h] [--base DIR] [--workspace DIR] [--prepare] [--engine ENGINE] [--model MODEL]
+        "work" => r#"usage: sky-rs work [-h] [--base DIR] [--workspace DIR] [--prepare | --reuse] [--engine ENGINE] [--model MODEL]
 
 Run TASK.md with files from Inputs and save a Markdown report. --prepare creates
 the workspace root and Inputs directory without running a task.
+--reuse returns a previously verified report only if TASK.md, supported Inputs,
+settings and report still match. Use it when all freshness dependencies (such
+as dates or external data) are captured in those files. It prints the verified
+Markdown, path and SHA-256, with zero model calls. Exit 1 means no unique match.
+Run work without --reuse for a new report.
 "#,
         "watch" => r#"usage: sky-rs watch [-h] [--base DIR] [RUN_ID] [--follow]
 

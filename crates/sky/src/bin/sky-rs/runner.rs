@@ -833,6 +833,11 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     if let Some(name) = task_file {
         util::set_field(&mut result, "task_input_sha256", s(baselines[name].clone()));
     }
+    if result_ok && result.get("report").is_some()
+        && let Some(key) = super::work::record_key(opts, &base, &project, &config, engine, &selection, &result)
+    {
+        util::set_field(&mut result, "work_reuse_key_v1", s(key));
+    }
     save_json(&run.join("RESULT.json"), &result)?;
     run_event(
         &trace,

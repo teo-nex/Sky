@@ -24,7 +24,7 @@ use super::{Opts, VERSION};
 pub struct ConfigFile {
     pub provider_name: String,
     pub chatgpt: bool,
-    turn_seconds: u64,
+    pub(super) turn_seconds: u64,
     pub base_url: String,
     pub model: String,
     pub model_source: &'static str,

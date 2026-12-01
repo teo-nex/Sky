@@ -1,3 +1,7 @@
+mod reuse;
+
+pub(super) use reuse::record_key;
+
 use super::{Opts, runner, selection, unique_id, util};
 use std::path::{Path, PathBuf};
 
@@ -30,6 +34,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
             return Err("Workspace directories must not be links".into());
         }
     }
+    if opts.flag("prepare") && opts.flag("reuse") {
+        return Err("Choose one of --prepare and --reuse".into());
+    }
     if opts.flag("prepare") {
         util::ensure_dir(&project, 0o700)?;
         util::ensure_dir(&inputs, 0o700)?;
@@ -43,7 +50,13 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
         ]));
         return Ok(0);
     }
+    if opts.flag("reuse") {
+        return reuse::lookup(&base, &project, opts);
+    }
     let mut run = Opts::default();
+    if let Ok(stamp) = reuse::environment(&base, &project) {
+        run.values.insert("work-environment".into(), vec![stamp]);
+    }
     run.flags.insert("scoped".into());
     if !cfg!(windows) {
         run.flags.insert("apply".into());
@@ -66,13 +79,16 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
     if let Some(model) = opts.one("model") {
         run.values.insert("model".into(), vec![model.to_owned()]);
     }
+    run.values.insert("read".into(), input_names(&project)?);
+    runner::run(&base, &run).map(|(_, code)| code)
+}
+
+fn input_names(project: &Path) -> Result<Vec<String>, String> {
+    let inputs = project.join("Inputs");
+    util::reject_symlink_components(&inputs)?;
     let mut names = Vec::new();
     selection::walk(&inputs, "", &mut names, 0)?;
-    run.values.insert(
-        "read".into(),
-        names.iter().map(|s| format!("Inputs/{s}")).collect(),
-    );
-    runner::run(&base, &run).map(|(_, code)| code)
+    Ok(names.into_iter().map(|name| format!("Inputs/{name}")).collect())
 }
 
 #[cfg(test)]

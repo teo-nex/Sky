@@ -343,7 +343,12 @@ pub fn login(base: &Path, change: bool) -> Result<(), String> {
         }
         match listener.accept() {
             Ok((mut socket, _)) => {
-                let _ = socket.set_read_timeout(Some(Duration::from_secs(3)));
+                if socket.set_nonblocking(false).is_err()
+                    || socket.set_read_timeout(Some(Duration::from_secs(3))).is_err()
+                    || socket.set_write_timeout(Some(Duration::from_secs(3))).is_err()
+                {
+                    continue;
+                }
                 let _ = socket.set_write_timeout(Some(Duration::from_secs(3)));
                 if let Some(fields) = callback(&mut socket, &host, &state) {
                     break fields;

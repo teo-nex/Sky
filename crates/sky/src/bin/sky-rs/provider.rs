@@ -196,8 +196,14 @@ fn serve_connection(
     shared: &std::sync::Mutex<(super::responses::Conversation, usize)>,
     trace: Option<&std::path::Path>,
 ) {
-    let _ = socket.set_read_timeout(Some(LOCAL_TIMEOUT));
-    let _ = socket.set_write_timeout(Some(LOCAL_TIMEOUT));
+    // BSD sockets can inherit O_NONBLOCK from the listening socket. This peer
+    // uses blocking HTTP reads, including when a header arrives in fragments.
+    if socket.set_nonblocking(false).is_err()
+        || socket.set_read_timeout(Some(LOCAL_TIMEOUT)).is_err()
+        || socket.set_write_timeout(Some(LOCAL_TIMEOUT)).is_err()
+    {
+        return;
+    }
     // Keep the custom-provider wire convention for bridge clients that send
     // an explicit "none". The native worker applies it before logging the route.
     let strip_reasoning = upstream.omit_none_effort();
@@ -1001,6 +1007,31 @@ mod tests {
         let mut scanner = SseSecretScanner::new(KEY);
         assert!(scanner.push(first).unwrap().is_empty());
         assert!(scanner.push(second).is_err());
+    }
+
+    #[test]
+    fn accepted_peer_waits_for_fragmented_http_headers() {
+        use std::{io::{Read, Write}, net::{TcpListener, TcpStream}, sync::Mutex, thread, time::Duration};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(address).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client.write_all(b"POST /v1/chat/completions HTTP/1.1\r\n").unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        // Reproduce BSD inheritance on all test platforms.
+        peer.set_nonblocking(true).unwrap();
+        let serving = thread::spawn(move || {
+            let state = Mutex::new((Default::default(), 0));
+            super::serve_connection(peer, "Bearer fixture", "fixture", &super::Upstream::ChatGpt(
+                std::path::PathBuf::new()), Duration::from_secs(5), &state, None);
+        });
+        thread::sleep(Duration::from_millis(50));
+        client.write_all(b"Content-Length: 2\r\n\r\n{}").unwrap();
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).unwrap();
+        serving.join().unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 403"));
     }
 
     #[test]

@@ -627,6 +627,8 @@ mod audit_request_tests {
             loop {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                         let head = super::super::net::read_request_head(&mut stream, 8192).unwrap();
                         assert_eq!(head.method, "POST");
                         stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
@@ -673,6 +675,8 @@ mod audit_request_tests {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                            stream.set_nonblocking(false).unwrap();
+                            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                             let head = super::super::net::read_request_head(&mut stream, 8192).unwrap();
                             assert_eq!(head.method, "POST");
                             count += 1;

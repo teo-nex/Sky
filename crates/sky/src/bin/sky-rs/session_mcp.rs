@@ -270,6 +270,18 @@ fn tools() -> JsonValue {
                         ("create", paths.clone()),
                         ("check_inputs", paths.clone()),
                         ("checks", paths),
+                        (
+                            "max_context_bytes",
+                            util::obj(vec![
+                                ("type", util::s("integer")),
+                                ("minimum", util::n(1)),
+                                ("maximum", util::n(sky::sealed::MAX_CONTEXT_BUDGET)),
+                                (
+                                    "description",
+                                    util::s("Optional worker context budget in bytes (default: 192000, max: 512000)."),
+                                ),
+                            ]),
+                        ),
                     ]),
                 ),
                 (
@@ -398,6 +410,7 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
                     | "write"
                     | "create"
                     | "check_inputs"
+                    | "max_context_bytes"
             )
         })
     }) {
@@ -432,6 +445,19 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
             }
             opts.values.insert(flag.into(), names);
         }
+    }
+    if let Some(value) = args.get("max_context_bytes") {
+        let limit = value
+            .as_u64()
+            .filter(|n| (1..=sky::sealed::MAX_CONTEXT_BUDGET).contains(n))
+            .ok_or_else(|| {
+                format!(
+                    "Invalid max_context_bytes; expected integer in 1..{}",
+                    sky::sealed::MAX_CONTEXT_BUDGET
+                )
+            })?;
+        opts.values
+            .insert("max-context-bytes".into(), vec![limit.to_string()]);
     }
     Ok(opts)
 }

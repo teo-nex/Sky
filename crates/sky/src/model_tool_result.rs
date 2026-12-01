@@ -143,7 +143,7 @@ fn hp_diagnostic_bytes(fields: &[(String, crate::json::JsonValue)]) -> usize {
 
 pub const PROTOCOL_ERROR: &str = "PROTOCOL_ERROR";
 pub const CONTEXT_LIMIT: &str = "CONTEXT_LIMIT";
-const HARD_MAX_BYTES: usize = 192_000;
+const HARD_MAX_BYTES: usize = crate::sealed::MAX_CONTEXT_BUDGET as usize;
 const MAX_DEPTH: usize = 64;
 #[inline]
 fn validate_budget(max_bytes: usize) -> Result<(), &'static str> {
@@ -1933,7 +1933,7 @@ fn wh_prefix_msg(v: &crate::json::JsonValue, max: usize) -> Result<(), &'static 
         return Err(PROTOCOL_ERROR);
     }
     let c_val = pr_field(fields, "content")?;
-    let content = pr_string(c_val, 192000, max)?;
+    let content = pr_string(c_val, HARD_MAX_BYTES, max)?;
     if content.is_empty() {
         return Err(PROTOCOL_ERROR);
     }
@@ -1954,7 +1954,7 @@ fn wh_call_item(v: &crate::json::JsonValue, max: usize) -> Result<(), &'static s
     let name = pr_string(name_val, 64, max)?;
     let _ = rv_tool(name)?;
     let args_val = pr_field(fn_fields, "arguments")?;
-    let _ = pr_string(args_val, 192000, max)?;
+    let _ = pr_string(args_val, HARD_MAX_BYTES, max)?;
     Ok(())
 }
 fn wh_tool_msg(v: &crate::json::JsonValue, max: usize) -> Result<(), &'static str> {
@@ -1967,7 +1967,7 @@ fn wh_tool_msg(v: &crate::json::JsonValue, max: usize) -> Result<(), &'static st
     let id_val = pr_field(fields, "tool_call_id")?;
     let _ = pr_string(id_val, 256, max)?;
     let c_val = pr_field(fields, "content")?;
-    let _ = pr_string(c_val, 192000, max)?;
+    let _ = pr_string(c_val, HARD_MAX_BYTES, max)?;
     Ok(())
 }
 pub fn ph_wrapper(
@@ -2022,7 +2022,7 @@ pub fn ph_wrapper(
         match c_val {
             crate::json::JsonValue::Null => {}
             crate::json::JsonValue::String(_) => {
-                let _ = pr_string(c_val, 192000, max)?;
+                let _ = pr_string(c_val, HARD_MAX_BYTES, max)?;
             }
             _ => return Err(PROTOCOL_ERROR),
         }

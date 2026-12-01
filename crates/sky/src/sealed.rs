@@ -13,7 +13,8 @@ pub const MAX_GOAL_CHARS: usize = 4000;
 pub const MAX_CONTEXT_SUMMARY_CHARS: usize = 12000;
 pub const MAX_REQUIREMENT_TEXT_CHARS: usize = 1000;
 pub const MAX_ARGV_CHARS: usize = 8000;
-pub const MAX_CONTEXT_BUDGET: u64 = 192000;
+pub const DEFAULT_CONTEXT_BUDGET: u64 = 192_000;
+pub const MAX_CONTEXT_BUDGET: u64 = 512_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Budgets {

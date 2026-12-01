@@ -6,6 +6,7 @@ use crate::json::JsonValue;
 
 pub const INVALID_ARGUMENT: &str = "INVALID_ARGUMENT";
 pub const CONTEXT_LIMIT: &str = "CONTEXT_LIMIT";
+const MAX_HISTORY_BYTES: usize = crate::sealed::MAX_CONTEXT_BUDGET as usize;
 
 fn escaped_str_len(s: &str, remaining: usize) -> Result<usize, &'static str> {
     if s.len() > remaining {
@@ -249,7 +250,7 @@ fn tool_message_bytes(item: &JsonValue) -> Result<usize, &'static str> {
 }
 
 pub fn validate_initial(messages: &JsonValue, max_bytes: usize) -> Result<(), &'static str> {
-    if max_bytes < 1 || max_bytes > 192_000 {
+    if max_bytes < 1 || max_bytes > MAX_HISTORY_BYTES {
         return Err(INVALID_ARGUMENT);
     }
 
@@ -418,7 +419,7 @@ pub fn validate_resume_layout(
                             Some(s) => s,
                             None => return Err(INVALID_ARGUMENT),
                         };
-                        if c.is_empty() || c.len() > 192_000 {
+                        if c.is_empty() || c.len() > MAX_HISTORY_BYTES {
                             return Err(INVALID_ARGUMENT);
                         }
                         content_val = Some(c);
@@ -458,7 +459,7 @@ pub fn validate_resume_layout(
         };
         if entries.len() == 2 && arr[idx].get("role").and_then(JsonValue::as_str) == Some("user") {
             if !entries.iter().all(|(k,_)| k == "role" || k == "content")
-                || arr[idx].get("content").and_then(JsonValue::as_str).is_none_or(|s| s.is_empty() || s.len() > 192000) {
+                || arr[idx].get("content").and_then(JsonValue::as_str).is_none_or(|s| s.is_empty() || s.len() > MAX_HISTORY_BYTES) {
                 return Err(INVALID_ARGUMENT);
             }
             idx += 1;
@@ -488,7 +489,7 @@ pub fn validate_resume_layout(
                     match v {
                         JsonValue::Null => content_seen = true,
                         JsonValue::String(s) => {
-                            if s.len() > 192_000 {
+                            if s.len() > MAX_HISTORY_BYTES {
                                 return Err(INVALID_ARGUMENT);
                             }
                             content_seen = true;
@@ -497,7 +498,7 @@ pub fn validate_resume_layout(
                     }
                 }
                 "reasoning_content" => {
-                    if reasoning_seen || v.as_str().is_none_or(|s| s.len() > 192000) { return Err(INVALID_ARGUMENT); }
+                    if reasoning_seen || v.as_str().is_none_or(|s| s.len() > MAX_HISTORY_BYTES) { return Err(INVALID_ARGUMENT); }
                     reasoning_seen = true;
                 }
                 "tool_calls" => {
@@ -631,7 +632,7 @@ pub fn validate_resume_layout(
                             Some(s) => s,
                             None => return Err(INVALID_ARGUMENT),
                         };
-                        if a.len() > 192_000 {
+                        if a.len() > MAX_HISTORY_BYTES {
                             return Err(INVALID_ARGUMENT);
                         }
                         args_seen = true;
@@ -708,7 +709,7 @@ pub fn validate_resume_layout(
                             Some(s) => s,
                             None => return Err(INVALID_ARGUMENT),
                         };
-                        if c.len() > 192_000 {
+                        if c.len() > MAX_HISTORY_BYTES {
                             return Err(INVALID_ARGUMENT);
                         }
                         content_seen = true;
@@ -869,7 +870,7 @@ pub fn validate_resume_arguments(
     arguments: &str,
     max_bytes: usize,
 ) -> Result<(), &'static str> {
-    if !(1..=192_000).contains(&max_bytes) {
+    if !(1..=MAX_HISTORY_BYTES).contains(&max_bytes) {
         return Err(INVALID_ARGUMENT);
     }
     if arguments.len() > max_bytes {
@@ -1176,7 +1177,7 @@ pub fn validate_resume(
     max_bytes: usize,
     max_tool_calls: usize,
 ) -> Result<(), &'static str> {
-    if max_bytes < 1 || max_bytes > 192_000 {
+    if max_bytes < 1 || max_bytes > MAX_HISTORY_BYTES {
         return Err(INVALID_ARGUMENT);
     }
     if max_tool_calls > 128 && max_tool_calls != usize::MAX {

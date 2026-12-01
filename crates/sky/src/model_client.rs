@@ -118,7 +118,7 @@ impl PartialOrd<Deadline> for Instant {
         }
     }
 }
-use crate::json::{JsonValue,Parser};use crate::sse;use crate::stream_turn::{self,Assembler,Turn};pub const ERR_INVALID_CONFIG:&str = "INVALID_CONFIG";pub const ERR_INVALID_ARGUMENT:&str = "INVALID_ARGUMENT";pub const ERR_MISSING_CREDENTIAL:&str = "MISSING_CREDENTIAL";pub const ERR_INVALID_CREDENTIAL:&str = "INVALID_CREDENTIAL";pub const ERR_REQUEST_OVERSIZE:&str = "REQUEST_OVERSIZE";pub const ERR_SECRET_LEAK:&str = "SECRET_LEAK";pub const ERR_CANCELLED:&str = "CANCELLED";pub const ERR_DEADLINE_EXCEEDED:&str = "DEADLINE_EXCEEDED";pub const ERR_NETWORK_ERROR:&str = "NETWORK_ERROR";pub const ERR_PROTOCOL_ERROR:&str = "PROTOCOL_ERROR";pub struct Config{base_url:String,port:u16,model:String,api_key_env:String,max_output_tokens:u64,reasoning_effort:Option<String>,omit_none_effort:bool,reasoning_routing:crate::reasoning_routing::Mode,reasoning_profile:Option<crate::reasoning_routing::Profile>,economy:crate::model_economy::Policy,}impl Config{pub fn parse(text:&str)-> Result<Config,String>{let json = Parser::new(text).map_err(|_| ERR_INVALID_CONFIG.to_string())? .parse().map_err(|_| ERR_INVALID_CONFIG.to_string())?;let obj = json.as_object().ok_or_else(|| ERR_INVALID_CONFIG.to_string())?;let mut base_url_val:Option<&str> = None;let mut model_val:Option<&str> = None;let mut api_key_env_val:Option<&str> = None;let mut max_output_tokens_val:Option<u64> = None;let mut reasoning_effort_val:Option<&str> = None;let mut economy_val = None;let mut omit_none_effort=None;let mut routing_val=None;let mut profile_val=None;for(k,v)in obj{match k.as_str(){
+use crate::json::{JsonValue,Parser};use crate::sse;use crate::stream_turn::{self,Assembler,Turn};pub const MAX_REQUEST_BODY_BYTES:usize = 768_000;pub const ERR_INVALID_CONFIG:&str = "INVALID_CONFIG";pub const ERR_INVALID_ARGUMENT:&str = "INVALID_ARGUMENT";pub const ERR_MISSING_CREDENTIAL:&str = "MISSING_CREDENTIAL";pub const ERR_INVALID_CREDENTIAL:&str = "INVALID_CREDENTIAL";pub const ERR_REQUEST_OVERSIZE:&str = "REQUEST_OVERSIZE";pub const ERR_SECRET_LEAK:&str = "SECRET_LEAK";pub const ERR_CANCELLED:&str = "CANCELLED";pub const ERR_DEADLINE_EXCEEDED:&str = "DEADLINE_EXCEEDED";pub const ERR_NETWORK_ERROR:&str = "NETWORK_ERROR";pub const ERR_PROTOCOL_ERROR:&str = "PROTOCOL_ERROR";pub struct Config{base_url:String,port:u16,model:String,api_key_env:String,max_output_tokens:u64,reasoning_effort:Option<String>,omit_none_effort:bool,reasoning_routing:crate::reasoning_routing::Mode,reasoning_profile:Option<crate::reasoning_routing::Profile>,economy:crate::model_economy::Policy,}impl Config{pub fn parse(text:&str)-> Result<Config,String>{let json = Parser::new(text).map_err(|_| ERR_INVALID_CONFIG.to_string())? .parse().map_err(|_| ERR_INVALID_CONFIG.to_string())?;let obj = json.as_object().ok_or_else(|| ERR_INVALID_CONFIG.to_string())?;let mut base_url_val:Option<&str> = None;let mut model_val:Option<&str> = None;let mut api_key_env_val:Option<&str> = None;let mut max_output_tokens_val:Option<u64> = None;let mut reasoning_effort_val:Option<&str> = None;let mut economy_val = None;let mut omit_none_effort=None;let mut routing_val=None;let mut profile_val=None;for(k,v)in obj{match k.as_str(){
     "omit_none_effort" => {
         if omit_none_effort.is_some() { return Err(ERR_INVALID_CONFIG.into()); }
         omit_none_effort = Some(v.as_bool().ok_or(ERR_INVALID_CONFIG)?);
@@ -156,7 +156,7 @@ pub(crate) fn complete_with_rejected_json(&self,messages:&JsonValue,tools:&JsonV
 *rejected = None;
 let deadline = deadline.into();check_cancel_and_deadline(cancel,deadline)?; let msgs_arr = messages.as_array().ok_or_else(|| ERR_INVALID_ARGUMENT.to_string())?;if msgs_arr.is_empty(){return Err(ERR_INVALID_ARGUMENT.to_string());}let _tools_arr = tools.as_array().ok_or_else(|| ERR_INVALID_ARGUMENT.to_string())?;   let (requested_effort,routing_rule)=crate::reasoning_routing::choose(self.config.reasoning_routing,self.config.reasoning_effort.as_deref(),reasoning_history);let resolved=self.config.resolve_effort(requested_effort);let effective_effort=resolved.effort;/*R0_BEGIN*/
     let body_size = validate_request_input(&self.config.model, messages, tools, self.config.max_output_tokens, effective_effort, &self.api_key)?;
-/*R0_END*/  let mut serialized_body = String::with_capacity(body_size);serialize_chat_body_into(&mut serialized_body,&self.config.model,messages,tools,self.config.max_output_tokens,effective_effort);if serialized_body.len()> 256_000{return Err(ERR_REQUEST_OVERSIZE.to_string());} if serialized_body.contains(&self.api_key){return Err(ERR_SECRET_LEAK.to_string());}  let routing_receipt=JsonValue::Object(vec![("event".into(),JsonValue::String("reasoning_route".into())),("request_bytes".into(),JsonValue::Number(serialized_body.len().to_string())),("model".into(),JsonValue::String(self.config.model.clone())),("requested_effort".into(),requested_effort.map(|v|JsonValue::String(v.into())).unwrap_or(JsonValue::Null)),("effective_effort".into(),effective_effort.map(|v|JsonValue::String(v.into())).unwrap_or(JsonValue::Null)),("status".into(),JsonValue::String(resolved.status.into())),("source".into(),JsonValue::String(resolved.source.into())),("rule".into(),JsonValue::String(routing_rule.into()))]);eprintln!("{}",serialize_request(&routing_receipt));
+/*R0_END*/  let mut serialized_body = String::with_capacity(body_size);serialize_chat_body_into(&mut serialized_body,&self.config.model,messages,tools,self.config.max_output_tokens,effective_effort);if serialized_body.len()> MAX_REQUEST_BODY_BYTES{return Err(ERR_REQUEST_OVERSIZE.to_string());} if serialized_body.contains(&self.api_key){return Err(ERR_SECRET_LEAK.to_string());}  let routing_receipt=JsonValue::Object(vec![("event".into(),JsonValue::String("reasoning_route".into())),("request_bytes".into(),JsonValue::Number(serialized_body.len().to_string())),("model".into(),JsonValue::String(self.config.model.clone())),("requested_effort".into(),requested_effort.map(|v|JsonValue::String(v.into())).unwrap_or(JsonValue::Null)),("effective_effort".into(),effective_effort.map(|v|JsonValue::String(v.into())).unwrap_or(JsonValue::Null)),("status".into(),JsonValue::String(resolved.status.into())),("source".into(),JsonValue::String(resolved.source.into())),("rule".into(),JsonValue::String(routing_rule.into()))]);eprintln!("{}",serialize_request(&routing_receipt));
         crate::telemetry::emit("model_request", &[
             ("model", JsonValue::String(self.config.model.clone())),
             ("request_bytes", crate::telemetry::number(serialized_body.len())),
@@ -413,11 +413,11 @@ fn calculate_request_body_size(
                 Ok(n.len())
             }
             JsonValue::String(s) => {
-                if s.len() > 256_000 {
+                if s.len() > MAX_REQUEST_BODY_BYTES {
                     return Err(ERR_INVALID_ARGUMENT.to_string());
                 }
                 let esc = escaped_string_size(s)?;
-                if esc > 256_000 {
+                if esc > MAX_REQUEST_BODY_BYTES {
                     return Err(ERR_REQUEST_OVERSIZE.to_string());
                 }
                 Ok(esc)
@@ -427,13 +427,13 @@ fn calculate_request_body_size(
                 for (i, elem) in arr.iter().enumerate() {
                     if i > 0 {
                         sz = sz.checked_add(1).ok_or_else(|| ERR_REQUEST_OVERSIZE.to_string())?;
-                        if sz > 256_000 {
+                        if sz > MAX_REQUEST_BODY_BYTES {
                             return Err(ERR_REQUEST_OVERSIZE.to_string());
                         }
                     }
                     let elem_sz = check_bounds_and_size(elem, depth + 1, total_entries)?;
                     sz = sz.checked_add(elem_sz).ok_or_else(|| ERR_REQUEST_OVERSIZE.to_string())?;
-                    if sz > 256_000 {
+                    if sz > MAX_REQUEST_BODY_BYTES {
                         return Err(ERR_REQUEST_OVERSIZE.to_string());
                     }
                 }
@@ -447,22 +447,22 @@ fn calculate_request_body_size(
                     }
                     if i > 0 {
                         sz = sz.checked_add(1).ok_or_else(|| ERR_REQUEST_OVERSIZE.to_string())?;
-                        if sz > 256_000 {
+                        if sz > MAX_REQUEST_BODY_BYTES {
                             return Err(ERR_REQUEST_OVERSIZE.to_string());
                         }
                     }
                     let k_esc = escaped_string_size(k)?;
                     sz = sz.checked_add(k_esc).ok_or_else(|| ERR_REQUEST_OVERSIZE.to_string())?;
-                    if sz > 256_000 {
+                    if sz > MAX_REQUEST_BODY_BYTES {
                         return Err(ERR_REQUEST_OVERSIZE.to_string());
                     }
                     sz = sz.checked_add(1).ok_or_else(|| ERR_REQUEST_OVERSIZE.to_string())?; // ':'
-                    if sz > 256_000 {
+                    if sz > MAX_REQUEST_BODY_BYTES {
                         return Err(ERR_REQUEST_OVERSIZE.to_string());
                     }
                     let val_sz = check_bounds_and_size(val, depth + 1, total_entries)?;
                     sz = sz.checked_add(val_sz).ok_or_else(|| ERR_REQUEST_OVERSIZE.to_string())?;
-                    if sz > 256_000 {
+                    if sz > MAX_REQUEST_BODY_BYTES {
                         return Err(ERR_REQUEST_OVERSIZE.to_string());
                     }
                 }
@@ -489,22 +489,22 @@ fn calculate_request_body_size(
     let mut add_field = |key: &str, val_size: usize| -> Result<(), String> {
         if field_count > 0 {
             root_size = root_size.checked_add(1).ok_or_else(|| ERR_REQUEST_OVERSIZE.to_string())?;
-            if root_size > 256_000 {
+            if root_size > MAX_REQUEST_BODY_BYTES {
                 return Err(ERR_REQUEST_OVERSIZE.to_string());
             }
         }
         field_count += 1;
         let k_esc = escaped_string_size(key)?;
         root_size = root_size.checked_add(k_esc).ok_or_else(|| ERR_REQUEST_OVERSIZE.to_string())?;
-        if root_size > 256_000 {
+        if root_size > MAX_REQUEST_BODY_BYTES {
             return Err(ERR_REQUEST_OVERSIZE.to_string());
         }
         root_size = root_size.checked_add(1).ok_or_else(|| ERR_REQUEST_OVERSIZE.to_string())?; // ':'
-        if root_size > 256_000 {
+        if root_size > MAX_REQUEST_BODY_BYTES {
             return Err(ERR_REQUEST_OVERSIZE.to_string());
         }
         root_size = root_size.checked_add(val_size).ok_or_else(|| ERR_REQUEST_OVERSIZE.to_string())?;
-        if root_size > 256_000 {
+        if root_size > MAX_REQUEST_BODY_BYTES {
             return Err(ERR_REQUEST_OVERSIZE.to_string());
         }
         Ok(())
@@ -523,7 +523,7 @@ fn calculate_request_body_size(
     add_field("stream_options", stream_options_size)?;
     add_field("tools", tools_size)?;
 
-    if root_size > 256_000 {
+    if root_size > MAX_REQUEST_BODY_BYTES {
         return Err(ERR_REQUEST_OVERSIZE.to_string());
     }
 
@@ -641,7 +641,7 @@ mod tests {
         assert!(validate_json_number("-0.5e-10").is_ok());
 
         // Bounded check oversize
-        let large_str = "a".repeat(256_001);
+        let large_str = "a".repeat(MAX_REQUEST_BODY_BYTES + 1);
         let msgs = JsonValue::Array(vec![JsonValue::String(large_str)]);
         assert!(calculate_request_body_size("m", &msgs, &JsonValue::Array(vec![]), 10, None).is_err());
     }

@@ -106,6 +106,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "create",
                 "check",
                 "check-timeout",
+                "max-context-bytes",
                 "task",
                 "task-file",
                 "cancel-file",
@@ -169,6 +170,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "check",
                 "check-input",
                 "check-timeout",
+                "max-context-bytes",
                 "max-jobs",
                 "max-parallel",
                 "engine",
@@ -213,6 +215,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "check",
                 "check-input",
                 "check-timeout",
+                "max-context-bytes",
                 "max-jobs",
                 "max-parallel",
                 "engine",
@@ -419,6 +422,7 @@ options:
   --write PATH                 existing writable file (repeatable)
   --create PATH                permitted new file (repeatable)
   --check-timeout 1..120       per-check timeout in seconds (default: 120)
+  --max-context-bytes 1..512000  worker context budget in bytes (default: 192000)
   --apply                      apply the verified candidate to the project
   --engine ENGINE              installed engine or explicit host
   --scoped                     snapshot only declared inputs

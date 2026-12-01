@@ -806,7 +806,7 @@ pub fn run_with_feedback(
     if (limits.max_turns != 0 && (limits.max_turns < 1 || limits.max_turns > 40))
         || (limits.max_tool_calls != usize::MAX && limits.max_tool_calls > 128)
         || limits.max_context_bytes < 1
-        || limits.max_context_bytes > 192_000
+        || limits.max_context_bytes > crate::sealed::MAX_CONTEXT_BUDGET as usize
     {
         return Outcome {
             messages: JsonValue::Array(Vec::new()),
@@ -972,7 +972,7 @@ pub fn run_with_feedback(
                 call,
                 res,
                 &tools.prepared().authority().draft.checks,
-                192_000,
+                limits.max_context_bytes,
             ) {
                 turns_record.push(turn_outcome);
                 let return_msgs = if e == PROTOCOL_ERROR {
@@ -1412,7 +1412,7 @@ pub fn run_resume(
     if let Err(e) = crate::model_tool_result::validate_public_history(
         &messages,
         &session.tools().prepared().authority().draft.checks,
-        192_000,
+        crate::sealed::MAX_CONTEXT_BUDGET as usize,
     ) {
         session.close();
         return Outcome {
@@ -1582,7 +1582,7 @@ pub fn run_resume(
                 call,
                 res,
                 &session.tools().prepared().authority().draft.checks,
-                192_000,
+                crate::sealed::MAX_CONTEXT_BUDGET as usize,
             ) {
                 session.close();
                 turns_record.push(turn_outcome);

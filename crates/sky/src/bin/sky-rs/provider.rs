@@ -13,7 +13,7 @@ use sky::json::{self, JsonValue};
 use super::net;
 
 const MAX_HEADER: usize = 16 * 1024;
-const MAX_REQUEST: usize = 512_000;
+const MAX_REQUEST: usize = 1_024_000;
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 const MAX_TURNS: usize = 32;
 // Matches the worker's standard turn budget: the bridge must not cut off a

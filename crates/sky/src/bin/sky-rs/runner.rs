@@ -79,6 +79,20 @@ fn parse_check_timeout(opts: &Opts) -> Result<u64, String> {
     Ok(timeout)
 }
 
+fn parse_max_context_bytes(opts: &Opts) -> Result<u64, String> {
+    let max = sky::sealed::MAX_CONTEXT_BUDGET;
+    let value: u64 = match opts.one("max-context-bytes") {
+        None => sky::sealed::DEFAULT_CONTEXT_BUDGET,
+        Some(raw) => raw
+            .parse()
+            .map_err(|_| "--max-context-bytes must be an integer")?,
+    };
+    if !(1..=max).contains(&value) {
+        return Err(format!("--max-context-bytes must be in 1..{max}"));
+    }
+    Ok(value)
+}
+
 fn decode_task_stdin(bytes: &[u8]) -> Result<String, String> {
     if bytes.len() > 4000 {
         return Err("Task input exceeds 4000 UTF-8 bytes".into());
@@ -262,6 +276,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     }
     let started = Instant::now();
     let timeout = parse_check_timeout(opts)?;
+    let max_context_bytes = parse_max_context_bytes(opts)?;
     let project = PathBuf::from(opts.one("project").ok_or("--project is required")?);
     let project =
         fs::canonicalize(&project).map_err(|e| format!("--project does not resolve: {e}"))?;
@@ -426,7 +441,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         &contract::selection_document(&project, &baseline_pairs, selection.snapshot_scope(), &commands, engine),
     )?;
 
-    let docs = contract::build(
+    let docs = contract::build_with_context(
         &selection.names(),
         &scope.writable,
         &commands,
@@ -434,6 +449,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         task.unwrap_or(&goal),
         task_file.unwrap_or("user"),
         &goal,
+        max_context_bytes,
     )?;
     util::save_json_unsynced(&run.join("draft.json"), &docs.draft.to_json_value())?;
     util::save_json_unsynced(&run.join("operator.json"), &docs.policy.to_json_value())?;
@@ -503,7 +519,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         }
     }
 
-    let mut request = contract::request(task_text);
+    let mut request = contract::request_with_context(task_text, max_context_bytes);
     if let Some(control) = opts.one("parent-feedback-control") {
         if !cfg!(feature = "study-parent-feedback") {
             return Err("Build sky-rs with study-parent-feedback".into());
@@ -1616,7 +1632,7 @@ fn worker_observations(
                 if let Some(size) = event
                     .get("request_bytes")
                     .and_then(JsonValue::as_u64)
-                    .filter(|size| (1..=256_000).contains(size))
+                    .filter(|size| (1..=sky::model_client::MAX_REQUEST_BODY_BYTES as u64).contains(size))
                 {
                     measured = measured.saturating_add(1);
                     total = total.saturating_add(size);
@@ -1649,7 +1665,7 @@ fn worker_observations(
                 let limit = event.get("limit_bytes").and_then(JsonValue::as_u64);
                 let history = event.get("history_bytes").and_then(JsonValue::as_u64);
                 if let (Some(limit), Some(history)) = (limit, history) {
-                    if history <= limit && limit <= 192_000 {
+                    if history <= limit && limit <= sky::sealed::MAX_CONTEXT_BUDGET {
                         diagnostic = Some(obj(vec![
                             ("stage", s("append_tool_history")),
                             ("limit_bytes", n(limit)),

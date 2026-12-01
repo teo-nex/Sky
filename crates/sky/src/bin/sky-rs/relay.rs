@@ -154,7 +154,7 @@ impl Relay {
     }
 
     pub fn request(&self, body: Vec<u8>) -> Result<(u16, Vec<u8>), u16> {
-        if body.len() > 256_000 {
+        if body.len() > sky::model_client::MAX_REQUEST_BODY_BYTES {
             return Err(413);
         }
         let (tx, rx) = mpsc::channel();

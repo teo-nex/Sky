@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sky-rs");
@@ -15,6 +16,8 @@ const BIN: &str = env!("CARGO_BIN_EXE_sky-rs");
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -22,7 +25,7 @@ impl Fixture {
         let path = std::env::temp_dir()
             .canonicalize()
             .unwrap()
-            .join(format!("sky-image-{}-{nonce}", std::process::id()));
+            .join(format!("sky-image-{}-{nonce}-{sequence}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }

@@ -1,10 +1,10 @@
 # Standalone Rust client
 
-`sky-rs` is the user-facing binary in Sky Beta 4.8.5. Install it into a **new** prefix. It contains the launcher, worker, provider adapters, checks and MCP server. No bundled Python, `sky.py`, or separate Sky core executable is required. Python is a project dependency only when a selected check uses it. Do not install this binary over a packaged beta installation or point its uninstaller at one.
+`sky-rs` is the user-facing binary in the standalone Sky beta. Install it into a **new** prefix. It contains the launcher, worker, provider adapters, checks and MCP server. No bundled Python, `sky.py`, or separate Sky core executable is required. Python is a project dependency only when a selected check uses it. Do not install this binary over a packaged beta installation or point its uninstaller at one.
 
 ## Build and install
 
-Download the archive for your OS from the [GitHub release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.5), verify it against the release SHA256SUMS, then extract it. Run `./sky-rs install --prefix "$HOME/.sky-native"` (on Windows PowerShell, `.\sky-rs.exe install --prefix "$env:USERPROFILE\.sky-native"`).
+Download the archive for your OS from the [GitHub release](https://github.com/teo-nex/Sky/releases/latest), verify it against the release SHA256SUMS, then extract it. Run `./sky-rs install --prefix "$HOME/.sky-native"` (on Windows PowerShell, `.\sky-rs.exe install --prefix "$env:USERPROFILE\.sky-native"`).
 
 To build from source, use a current stable Rust toolchain:
 

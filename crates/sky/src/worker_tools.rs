@@ -616,9 +616,9 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
                         self.session.gate.close();
                         self.poisoned = true;
                         return error_response(Some(id), INTEGRITY_ERROR);
-                    } else if err == checks::CHECK_BACKEND_FAILED {
+                    } else if err == checks::CHECK_BACKEND_FAILED || err == checks::CHECK_EXECUTABLE_MISSING {
                         self.session.gate.close();
-                        return error_response(Some(id), checks::CHECK_BACKEND_FAILED);
+                        return error_response(Some(id), &err);
                     } else if err == checks::UNSUPPORTED_CHECK_CAPABILITY {
                         return error_response(Some(id), UNSUPPORTED_COMMAND_CAPABILITY);
                     } else if err == checks::CHECK_DENIED {

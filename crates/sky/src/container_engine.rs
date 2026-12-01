@@ -30,12 +30,13 @@ const OUTER_SLACK: Duration = Duration::from_secs(10);
 // its own before that point is not a timeout.
 const TIMEOUT_MARGIN: f64 = 0.05;
 
-const CHECK: &str = r#"set -eu
+const BOUNDARY_PROBE: &str = r#"set -eu
 umask 077
 printf '%s\n' 'SKY-PROBE-v1-BEGIN'
 cat /proc/self/status
-printf '%s\n' 'SKY-PROBE-v1-END'
-mkdir -p /work/project /work/home /work/tmp /work/cargo
+printf '%s\n' 'SKY-PROBE-v1-END'"#;
+
+const CHECK: &str = r#"mkdir -p /work/project /work/home /work/tmp /work/cargo
 cd /work/project
 tar -xf -
 if test -d /opt/sky/cargo/registry; then cp -R /opt/sky/cargo/registry /work/cargo/; fi
@@ -43,6 +44,20 @@ if test -f /opt/sky/node-deps/project.sha256 && sha256sum -c /opt/sky/node-deps/
     ln -s /opt/sky/node-deps/project/node_modules node_modules
 fi
 exec "$@" </dev/null"#;
+
+// Only inspect the fixed PATH. A shell builtin/alias may be reported by
+// command -v even when raw exec cannot launch it. Never run the check itself.
+const CHECK_EXECUTABLES: &str = r#"IFS=:
+i=0
+for tool do
+    found=0
+    for dir in $PATH; do
+        if test -f "$dir/$tool" && test -x "$dir/$tool"; then found=1; break; fi
+    done
+    if test "$found" -eq 0; then printf 'missing %s\n' "$i"; exit 42; fi
+    i=$((i + 1))
+done
+printf 'available\n'"#;
 
 // Pinned container environment. PATH resolution inside the container must
 // never depend on workspace content or mutable image defaults, so the exact
@@ -654,6 +669,7 @@ fn create_argv(
     id: &str,
     inner_seconds: f64,
     row_argv: &[String],
+    script: &str,
 ) -> (Vec<String>, Vec<String>) {
     let mut create = args(&[
         "create",
@@ -711,7 +727,7 @@ fn create_argv(
         &format!("{inner_seconds}"),
         "/bin/sh",
         "-c",
-        CHECK,
+        &format!("{BOUNDARY_PROBE}\n{script}"),
         "sky-check",
     ]);
     command.extend(row_argv.iter().cloned());
@@ -981,12 +997,76 @@ enum Outcome {
     Expired { out: Vec<u8>, err: Vec<u8>, raw_outer_end: Instant },
 }
 
+/// Resolve declared raw executables in one restricted container. Shell
+/// programs are checked by name; their arguments and project scripts are
+/// intentionally left to normal verification.
+pub fn missing_check_executable<'a>(
+    rows: &'a [PolicyRow],
+    paths: &CommandPaths,
+    cancel: &AtomicBool,
+    deadline: Deadline,
+    profile: &Path,
+) -> Result<Option<&'a PolicyRow>, String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut candidates = Vec::new();
+    for row in rows {
+        let Some(tool) = row.argv.first() else {
+            return Err("Invalid OCI command".into());
+        };
+        if !crate::builtin_check::supported(&row.argv)
+            && !tool.contains(['/', '\\'])
+            && seen.insert(tool)
+        {
+            candidates.push(row);
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let probe = PolicyRow {
+        id: "check-executables".into(),
+        cwd: ".".into(),
+        timeout: 30,
+        argv: candidates.iter().map(|row| row.argv[0].clone()).collect(),
+    };
+    let receipt = execute_profile_mode(&probe, paths, cancel, deadline, profile, true)?;
+    if receipt.timed_out {
+        return Err("CHECK_TIMEOUT".into());
+    }
+    if !receipt.output_truncated {
+        if receipt.exit_code == Some(0) && receipt.stdout == "available\n" {
+            return Ok(None);
+        }
+        if receipt.exit_code == Some(42) {
+            if let Some(row) = receipt.stdout.strip_prefix("missing ")
+                .and_then(|s| s.strip_suffix('\n'))
+                .and_then(|s| s.parse::<usize>().ok())
+                .and_then(|index| candidates.get(index))
+            {
+                return Ok(Some(*row));
+            }
+        }
+    }
+    Err("Invalid OCI executable preflight result".into())
+}
+
 pub fn execute_profile(
     row: &PolicyRow,
     paths: &CommandPaths,
     cancel: &AtomicBool,
     deadline: Deadline,
     file: &Path,
+) -> Result<CommandReceipt, String> {
+    execute_profile_mode(row, paths, cancel, deadline, file, false)
+}
+
+fn execute_profile_mode(
+    row: &PolicyRow,
+    paths: &CommandPaths,
+    cancel: &AtomicBool,
+    deadline: Deadline,
+    file: &Path,
+    probe_executables: bool,
 ) -> Result<CommandReceipt, String> {
     if !paths.extra_read.is_empty()
         || row.cwd != "."
@@ -1061,7 +1141,11 @@ pub fn execute_profile(
     let name = format!("sky-{}", &owner[..24]);
 
     let run = || -> Result<Outcome, String> {
-        let archive = crate::container_input::archive(&paths.workspace)?;
+        let archive = if probe_executables {
+            Vec::new()
+        } else {
+            crate::container_input::archive(&paths.workspace)?
+        };
         // Charge image preflight, archiving and creation against the row
         // budget exactly like the Python helper charges environment setup.
         if Instant::now() >= op_end {
@@ -1100,8 +1184,9 @@ pub fn execute_profile(
             return Err("ROW_TIMEOUT".into());
         }
         let inner = remaining;
+        let script = if probe_executables { CHECK_EXECUTABLES } else { CHECK };
         let (create, expected_cmd) =
-            create_argv(&engine.kind, &name, &owner, &arch, &id, inner, &row.argv);
+            create_argv(&engine.kind, &name, &owner, &arch, &id, inner, &row.argv, script);
 
         let created = run_capture(
             cli_command(&engine, cli_home),
@@ -1327,6 +1412,36 @@ pub fn execute_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_probe_uses_real_path_entries_and_reports_first_missing_tool() {
+        let run = |names: &[&str]| {
+            Command::new("/bin/sh").args(["-c", CHECK_EXECUTABLES, "sky-check"])
+                .args(names).env_clear().env("PATH", "/bin:/usr/bin").output().unwrap()
+        };
+        let available = run(&["sh", "ls"]);
+        assert_eq!(available.status.code(), Some(0));
+        assert_eq!(available.stdout, b"available\n");
+        // "cd" is a shell builtin, so use ":" which has no executable of its
+        // own on platforms that do ship an external cd.
+        let missing = run(&["sh", ":", "also-missing"]);
+        assert_eq!(missing.status.code(), Some(42));
+        assert_eq!(missing.stdout, b"missing 1\n");
+    }
+
+    #[test]
+    fn internal_and_project_checks_do_not_require_an_image_probe() {
+        let rows: Vec<_> = [["sky-file-check", "markdown", "README.md"].as_slice(), &["./gradlew"]]
+            .iter().map(|args| PolicyRow {
+                id: "check".into(), argv: args.iter().map(|s| s.to_string()).collect(),
+                cwd: ".".into(), timeout: 1,
+            }).collect();
+        let paths = CommandPaths { workspace: PathBuf::new(), scratch: PathBuf::new(), extra_read: vec![] };
+        let result = missing_check_executable(&rows, &paths, &AtomicBool::new(false),
+            Deadline::Unlimited, Path::new("nonexistent-engine.json"));
+        assert_eq!(result, Ok(None));
+    }
 
     #[test]
     fn test_rfc3339_seconds_parser() {

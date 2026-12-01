@@ -419,6 +419,7 @@ type SharedOutput = Arc<Mutex<io::Stdout>>;
 struct TerminalWaiter {
     rpc_id: JsonValue,
     out: SharedOutput,
+    summary_only: bool,
 }
 
 struct JobEntry {
@@ -637,8 +638,7 @@ fn ascii_json_len(compact_unicode: &str) -> usize {
 
 fn terminal_result(entry: &JobEntry, installation: &str, legacy_final: bool, return_file: Option<&str>) -> JsonValue {
     let (final_record, artifact) = checked_delivery(entry, installation, return_file)
-        .map(|(record, artifact)| (record.into_owned(), artifact))
-        .unwrap_or((JsonValue::Null, None));
+        .unwrap_or((Cow::Owned(JsonValue::Null), None));
     let state = final_record
         .get("state")
         .and_then(JsonValue::as_str)
@@ -689,7 +689,7 @@ fn terminal_result(entry: &JobEntry, installation: &str, legacy_final: bool, ret
     if legacy_final {
         // The first Rust standalone client consumed the receipt under `final`.
         // Keep that compatibility field outside the Python summary byte count.
-        fields.push(("final".to_string(), final_record));
+        fields.push(("final".to_string(), final_record.into_owned()));
     }
     JsonValue::Object(fields)
 }
@@ -752,6 +752,10 @@ pub fn tools_list_json() -> JsonValue {
             ),
         ])
     };
+    let summary_prop = || object(vec![
+        ("type", JsonValue::String("boolean".into())),
+        ("description", JsonValue::String("Use true for status, candidate identity, checks and any requested inline artifact without the full worker record.".into())),
+    ]);
     let lifecycle = |name: &str, desc: &str| {
         tool_schema(name, desc, vec![("request_id".into(), id_prop())], &["request_id"])
     };
@@ -793,7 +797,7 @@ pub fn tools_list_json() -> JsonValue {
             tool_schema(
                 "sky_run",
                 &codex_terminal_call("Submit one coding worker and wait for its terminal status and candidate. If the task fits the configured scope and checks, call directly; the worker reads the source. request_id is idempotent. The candidate is never applied automatically."),
-                vec![("request_id".into(), id_prop()), ("task".into(), task_prop())],
+                vec![("request_id".into(), id_prop()), ("task".into(), task_prop()), ("summary_only".into(), summary_prop())],
                 &["request_id", "task"],
             ),
             tool_schema(
@@ -801,6 +805,7 @@ pub fn tools_list_json() -> JsonValue {
                 &codex_terminal_call("Delegate a related set of fixes in one call and wait for one verified candidate. Provide ordered steps on the same project. A single worker follows them in one workspace with the configured scope and checks. Combined steps including numbering must fit 1000 characters. Use this for related fixes and stop after the terminal result. The candidate is never applied automatically."),
                 vec![
                     ("request_id".into(), id_prop()),
+                    ("summary_only".into(), summary_prop()),
                     (
                         "steps".into(),
                         object(vec![
@@ -1889,7 +1894,7 @@ fn complete_job(
             let waiter = entry.waiting.take();
             let result = waiter
                 .as_ref()
-                .map(|_| terminal_result(entry, &installation, true, return_file.as_deref()));
+                .map(|caller| terminal_result(entry, &installation, !caller.summary_only, return_file.as_deref()));
             waiter.zip(result)
         } else {
             None
@@ -2073,16 +2078,26 @@ fn spawn_job_thread(
 
 // ---- Tool admission and lifecycle handlers.
 
-fn submission_from_arguments(name: &str, args: &JsonValue) -> Result<(String, String), String> {
+fn summary_only(args: &JsonValue) -> Result<bool, String> {
+    match args.get("summary_only") {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or_else(|| "summary_only must be a boolean".into()),
+    }
+}
+
+fn submission_from_arguments(name: &str, args: &JsonValue) -> Result<(String, String, bool), String> {
     let rows = args.as_object().ok_or("Expected object tool arguments")?;
+    let has_format = matches!(name, "sky_run" | "sky_run_plan") && args.get("summary_only").is_some();
+    let expected_fields = 2 + usize::from(has_format);
+    let compact = has_format && summary_only(args)?;
     let ident = args
         .get("request_id")
         .and_then(JsonValue::as_str)
         .ok_or("Missing request_id")?
         .to_string();
     if name == "sky_run_plan" {
-        if rows.len() != 2 || !rows.iter().any(|(k, _)| k == "steps") {
-            return Err("Only request_id and steps are accepted; scope/model/checks cannot be overridden".into());
+        if rows.len() != expected_fields || !rows.iter().any(|(k, _)| k == "steps") {
+            return Err("Expected request_id, steps and optional summary_only; scope/model/checks cannot be overridden".into());
         }
         let steps = args
             .get("steps")
@@ -2103,17 +2118,17 @@ fn submission_from_arguments(name: &str, args: &JsonValue) -> Result<(String, St
                 "Task must contain 1–{MAX_TASK_CHARS} Unicode characters of nonblank text, without NUL"
             ));
         }
-        return Ok((ident, task));
+        return Ok((ident, task, compact));
     }
-    if rows.len() != 2 || !rows.iter().any(|(k, _)| k == "task") {
-        return Err("Only request_id and task are accepted; scope/model/checks cannot be overridden".into());
+    if rows.len() != expected_fields || !rows.iter().any(|(k, _)| k == "task") {
+        return Err("Unexpected submission fields; scope/model/checks cannot be overridden".into());
     }
     let task = args
         .get("task")
         .and_then(JsonValue::as_str)
         .ok_or("Missing task")?
         .to_string();
-    Ok((ident, task))
+    Ok((ident, task, compact))
 }
 
 fn submit_job(
@@ -2224,7 +2239,7 @@ fn terminal_tool_call(
     if guard.closing {
         return Err("Server is closing".into());
     }
-    let (ident, task) = submission_from_arguments(name, args)?;
+    let (ident, task, summary_only) = submission_from_arguments(name, args)?;
     submit_job(shared, &mut guard, &ident, &task)?;
     let return_file = guard.policy.raw.get("return_file").and_then(JsonValue::as_str).map(str::to_owned);
     let entry = guard
@@ -2232,12 +2247,12 @@ fn terminal_tool_call(
         .get_mut(&ident)
         .ok_or("Unknown request identity")?;
     if entry.final_receipt.is_some() {
-        return Ok(Some(terminal_result(entry, &install, true, return_file.as_deref())));
+        return Ok(Some(terminal_result(entry, &install, !summary_only, return_file.as_deref())));
     }
     if entry.waiting.is_some() {
         return Err("A caller already awaits this job; use sky_status or sky_result".into());
     }
-    entry.waiting = Some(TerminalWaiter { rpc_id, out });
+    entry.waiting = Some(TerminalWaiter { rpc_id, out, summary_only });
     Ok(None)
 }
 
@@ -2310,7 +2325,7 @@ fn handle_tool_call(
             if guard.closing {
                 return Err("Server is closing".into());
             }
-            let (ident, task) = submission_from_arguments(name, args)?;
+            let (ident, task, _) = submission_from_arguments(name, args)?;
             submit_job(shared, &mut guard, &ident, &task)?;
             Ok(job_status_json(&guard.jobs[&ident], &install))
         }
@@ -2329,17 +2344,12 @@ fn handle_tool_call(
             Ok(job_status_json(entry, &install))
         }
         "sky_result" => {
-            let summary_only = match args.get("summary_only") {
-                None => false,
-                Some(value) => value
-                    .as_bool()
-                    .ok_or("summary_only must be a boolean")?,
-            };
+            let summary_only = summary_only(args)?;
             let ident = args
                 .get("request_id")
                 .and_then(JsonValue::as_str)
                 .ok_or("Unknown request identity")?;
-            if !exact_keys(args, if summary_only || args.get("summary_only").is_some() {
+            if !exact_keys(args, if args.get("summary_only").is_some() {
                 &["request_id", "summary_only"]
             } else {
                 &["request_id"]
@@ -2801,7 +2811,8 @@ mod tests {
             .and_then(|s| s.get("properties"))
             .and_then(JsonValue::as_object)
             .unwrap();
-        assert_eq!(run_props.len(), 2);
+        assert_eq!(run_props.len(), 3);
+        assert!(run_props.iter().any(|(key, _)| key == "summary_only"));
         assert!(run_props.iter().any(|(key, _)| key == "request_id"));
         assert!(run_props.iter().any(|(key, _)| key == "task"));
         let plan_props = by_name("sky_run_plan")
@@ -2809,7 +2820,8 @@ mod tests {
             .and_then(|s| s.get("properties"))
             .and_then(JsonValue::as_object)
             .unwrap();
-        assert_eq!(plan_props.len(), 2);
+        assert_eq!(plan_props.len(), 3);
+        assert!(plan_props.iter().any(|(key, _)| key == "summary_only"));
         assert!(plan_props.iter().any(|(key, _)| key == "steps"));
     }
 

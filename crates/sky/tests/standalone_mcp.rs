@@ -136,7 +136,10 @@ fn delegate_raw(entry: &JsonValue, id: &str) -> (JsonValue, String) {
 }
 
 fn delegate(entry: &JsonValue, id: &str) -> JsonValue {
-    let (result, line) = delegate_raw(entry, id);
+    parsed_receipt(delegate_raw(entry, id))
+}
+
+fn parsed_receipt((result, line): (JsonValue, String)) -> JsonValue {
     assert_eq!(
         result.get("isError").unwrap().as_bool(),
         Some(false),
@@ -202,7 +205,7 @@ fn registered_worker_verifies_a_candidate_and_rejects_changed_pins() {
     assert_eq!(connection.get("model_calls").unwrap().as_u64(), Some(0));
     let entry = connection.get("mcp").unwrap();
     let model = thread::spawn(move || {
-        for turn in 0..2 {
+        for turn in [0, 1, 0, 1] {
             let (stream, _) = listener.accept().unwrap();
             answer_turn(stream, turn);
         }
@@ -216,7 +219,6 @@ fn registered_worker_verifies_a_candidate_and_rejects_changed_pins() {
         Some("SUCCEEDED"),
         "{final_record:?}"
     );
-    model.join().unwrap();
     let receipt = final_record.get("result").unwrap();
     let (status, _) = fixed_call(entry, "sky_status", r#"{"request_id":"first"}"#);
     let status_text = status.get("content").unwrap().as_array().unwrap()[0].get("text").unwrap().as_str().unwrap();
@@ -236,6 +238,35 @@ fn registered_worker_verifies_a_candidate_and_rejects_changed_pins() {
     assert!(final_record.get("result").unwrap().get("verified_artifact").is_none());
     assert!(!project.join("answer.md").exists());
     eprintln!("standalone MCP accepted task: {:?}", start.elapsed());
+
+    // The blocking plan's first response is compact. Changing only the delivery
+    // format on replay reads the same verified candidate without another worker.
+    let plan = r#"{"request_id":"compact","steps":["Create answer.md containing OK"],"summary_only":true}"#;
+    let compact = parsed_receipt(fixed_call(entry, "sky_run_plan", plan));
+    model.join().unwrap();
+    assert_eq!(compact.get("state").and_then(JsonValue::as_str), Some("SUCCEEDED"));
+    assert!(compact.get("final").is_none());
+    let full = parsed_receipt(fixed_call(entry, "sky_run_plan", &plan.replace(":true", ":false")));
+    assert!(full.get("final").unwrap().get("result").is_some());
+    for key in ["request_id", "candidate", "candidate_revision", "candidate_receipt_sha256",
+                "run_id", "usage", "checks", "verified_artifact", "evidence_directory"] {
+        assert_eq!(compact.get(key).unwrap(), full.get(key).unwrap(), "{key}");
+    }
+    let same_task = r#"{"request_id":"first","task":"Create answer.md containing OK","summary_only":true}"#;
+    let compact_run = parsed_receipt(fixed_call(entry, "sky_run", same_task));
+    assert!(compact_run.get("final").is_none());
+    assert_eq!(compact_run.get("verified_artifact").unwrap(), artifact);
+    for name in ["sky_run", "sky_run_plan", "sky_submit"] {
+        let args = if name == "sky_run_plan" { plan } else { same_task };
+        let invalid = if name == "sky_submit" { args.to_owned() } else { args.replace(":true", ":1") };
+        assert_eq!(fixed_call(entry, name, &invalid).0.get("isError").and_then(JsonValue::as_bool), Some(true));
+    }
+    fs::write(candidate.join("answer.md"), "changed after verification").unwrap();
+    let failed = parsed_receipt(fixed_call(entry, "sky_run", same_task));
+    assert_eq!(failed.get("state").and_then(JsonValue::as_str), Some("FAILED"));
+    assert!(failed.get("error").unwrap().as_str().unwrap().contains("CANDIDATE_INVALIDATED"));
+    assert_eq!(failed.get("evidence_directory"), reply.get("evidence_directory"));
+    assert!(failed.get("verified_artifact").is_none() && failed.get("final").is_none());
 
     assert_eq!(fs::read(candidate.join("build/rules.md")).unwrap(), b"Use OK");
     fs::write(project.join("build/rules.md"), "changed").unwrap();

@@ -668,7 +668,7 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                             "capabilities",
                             util::obj(vec![("tools", util::obj(vec![]))]),
                         ),
-                        ("instructions", util::s(guide_with_model(&base))),
+                        ("instructions", util::s("Use sky_delegate for a project task and wait for its terminal receipt.")),
                     ]),
                 )
             }

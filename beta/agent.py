@@ -205,6 +205,16 @@ def plan_submission(args):
     task = '\n'.join(f'{index}. {validate_task(step).strip()}' for index, step in enumerate(steps, 1))
     return {'request_id': args['request_id'], 'task': validate_task(task)}
 
+def terminal_submission(name, args):
+    if name == 'sky_delegate':
+        return args
+    # The Python launcher already returns its compact receipt for every blocking call.
+    if 'summary_only' in args:
+        if not isinstance(args['summary_only'], bool):
+            raise ValueError('summary_only must be a boolean')
+        args = {key: value for key, value in args.items() if key != 'summary_only'}
+    return plan_submission(args) if name == 'sky_run_plan' else args
+
 
 def under_build(name):
     return any(part.casefold() == 'build' for part in name.split('/')[:-1])
@@ -898,17 +908,18 @@ def tools(parent_feedback=False, handoff_only=False, session_projects=False):
                   'decision':{'type':'string','enum':['accept','revise','reject']},'feedback':{'type':'string','maxLength':16000}},
                  ['request_id','round','request_sha256','decision','feedback'])])
     else:
+        summary = {'type': 'boolean', 'description': 'Return the compact terminal receipt. This launcher already uses it by default.'}
         result.append(tool('sky_run', 'Submit one coding worker and wait for its terminal status and candidate. '
                            'Use this single call for routine delegation; request_id is idempotent. '
                            'The candidate is never applied automatically. ' + CODEX_TERMINAL_CALL,
-                           submission, ['request_id', 'task']))
+                           {**submission, 'summary_only': summary}, ['request_id', 'task']))
         result.append(tool('sky_run_plan',
                            'Delegate a related set of fixes in one call and wait for one verified candidate. '
                            'Provide ordered steps on the same project. A single worker follows them in one workspace '
                            'with the configured scope and checks. Combined steps including numbering must fit '
                            '1000 characters. Use this for related fixes and stop after the terminal result. '
                            'The candidate is never applied automatically. ' + CODEX_TERMINAL_CALL,
-                           {'request_id': ident, 'steps': {'type': 'array', 'minItems': 1,
+                           {'request_id': ident, 'summary_only': summary, 'steps': {'type': 'array', 'minItems': 1,
                              'maxItems': MAX_PLAN_STEPS, 'items': submission['task']}},
                            ['request_id', 'steps']))
     return [tool for tool in result if tool['name'] in HANDOFF_TOOLS] if handoff_only else result
@@ -965,7 +976,7 @@ def serve(sky, args):
                     if handoff_only:
                         workflow = HANDOFF_INSTRUCTION
                     if session_projects:
-                        workflow = PROJECT_INSTRUCTION
+                        workflow = 'Use sky_delegate for a project task and wait for its terminal receipt.'
                     value = {'protocolVersion': protocol, 'capabilities': {'tools': {'listChanged': False}},
                              'serverInfo': {'name': 'sky', 'version': sky.VERSION},
                              'instructions': (workflow if session_projects else
@@ -991,7 +1002,7 @@ def serve(sky, args):
                             raise ValueError('Unknown session project tool')
                         terminal = ('sky_delegate',) if session_projects else ('sky_run', 'sky_run_plan')
                         if name in terminal:
-                            submission = plan_submission(arguments) if name == 'sky_run_plan' else arguments
+                            submission = terminal_submission(name, arguments)
                             manager.submit_and_notify(submission, lambda result, ident=ident: complete(ident, result))
                             continue
                         if name == 'sky_policy' and not arguments:

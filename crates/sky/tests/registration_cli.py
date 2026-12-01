@@ -39,7 +39,8 @@ def start_registered(entry, profile, terminal_tools):
     assert reply.returncode == 0, reply.stderr
     responses = {r["id"]: r["result"] for r in map(json.loads, reply.stdout.splitlines())}
     instructions = responses[1]["instructions"]
-    assert (WAIT_DIRECTIVE in instructions) == bool(terminal_tools), instructions
+    expected_namespace_directive = bool(terminal_tools) and "sky_delegate" not in terminal_tools
+    assert (WAIT_DIRECTIVE in instructions) == expected_namespace_directive, instructions
     descriptions = {t["name"]: t["description"] for t in responses[2]["tools"]}
     assert descriptions, responses
     assert {name for name, text in descriptions.items() if WAIT_DIRECTIVE in text} == terminal_tools, descriptions

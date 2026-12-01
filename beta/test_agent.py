@@ -405,10 +405,17 @@ os._exit(41)
  def test_tools_expose_no_authority_overrides(self):
   tools={t['name']:t['inputSchema'] for t in agent.tools()};self.assertEqual(len(tools),7)
   for name in ('sky_submit','sky_run'):
-   self.assertEqual(set(tools[name]['properties']),{'request_id','task'});self.assertFalse(tools[name]['additionalProperties'])
+   expected={'request_id','task'} | ({'summary_only'} if name=='sky_run' else set())
+   self.assertEqual(set(tools[name]['properties']),expected);self.assertFalse(tools[name]['additionalProperties'])
    self.assertEqual(tools[name]['properties']['task']['maxLength'],1000)
-  self.assertEqual(set(tools['sky_run_plan']['properties']), {'request_id', 'steps'})
+  self.assertEqual(set(tools['sky_run_plan']['properties']), {'request_id', 'steps', 'summary_only'})
   self.assertFalse(tools['sky_run_plan']['additionalProperties'])
+  for name, payload in [('sky_run',{'task':'prepare'}),('sky_run_plan',{'steps':['prepare']})]:
+   args={'request_id':'same',**payload}
+   for value in (True,False):
+    self.assertEqual(agent.terminal_submission(name,args|{'summary_only':value}),agent.terminal_submission(name,args))
+   with self.assertRaisesRegex(ValueError,'boolean'):
+    agent.terminal_submission(name,args|{'summary_only':1})
  def test_utf8_task_survives_real_worker_process(self):
   self.install();m=self.manager_open()
   task='Исправь "разбор" 🛠\nОставь буквальный \\u0410 и \\n. '

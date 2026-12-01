@@ -17,7 +17,7 @@ fn reconstruct(input: &str, start: Option<u64>, end: Option<u64>) -> (String, us
         if page.truncated { assert!(!page.text.is_empty()); }
         for fragment in page.text.split_inclusive('\n') {
             let (n, body) = fragment.split_once(": ").unwrap();
-            lines.entry(n.parse().unwrap()).or_default().push_str(body.strip_suffix('\n').unwrap_or(body));
+            lines.entry(n.parse().unwrap()).or_default().push_str(body);
         }
         pages += 1;
         assert!(pages < 100);
@@ -31,7 +31,7 @@ fn reconstruct(input: &str, start: Option<u64>, end: Option<u64>) -> (String, us
         cursor = page.next;
         if cursor.is_none() { break; }
     }
-    (lines.values().map(|s|format!("{s}\n")).collect(), pages)
+    (lines.into_values().collect(), pages)
 }
 #[test]
 fn full_long_lines_are_recoverable_including_unicode_and_crlf() {
@@ -40,15 +40,15 @@ fn full_long_lines_are_recoverable_including_unicode_and_crlf() {
             let line = unit.repeat(n);
             let input = format!("first\r\n{line}\r\n\r\nlast");
             let (actual, _) = reconstruct(&input, None, None);
-            assert_eq!(actual, format!("first\n{line}\n\nlast\n"));
+            assert_eq!(actual, input);
             let (actual, _) = reconstruct(&input, Some(2), Some(2));
-            assert_eq!(actual, format!("{line}\n"));
+            assert_eq!(actual, format!("{line}\r\n"));
         }
     }
     // Cap ends exactly on a newline, before a multi-digit prefix, or mid-prefix.
     for len in 11985..12002 {
         let input = format!("{}\n{}", "a".repeat(len), "\nx".repeat(14));
-        assert_eq!(reconstruct(&input,None,None).0, format!("{input}\n"));
+        assert_eq!(reconstruct(&input,None,None).0, input);
     }
     assert_eq!(reconstruct("",None,None).0, "");
 }

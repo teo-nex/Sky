@@ -1,6 +1,6 @@
 //! Dynamic session scope. Each accepted request gets one immutable fixed
 //! policy and one existing MCP job manager. Never delegate to unsandboxed host.
-use super::{Opts, agent, selection, unique_id, util};
+use super::{Opts, agent, selection, util};
 use sky::json::{self, JsonValue};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -15,12 +15,13 @@ use std::time::Duration;
 
 #[path = "session_requests.rs"]
 mod requests;
-use requests::Request;
+use requests::Catalog;
 
 const GUIDE: &str = concat!(
     "Delegate one task and wait for a candidate for review. ",
     "If the task, exact paths, and checks are known, call directly; the worker reads the source. ",
-    "Inspect the project only to resolve missing scope or checks. Never apply the candidate here."
+    "Inspect the project only to resolve missing scope or checks. Never apply the candidate here. ",
+    "Request IDs identify a job within its canonical project. For status, result or cancel, pass project when the same ID exists in multiple projects."
 );
 const MAX_RPC: usize = 131072;
 
@@ -292,7 +293,11 @@ fn tools() -> JsonValue {
                     ("type", util::s("object")),
                     (
                         "properties",
-                        util::obj(vec![("request_id", id.clone())]),
+                        util::obj(vec![
+                            ("request_id", id.clone()),
+                            ("project", util::obj(vec![("type", util::s("string")),
+                                ("description", util::s("Absolute project directory; required for a request ID shared by multiple projects."))])),
+                        ]),
                     ),
                     (
                         "required",
@@ -372,8 +377,10 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
     ] {
         opts.values.insert(k.into(), vec![v.into()]);
     }
-    opts.values
-        .insert("session-identity".into(), vec![unique_id()]);
+    let mut canonical = args.clone();
+    util::set_field(&mut canonical, "project", util::s(project.to_str().ok_or("Non-Unicode project")?));
+    let fingerprint = sky::sha256::hex(json::stringify(&canonical).as_bytes());
+    opts.values.insert("session-identity".into(), vec![format!("request-{fingerprint}")]);
     if args.as_object().is_none_or(|m| {
         m.iter().any(|(k, _)| {
             !matches!(
@@ -465,12 +472,16 @@ fn content(result: Result<JsonValue, String>) -> JsonValue {
         ("isError", JsonValue::Bool(is_error)),
     ])
 }
+fn terminal(result: &JsonValue) -> bool {
+    matches!(result.get("state").and_then(JsonValue::as_str),
+        Some("SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"))
+}
+
 fn saved_tool(registration: &JsonValue, name: &str, args: &JsonValue, id: &str) -> Result<JsonValue, String> {
     let mut connection = Connection::start(registration)?;
     let result = if name == "sky_delegate" {
         connection.delegated_result(id).and_then(|result| {
-            if matches!(result.get("state").and_then(JsonValue::as_str),
-                Some("SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED")) {
+            if terminal(&result) {
                 Ok(result)
             } else {
                 Err("Saved request has no terminal receipt".into())
@@ -492,7 +503,8 @@ pub fn serve(base: &Path) -> Result<i32, String> {
     let base = base.canonicalize().map_err(|_| "Missing installation")?;
     let mut reader = io::stdin().lock();
     let mut initialized = false;
-    let mut jobs = BTreeMap::<String, Job>::new();
+    let mut jobs = BTreeMap::<(String,String), Job>::new();
+    let catalog = Catalog::default();
     let mut waiters = Vec::new();
     let closed = Arc::new(AtomicBool::new(false));
     loop {
@@ -515,7 +527,7 @@ pub fn serve(base: &Path) -> Result<i32, String> {
         let Some(id) = request.id else {
             if request.method == "notifications/cancelled" {
                 if let Some(rpc_id) = request.params.get("requestId") {
-                    for (request_id, job) in &jobs {
+                    for ((_, request_id), job) in &jobs {
                         if &job.rpc_id == rpc_id {
                             job.cancel(request_id);
                         }
@@ -574,21 +586,19 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                         return Err("Unknown tool".into());
                     }
                     let delegate = name == "sky_delegate";
-                    let task = if delegate {
-                        let task = util::get_str(args, "task").ok_or("Missing task")?;
-                        selection::validate_task(task)?;
-                        task
-                    } else {
-                        if let Some(job) = jobs.get(ident) {
-                            let mut conn = job.connection.lock().map_err(|_| "Worker stopped")?;
-                            if let Some(conn) = conn.as_mut() {
-                                return conn.tool(name, args.clone()).map(Some);
-                            }
+                    let task = util::get_str(args,"task").unwrap_or("");
+                    if delegate { selection::validate_task(task)?; }
+                    let explicit = args.get("project").map(|v| v.as_str().ok_or("Invalid project")).transpose()?;
+                    let request = catalog.request(&base, ident, explicit, delegate)?;
+                    let key = (request.project.clone(),ident.to_owned());
+                    let worker_args = JsonValue::Object(args.as_object().ok_or("Invalid arguments")?.iter()
+                        .filter(|(k,_)| k != "project").cloned().collect());
+                    if !delegate && let Some(job) = jobs.get(&key) {
+                        let mut conn = job.connection.lock().map_err(|_| "Worker stopped")?;
+                        if let Some(conn) = conn.as_mut() {
+                            return conn.tool(name, worker_args).map(Some);
                         }
-                        ""
-                    };
-
-                    let request = Request::open(&base, ident)?;
+                    }
                     waiters.retain(|t: &thread::JoinHandle<()>| !t.is_finished());
                     if !request.try_lock()? {
                         if !delegate {
@@ -615,20 +625,32 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                         }));
                         return Ok(None);
                     }
-                    if let Some(reg) = request.lookup(delegate.then_some(args))? {
-                        return saved_tool(&reg, name, args, ident).map(Some);
-                    }
-                    if !delegate {
-                        return Err("Unknown request ID".into());
-                    }
-                    if jobs.len() >= 64
-                        || jobs.values().any(|j| j.active.load(Ordering::Acquire))
-                    {
-                        return Err("Session job budget exhausted".into());
-                    }
-                    let reg = agent::init(&base, &scope(&base, args)?)?;
-                    request.save(&reg, args)?;
-                    let mut conn = Connection::start(&reg)?;
+                    let existing = request.lookup(delegate.then_some(args))?;
+                    let at_capacity = jobs.values().any(|j| j.active.load(Ordering::Acquire))
+                        || (!jobs.contains_key(&key) && jobs.len() >= 64);
+                    let mut conn = if let Some(reg) = existing {
+                        if !delegate {
+                            return saved_tool(&reg, name, &worker_args, ident).map(Some);
+                        }
+                        let mut conn = Connection::start(&reg)?;
+                        match conn.delegated_result(ident) {
+                            Ok(result) if terminal(&result) => return Ok(Some(result)),
+                            Ok(_) => return Err("Saved request has no terminal receipt".into()),
+                            Err(error) if error == "Unknown request identity" && request.may_submit(&reg)? => (),
+                            Err(error) => return Err(error),
+                        }
+                        if at_capacity { return Err("Session job budget exhausted".into()); }
+                        conn
+                    } else {
+                        if !delegate {return Err("Unknown request ID".into());}
+                        if at_capacity { return Err("Session job budget exhausted".into()); }
+                        // Pin the already resolved project, even if an input alias changes concurrently.
+                        let mut canonical = args.clone();
+                        util::set_field(&mut canonical,"project",util::s(&request.project));
+                        let reg = agent::init(&base, &scope(&base, &canonical)?)?;
+                        request.save(&reg, &canonical)?;
+                        Connection::start(&reg)?
+                    };
                     conn.tool(
                         "sky_submit",
                         util::obj(vec![
@@ -636,10 +658,11 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                             ("task", util::s(task)),
                         ]),
                     )?;
+                    request.mark_accepted()?;
                     let conn = Arc::new(Mutex::new(Some(conn)));
                     let active = Arc::new(AtomicBool::new(true));
                     jobs.insert(
-                        ident.into(),
+                        key,
                         Job {
                             rpc_id: id.clone(),
                             connection: conn.clone(),
@@ -697,7 +720,7 @@ pub fn serve(base: &Path) -> Result<i32, String> {
         }
     }
     closed.store(true, Ordering::Release);
-    for (ident, job) in &jobs {
+    for ((_, ident), job) in &jobs {
         job.cancel(ident);
     }
     for thread in waiters {

@@ -2089,6 +2089,9 @@ fn submit_job(
         ("request_id", JsonValue::String(ident.into())),
         ("task", JsonValue::String(task.into())),
         ("policy_sha256", JsonValue::String(guard.policy_sha.clone())),
+        ("session_project", if guard.policy.raw.get("session").is_some() {
+            JsonValue::String(guard.policy.project.clone())
+        } else { JsonValue::Null }),
         ("started_at", JsonValue::Number(epoch_seconds_lexeme())),
         ("retries", JsonValue::Number("0".into())),
     ]);
@@ -2106,6 +2109,7 @@ fn submit_job(
             waiting: None,
         },
     );
+    guard.threads.retain(|thread| !thread.is_finished());
     let handle = spawn_job_thread(Arc::clone(shared), ident.into());
     guard.threads.push(handle);
     Ok(())

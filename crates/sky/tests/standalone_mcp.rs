@@ -335,6 +335,9 @@ fn session_delegation_returns_summary_and_keeps_full_result_available() {
         release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         answer_turn(stream, 0);
         answer_turn(listener.accept().unwrap().0, 1);
+        for turn in 0..2 {
+            answer_turn(listener.accept().unwrap().0, turn);
+        }
     });
     let mut client = SessionClient::open(&base);
     let mut peer = SessionClient::open(&base);
@@ -423,9 +426,74 @@ fn session_delegation_returns_summary_and_keeps_full_result_available() {
     }
 
     // Older servers saved fixed requests and policies without the routing index.
-    let index = base.join("runs/session-requests").join(format!("{}.json", sky::sha256::hex(b"first")));
+    let index = base.join("runs/session-requests").join(sky::sha256::hex(b"first"))
+        .join(format!("{}.json", sky::sha256::hex(project.to_str().unwrap().as_bytes())));
     fs::remove_file(index).unwrap();
+    client.close();
+    let mut client = SessionClient::open(&base);
     assert_eq!(payload(client.rpc(10, "tools/call", &delegation)), summary);
+    // A second project may use the same ID. Seed the precise state left by an
+    // interruption between recording its fixed policy and submitting its first job.
+    let second_project = root.0.join("second");
+    fs::create_dir(&second_project).unwrap();
+    let input_file = second_project.join("requirements.md");
+    fs::write(&input_file, "stable").unwrap();
+    let reg = cli(&base, "agent-init", &["--project", second_project.to_str().unwrap(), "--scoped",
+        "--check-input", "requirements.md", "--create", "answer.md", "--check", CHECK]);
+    let second_json = json::stringify(&JsonValue::String(second_project.to_str().unwrap().into()));
+    let second_delegate = delegation.replace(&project_json, &second_json);
+    let params = json::parse(&second_delegate).unwrap();
+    let args = params.get("arguments").unwrap();
+    let second_index = base.join("runs/session-requests").join(sky::sha256::hex(b"first"))
+        .join(format!("{}.json", sky::sha256::hex(second_project.to_str().unwrap().as_bytes())));
+    let fingerprint = sky::sha256::hex(json::stringify(args).as_bytes());
+    let seed = Path::new(reg.get("policy").unwrap().as_str().unwrap());
+    let mut policy = json::parse_control(&fs::read_to_string(seed).unwrap()).unwrap();
+    if let JsonValue::Object(fields) = &mut policy {
+        fields.push(("session".into(), JsonValue::String(format!("request-{fingerprint}"))));
+    }
+    let bytes = json::stringify(&policy);
+    let digest = sky::sha256::hex(bytes.as_bytes());
+    fs::write(base.join("policies").join(format!("{digest}.json")),bytes).unwrap();
+    fs::remove_file(seed).unwrap();
+    let reservation = JsonValue::Object(vec![
+        ("project".into(), args.get("project").unwrap().clone()),
+        ("request_id".into(), args.get("request_id").unwrap().clone()),
+        ("policy_sha256".into(), JsonValue::String(digest)),
+        ("args_sha256".into(), JsonValue::String(fingerprint)),
+    ]);
+    fs::write(&second_index,json::stringify(&reservation)).unwrap();
+    fs::write(&input_file,"temporarily changed").unwrap();
+    let rejected = client.rpc(12,"tools/call",&second_delegate);
+    assert_eq!(rejected.get("isError").unwrap().as_bool(), Some(true));
+    assert!(json::stringify(&rejected).contains("Pinned acceptance inputs"));
+    fs::write(&input_file,"stable").unwrap();
+    let second = payload(client.rpc(13,"tools/call",&second_delegate));
+    assert_eq!(second.get("state").unwrap().as_str(),Some("SUCCEEDED"));
+    assert_ne!(second.get("run_id"),summary.get("run_id"));
+    assert!(second_index.with_extension("accepted").is_file());
+    assert_eq!(fs::read_dir(base.join("policies")).unwrap().count(),2);
+    let ambiguous = client.rpc(14,"tools/call",result_query);
+    assert_eq!(ambiguous.get("isError").unwrap().as_bool(), Some(true));
+    assert!(json::stringify(&ambiguous).contains("Ambiguous request ID"));
+    let project_query = |project_json: &str| format!(r#"{{"name":"sky_result","arguments":{{"request_id":"first","project":{project_json}}}}}"#);
+    for (id, project, summary) in [(15,&project_json,&summary),(16,&second_json,&second)] {
+        let reply = payload(client.rpc(id,"tools/call",&project_query(project)));
+        assert_eq!(reply.get("final").unwrap().get("result").unwrap().get("run_id"),summary.get("run_id"));
+    }
+    let alias = root.0.join("active-project");
+    std::os::unix::fs::symlink(&project,&alias).unwrap();
+    let alias_delegate = delegation.replace(&project_json,&json::stringify(&JsonValue::String(alias.to_str().unwrap().into())));
+    assert_eq!(payload(client.rpc(18,"tools/call",&alias_delegate)),summary);
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&second_project,&alias).unwrap();
+    assert_eq!(payload(client.rpc(19,"tools/call",&alias_delegate)),second);
+    let evidence = PathBuf::from(second.get("evidence_directory").unwrap().as_str().unwrap());
+    let retained = evidence.with_file_name("retained-test-evidence");
+    fs::rename(&evidence,&retained).unwrap();
+    let missing = client.rpc(17,"tools/call",&second_delegate);
+    assert_eq!(missing.get("isError").unwrap().as_bool(),Some(true));
+    fs::rename(retained,evidence).unwrap();
     fs::write(candidate.join("answer.md"), "Tampered").unwrap();
     let failure = payload(client.rpc(11, "tools/call", &delegation));
     assert_eq!(

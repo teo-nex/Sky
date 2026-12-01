@@ -120,7 +120,7 @@ pub(crate) fn advertise(schema: &mut J) {
         for (key, value) in function {
             if key == "description" {
                 if let J::String(text) = value {
-                    text.push_str(" batch_replace uses path and edits:[{old,new},...] (1..32). Sky validates the current read/write receipt internally. Edits apply sequentially in memory, each old must match exactly once at that step; ALL must succeed before one atomic write. Omit top-level old/new. Failure changes no bytes. This is one file only; selected checks still run separately or with complete:true.");
+                    text.push_str(" batch_replace: supply edits on one path; omit top-level old/new. Each old must match once in order. All edits commit atomically.");
                 }
             } else if key == "parameters" {
                 let J::Object(parameters) = value else { continue };

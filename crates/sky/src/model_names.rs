@@ -173,7 +173,9 @@ mod tests {
         let properties = edit.get("parameters").unwrap().get("properties").unwrap();
         assert!(properties.get("edits").is_some());
         assert!(properties.get("sha256").is_none());
-        assert!(properties.get("complete").is_some());
+        let complete = properties.get("complete").unwrap().get("description").unwrap().as_str().unwrap();
+        assert!(complete.contains("every call and check succeeds"));
+        assert!(!description.contains("complete:true"));
         let write = schema.as_array().unwrap().iter().filter_map(|t| t.get("function"))
             .find(|f| f.get("name").and_then(J::as_str) == Some("write")).unwrap();
         assert!(!write.get("description").unwrap().as_str().unwrap().contains("consume the read freshness"));

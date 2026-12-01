@@ -82,7 +82,7 @@ pub fn tool_schema() -> JsonValue {
     "type": "function",
     "function": {
       "name": "code_read",
-      "description": "Read file contents. Paths must be project-relative (e.g. src/file.py); use exact granted or code_search-returned paths, never prepend /workspace, and do not use absolute paths or .. traversal. If context is ungranted or missing, use code_task request_context rather than guessing. Results are bounded to 12000 Unicode characters. If truncated, copy next verbatim to cursor with the same path to continue, without start/end; do not reread the beginning. Cursor is bound to the unchanged file; STALE_READ requires a fresh read. start/end are one-based lines. Runtime checks end>=start/selected paths/view bounds.",
+      "description": "Read a granted project-relative path. start/end are inclusive, 1-based lines. For the entire file or range, pass each next verbatim as cursor with the same path and no bounds. STALE_READ needs a fresh read.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -100,7 +100,7 @@ pub fn tool_schema() -> JsonValue {
     "type": "function",
     "function": {
       "name": "code_search",
-      "description": "Search in files. query string required minLength1 maxLength4000; path string optional defaults dot ('.') and returns project-relative paths. Paths must be project-relative (e.g. src/file.py); use exact granted or search-returned paths, never prepend /workspace, and do not use absolute paths or .. traversal. If context is ungranted or missing, use code_task request_context rather than guessing.",
+      "description": "Find a literal key in granted files. Results are path:line:text; read that path with start=end=line. If truncated and all matches matter, read every relevant file through its final page.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -127,7 +127,7 @@ pub fn tool_schema() -> JsonValue {
     "type": "function",
     "function": {
       "name": "code_change",
-      "description": "Edit a granted project-relative path. replace substitutes exactly one occurrence of old with new and preserves all bytes outside old: new is the replacement substring, not necessarily a whole file. replace/delete require a fresh code_read; old must be nonempty and unique for replace. create requires a missing granted writable path and ignores old; delete requires new to be empty and ignores old. No absolute paths, .. traversal or /workspace prefix; request_context for missing grants. Runtime enforces scope, freshness, uniqueness and the 4 MiB limit.",
+      "description": "For a local edit, replace one unique nonempty old substring with new. replace/delete require a fresh code_read. create needs a missing path; delete needs empty new. Both ignore old.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -151,7 +151,7 @@ pub fn tool_schema() -> JsonValue {
     "type": "function",
     "function": {
       "name": "code_write",
-      "description": "Write the complete content of a granted project-relative file. Create a missing granted file or replace an existing file after a fresh code_read. Existing-file writes consume the read freshness; reread before another write or edit. Runtime enforces exact writable paths, current hash, atomic mutation, backups and the 4 MiB resulting-file limit. Large files must be built incrementally across multiple writes or edits because each call transports far less than that. No parent directory creation, absolute paths, traversal or extra permissions. Empty content cannot erase an existing nonempty file: supply the complete replacement, or use an explicit code_change replace/delete for intentional removal. Empty new files remain allowed.",
+      "description": "Write a whole file (4 MiB max). Read an existing file first, even if empty; reread after writing. Empty content cannot erase an existing nonempty file. For a small replacement use code_change.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -194,7 +194,7 @@ pub fn tool_schema() -> JsonValue {
     "type": "function",
     "function": {
       "name": "code_verify",
-      "description": "Run ALL selected checks. {} or optional reason metadata; id/all invalid. Set complete:true only when the whole task is done: if every selected check passes, conclude without another model turn. Failed checks keep the loop open. This does not skip independent review or protected delivery.",
+      "description": "Run all selected checks. Set complete:true when finished; passing ends model turns, failure allows repair. Independent review and protected delivery follow.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -213,7 +213,7 @@ pub fn tool_schema() -> JsonValue {
     "type": "function",
     "function": {
       "name": "code_task",
-      "description": "Manage task state. Describe text required by handoff request_context/blocked, ignored for status/diff/finish; common schema deliberately requires benign text for all actions to avoid advertising a handoff lacking required text. finish closes admission unverified, does NOT package/verify. request_context/blocked close admission. All constraints runtime enforced, no immediate in-flight cancellation claim.",
+      "description": "status/diff inspect. finish closes unverified. request_context/blocked close admission; describe what is missing in text. Other actions require text but ignore it.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -243,7 +243,7 @@ pub fn tool_schema() -> JsonValue {
                 if let Some((_, JsonValue::Object(function))) = fields.iter_mut().find(|(key, _)| key == "function") {
                     if let Some((_, JsonValue::String(description))) = function.iter_mut().find(|(key, _)| key == "description") {
                         *description = description.replace("replace/delete require a fresh code_read", "replace/delete require a fresh code_read or your own current write_verified receipt")
-                            .replace("after a fresh code_read. Existing-file writes consume the read freshness; reread before another write or edit.", "after a fresh code_read or your own current write_verified receipt. Your own verified writes preserve freshness for the next edit; external changes require rereading.");
+                            .replace("reread after writing.", "your own current write_verified receipt covers further edits until an external change.");
                     }
                 }
             }

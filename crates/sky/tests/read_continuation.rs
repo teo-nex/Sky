@@ -74,6 +74,10 @@ fn cursor_rejects_stale_file_bad_ranges_and_invalid_encodings() {
 struct Fixture { root: PathBuf, session: Tools<'static, 'static> }
 impl Fixture {
     fn new() -> Self {
+        Self::with_files(&[("long.txt", &"🦀".repeat(26000))])
+    }
+
+    fn with_files(files: &[(&str, &str)]) -> Self {
         #[cfg(not(windows))]
         let base = std::env::temp_dir().canonicalize().unwrap();
         // Match the Windows workspace authority used by the installed CLI.
@@ -93,17 +97,26 @@ impl Fixture {
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&root,fs::Permissions::from_mode(0o700)).unwrap(); }
         let source=root.join("source");fs::create_dir(&source).unwrap();
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&source,fs::Permissions::from_mode(0o700)).unwrap(); }
-        fs::write(source.join("long.txt"),"🦀".repeat(26000)).unwrap();
-        let draft=sealed::parse_draft(r#"{"schema_version":2,"task_id":"read-pages","goal":"Read long text","inputs":["long.txt"],"scope":{"write":["long.txt"]},"checks":["qa"],"commands":[],"context":{"summary":"Offline test"},"requirements":[{"source":"user","text":"Read all text","checks":["qa"]}],"budgets":{"model_calls":20,"tool_calls":64,"seconds":120,"context_chars":128000}}"#).unwrap();
-        let policy=sealed::parse_policy(r#"{"read":["long.txt"],"write":["long.txt"],"checks":[{"id":"qa","argv":["python","-c","pass"],"cwd":".","timeout":10}],"commands":[],"budgets":{"model_calls":20,"tool_calls":64,"seconds":120,"context_chars":128000}}"#).unwrap();
+        for &(name, text) in files {
+            fs::write(source.join(name), text).unwrap();
+        }
+        let paths = J::Array(files.iter().map(|(name, _)| J::String((*name).into())).collect());
+        let paths = json::stringify(&paths);
+
+        let draft=sealed::parse_draft(&r#"{"schema_version":2,"task_id":"read-pages","goal":"Read long text","inputs":SELECTED_PATHS,"scope":{"write":["long.txt"]},"checks":["qa"],"commands":[],"context":{"summary":"Offline test"},"requirements":[{"source":"user","text":"Read all text","checks":["qa"]}],"budgets":{"model_calls":20,"tool_calls":64,"seconds":120,"context_chars":128000}}"#.replace("SELECTED_PATHS", &paths)).unwrap();
+        let policy=sealed::parse_policy(&r#"{"read":SELECTED_PATHS,"write":["long.txt"],"checks":[{"id":"qa","argv":["python","-c","pass"],"cwd":".","timeout":10}],"commands":[],"budgets":{"model_calls":20,"tool_calls":64,"seconds":120,"context_chars":128000}}"#.replace("SELECTED_PATHS", &paths)).unwrap();
         let contract=envelope::seal(&source,&draft,&policy).unwrap();
         let prepared=Prepared::open(&source,&json::stringify(&contract),&policy,&root.join("run")).unwrap();
         let session=Tools::open(prepared,&root.join("private")).unwrap();
         Self {root,session}
     }
     fn read(&mut self, args: J, id: &str) -> (ToolCall,J) {
-        let call=ToolCall {index:0,id:id.into(),name:"code_read".into(),arguments:args.clone()};
-        let req=J::Object(vec![("id".into(),J::String(id.into())),("tool".into(),J::String("code_read".into())),("arguments".into(),args)]);
+        self.call("code_read", args, id)
+    }
+
+    fn call(&mut self, name: &str, args: J, id: &str) -> (ToolCall, J) {
+        let call=ToolCall {index:0,id:id.into(),name:name.into(),arguments:args.clone()};
+        let req=J::Object(vec![("id".into(),J::String(id.into())),("tool".into(),J::String(name.into())),("arguments".into(),args)]);
         (call,self.session.dispatch(&json::stringify(&req), &AtomicBool::new(false)))
     }
 }
@@ -171,4 +184,62 @@ fn result_validator_rejects_forged_continuations_and_preserves_legacy_receipts()
     let J::Object(fields) = &mut legacy else { unreachable!() };
     fields.retain(|(k,_)|k!="next");
     model_tool_result::validate(&call,&legacy,&["qa".into()],128000).unwrap();
+}
+
+#[test]
+fn keyed_search_reads_one_line_while_exhaustive_reads_cover_every_selected_file() {
+    let make_archive = |prefix: &str, count: usize| -> String {
+        (1..=count).map(|row| format!("record {prefix}-{row:04} {}\n", "archived ".repeat(9))).collect()
+    };
+    let archive = make_archive("north", 1500);
+    let annex = make_archive("south", 200);
+    let mut f = Fixture::with_files(&[("long.txt", &archive), ("annex.txt", &annex)]);
+    let search = |f: &mut Fixture, key: &str, id: &str| {
+        let (call, raw) = f.call("code_search", J::Object(vec![("query".into(), J::String(key.into()))]), id);
+        let result = model_tool_result::project(&call, &raw, &["qa".into()], 128000).unwrap();
+        assert_eq!(result.get("ok").and_then(J::as_bool), Some(true));
+        result
+    };
+
+    let hit = search(&mut f, "north-1207", "locate");
+    assert_eq!(hit.get("truncated").and_then(J::as_bool), Some(false));
+    let mut parts = hit.get("text").unwrap().as_str().unwrap().trim_end().splitn(3, ':');
+    let path = parts.next().unwrap();
+    let line: u64 = parts.next().unwrap().parse().unwrap();
+    assert_eq!((path, line), ("long.txt", 1207));
+
+    let replace = json::parse(r#"{"path":"long.txt","action":"replace","old":"north-1207","new":"amended-key"}"#).unwrap();
+    let (_, premature) = f.call("code_change", replace.clone(), "before-read");
+    assert_eq!(premature.get("code").and_then(J::as_str), Some("STALE_READ"));
+    let range = J::Object(vec![("path".into(), J::String(path.into())),
+        ("start".into(), J::Number(line.to_string())), ("end".into(), J::Number(line.to_string()))]);
+    let (call, raw) = f.read(range, "read-match");
+    let page = model_tool_result::project(&call, &raw, &["qa".into()], 128000).unwrap();
+    let text = page.get("text").unwrap().as_str().unwrap();
+    assert_eq!(text, format!("1207: {}\n", archive.lines().nth(1206).unwrap()));
+    assert_eq!(page.get("truncated").and_then(J::as_bool), Some(false));
+    let (_, edited) = f.call("code_change", replace, "replace-match");
+    assert_eq!(edited.get("ok").and_then(J::as_bool), Some(true));
+
+    let common = search(&mut f, "record", "all-matches");
+    assert_eq!(common.get("truncated").and_then(J::as_bool), Some(true));
+    for (name, expected) in [("long.txt", archive.replace("north-1207", "amended-key")), ("annex.txt", annex)] {
+        let mut args = J::Object(vec![("path".into(), J::String(name.into()))]);
+        let mut reconstructed = String::new();
+        let mut pages = 0;
+        loop {
+            let (call, raw) = f.read(args, &format!("full-{name}-{pages}"));
+            let page = model_tool_result::project(&call, &raw, &["qa".into()], 128000).unwrap();
+            let text = page.get("text").unwrap().as_str().unwrap();
+            for fragment in text.split_inclusive('\n') {
+                reconstructed.push_str(fragment.split_once(": ").unwrap().1);
+            }
+            pages += 1;
+            let Some(cursor) = page.get("next") else { break };
+            assert!(pages < 40);
+            args = J::Object(vec![("path".into(), J::String(name.into())), ("cursor".into(), cursor.clone())]);
+        }
+        assert!(pages > 1);
+        assert_eq!(reconstructed, expected);
+    }
 }

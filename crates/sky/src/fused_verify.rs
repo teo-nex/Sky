@@ -39,9 +39,6 @@ pub(crate) fn advertise(function: &mut J) {
         ("type".into(), J::String("boolean".into())),
         ("description".into(), J::String("Set true only on the LAST call when this mutation fulfills all task requirements. Runs all selected checks after the mutation; completes only if every call and check succeeds. Omit or false for intermediate work.".into())),
     ])));
-    if let Some(J::String(description)) = field(function, "description") {
-        description.push_str(" Optional complete:true on the last call runs all selected checks and requests completion; failure keeps the task open.");
-    }
 }
 
 fn advertises(schema: &[J], name: &str, complete: bool) -> bool {

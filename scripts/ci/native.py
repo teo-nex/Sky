@@ -153,6 +153,13 @@ def build(args, result):
                  "--binary", str(installed)],
                 source, env, job / (suite + ".log"), timeout=180,
             )
+        result["phase"] = "source-companions"
+        for directory in ("documents", "recipes"):
+            suite_dir = source / "scripts" / directory
+            run_logged(
+                [sys.executable, "-E", "-s", "-B", "-m", "unittest", "discover", "-s", str(suite_dir)],
+                source, env, job / (directory + "-tests.log"), timeout=90,
+            )
     result.update(version=version, archive=archive.name, archive_sha256=sha256(archive),
                   binary_sha256=digest, phase="passed")
 

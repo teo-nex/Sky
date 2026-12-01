@@ -145,6 +145,10 @@ fn create_registration(base: &Path, opts: &Opts, attached: bool) -> Result<JsonV
     if let Some(session) = opts.one("session-identity") {
         util::set_field(&mut policy, "session", s(session));
     }
+    if let Some(model) = opts.one("model") {
+        let resolved = config.with_model(model)?;
+        util::set_field(&mut policy, "model", s(resolved.model));
+    }
     for &(key, file) in NATIVE_PINS {
         if file == "runtime/python.path"
             && !base.join(file).try_exists().map_err(|e| e.to_string())?

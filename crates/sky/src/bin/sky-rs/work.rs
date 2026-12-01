@@ -63,6 +63,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
     if let Some(engine) = opts.one("engine") {
         run.values.insert("engine".into(), vec![engine.to_owned()]);
     }
+    if let Some(model) = opts.one("model") {
+        run.values.insert("model".into(), vec![model.to_owned()]);
+    }
     let mut names = Vec::new();
     selection::walk(&inputs, "", &mut names, 0)?;
     run.values.insert(

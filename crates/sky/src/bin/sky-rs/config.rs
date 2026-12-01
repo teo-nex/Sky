@@ -27,6 +27,7 @@ pub struct ConfigFile {
     turn_seconds: u64,
     pub base_url: String,
     pub model: String,
+    pub model_source: &'static str,
     pub api_key_env: String,
     pub max_output_tokens: u64,
     pub reasoning_effort: String,
@@ -41,6 +42,16 @@ impl ConfigFile {
             worker.base_url = "http://127.0.0.1:1/v1".into();
         }
         sky::model_client::Config::parse(&worker.text()).map(|_| ())
+    }
+
+    pub fn with_model(&self, model: &str) -> Result<Self, String> {
+        let mut updated = self.clone();
+        updated.model = model.to_owned();
+        updated.model_source = "override";
+        updated
+            .validate()
+            .map_err(|e| format!("Invalid model override: {e}"))?;
+        Ok(updated)
     }
 
     pub fn worker_route(&self, base: &Path) -> Result<(Self, Option<Bridge>), String> {
@@ -121,6 +132,7 @@ pub fn parse_text(text: &str) -> Result<ConfigFile, String> {
         )?,
         base_url,
         model: util::require_str(&raw, "model")?,
+        model_source: "config",
         api_key_env: util::require_str(&raw, "api_key_env")?,
         max_output_tokens: raw
             .get("max_output_tokens")
@@ -207,6 +219,7 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
         turn_seconds,
         base_url,
         model,
+        model_source: "config",
         api_key_env,
         max_output_tokens: 12000,
         reasoning_effort,

@@ -236,7 +236,24 @@ impl Drop for Connection {
     }
 }
 
-fn tools() -> JsonValue {
+fn configured_model_notice(base: &Path) -> Option<(String, String)> {
+    super::config::load(base)
+        .ok()
+        .map(|cfg| (cfg.model, cfg.provider_name))
+}
+
+fn guide_with_model(base: &Path) -> String {
+    match configured_model_notice(base) {
+        Some((model, provider)) => format!(
+            "{GUIDE} Default worker model from config: {model} ({provider}). Pass optional 'model' on sky_delegate to override for a run."
+        ),
+        None => format!(
+            "{GUIDE} Pass optional 'model' on sky_delegate to override the configured default worker model for a run."
+        ),
+    }
+}
+
+fn tools(base: &Path) -> JsonValue {
     let id = util::obj(vec![
         ("type", util::s("string")),
         ("pattern", util::s("^[A-Za-z0-9_-]{1,64}$")),
@@ -246,9 +263,15 @@ fn tools() -> JsonValue {
         ("type", util::s("array")),
         ("items", string.clone()),
     ]);
+    let model_desc = match configured_model_notice(base) {
+        Some((model, provider)) => format!(
+            "Optional worker model override for this run. If omitted, runs with the configured default from config.json: {model} ({provider})."
+        ),
+        None => "Optional worker model override for this run. If omitted, uses the configured default from config.json.".to_string(),
+    };
     let mut out = vec![util::obj(vec![
         ("name", util::s("sky_delegate")),
-        ("description", util::s(GUIDE)),
+        ("description", util::s(guide_with_model(base))),
         (
             "inputSchema",
             util::obj(vec![
@@ -265,6 +288,11 @@ fn tools() -> JsonValue {
                             ("description", util::s("Describe the goal briefly. Put longer instructions in a selected read-only file and reference its path.")),
                         ])),
                         ("project", string),
+                        ("model", util::obj(vec![
+                            ("type", util::s("string")),
+                            ("minLength", util::n(1)),
+                            ("description", util::s(model_desc)),
+                        ])),
                         ("read", paths.clone()),
                         ("write", paths.clone()),
                         ("create", paths.clone()),
@@ -398,6 +426,7 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
                     | "write"
                     | "create"
                     | "check_inputs"
+                    | "model"
             )
         })
     }) {
@@ -432,6 +461,14 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
             }
             opts.values.insert(flag.into(), names);
         }
+    }
+    if let Some(value) = args.get("model") {
+        let model = value
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Invalid model override")?;
+        let resolved = super::config::load(base)?.with_model(model)?;
+        opts.values.insert("model".into(), vec![resolved.model]);
     }
     Ok(opts)
 }
@@ -563,13 +600,13 @@ pub fn serve(base: &Path) -> Result<i32, String> {
                             "capabilities",
                             util::obj(vec![("tools", util::obj(vec![]))]),
                         ),
-                        ("instructions", util::s(GUIDE)),
+                        ("instructions", util::s(guide_with_model(&base))),
                     ]),
                 )
             }
             _ if !initialized => error_response(id, -32600, "Initialize before using tools"),
             "ping" => result_response(id, util::obj(vec![])),
-            "tools/list" => result_response(id, tools()),
+            "tools/list" => result_response(id, tools(&base)),
             "tools/call" => {
                 let action = (|| -> Result<Option<JsonValue>, String> {
                     let name = params

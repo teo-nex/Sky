@@ -108,6 +108,7 @@ struct Policy {
     project: String,
     installation: String,
     engine: String,
+    model: Option<String>,
     write: Vec<String>,
     create: Vec<String>,
     checks: Vec<String>,
@@ -296,6 +297,20 @@ impl Policy {
             return Err("Invalid policy.check_inputs".into());
         }
         let engine = engine.to_owned();
+        let model = match raw.get("model") {
+            None => None,
+            Some(value) => {
+                let name = value
+                    .as_str()
+                    .filter(|s| {
+                        !s.is_empty()
+                            && s.len() <= 128
+                            && s.bytes().all(|b| b.is_ascii_graphic())
+                    })
+                    .ok_or("Invalid policy.model")?;
+                Some(name.to_owned())
+            }
+        };
         let str_list = |key: &str| -> Result<Vec<String>, String> {
             let arr = raw
                 .get(key)
@@ -369,6 +384,7 @@ impl Policy {
             project,
             installation,
             engine,
+            model,
             write,
             create,
             checks,
@@ -535,8 +551,13 @@ fn status_fields(entry: &JobEntry, installation: &str, delivery: Option<&JsonVal
         ("live_status".into(), read_live_status(&entry.status_file)),
     ];
     if let Some(f) = delivery {
+        let details = f.get("result").unwrap_or(f);
+        for key in ["model", "model_source"] {
+            if let Some(value) = details.get(key) {
+                fields.push((key.into(), value.clone()));
+            }
+        }
         if state != "SUCCEEDED" {
-            let details = f.get("result").unwrap_or(f);
             append_failure_summary(&mut fields, details);
         }
     }
@@ -625,7 +646,7 @@ fn terminal_result(entry: &JobEntry, installation: &str, legacy_final: bool) -> 
         append_failure_summary(&mut fields, details);
         &[]
     };
-    for key in names.iter().chain(["run_id", "worker_telemetry"].iter()) {
+    for key in names.iter().chain(["model", "model_source", "run_id", "worker_telemetry"].iter()) {
         if let Some(value) = details.get(key) {
             fields.push(((*key).to_string(), value.clone()));
         }
@@ -1893,6 +1914,9 @@ fn spawn_job_thread(
             .arg(folder.join("CANCEL"))
             .env("SKY_STATUS_FILE", &status_file)
             .stdin(Stdio::piped());
+        if let Some(model) = &policy.model {
+            cmd.arg("--model").arg(model);
+        }
 
         for w in &policy.write {
             cmd.arg(format!("--write={w}"));
@@ -2765,6 +2789,7 @@ mod tests {
             project: project.display().to_string(),
             installation: installation.display().to_string(),
             engine: "host".into(),
+            model: None,
             write: vec!["code.py".into()],
             create: vec![],
             checks: vec![r#"python3 -I -B -c "print(1)""#.into()],

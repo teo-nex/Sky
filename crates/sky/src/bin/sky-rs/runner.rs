@@ -130,6 +130,7 @@ fn terminal_failure_result(
         ("seconds", JsonValue::Number(format!("{seconds:.3}"))),
         ("error", s(error)),
         ("model", s(config.model.clone())),
+        ("model_source", s(config.model_source)),
         (
             "model_provider",
             s(&config.provider_name),
@@ -277,7 +278,11 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             base.display()
         ));
     }
-    let config = config::load(&base)?;
+    let base_config = config::load(&base)?;
+    let config = match opts.one("model") {
+        Some(model) => base_config.with_model(model)?,
+        None => base_config,
+    };
     let engine = engine::resolve(opts.one("engine"), engine::installed(&base).as_deref())?;
 
     let task_file = opts.one("task-file");
@@ -386,6 +391,10 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         Engine::Host => "host",
         Engine::Docker | Engine::Podman => "oci",
     };
+    eprintln!(
+        "sky: using model {} (provider: {}, source: {})",
+        config.model, config.provider_name, config.model_source
+    );
     run_event(
         &trace,
         "run_start",
@@ -393,6 +402,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             ("check_backend", s(check_backend)),
             ("apply_requested", JsonValue::Bool(opts.flag("apply"))),
             ("checks", n(commands.len() as u64)),
+            ("model", s(&config.model)),
+            ("model_provider", s(&config.provider_name)),
+            ("model_source", s(config.model_source)),
         ],
     );
     let outcome = (|| -> Result<(JsonValue, i32), String> {
@@ -698,6 +710,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         ("seconds", JsonValue::Number(format!("{seconds:.3}"))),
         ("error", opt_s(apply_error.as_deref().or(error.as_deref()))),
         ("model", s(config.model.clone())),
+        ("model_source", s(config.model_source)),
         (
             "model_provider",
             s(&config.provider_name),

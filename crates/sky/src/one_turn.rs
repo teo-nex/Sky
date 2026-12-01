@@ -182,7 +182,7 @@ pub fn tool_schema() -> JsonValue {
     "type": "function",
     "function": {
       "name": "code_compute",
-      "description": "Evaluate exact signed integers (128-bit). expr: optional name=expr; bindings then a final integer or integer list. Lists [a,b], 0-based indexing, + - * / % (division truncates), comparisons, if(test,yes,no), range(n), len/sum/min/max(list), set(list,index,value), map(list,expr) with x,i, fold(list,initial,expr) with acc,x,i. Optional granted JSON or header CSV/TSV file becomes data; access row.field or row[key]. Integer strings compare numerically.",
+      "description": "Exact i128. Statements use ; return the last. name=expr binds at statement start. Compare == != < <= > >= (= inside expressions). Lists [a,b], 0-based indexing, + - * / % (truncate), pow(a,n) n=0..127, bitwise xor(a,b), if(c,t,f), range(n), len/sum/min/max(list), set(list,i,v), map(list,expr) binds x,i; fold(list,init,expr) binds acc,x,i. Granted JSON/header CSV/TSV becomes data; row.field or row[key]. Numeric strings compare as integers.",
       "parameters": {
         "type":"object","additionalProperties":false,
         "properties":{"expr":{"type":"string","maxLength":4096},"path":{"type":"string"}},

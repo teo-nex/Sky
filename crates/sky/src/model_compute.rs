@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A bounded integer worksheet. No host functions, file handles or dynamic code.
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -14,6 +15,7 @@ use crate::tool_protocol::{error_response, error_response_with_message, ok_respo
 mod input;
 
 type R<T> = Result<T, &'static str>;
+type EvalResult<T> = Result<T, Cow<'static, str>>;
 const SYNTAX: &str = "Invalid formula. Use name=expression; ...; final_expression.";
 const TYPE: &str = "Invalid value, index, function, or number of arguments.";
 const MATH: &str = "Integer overflow or division by zero.";
@@ -27,17 +29,75 @@ const MAX_LIST: usize = 2048;
 const DEPTH: usize = 32;
 const MAX_RESULT_ITEMS: usize = 128;
 const MAX_RESULT_BYTES: usize = 2048;
-const MESSAGES: &[&str] = &[SYNTAX, TYPE, MATH, LIMIT, INPUT, OUTPUT];
+const EXPR_SIZE: &str = "expr must contain 1 to 4096 UTF-8 bytes.";
+const LIST_SIZE: &str = "Lists, table rows and columns are limited to 2048 entries each.";
+const RANGE: &str = "range(n) requires an integer from 0 through 2048; it yields 0 through n-1.";
+const POW: &str = "pow(base,exponent) requires an integer exponent from 0 through 127.";
+const CARET: &str =
+    "Use pow(base,exponent) for powers or xor(a,b) for bitwise XOR. The ^ spelling is ambiguous.";
+const SEPARATOR: &str = "Separate top-level expressions with semicolons. Use commas inside lists and function arguments.";
+const DEPTH_LIMIT: &str = "Nesting exceeds the limit of 32 levels.";
+const CELL_LIMIT: &str = "Calculation exceeds the total budget of 65536 list and table cells.";
+const OP_LIMIT: &str = "Calculation exceeds 100000 evaluation steps.";
+const TOKENS: &str = "Formula exceeds 1024 tokens.";
+const NODES: &str = "Formula exceeds 512 expression nodes.";
+const SOURCE_SIZE: &str = "Input file exceeds 65536 bytes.";
+const STRING_SIZE: &str = "A table field or JSON string exceeds 1024 bytes.";
+const NUMBERS: &str =
+    "Return integers or lists of integers, with at most 128 entries in total and 2048 bytes.";
+const EMPTY_INDEX: &str = "The list is empty; it has no valid index.";
+const INDEX_PREFIX: &str = "List index must satisfy 0 <= index < ";
 
-pub(crate) fn trusted_hint(message: Option<&str>) -> Option<&'static str> {
-    MESSAGES.iter().copied().find(|hint| Some(*hint) == message)
+// Preserve the original messages for checkpoints containing earlier rejections.
+const MESSAGES: &[&str] = &[
+    SYNTAX,
+    TYPE,
+    MATH,
+    LIMIT,
+    INPUT,
+    OUTPUT,
+    EXPR_SIZE,
+    LIST_SIZE,
+    RANGE,
+    POW,
+    CARET,
+    SEPARATOR,
+    DEPTH_LIMIT,
+    CELL_LIMIT,
+    OP_LIMIT,
+    TOKENS,
+    NODES,
+    SOURCE_SIZE,
+    STRING_SIZE,
+    NUMBERS,
+    EMPTY_INDEX,
+];
+
+pub(crate) fn trusted_hint(message: Option<&str>) -> Option<&str> {
+    let message = message?;
+    if MESSAGES.contains(&message) {
+        return Some(message);
+    }
+    let raw = message.strip_prefix(INDEX_PREFIX)?.strip_suffix('.')?;
+    let n: usize = raw.parse().ok()?;
+    (n > 0 && n <= MAX_LIST && n.to_string() == raw).then_some(message)
+}
+
+fn list_index(key: &Value, len: usize) -> EvalResult<usize> {
+    if len == 0 {
+        return Err(EMPTY_INDEX.into());
+    }
+    usize::try_from(key.int()?)
+        .ok()
+        .filter(|n| *n < len)
+        .ok_or_else(|| format!("{INDEX_PREFIX}{len}.").into())
 }
 
 pub(crate) fn arguments(args: &J) -> R<(&str, Option<&str>)> {
     crate::tool_protocol::reject_unknown(args, &["expr", "path"]).map_err(|_| SYNTAX)?;
     let expr = args.get("expr").and_then(J::as_str).ok_or(SYNTAX)?;
     if expr.is_empty() || expr.len() > MAX_EXPR {
-        return Err(LIMIT);
+        return Err(EXPR_SIZE);
     }
     let path = args
         .get("path")
@@ -50,7 +110,8 @@ pub(crate) fn arguments(args: &J) -> R<(&str, Option<&str>)> {
 }
 
 pub(crate) fn dispatch(session: &mut Session, id: &str, args: &J) -> J {
-    let invalid = |hint| error_response_with_message(Some(id), "INVALID_ARGUMENTS", Some(hint));
+    let invalid =
+        |hint: &str| error_response_with_message(Some(id), "INVALID_ARGUMENTS", Some(hint));
     let (expr, path) = match arguments(args) {
         Ok(v) => v,
         Err(e) => return invalid(e),
@@ -83,7 +144,7 @@ pub(crate) fn dispatch(session: &mut Session, id: &str, args: &J) -> J {
             receipt.push(("value".into(), value));
             ok_response(id, receipt)
         }
-        Err(e) => invalid(e),
+        Err(e) => invalid(e.as_ref()),
     }
 }
 
@@ -117,14 +178,11 @@ impl Value {
             _ => 0,
         }
     }
-    fn index(&self, key: &Value) -> R<Value> {
+    fn index(&self, key: &Value) -> EvalResult<Value> {
         match (self, key) {
-            (Self::Row(row, _), Self::Text(s)) => row.get(s.as_ref()).cloned().ok_or(TYPE),
-            (Self::List(items, _), _) => items
-                .get(usize::try_from(key.int()?).map_err(|_| TYPE)?)
-                .cloned()
-                .ok_or(TYPE),
-            _ => Err(TYPE),
+            (Self::Row(row, _), Self::Text(s)) => Ok(row.get(s.as_ref()).cloned().ok_or(TYPE)?),
+            (Self::List(items, _), _) => Ok(items[list_index(key, items.len())?].clone()),
+            _ => Err(TYPE.into()),
         }
     }
 }
@@ -141,14 +199,14 @@ impl Budget {
         }
     }
     fn charge(&mut self, n: usize) -> R<()> {
-        self.ops = self.ops.checked_sub(n).ok_or(LIMIT)?;
+        self.ops = self.ops.checked_sub(n).ok_or(OP_LIMIT)?;
         Ok(())
     }
     fn cells(&mut self, n: usize) -> R<()> {
         if n > MAX_LIST {
-            return Err(LIMIT);
+            return Err(LIST_SIZE);
         }
-        self.cells = self.cells.checked_sub(n + 1).ok_or(LIMIT)?;
+        self.cells = self.cells.checked_sub(n + 1).ok_or(CELL_LIMIT)?;
         Ok(())
     }
 }
@@ -156,7 +214,7 @@ impl Budget {
 fn list(items: Vec<Value>) -> R<Value> {
     let depth = items.iter().map(Value::depth).max().unwrap_or(0) + 1;
     if depth > DEPTH {
-        return Err(LIMIT);
+        return Err(DEPTH_LIMIT);
     }
     Ok(Value::List(items.into(), depth))
 }
@@ -191,13 +249,15 @@ fn tokens(source: &str) -> R<Vec<&str>> {
                     None => return Err(SYNTAX),
                 }
             },
+            b'^' => return Err(CARET),
+            b'*' if b.get(i) == Some(&b'*') => return Err(POW),
             b'<' | b'>' | b'=' | b'!' if b.get(i) == Some(&b'=') => i += 1,
             b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'=' | b';' | b'.' | b',' | b'('
             | b')' | b'[' | b']' => (),
             _ => return Err(SYNTAX),
         }
         if result.len() >= 1024 {
-            return Err(LIMIT);
+            return Err(TOKENS);
         }
         result.push(&source[start..i]);
     }
@@ -212,7 +272,7 @@ fn name(s: &str) -> bool {
 
 fn precedence(op: &str) -> u8 {
     match op {
-        "==" | "!=" | "<" | ">" | "<=" | ">=" => 1,
+        "=" | "==" | "!=" | "<" | ">" | "<=" | ">=" => 1,
         "+" | "-" => 2,
         "*" | "/" | "%" => 3,
         _ => 0,
@@ -252,7 +312,7 @@ impl<'a> Parser<'a> {
     }
     fn node(&mut self, expression: Expr<'a>) -> R<Id> {
         if self.nodes.len() >= 512 {
-            return Err(LIMIT);
+            return Err(NODES);
         }
         self.nodes.push(expression);
         Ok(self.nodes.len() - 1)
@@ -268,13 +328,13 @@ impl<'a> Parser<'a> {
                 return Ok(args);
             }
             if !self.take(",") {
-                return Err(SYNTAX);
+                return Err(SEPARATOR);
             }
         }
     }
     fn expr(&mut self, min: u8, depth: usize) -> R<Id> {
         if depth > DEPTH {
-            return Err(LIMIT);
+            return Err(DEPTH_LIMIT);
         }
         let token = self.next()?;
         let expr = match token {
@@ -349,7 +409,7 @@ impl<'a> Parser<'a> {
 }
 
 fn binary(op: &str, a: Value, b: Value) -> R<Value> {
-    if matches!(op, "==" | "!=") {
+    if matches!(op, "=" | "==" | "!=") {
         let equal = match (a.int(), b.int()) {
             (Ok(a), Ok(b)) => a == b,
             _ => match (&a, &b) {
@@ -358,7 +418,7 @@ fn binary(op: &str, a: Value, b: Value) -> R<Value> {
                 _ => return Err(TYPE),
             },
         };
-        return Ok(Value::Int((equal == (op == "==")) as i128));
+        return Ok(Value::Int((equal == (op != "!=")) as i128));
     }
     let (a, b) = (a.int()?, b.int()?);
     let value = match op {
@@ -389,34 +449,36 @@ struct Eval<'a, 'b> {
     budget: &'b mut Budget,
 }
 impl Eval<'_, '_> {
-    fn eval(&mut self, id: Id, frame: &Frame, depth: usize) -> R<Value> {
+    fn eval(&mut self, id: Id, frame: &Frame, depth: usize) -> EvalResult<Value> {
         if depth > DEPTH {
-            return Err(LIMIT);
+            return Err(DEPTH_LIMIT.into());
         }
         self.budget.charge(1)?;
         let d = depth + 1;
         match &self.ast[id] {
             Expr::Literal(v) => Ok(v.clone()),
             Expr::Var(key) => match *key {
-                "x" => frame.x.cloned().ok_or(TYPE),
-                "acc" => frame.acc.cloned().ok_or(TYPE),
-                "i" => frame.i.map(|v| Value::Int(v as i128)).ok_or(TYPE),
-                key => self.vars.get(key).cloned().ok_or(TYPE),
+                "x" => frame.x.cloned().ok_or(TYPE.into()),
+                "acc" => frame.acc.cloned().ok_or(TYPE.into()),
+                "i" => frame.i.map(|v| Value::Int(v as i128)).ok_or(TYPE.into()),
+                key => self.vars.get(key).cloned().ok_or(TYPE.into()),
             },
             Expr::Index(v, k) => self.eval(*v, frame, d)?.index(&self.eval(*k, frame, d)?),
             Expr::Neg(v) => Ok(Value::Int(
                 self.eval(*v, frame, d)?.int()?.checked_neg().ok_or(MATH)?,
             )),
-            Expr::Binary(op, a, b) => {
-                binary(op, self.eval(*a, frame, d)?, self.eval(*b, frame, d)?)
-            }
+            Expr::Binary(op, a, b) => Ok(binary(
+                op,
+                self.eval(*a, frame, d)?,
+                self.eval(*b, frame, d)?,
+            )?),
             Expr::List(ids) => {
                 self.budget.cells(ids.len())?;
-                list(
+                Ok(list(
                     ids.iter()
                         .map(|id| self.eval(*id, frame, d))
-                        .collect::<R<_>>()?,
-                )
+                        .collect::<EvalResult<_>>()?,
+                )?)
             }
             Expr::Call(f, args) => match (*f, args.as_slice()) {
                 ("if", [cond, yes, no]) => {
@@ -428,9 +490,30 @@ impl Eval<'_, '_> {
                     self.eval(*branch, frame, d)
                 }
                 ("range", [n]) => {
-                    let n = usize::try_from(self.eval(*n, frame, d)?.int()?).map_err(|_| TYPE)?;
+                    let n = self.eval(*n, frame, d)?.int().map_err(|_| RANGE)?;
+                    if !(0..=MAX_LIST as i128).contains(&n) {
+                        return Err(RANGE.into());
+                    }
+                    let n = n as usize;
                     self.budget.cells(n)?;
-                    list((0..n).map(|i| Value::Int(i as i128)).collect())
+                    Ok(list((0..n).map(|i| Value::Int(i as i128)).collect())?)
+                }
+                ("pow", [base, exponent]) => {
+                    let base = self.eval(*base, frame, d)?.int()?;
+                    let n = self.eval(*exponent, frame, d)?.int().map_err(|_| POW)?;
+                    if !(0..=127).contains(&n) {
+                        return Err(POW.into());
+                    }
+                    let exponent = n as u32;
+                    // Upper-bound checked exponentiation by squaring at two products per bit.
+                    self.budget
+                        .charge(2 * (u32::BITS - exponent.leading_zeros()) as usize)?;
+                    Ok(Value::Int(base.checked_pow(exponent).ok_or(MATH)?))
+                }
+                ("xor", [a, b]) => {
+                    let a = self.eval(*a, frame, d)?.int()?;
+                    let b = self.eval(*b, frame, d)?.int()?;
+                    Ok(Value::Int(a ^ b))
                 }
                 ("len", [v]) => Ok(Value::Int(self.eval(*v, frame, d)?.list()?.len() as i128)),
                 ("sum" | "min" | "max", [v]) => {
@@ -456,14 +539,11 @@ impl Eval<'_, '_> {
                 ("set", [v, k, new]) => {
                     let v = self.eval(*v, frame, d)?;
                     let values = v.list()?;
-                    let k = usize::try_from(self.eval(*k, frame, d)?.int()?).map_err(|_| TYPE)?;
-                    if k >= values.len() {
-                        return Err(TYPE);
-                    }
+                    let k = list_index(&self.eval(*k, frame, d)?, values.len())?;
                     self.budget.cells(values.len())?;
                     let mut values = values.to_vec();
                     values[k] = self.eval(*new, frame, d)?;
-                    list(values)
+                    Ok(list(values)?)
                 }
                 ("fold", [v, init, body]) => {
                     let v = self.eval(*v, frame, d)?;
@@ -485,7 +565,7 @@ impl Eval<'_, '_> {
                     let v = self.eval(*v, frame, d)?;
                     let items = v.list()?;
                     self.budget.cells(items.len())?;
-                    list(
+                    Ok(list(
                         items
                             .iter()
                             .enumerate()
@@ -500,72 +580,99 @@ impl Eval<'_, '_> {
                                     d,
                                 )
                             })
-                            .collect::<R<_>>()?,
-                    )
+                            .collect::<EvalResult<_>>()?,
+                    )?)
                 }
-                _ => Err(TYPE),
+                _ => Err(TYPE.into()),
             },
         }
     }
 }
 
-// Numerical outputs only. Do not expand shared subtrees before checking limits.
-fn result(v: Value) -> R<J> {
-    let result = if let Value::List(items, _) = v {
-        if items.len() > MAX_RESULT_ITEMS {
-            return Err(OUTPUT);
-        }
-        J::Array(
+// Charge every list entry before descending or allocating. This also bounds
+// the expansion of shared subtrees, including trees of empty lists.
+fn result(v: &Value, remaining: &mut usize) -> R<J> {
+    if let Value::List(items, _) = v {
+        *remaining = remaining.checked_sub(items.len()).ok_or(NUMBERS)?;
+        return Ok(J::Array(
             items
                 .iter()
-                .map(|v| Ok(J::Number(v.int().map_err(|_| OUTPUT)?.to_string())))
+                .map(|v| result(v, remaining))
                 .collect::<R<_>>()?,
-        )
-    } else {
-        J::Number(v.int().map_err(|_| OUTPUT)?.to_string())
-    };
-    if json::stringify(&result).len() > MAX_RESULT_BYTES {
-        return Err(OUTPUT);
+        ));
     }
-    Ok(result)
+    Ok(J::Number(v.int().map_err(|_| NUMBERS)?.to_string()))
 }
 
-fn calculate(expr: &str, vars: BTreeMap<String, Value>, budget: &mut Budget) -> R<J> {
+fn calculate(expr: &str, vars: BTreeMap<String, Value>, budget: &mut Budget) -> EvalResult<J> {
     let mut parser = Parser {
         tokens: tokens(expr)?,
         pos: 0,
         nodes: Vec::new(),
     };
-    let mut steps = Vec::new();
-    let final_expr = loop {
+    let mut statements = Vec::new();
+    loop {
         let key = parser.peek();
-        let assignment = name(key) && parser.tokens.get(parser.pos + 1) == Some(&"=");
+        let assignment = name(key)
+            && !matches!(key, "x" | "i" | "acc" | "data")
+            && parser.tokens.get(parser.pos + 1) == Some(&"=");
         if assignment {
             parser.pos += 2;
         }
         let id = parser.expr(1, 0)?;
-        if !assignment {
-            if parser.peek() != "" {
-                return Err(SYNTAX);
-            }
-            break id;
+        statements.push((assignment.then_some(key), id));
+        if parser.peek() == "" {
+            break;
         }
-        if matches!(key, "acc" | "x" | "i" | "data") || !parser.take(";") {
-            return Err(SYNTAX);
+        if !parser.take(";") {
+            return Err(SEPARATOR.into());
         }
-        steps.push((key, id));
-    };
+        if parser.peek() == "" {
+            break;
+        }
+    }
+
     let frame = Frame::default();
     let mut eval = Eval {
         ast: &parser.nodes,
         vars,
         budget,
     };
-    for (name, id) in steps {
-        let value = eval.eval(id, &frame, 0)?;
-        eval.vars.insert(name.to_string(), value);
+    let mut last = Value::Other;
+    for (name, id) in statements {
+        last = eval.eval(id, &frame, 0)?;
+        if let Some(name) = name {
+            eval.vars.insert(name.to_string(), last.clone());
+        }
     }
-    result(eval.eval(final_expr, &frame, 0)?)
+    let mut remaining = MAX_RESULT_ITEMS;
+    let value = result(&last, &mut remaining)?;
+    if json::stringify(&value).len() > MAX_RESULT_BYTES {
+        return Err(NUMBERS.into());
+    }
+    Ok(value)
+}
+
+fn valid_output(v: &J, remaining: &mut usize, depth: usize) -> bool {
+    if depth > DEPTH {
+        return false;
+    }
+    match v {
+        J::Array(a) => {
+            if depth >= DEPTH {
+                return false;
+            }
+            let Some(left) = remaining.checked_sub(a.len()) else {
+                return false;
+            };
+            *remaining = left;
+            a.iter().all(|v| valid_output(v, remaining, depth + 1))
+        }
+        v => v
+            .as_integer_lexeme()
+            .and_then(|s| s.parse::<i128>().ok().filter(|n| n.to_string() == s))
+            .is_some(),
+    }
 }
 
 pub(crate) fn validate_success(call: &crate::stream_turn::ToolCall, result: &J) -> R<()> {
@@ -590,16 +697,8 @@ pub(crate) fn validate_success(call: &crate::stream_turn::ToolCall, result: &J) 
         }
     }
     let value = result.get("value").ok_or(bad)?;
-    let integer = |v: &J| {
-        v.as_integer_lexeme()
-            .and_then(|s| s.parse::<i128>().ok().filter(|n| n.to_string() == s))
-            .is_some()
-    };
-    let valid = match value {
-        J::Array(a) => a.len() <= MAX_RESULT_ITEMS && a.iter().all(integer),
-        v => integer(v),
-    };
-    if !valid || json::stringify(value).len() > MAX_RESULT_BYTES {
+    let mut remaining = MAX_RESULT_ITEMS;
+    if !valid_output(value, &mut remaining, 0) || json::stringify(value).len() > MAX_RESULT_BYTES {
         return Err(bad);
     }
     Ok(())
@@ -608,10 +707,10 @@ pub(crate) fn validate_success(call: &crate::stream_turn::ToolCall, result: &J) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn run(s: &str) -> R<J> {
+    fn run(s: &str) -> EvalResult<J> {
         calculate(s, BTreeMap::new(), &mut Budget::new())
     }
-    fn with_file(s: &str, path: &str, bytes: &[u8]) -> R<J> {
+    fn with_file(s: &str, path: &str, bytes: &[u8]) -> EvalResult<J> {
         let mut budget = Budget::new();
         let table = input::load(path, bytes, &mut budget)?;
         calculate(s, BTreeMap::from([("data".into(), table)]), &mut budget)
@@ -642,6 +741,95 @@ mod tests {
         ] {
             assert_eq!(json::stringify(&run(expr).unwrap()), want, "{expr}");
         }
+    }
+
+    #[test]
+    fn code_compute_bindings_comparisons_and_sequential_expressions() {
+        for (expr, want) in [
+            ("q=3; if(q=3,7,0)", "7"),
+            ("q=3; [(q=2), q==3, q!=3, 5=5, q>=3, q<3]", "[0,1,0,1,1,0]"),
+            ("v=[4,5,6]; map(v, if(x%2=0,x,0))", "[4,0,6]"),
+            ("pair=[1,2]; pair[0]=1; pair[1]==2", "1"),
+            ("2+5; n=13; n*2; n-1;", "12"),
+            ("q=7; q=9; q", "9"),
+        ] {
+            assert_eq!(json::stringify(&run(expr).unwrap()), want, "{expr}");
+        }
+        assert_eq!(run("1/0; 7"), Err(MATH.into()));
+        assert_eq!(run("map([6]; x)"), Err(SEPARATOR.into()));
+    }
+
+    #[test]
+    fn code_compute_explicit_power_xor_and_bounded_numeric_diagnostics() {
+        for (expr, want) in [
+            (
+                "[pow(0,0),pow(3,4),pow(-2,3),xor(7,3),xor(-1,4)]",
+                "[1,81,-8,4,-5]",
+            ),
+            ("pow(-2,127)", "-170141183460469231731687303715884105728"),
+        ] {
+            assert_eq!(json::stringify(&run(expr).unwrap()), want);
+        }
+        for (expr, hint) in [
+            ("9^4", CARET),
+            ("9**4", POW),
+            ("pow(9,128)", POW),
+            ("pow(1,-1)", POW),
+            ("pow(2,127)", MATH),
+            ("range(-1)", RANGE),
+            ("range(2049)", RANGE),
+            ("[2][4]", "List index must satisfy 0 <= index < 1."),
+            (
+                "set([2,4,8],-1,0)",
+                "List index must satisfy 0 <= index < 3.",
+            ),
+            ("[][0]", EMPTY_INDEX),
+        ] {
+            let error = run(expr).unwrap_err();
+            assert_eq!(error.as_ref(), hint, "{expr}");
+            assert_eq!(trusted_hint(Some(&error)), Some(hint));
+        }
+        for message in [
+            "List index must satisfy 0 <= index < 0003.",
+            "List index must satisfy 0 <= index < 2049.",
+            "List index must satisfy 0 <= index < 3. extra",
+        ] {
+            assert_eq!(trusted_hint(Some(message)), None);
+        }
+    }
+
+    #[test]
+    fn code_compute_nested_numeric_results_share_all_output_limits_with_history() {
+        let expr = "map([2,7], [x, x+1])";
+        let value = run(expr).unwrap();
+        assert_eq!(json::stringify(&value), "[[2,3],[7,8]]");
+        let call = crate::stream_turn::ToolCall {
+            index: 0,
+            id: "calc".into(),
+            name: "code_compute".into(),
+            arguments: J::Object(vec![("expr".into(), J::String(expr.into()))]),
+        };
+        let receipt = |v| ok_response("calc", vec![("value".into(), v)]);
+        assert!(validate_success(&call, &receipt(value)).is_ok());
+        let forged = json::parse(r#"[[3,{"label":7}]]"#).unwrap();
+        assert!(validate_success(&call, &receipt(forged)).is_err());
+
+        let boundary = run("v=range(63); [v,v]").unwrap();
+        assert!(validate_success(&call, &receipt(boundary)).is_ok());
+        let too_wide = J::Array(vec![J::Array(vec![J::Array(vec![]); 64]); 2]);
+        assert!(validate_success(&call, &receipt(too_wide)).is_err());
+        for expr in [
+            "v=range(64); [v,v]",
+            "fold(range(24),[1],[acc,acc])",
+            "map(range(100),170141183460469231731687303715884105727)",
+        ] {
+            assert_eq!(run(expr), Err(NUMBERS.into()), "{expr}");
+        }
+        let mut too_deep = J::Array(vec![]);
+        for _ in 0..DEPTH {
+            too_deep = J::Array(vec![too_deep]);
+        }
+        assert!(validate_success(&call, &receipt(too_deep)).is_err());
     }
 
     #[test]
@@ -683,7 +871,7 @@ mod tests {
         ] {
             assert_eq!(
                 with_file("len(data)", "stock.csv", bad.as_bytes()),
-                Err(INPUT)
+                Err(INPUT.into())
             );
         }
     }
@@ -695,27 +883,30 @@ mod tests {
             "170141183460469231731687303715884105727+1",
             "-(-170141183460469231731687303715884105728)",
         ] {
-            assert_eq!(run(expr), Err(MATH));
+            assert_eq!(run(expr), Err(MATH.into()));
         }
-        for expr in [
-            "range(2049)",
-            "fold(range(512),[],[acc])",
-            "map(range(512),sum(range(512)))",
+        for (expr, hint) in [
+            ("range(2049)", RANGE),
+            ("fold(range(512),[],[acc])", DEPTH_LIMIT),
+            ("map(range(512),sum(range(512)))", CELL_LIMIT),
         ] {
-            assert_eq!(run(expr), Err(LIMIT), "{expr}");
+            assert_eq!(run(expr), Err(hint.into()), "{expr}");
         }
         assert_eq!(
             run(&format!("{}1{}", "(".repeat(40), ")".repeat(40))),
-            Err(LIMIT)
+            Err(DEPTH_LIMIT.into())
         );
-        for expr in ["eval(7)", "open(1)", "data", "[2][4]", "acc"] {
-            assert_eq!(run(expr), Err(TYPE));
+        for expr in ["eval(7)", "open(1)", "data", "acc"] {
+            assert_eq!(run(expr), Err(TYPE.into()));
         }
-        assert_eq!(run("range(129)"), Err(OUTPUT));
+        assert_eq!(run("range(129)"), Err(NUMBERS.into()));
         assert_eq!(
             with_file("len(data)", "table.json", &vec![b' '; SOURCE_BYTES + 1]),
-            Err(LIMIT)
+            Err(SOURCE_SIZE.into())
         );
-        assert_eq!(with_file("data[0]+1", "table.json", b"[4.5]"), Err(TYPE));
+        assert_eq!(
+            with_file("data[0]+1", "table.json", b"[4.5]"),
+            Err(TYPE.into())
+        );
     }
 }

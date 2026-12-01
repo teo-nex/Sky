@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use super::{Budget, DEPTH, INPUT, J, LIMIT, MAX_LIST, R, Rc, SOURCE_BYTES, Value, list};
+use super::{
+    Budget, DEPTH, DEPTH_LIMIT, INPUT, J, LIST_SIZE, MAX_LIST, R, Rc, SOURCE_BYTES, SOURCE_SIZE,
+    STRING_SIZE, Value, list,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn load(path: &str, bytes: &[u8], budget: &mut Budget) -> R<Value> {
     if bytes.len() > SOURCE_BYTES {
-        return Err(LIMIT);
+        return Err(SOURCE_SIZE);
     }
     let text = std::str::from_utf8(bytes).map_err(|_| INPUT)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -21,14 +24,14 @@ pub(super) fn load(path: &str, bytes: &[u8], budget: &mut Budget) -> R<Value> {
 
 fn string(s: &str) -> R<Rc<str>> {
     if s.len() > 1024 {
-        return Err(LIMIT);
+        return Err(STRING_SIZE);
     }
     Ok(Rc::from(s))
 }
 
 fn convert(v: &J, budget: &mut Budget, depth: usize) -> R<Value> {
     if depth > DEPTH {
-        return Err(LIMIT);
+        return Err(DEPTH_LIMIT);
     }
     Ok(match v {
         J::Bool(v) => Value::Int(*v as i128),
@@ -55,7 +58,7 @@ fn convert(v: &J, budget: &mut Budget, depth: usize) -> R<Value> {
                 .collect::<R<BTreeMap<_, _>>>()?;
             let depth = row.values().map(Value::depth).max().unwrap_or(0) + 1;
             if depth > DEPTH {
-                return Err(LIMIT);
+                return Err(DEPTH_LIMIT);
             }
             Value::Row(Rc::new(row), depth)
         }
@@ -98,7 +101,7 @@ fn table(text: &str, separator: char, budget: &mut Budget) -> R<Value> {
                 }
             }
             if fields.len() >= MAX_LIST {
-                return Err(LIMIT);
+                return Err(LIST_SIZE);
             }
             fields.push(string(&field)?);
             match chars.next() {
@@ -119,7 +122,7 @@ fn table(text: &str, separator: char, budget: &mut Budget) -> R<Value> {
                 return Err(INPUT);
             }
             if rows.len() >= MAX_LIST {
-                return Err(LIMIT);
+                return Err(LIST_SIZE);
             }
             let row = keys
                 .iter()

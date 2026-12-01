@@ -951,9 +951,7 @@ fn terminal_result(reply: &JsonValue) -> Result<JsonValue, String> {
             copy_detail(&mut fields, details, key);
         }
     } else {
-        for key in ["status", "error", "error_code", "next_step", "timed_out_checks"] {
-            copy_detail(&mut fields, details, key);
-        }
+        sky::mcp_server::append_failure_summary(&mut fields, details);
     }
     for key in ["run_id", "worker_telemetry"] {
         copy_detail(&mut fields, details, key);
@@ -1249,6 +1247,14 @@ mod tests {
             FlowError::Failed(message)
                 if message == "Choose 1, 2 or 3, or rerun with the connect or demo command."
         ));
+    }
+
+    #[test]
+    fn guided_terminal_projection_keeps_last_failed_check_with_terminal_error() {
+        let reply = sky::json::parse(r#"{"final":{"state":"FAILED","result":{"error":"SESSION_TERMINAL","last_failed_check":{"id":"acceptance","exit_code":127,"stderr":"private"}}}}"#).unwrap();
+        let summary = terminal_result(&reply).unwrap();
+        assert_eq!(summary.get("error").and_then(JsonValue::as_str), Some("SESSION_TERMINAL"));
+        assert_eq!(summary.get("last_failed_check"), Some(&obj(vec![("id", s("acceptance")), ("exit_code", n(127))])));
     }
 
     #[test]

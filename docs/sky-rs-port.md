@@ -41,6 +41,8 @@ On Linux, select Docker or Podman, a local socket, and an immutable, volume-free
 
 ## Task and MCP commands
 
+For Docker and Podman, Sky checks that each required check command exists in the pinned image before calling the worker model. If the receipt reports `CHECK_EXECUTABLE_MISSING`, use `check_id` and `executable` to identify the check. Choose an equivalent command supplied by the image, or configure an image containing the required tool and rerun. For a check such as `sh -c ...`, Sky can confirm the shell up front. Commands inside the script run during verification. If the session ends after a check fails, `last_failed_check` can carry its ID and exit code alongside the session error.
+
 - `run --project DIR --task TEXT --write FILE --check COMMAND` returns the verified candidate. `--task-file`, `--task-stdin`, `--scoped` and explicit read/create paths are supported. On macOS and Linux, add `--apply` only if source edits are intended. On Windows, review and transfer the verified candidate yourself.
 - `work --prepare` creates a dedicated `Inputs` directory; add `TASK.md` and use `work` to produce a Markdown report. `watch [RUN_ID] [--follow]` reads local run evidence.
 - `agent-config --codex` registers the session-scoped MCP server. `agent-init` instead generates a fixed-project policy; `--project-local` or `--codex` also installs project integration files. Use `agent-doctor` / `agent-remove` for the corresponding project or policy. Remove project integrations before uninstalling their prefix.

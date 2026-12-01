@@ -117,7 +117,7 @@ fn terminal_failure_result(
     error: &str,
 ) -> JsonValue {
     let (attempts, worker_telemetry) =
-        worker_observations(&run.join("stderr.log"), Some(error));
+        worker_observations(&run.join("stderr.log"), Some(error), |_| {});
     let usage = worker_usage(&JsonValue::Null, attempts);
     let seconds = started.elapsed().as_secs_f64();
     let mut result = obj(vec![
@@ -167,18 +167,26 @@ fn write_terminal_failure(
     stdio: bool,
 ) -> Result<(), String> {
     let result = terminal_failure_result(run, config, check_backend, started, error);
-    let written = save_json(&run.join("RESULT.json"), &result);
+    let written = persist_terminal_failure(run, trace, &result);
+    if stdio {
+        print_result(&result, true);
+    }
+    written
+}
+
+fn persist_terminal_failure(run: &Path, trace: &Path, result: &JsonValue) -> Result<(), String> {
+    let written = save_json(&run.join("RESULT.json"), result);
     let elapsed_ms = match result.get("seconds") {
         Some(JsonValue::Number(seconds)) => seconds
             .parse::<f64>()
-            .unwrap_or_else(|_| started.elapsed().as_secs_f64()),
-        _ => started.elapsed().as_secs_f64(),
+            .unwrap_or_default(),
+        _ => 0.0,
     } * 1000.0;
     run_event(
         trace,
         "run_done",
         vec![
-            ("status", s("FAILED")),
+            ("status", result.get("status").cloned().unwrap_or_else(|| s("FAILED"))),
             ("submitted", JsonValue::Bool(false)),
             ("applied", JsonValue::Bool(false)),
             ("ok", JsonValue::Bool(false)),
@@ -192,11 +200,67 @@ fn write_terminal_failure(
             ("elapsed_ms", n(elapsed_ms.round().max(0.0) as u64)),
         ],
     );
-    if stdio {
-        print_result(&result, true);
-    }
     written
 }
+
+fn cancellable_preflight<T>(
+    run: &Path,
+    external: Option<&Path>,
+    deadline: Instant,
+    probe: impl FnOnce(&std::sync::atomic::AtomicBool) -> Result<T, String>,
+) -> Result<T, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    let marker = run.join("cancel");
+    let requested = || marker.exists() || external.is_some_and(Path::exists);
+    if requested() {
+        return Err("CANCELLED".into());
+    }
+    if Instant::now() >= deadline {
+        return Err("DEADLINE_EXCEEDED".into());
+    }
+    let cancel = AtomicBool::new(false);
+    let result = std::thread::scope(|scope| {
+        let (finished, wait) = channel::<()>();
+        let flag = &cancel;
+        scope.spawn(move || {
+            while matches!(wait.recv_timeout(Duration::from_millis(25)), Err(RecvTimeoutError::Timeout)) {
+                if requested() {
+                    flag.store(true, Ordering::Release);
+                    break;
+                }
+            }
+        });
+        let result = probe(&cancel);
+        drop(finished);
+        result
+    });
+    if cancel.load(Ordering::Acquire) || requested() {
+        Err("CANCELLED".into())
+    } else if Instant::now() >= deadline {
+        Err("DEADLINE_EXCEEDED".into())
+    } else {
+        result
+    }
+}
+
+const MISSING_TOOL_HINT: &str =
+    "Choose a check executable installed in the pinned image, or configure an image containing this tool.";
+
+fn before_worker_usage() -> JsonValue {
+    // At admission the worker has not been started. Zero use is known even
+    // though there are no per-request usage receipts.
+    let mut usage = worker_usage(&JsonValue::Null, 0);
+    util::set_field(&mut usage, "state", s("complete"));
+    let mut known = Vec::new();
+    for field in ["input_tokens", "output_tokens", "cached_input_tokens"] {
+        util::set_field(&mut usage, field, n(0));
+        known.push((field.to_owned(), n(0)));
+    }
+    util::set_field(&mut usage, "known_tokens", JsonValue::Object(known));
+    usage
+}
+
 
 pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     if cfg!(windows) && opts.flag("apply") {
@@ -378,6 +442,66 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     phase_done(&trace, "seal", seal_started, sealed_result.is_ok());
     let sealed = sealed_result?;
     util::write_new_unsynced(&run.join("task.contract"), sealed.as_bytes(), 0o600)?;
+    let cancel_path = opts
+        .one("cancel-file")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("SKY_CANCEL_FILE").map(PathBuf::from));
+    let run_deadline = started + Duration::from_secs(MAX_RUN_SECONDS);
+    if matches!(engine, Engine::Podman | Engine::Docker) && docs.policy.checks.iter()
+        .any(|row| !sky::builtin_check::supported(&row.argv))
+    {
+        let paths = sky::command::CommandPaths {
+            workspace: public.clone(),
+            scratch: run.clone(),
+            extra_read: Vec::new(),
+        };
+        let observed = Instant::now();
+        let preflight = cancellable_preflight(&run, cancel_path.as_deref(), run_deadline, |cancel| {
+            sky::container_engine::missing_check_executable(
+                &docs.policy.checks, &paths, cancel,
+                sky::model_client::Deadline::At(run_deadline), &base.join("runtime/engine.json"),
+            )
+        });
+        phase_done(&trace, "check_preflight", observed, matches!(preflight, Ok(None)));
+        let failure = match preflight {
+            Ok(None) => None,
+            Ok(Some(row)) => {
+                let code = sky::checks::CHECK_EXECUTABLE_MISSING;
+                let mut result = terminal_failure_result(&run, &config, check_backend, started, code);
+                util::set_field(&mut result, "check_id", s(&row.id));
+                util::set_field(&mut result, "executable", s(&row.argv[0]));
+                util::set_field(&mut result, "next_step", s(MISSING_TOOL_HINT));
+                run_event(&trace, "check_executable_missing", vec![
+                    ("check_id", s(&row.id)), ("executable", s(&row.argv[0])),
+                    ("stage", s("preflight")),
+                ]);
+                Some((result, 1))
+            }
+            Err(reason) => {
+                let (code, status, exit) = match reason.as_str() {
+                    "CANCELLED" => ("CANCELLED", "CANCELLED", 2),
+                    "DEADLINE_EXCEEDED" | "BUDGET_EXHAUSTED" => ("DEADLINE_EXCEEDED", "TIMEOUT", 2),
+                    "CHECK_TIMEOUT" => ("CHECK_TIMEOUT", "TIMEOUT", 1),
+                    _ => ("CHECK_BACKEND_FAILED", "FAILED", 1),
+                };
+                let mut result = terminal_failure_result(&run, &config, check_backend, started, code);
+                util::set_field(&mut result, "status", s(status));
+                if code == "CHECK_BACKEND_FAILED" {
+                    util::set_field(&mut result, "error", s(reason));
+                    util::set_field(&mut result, "next_step", s("Run sky doctor and verify the configured OCI engine and image."));
+                }
+                Some((result, exit))
+            }
+        };
+        if let Some((mut result, exit)) = failure {
+            util::set_field(&mut result, "usage", before_worker_usage());
+            let written = persist_terminal_failure(&run, &trace, &result);
+            print_result(&result, opts.flag("stdio"));
+            written?;
+            return Ok((result, exit));
+        }
+    }
+
     let mut request = contract::request(&goal);
     if let Some(control) = opts.one("parent-feedback-control") {
         if !cfg!(feature = "study-parent-feedback") {
@@ -416,10 +540,6 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         0o600,
     )?;
 
-    let cancel_path = opts
-        .one("cancel-file")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("SKY_CANCEL_FILE").map(PathBuf::from));
     let (exit_code, timed_out, cancelled) = spawn_worker(
         &run,
         &trace,
@@ -428,6 +548,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         engine,
         &base,
         cancel_path.as_deref(),
+        run_deadline,
     )?;
     drop(bridge);
     let interruption = if timed_out {
@@ -529,8 +650,13 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         }
     }
 
+    let mut failed_checks = FailedChecks::new(&docs.check_ids);
     let (attempts, worker_telemetry) =
-        worker_observations(&run.join("stderr.log"), error.as_deref());
+        worker_observations(&run.join("stderr.log"), error.as_deref(), |event| {
+            if !ok {
+                failed_checks.observe_live(event);
+            }
+        });
     let usage = worker_usage(&response, attempts);
     let seconds = started.elapsed().as_secs_f64();
     let mut result = obj(vec![
@@ -572,6 +698,21 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     ]);
     if let Some(status) = status {
         util::set_field(&mut result, "status", s(status));
+    }
+    if error.as_deref() == Some(sky::checks::CHECK_EXECUTABLE_MISSING) {
+        util::set_field(&mut result, "status", s("FAILED"));
+        error_code = Some(sky::checks::CHECK_EXECUTABLE_MISSING);
+        let diagnostic = result.get("worker_telemetry").and_then(|v| v.get("diagnostic"));
+        // Accept only the check/tool pair declared by this sealed contract.
+        if let Some(row) = docs.policy.checks.iter().find(|row| {
+            diagnostic.and_then(|v| v.get("check_id")).and_then(JsonValue::as_str) == Some(&row.id)
+                && diagnostic.and_then(|v| v.get("executable")).and_then(JsonValue::as_str)
+                    == row.argv.first().map(String::as_str)
+        }) {
+            util::set_field(&mut result, "check_id", s(&row.id));
+            util::set_field(&mut result, "executable", s(&row.argv[0]));
+        }
+        util::set_field(&mut result, "next_step", s(MISSING_TOOL_HINT));
     }
     if let Some(code) = error_code {
         util::set_field(&mut result, "error_code", s(code));
@@ -626,6 +767,11 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
                 })
                 .collect();
             util::set_field(&mut result, "checks", JsonValue::Array(rows));
+        }
+    }
+    if !ok {
+        if let Some(check) = failed_checks.last(&response) {
+            util::set_field(&mut result, "last_failed_check", check);
         }
     }
     if !checks_exceeded.is_empty() {
@@ -871,8 +1017,12 @@ fn spawn_worker(
     engine: Engine,
     base: &Path,
     external_cancel: Option<&Path>,
+    deadline: Instant,
 ) -> Result<(Option<i32>, bool, bool), String> {
-    if external_cancel.is_some_and(Path::exists) {
+    if Instant::now() >= deadline {
+        return Ok((None, true, false));
+    }
+    if run.join("cancel").exists() || external_cancel.is_some_and(Path::exists) {
         return Ok((None, false, true));
     }
     let exe =
@@ -949,7 +1099,6 @@ fn spawn_worker(
     let child = command
         .spawn()
         .map_err(|e| format!("cannot start model worker: {e}"))?;
-    let started = Instant::now();
     let cancel_file = run.join("state/cancel");
     let cancel_source = run.join("cancel");
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -963,7 +1112,7 @@ fn spawn_worker(
             {
                 return Ok((status.code(), false, false));
             }
-            if started.elapsed() > Duration::from_secs(MAX_RUN_SECONDS) {
+            if Instant::now() >= deadline {
                 terminate(&mut waiter, &cancel_file);
                 return Ok((None, true, false));
             }
@@ -994,7 +1143,7 @@ fn spawn_worker(
                 Some(status) => return Ok((status.code(), false, false)),
                 None => {}
             }
-            if started.elapsed() > Duration::from_secs(MAX_RUN_SECONDS) {
+            if Instant::now() >= deadline {
                 terminate(&mut child, &cancel_file);
                 return Ok((None, true, false));
             }
@@ -1262,8 +1411,7 @@ fn validate_verified(
     Ok((receipt, snaps))
 }
 
-fn timed_out_checks(response: &JsonValue, check_ids: &[String]) -> Vec<String> {
-    let mut latest = BTreeMap::new();
+fn visit_verified_checks(response: &JsonValue, mut visit: impl FnMut(&JsonValue)) {
     for turn in response
         .get("turns")
         .and_then(JsonValue::as_array)
@@ -1276,9 +1424,9 @@ fn timed_out_checks(response: &JsonValue, check_ids: &[String]) -> Vec<String> {
             continue;
         };
         for (call, result) in calls.iter().zip(results.iter()) {
+            let Some(call_id) = call.get("id").and_then(JsonValue::as_str) else { continue };
             if call.get("name").and_then(JsonValue::as_str) != Some("code_verify")
-                || call.get("id").and_then(JsonValue::as_str)
-                    != result.get("id").and_then(JsonValue::as_str)
+                || result.get("id").and_then(JsonValue::as_str) != Some(call_id)
                 || result.get("ok") != Some(&JsonValue::Bool(true))
             {
                 continue;
@@ -1289,25 +1437,78 @@ fn timed_out_checks(response: &JsonValue, check_ids: &[String]) -> Vec<String> {
                 .into_iter()
                 .flatten()
             {
-                if let Some(id) = check.get("id").and_then(JsonValue::as_str) {
-                    latest.insert(id.to_string(), check.clone());
-                }
+                visit(check);
             }
         }
     }
+}
+
+fn timed_out_checks(response: &JsonValue, check_ids: &[String]) -> Vec<String> {
+    let mut latest = BTreeMap::new();
+    visit_verified_checks(response, |check| {
+        if let Some(id) = check.get("id").and_then(JsonValue::as_str) {
+            let timed_out = check.get("passed") == Some(&JsonValue::Bool(false))
+                && check.get("command").and_then(|cmd| cmd.get("timed_out")) == Some(&JsonValue::Bool(true));
+            latest.insert(id.to_string(), timed_out);
+        }
+    });
     check_ids
         .iter()
-        .filter(|id| {
-            latest.get(*id).is_some_and(|check| {
-                check.get("passed") == Some(&JsonValue::Bool(false))
-                    && check
-                        .get("command")
-                        .and_then(|command| command.get("timed_out"))
-                        == Some(&JsonValue::Bool(true))
-            })
-        })
+        .filter(|id| latest.get(*id) == Some(&true))
         .cloned()
         .collect()
+}
+
+// Keep at most one unresolved failure per sealed check, in observation order.
+struct FailedChecks<'a> {
+    required: &'a [String],
+    failures: Vec<(&'a str, i32)>,
+    saw_live_attempt: bool,
+}
+
+impl<'a> FailedChecks<'a> {
+    fn new(required: &'a [String]) -> Self {
+        Self { required, failures: Vec::new(), saw_live_attempt: false }
+    }
+
+    fn observe(&mut self, id: &str, failed_exit: Option<i32>) -> bool {
+        let Some(id) = self.required.iter().find(|required| required.as_str() == id) else {
+            return false;
+        };
+        self.failures.retain(|(previous, _)| *previous != id.as_str());
+        if let Some(code) = failed_exit {
+            self.failures.push((id.as_str(), code));
+        }
+        true
+    }
+
+    fn observe_live(&mut self, event: &JsonValue) {
+        let Some(id) = event.get("id").and_then(JsonValue::as_str) else { return };
+        let failed_exit = match event.get("event").and_then(JsonValue::as_str) {
+            Some("check_start" | "check_error") => None,
+            Some("check_done") => event.get("exit_code").and_then(JsonValue::as_i64)
+                .and_then(|code| i32::try_from(code).ok())
+                .filter(|code| *code != 0 || event.get("timed_out").and_then(JsonValue::as_bool) == Some(true)),
+            _ => return,
+        };
+        self.saw_live_attempt |= self.observe(id, failed_exit);
+    }
+
+    fn last(mut self, response: &JsonValue) -> Option<JsonValue> {
+        // A terminal worker can stop before its latest turn reaches stdout.
+        if !self.saw_live_attempt {
+            visit_verified_checks(response, |check| {
+                if let Some(id) = check.get("id").and_then(JsonValue::as_str) {
+                    let failed_exit = check.get("command").and_then(|cmd| cmd.get("exit_code"))
+                        .and_then(JsonValue::as_i64).and_then(|code| i32::try_from(code).ok())
+                        .filter(|_| check.get("passed").and_then(JsonValue::as_bool) == Some(false));
+                    self.observe(id, failed_exit);
+                }
+            });
+        }
+        let (id, code) = self.failures.last()?;
+        Some(obj(vec![("id", s(*id)), ("exit_code", JsonValue::Number(code.to_string()))]))
+    }
 }
 
 fn valid_protocol_reason(reason: &str) -> bool {
@@ -1317,7 +1518,11 @@ fn valid_protocol_reason(reason: &str) -> bool {
             .all(|byte| byte == b'_' || byte.is_ascii_uppercase())
 }
 
-fn worker_observations(stderr: &Path, error: Option<&str>) -> (u64, JsonValue) {
+fn worker_observations(
+    stderr: &Path,
+    error: Option<&str>,
+    mut observe: impl FnMut(&JsonValue),
+) -> (u64, JsonValue) {
     let mut attempts = 0u64;
     let mut measured = 0u64;
     let mut total = 0u64;
@@ -1345,6 +1550,7 @@ fn worker_observations(stderr: &Path, error: Option<&str>) -> (u64, JsonValue) {
             let Some(kind) = event.get("event").and_then(JsonValue::as_str) else {
                 continue;
             };
+            observe(&event);
             let stage = event.get("stage").and_then(JsonValue::as_str);
             if kind == "reasoning_route" {
                 attempts = attempts.saturating_add(1);
@@ -1356,6 +1562,18 @@ fn worker_observations(stderr: &Path, error: Option<&str>) -> (u64, JsonValue) {
                     measured = measured.saturating_add(1);
                     total = total.saturating_add(size);
                     peak = peak.max(size);
+                }
+            } else if error == Some(sky::checks::CHECK_EXECUTABLE_MISSING)
+                && kind == "check_executable_missing"
+            {
+                if let (Some(id), Some(tool)) = (
+                    event.get("check_id").and_then(JsonValue::as_str),
+                    event.get("executable").and_then(JsonValue::as_str),
+                ) {
+                    if sky::sealed::validate_id_syntax(id).is_ok() && tool.len() <= 256
+                        && !tool.is_empty() && tool.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)) {
+                        diagnostic = Some(obj(vec![("check_id", s(id)), ("executable", s(tool))]));
+                    }
                 }
             } else if error == Some("CONTEXT_LIMIT")
                 && kind == "context_limit"
@@ -1547,6 +1765,42 @@ mod tests {
     }
 
     #[test]
+    fn last_failed_check_uses_live_completion_past_the_terminal_turn() {
+        let ids = vec!["first".to_string(), "second".to_string()];
+        let response = util::parse_json(r#"{"error":"CONTEXT_LIMIT","turns":[{"tool_calls":[{"id":"v","name":"code_verify"}],"tool_results":[{"id":"v","ok":true,"checks":[{"id":"first","passed":false,"command":{"exit_code":1,"stderr":"private"}}]}]}]}"#).unwrap();
+        let fallback = FailedChecks::new(&ids).last(&response).unwrap();
+        assert_eq!(fallback, obj(vec![("id", s("first")), ("exit_code", n(1))]));
+
+        let temp = util::TempDir::new().unwrap();
+        let log = temp.path().join("stderr.log");
+        fs::write(&log, concat!(
+            "{\"event\":\"check_done\",\"id\":\"first\",\"exit_code\":1}\n",
+            "{\"event\":\"check_done\",\"id\":\"second\",\"exit_code\":127}\n",
+            "{\"event\":\"check_done\",\"id\":\"first\",\"exit_code\":0}\n",
+            "{\"event\":\"check_done\",\"id\":\"undeclared\",\"exit_code\":2}\n",
+        )).unwrap();
+        let mut live = FailedChecks::new(&ids);
+        worker_observations(&log, Some("CONTEXT_LIMIT"), |event| live.observe_live(event));
+        assert_eq!(live.last(&response), Some(obj(vec![("id", s("second")), ("exit_code", n(127))])));
+
+        let mut corrected = FailedChecks::new(&ids);
+        worker_observations(&log, Some("CONTEXT_LIMIT"), |event| corrected.observe_live(event));
+        corrected.observe_live(&util::parse_json(r#"{"event":"check_done","id":"second","exit_code":0}"#).unwrap());
+        assert_eq!(corrected.last(&response), None);
+    }
+
+    #[test]
+    fn last_failed_check_from_turns_requires_a_matching_verify_and_clears_after_success() {
+        let ids = vec!["acceptance".to_string()];
+        let response = util::parse_json(r#"{"error":"SESSION_TERMINAL","turns":[
+            {"tool_calls":[{"id":"v1","name":"code_verify"}],"tool_results":[{"id":"v1","ok":true,"checks":[{"id":"acceptance","passed":false,"command":{"exit_code":127}}]}]},
+            {"tool_calls":[{"id":"v2","name":"code_verify"}],"tool_results":[{"id":"v2","ok":true,"checks":[{"id":"acceptance","passed":true,"command":{"exit_code":0}}]}]},
+            {"tool_calls":[{"id":"v3","name":"code_verify"}],"tool_results":[{"id":"unmatched","ok":true,"checks":[{"id":"acceptance","passed":false,"command":{"exit_code":1}}]}]}
+        ]}"#).unwrap();
+        assert_eq!(FailedChecks::new(&ids).last(&response), None);
+    }
+
+    #[test]
     fn check_timeout_range_is_validated_upfront() {
         let mut opts = Opts::default();
         opts.values
@@ -1555,6 +1809,34 @@ mod tests {
         opts.values
             .insert("check-timeout".into(), vec!["120".into()]);
         assert_eq!(parse_check_timeout(&opts).unwrap(), 120);
+    }
+
+    #[test]
+    fn preflight_preserves_cancellation_before_and_during_lookup() {
+        use std::sync::atomic::Ordering;
+        let temp = util::TempDir::new().unwrap();
+        let root = temp.path();
+        let external = root.join("external-cancel");
+        let later = Instant::now() + Duration::from_secs(5);
+        let expired = cancellable_preflight::<()>(root, None, Instant::now(), |_| panic!("probe was called"));
+        assert_eq!(expired.unwrap_err(), "DEADLINE_EXCEEDED");
+        fs::write(&external, b"1").unwrap();
+        let before = cancellable_preflight::<()>(root, Some(&external), later, |_| panic!("probe was called"));
+        assert_eq!(before.unwrap_err(), "CANCELLED");
+        let during = cancellable_preflight(root, None, later, |cancel| {
+            fs::write(root.join("cancel"), b"1").unwrap();
+            while !cancel.load(Ordering::Acquire) && Instant::now() < later {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(cancel.load(Ordering::Acquire));
+            Ok("missing")
+        });
+        assert_eq!(during.unwrap_err(), "CANCELLED");
+        let usage = before_worker_usage();
+        assert_eq!(usage.get("state").and_then(JsonValue::as_str), Some("complete"));
+        for field in ["observed_attempts", "input_tokens", "output_tokens", "cached_input_tokens"] {
+            assert_eq!(usage.get(field).and_then(JsonValue::as_u64), Some(0));
+        }
     }
 
     #[test]
@@ -1711,7 +1993,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let (attempts, telemetry) = worker_observations(&path, Some("CONTEXT_LIMIT"));
+        let (attempts, telemetry) = worker_observations(&path, Some("CONTEXT_LIMIT"), |_| {});
         assert_eq!(attempts, 3);
         assert_eq!(telemetry.get("request_bytes").and_then(JsonValue::as_u64), Some(350));
         assert_eq!(

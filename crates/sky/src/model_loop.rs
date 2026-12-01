@@ -207,9 +207,13 @@ impl ReadPage {
         if text.starts_with(REPEATED_READ_PREFIX) {
             return None;
         }
+        let mut range = ["start", "end", "cursor"].map(|key| args.get(key).map(json::stringify));
+        if range[0].is_none() && range[2].is_none() {
+            range[0] = Some("1".into());
+        }
         Some(Self {
             path: result.get("path")?.as_str()?.into(),
-            range: ["start", "end", "cursor"].map(|key| args.get(key).map(json::stringify)),
+            range,
             sha256: result.get("sha256")?.as_str()?.into(),
             truncated: result.get("truncated")?.as_bool()?,
             next: result.get("next").and_then(JsonValue::as_str).map(str::to_owned),
@@ -2063,6 +2067,18 @@ mod exact_context_budget_tests {
         let same_batch = project_history_results(&JsonValue::Array(vec![]), &repeat, &[], 192000).unwrap();
         assert_eq!(same_batch[0].get("text"), repeat.tool_results[0].get("text"));
         assert!(same_batch[1].get("text").unwrap().as_str().unwrap().contains("\"two\""));
+    }
+
+    #[test]
+    fn implicit_and_explicit_first_line_reference_the_same_read() {
+        let sha = "a".repeat(64);
+        let mut first = read_turn("one", 1, &sha);
+        first.tool_calls[0].arguments = json::parse(r#"{"path":"src.txt"}"#).unwrap();
+        let history = candidate(&JsonValue::Array(vec![]), &first, &[]);
+        let repeat = read_turn("two", 1, &sha);
+        let results = project_history_results(&history, &repeat, &[], 192000).unwrap();
+        assert!(results[0].get("text").unwrap().as_str().unwrap().starts_with(REPEATED_READ_PREFIX));
+        assert_eq!(repeat.tool_results[0].get("text"), first.tool_results[0].get("text"));
     }
 
     #[test]

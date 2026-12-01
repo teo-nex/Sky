@@ -2,13 +2,32 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sky::json::{self, JsonValue};
 
 const MAX_WIRE: usize = 4 * 1024 * 1024;
 const MAX_REPLY: usize = 256_000;
 const NAMESPACE: &str = "sky";
+const MAX_TRANSIENT_RETRIES: usize = 2;
+const MIN_RETRY_HEADROOM: Duration = Duration::from_secs(5);
+
+enum AttemptError {
+    Transient(u16),
+    Terminal(u16),
+}
+
+impl AttemptError {
+    fn status(self) -> u16 {
+        match self {
+            Self::Transient(code) | Self::Terminal(code) => code,
+        }
+    }
+}
+
+fn is_transient_http_status(status: u16) -> bool {
+    matches!(status, 502 | 503 | 504)
+}
 
 pub struct Conversation {
     reasoning: BTreeMap<String, Vec<JsonValue>>,
@@ -288,27 +307,63 @@ impl Conversation {
         }
         let key = super::oauth::access_token_sync(base).map_err(|error| error.status)?;
         let url = super::net::parse_url("https://api.openai.com/v1/responses").map_err(|_| 500u16)?;
+        for attempt in 0..=MAX_TRANSIENT_RETRIES {
+            match self.turn_once(&url, &key, &data, deadline) {
+                Ok(reply) => return Ok(reply),
+                Err(AttemptError::Transient(status)) if attempt < MAX_TRANSIENT_RETRIES => {
+                    let backoff = Duration::from_secs(1u64 << attempt);
+                    if deadline.saturating_duration_since(Instant::now())
+                        <= backoff + MIN_RETRY_HEADROOM
+                    {
+                        return Err(status);
+                    }
+                    std::thread::sleep(backoff);
+                }
+                Err(error) => return Err(error.status()),
+            }
+        }
+        Err(503)
+    }
+
+    fn turn_once(
+        &mut self,
+        url: &super::net::Url,
+        key: &str,
+        data: &[u8],
+        deadline: Instant,
+    ) -> Result<(u16, Vec<u8>), AttemptError> {
         let headers = vec![
             ("authorization".to_string(), format!("Bearer {key}")),
             ("content-type".to_string(), "application/json".to_string()),
             ("accept".to_string(), "text/event-stream".to_string()),
         ];
-        let mut response = super::net::exchange("POST", &url, &headers, &data, deadline)
+        let mut response = super::net::exchange("POST", url, &headers, data, deadline)
             .map_err(|e| match e.fault {
-                super::net::Fault::Timeout => 504u16,
-                super::net::Fault::Connect => 503u16,
-                super::net::Fault::Protocol => 502u16,
+                super::net::Fault::Timeout => AttemptError::Transient(504),
+                super::net::Fault::Connect => AttemptError::Transient(503),
+                super::net::Fault::Protocol => AttemptError::Transient(502),
             })?;
         if response.status != 200 {
-            return Err(response.status);
+            return Err(if is_transient_http_status(response.status) {
+                AttemptError::Transient(response.status)
+            } else {
+                AttemptError::Terminal(response.status)
+            });
         }
         let mut total = 0usize;
         let mut line = Vec::new();
         let mut event = Vec::new();
-        while let Some(chunk) = response.read_chunk().map_err(|e| super::net::classify(&e).status())? {
+        while let Some(chunk) = response.read_chunk().map_err(|e| {
+            let status = super::net::classify(&e).status();
+            if is_transient_http_status(status) {
+                AttemptError::Transient(status)
+            } else {
+                AttemptError::Terminal(status)
+            }
+        })? {
             total += chunk.len();
             if total > MAX_WIRE {
-                return Err(502);
+                return Err(AttemptError::Terminal(502));
             }
             let mut offset = 0usize;
             loop {
@@ -327,9 +382,9 @@ impl Conversation {
                     event.push(b'\n');
                 } else if line.is_empty() && !event.is_empty() {
                     let msg: JsonValue = json::parse_control(
-                        std::str::from_utf8(&event).map_err(|_| 502u16)?,
+                        std::str::from_utf8(&event).map_err(|_| AttemptError::Terminal(502))?,
                     )
-                    .map_err(|_| 502u16)?;
+                    .map_err(|_| AttemptError::Terminal(502))?;
                     event.clear();
                     let result = msg.get("response").cloned().unwrap_or(JsonValue::Null);
                     let length = match msg.get("type").and_then(JsonValue::as_str) {
@@ -364,27 +419,27 @@ impl Conversation {
                                         .and_then(JsonValue::as_str)
                                 })
                                 .or_else(|| msg.get("code").and_then(JsonValue::as_str));
-                            return Err(match code {
+                            return Err(AttemptError::Terminal(match code {
                                 Some("subscription_sharing_usage_limit_exceeded") => 429,
                                 Some("subscription_sharing_usage_unavailable") => 403,
                                 _ => 502,
-                            });
+                            }));
                         }
                         _ => {
                             line.clear();
                             continue;
                         }
                     };
-                    let out = self.completion(&result, length)?;
+                    let out = self.completion(&result, length).map_err(AttemptError::Terminal)?;
                     if !sky::secutil::SecretMatcher::new(key.as_bytes()).feed(&out) {
-                        return Err(502);
+                        return Err(AttemptError::Terminal(502));
                     }
                     return Ok((200, out));
                 }
                 line.clear();
             }
         }
-        Err(502)
+        Err(AttemptError::Transient(502))
     }
 }
 

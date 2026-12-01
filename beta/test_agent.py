@@ -395,10 +395,12 @@ os._exit(41)
   with self.assertRaises(ValueError):m.review({'request_id':'x'})
   m.jobs['x']['final']={'state':'FAILED'}
  def test_tools_feedback_is_explicit_opt_in(self):
-  self.assertIn('sky_run',{t['name'] for t in agent.tools()})
-  self.assertNotIn('sky_run',{t['name'] for t in agent.tools(True)})
-  self.assertNotIn('sky_run_plan',{t['name'] for t in agent.tools(True)})
-  self.assertEqual(len(agent.tools(True)),7)
+  wait='// @exec: {"yield_time_ms": 720000}'
+  for feedback,expected in [(False,{'sky_run','sky_run_plan'}),(True,set())]:
+   descriptions={t['name']:t['description'] for t in agent.tools(feedback)}
+   self.assertEqual({name for name,text in descriptions.items() if wait in text},expected)
+   self.assertEqual({'sky_run','sky_run_plan'}.intersection(descriptions),expected)
+   self.assertEqual(len(descriptions),7)
  def test_tools_expose_no_authority_overrides(self):
   tools={t['name']:t['inputSchema'] for t in agent.tools()};self.assertEqual(len(tools),7)
   for name in ('sky_submit','sky_run'):

@@ -9,6 +9,7 @@ import tempfile
 import tomllib
 
 BINARY = Path(sys.argv[1]).resolve()
+WAIT_DIRECTIVE = '// @exec: {"yield_time_ms": 720000}'
 
 
 def cli(binary, profile, *args, ok=True):
@@ -22,7 +23,7 @@ def cli(binary, profile, *args, ok=True):
     return result.stderr
 
 
-def start_registered(entry, profile):
+def start_registered(entry, profile, terminal_tools):
     # No model call. tools/list proves the recorded command and arguments work
     # after removing the temporary distribution binary.
     requests = [
@@ -36,8 +37,15 @@ def start_registered(entry, profile):
                                 "HOME": str(profile.parent), "USERPROFILE": str(profile.parent),
                                 **{k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}})
     assert reply.returncode == 0, reply.stderr
-    responses = [json.loads(line) for line in reply.stdout.splitlines()]
-    assert any(r.get("id") == 2 and r.get("result", {}).get("tools") for r in responses), responses
+    responses = {r["id"]: r["result"] for r in map(json.loads, reply.stdout.splitlines())}
+    instructions = responses[1]["instructions"]
+    assert (WAIT_DIRECTIVE in instructions) == bool(terminal_tools), instructions
+    descriptions = {t["name"]: t["description"] for t in responses[2]["tools"]}
+    assert descriptions, responses
+    assert {name for name, text in descriptions.items() if WAIT_DIRECTIVE in text} == terminal_tools, descriptions
+    if not terminal_tools:
+        assert {"sky_submit", "sky_review", "sky_feedback"} <= descriptions.keys(), descriptions
+        assert {"sky_run", "sky_run_plan"}.isdisjoint(descriptions), descriptions
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -93,19 +101,28 @@ with tempfile.TemporaryDirectory() as tmp:
     project = root / "project"
     project.mkdir()
     (project / "rules.md").write_text("Complete the fixture.\n")
-    policy = cli(outer, profile, "agent-init", "--base", base, "--project", project,
-                 "--engine", "host", "--codex", "--scoped", "--read", "rules.md",
-                 "--create", "answer.md", "--check", "sky-file-check markdown answer.md")
+    fixed_args = ("agent-init", "--base", base, "--project", project,
+                  "--engine", "host", "--codex", "--scoped", "--read", "rules.md",
+                  "--create", "answer.md", "--check", "sky-file-check markdown answer.md")
+    policy = cli(outer, profile, *fixed_args)
     fixed = tomllib.loads((project / ".codex/config.toml").read_text())["mcp_servers"]["sky"]
     assert fixed == policy["mcp"] and os.path.samefile(fixed["command"], installed)
+    assert WAIT_DIRECTIVE in (project / "AGENTS.md").read_text()
     outer.unlink()
-    start_registered(session, profile)
-    start_registered(fixed, profile)
+    start_registered(session, profile, {"sky_delegate"})
+    start_registered(fixed, profile, {"sky_run", "sky_run_plan"})
     print("K24: session and fixed-policy commands answered tools/list after archive removal", flush=True)
 
     # Recreate an external copy for Windows, which locks running executables.
     shutil.copy2(BINARY, outer)
     cli(outer, profile, "agent-remove", "--base", base, "--project", project)
+    for mode, terminal_tools in [("--codex-handoff-only", {"sky_run_plan"}), ("--parent-feedback", set())]:
+        cli(outer, profile, *fixed_args, mode)
+        entry = tomllib.loads((project / ".codex/config.toml").read_text())["mcp_servers"]["sky"]
+        start_registered(entry, profile, terminal_tools)
+        instructions = (project / "AGENTS.md").read_text()
+        assert (WAIT_DIRECTIVE in instructions) == bool(terminal_tools), instructions
+        cli(outer, profile, "agent-remove", "--base", base, "--project", project)
     later = b'\n[mcp_servers.new]\ncommand = "later" # preserve\n'
     with target.open("ab") as output:
         output.write(later)

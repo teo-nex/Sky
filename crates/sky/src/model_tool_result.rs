@@ -2373,7 +2373,8 @@ mod recovery_hint_tests {
 
     #[test]
     fn stale_write_recovery_reaches_the_worker_and_preserves_old_receipts() {
-        let call = call("code_write");
+        let mut call = call("code_write");
+        call.arguments = json::parse(r#"{"content":"synthetic","path":"x.py"}"#).unwrap();
         let raw = failure("STALE_READ", "external details");
         let projected = project(&call, &raw, &[], 128000).unwrap();
         let message = projected.get("message").and_then(J::as_str).unwrap();

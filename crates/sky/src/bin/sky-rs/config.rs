@@ -30,6 +30,7 @@ pub struct ConfigFile {
     pub api_key_env: String,
     pub max_output_tokens: u64,
     pub reasoning_effort: String,
+    omit_none_effort: bool,
 }
 
 impl ConfigFile {
@@ -49,6 +50,9 @@ impl ConfigFile {
             Bridge::start(&self.base_url, &self.model, &self.api_key_env)?
         };
         let mut worker = self.clone();
+        // Only the custom/gateway adapter treats "none" as an omitted field.
+        // ChatGPT Responses and the stdio relay forward an explicit "none".
+        worker.omit_none_effort = bridge.omit_none_effort;
         worker.chatgpt = false;
         worker.base_url = bridge.url.clone();
         worker.api_key_env = "SKY_WORKER_ROUTE_TOKEN".into();
@@ -56,7 +60,7 @@ impl ConfigFile {
     }
 
     pub fn to_json_value(&self) -> JsonValue {
-        obj(vec![
+        let mut value = obj(vec![
             ("base_url", s(self.base_url.clone())),
             ("model", s(self.model.clone())),
             ("api_key_env", s(self.api_key_env.clone())),
@@ -70,7 +74,11 @@ impl ConfigFile {
                     ("prefill_references", JsonValue::Bool(false)),
                 ]),
             ),
-        ])
+        ]);
+        if self.omit_none_effort {
+            util::set_field(&mut value, "omit_none_effort", JsonValue::Bool(true));
+        }
+        value
     }
 
     pub fn text(&self) -> String {
@@ -118,6 +126,7 @@ pub fn parse_text(text: &str) -> Result<ConfigFile, String> {
             .get("max_output_tokens")
             .and_then(JsonValue::as_u64)
             .ok_or("missing max_output_tokens")?,
+        omit_none_effort: false,
         reasoning_effort: raw
             .get("reasoning_effort")
             .and_then(JsonValue::as_str)
@@ -201,6 +210,7 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
         api_key_env,
         max_output_tokens: 12000,
         reasoning_effort,
+        omit_none_effort: false,
     };
     config
         .validate()

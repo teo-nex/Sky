@@ -258,7 +258,12 @@ fn tools() -> JsonValue {
                     "properties",
                     util::obj(vec![
                         ("request_id", id.clone()),
-                        ("task", string.clone()),
+                        ("task", util::obj(vec![
+                            ("type", util::s("string")),
+                            ("minLength", util::n(1)),
+                            ("maxLength", util::n(selection::MAX_TASK_CHARS as u64)),
+                            ("description", util::s("Describe the goal briefly. Put longer instructions in a selected read-only file and reference its path.")),
+                        ])),
                         ("project", string),
                         ("read", paths.clone()),
                         ("write", paths.clone()),

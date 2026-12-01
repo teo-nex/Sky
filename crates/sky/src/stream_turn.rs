@@ -37,13 +37,44 @@ if choices.is_empty() {
     }
     return Err("EMPTY_CHOICES_WITHOUT_USAGE".to_string());
 }
-if self.terminal_finish_reason.is_some(){if choices.len()== 1{if let Some(choice_obj)= choices[0].as_object(){let mut has_idx = false;let mut has_delta = false;let mut has_fr = false;let mut valid = choice_obj.len()== 3;for(k,v)in choice_obj{match k.as_str(){"index" =>{if v.as_u64()== Some(0){has_idx = true;}else{valid = false;}}"delta" =>{if let Some(d)= v.as_object(){if d.is_empty(){has_delta = true;}else{valid = false;}}else{valid = false;}}"finish_reason" =>{if v == &JsonValue::Null{has_fr = true;}else{valid = false;}}_ =>{valid = false;}}}let usage_empty = match usage_val{None => true,Some(u)=> u == &JsonValue::Null,};if valid && has_idx && has_delta && has_fr && usage_empty{return Ok(());}}}return Err("CHOICE_AFTER_TERMINAL".to_string());}if choices.len()!= 1{return Err("INVALID_CHOICES_COUNT".to_string());}let choice = choices[0].as_object().ok_or_else(|| "CHOICE_NOT_OBJECT".to_string())?;let mut choice_index:Option<u64> = None;let mut delta_val:Option<&JsonValue> = None;let mut finish_reason_val:Option<&JsonValue> = None;for(k,v)in choice{match k.as_str(){"index" =>{let idx = v.as_u64().ok_or_else(|| "INVALID_CHOICE_INDEX".to_string())?;choice_index = Some(idx);}"delta" =>{delta_val = Some(v);}"finish_reason" =>{finish_reason_val = Some(v);}_ =>{}}}if let Some(idx)= choice_index{if idx != 0{return Err("NONZERO_CHOICE_INDEX".to_string());}}else{return Err("MISSING_CHOICE_INDEX".to_string());}if finish_reason_val.and_then(JsonValue::as_str) == Some("content_filter") {
+if let Some(reason) = self.terminal_finish_reason.as_deref() {
+    if Self::is_terminal_trailer(choices, reason, usage_val) {
+        return Ok(());
+    }
+    return Err("CHOICE_AFTER_TERMINAL".into());
+}
+if choices.len()!= 1{return Err("INVALID_CHOICES_COUNT".to_string());}let choice = choices[0].as_object().ok_or_else(|| "CHOICE_NOT_OBJECT".to_string())?;let mut choice_index:Option<u64> = None;let mut delta_val:Option<&JsonValue> = None;let mut finish_reason_val:Option<&JsonValue> = None;for(k,v)in choice{match k.as_str(){"index" =>{let idx = v.as_u64().ok_or_else(|| "INVALID_CHOICE_INDEX".to_string())?;choice_index = Some(idx);}"delta" =>{delta_val = Some(v);}"finish_reason" =>{finish_reason_val = Some(v);}_ =>{}}}if let Some(idx)= choice_index{if idx != 0{return Err("NONZERO_CHOICE_INDEX".to_string());}}else{return Err("MISSING_CHOICE_INDEX".to_string());}if finish_reason_val.and_then(JsonValue::as_str) == Some("content_filter") {
     self.terminal_finish_reason = Some("content_filter".into());
     return Ok(());
 }
 if let Some(delta)= delta_val{let delta_obj = delta
 .as_object().ok_or_else(|| "DELTA_NOT_OBJECT".to_string())?;self.process_delta(delta_obj)?;}if let Some(fr)= finish_reason_val{if fr != &JsonValue::Null{let fr_str = fr
 .as_str().ok_or_else(|| "INVALID_FINISH_REASON".to_string())?;match fr_str{"stop" | "tool_calls" | "length" =>{self.terminal_finish_reason = Some(fr_str.to_string());}_ =>{return Err("INCOMPLETE_TURN".to_string());}}}}Ok(())}
+
+fn is_terminal_trailer(choices: &[JsonValue], reason: &str, usage: Option<&JsonValue>) -> bool {
+    let [choice] = choices else { return false };
+    if choice.as_object().map(Vec::len) != Some(3)
+        || choice.get("index").and_then(JsonValue::as_u64) != Some(0)
+    {
+        return false;
+    }
+    let Some(delta) = choice.get("delta") else { return false };
+    let finish = choice.get("finish_reason");
+    match usage {
+        None | Some(JsonValue::Null) => {
+            finish == Some(&JsonValue::Null) && delta.as_object().is_some_and(Vec::is_empty)
+        }
+        // Particle via OmniRoute repeats the finish reason while reporting usage.
+        // Consume only its empty assistant delta, without appending content or tools.
+        Some(JsonValue::Object(fields)) if !fields.is_empty() => {
+            finish.and_then(JsonValue::as_str) == Some(reason)
+                && delta.as_object().map(Vec::len) == Some(2)
+                && delta.get("role").and_then(JsonValue::as_str) == Some("assistant")
+                && delta.get("content").and_then(JsonValue::as_str) == Some("")
+        }
+        _ => false,
+    }
+}
 
 fn process_usage(&mut self, usage: &JsonValue) -> Result<(), String> {
     if usage == &JsonValue::Null {
@@ -179,6 +210,74 @@ mod tests {
     use super::*;
 
     fn frame(data: &str) -> Event { Event { event: None, data: data.into() } }
+
+    const TOOL_FINISH: &str = r#"{"choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"tool_calls","native_finish_reason":"tool_calls"}]}"#;
+    const TRAILER_CHOICE: &str = r#"{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"tool_calls"}"#;
+    const PARTICLE_USAGE: &str = r#"{"prompt_tokens":3212,"completion_tokens":111,"total_tokens":3323,"cached_tokens":256,"reasoning_tokens":1,"prompt_tokens_details":{"cached_tokens":256}}"#;
+
+    fn trailer(choices: &str, usage: &str) -> String {
+        format!(r#"{{"choices":[{choices}],"usage":{usage}}}"#)
+    }
+
+    #[test]
+    fn repeated_tool_finish_preserves_call_and_exact_usage() {
+        let mut a = Assembler::new();
+        a.accept(frame(r#"{"choices":[{"index":0,"delta":{"reasoning":null,"tool_calls":[{"index":0,"id":"t","type":"function","function":{"name":"read","arguments":"{}"}}]}}]}"#)).unwrap();
+        a.accept(frame(TOOL_FINISH)).unwrap();
+        a.accept(frame(&trailer(TRAILER_CHOICE, PARTICLE_USAGE))).unwrap();
+        a.accept(frame("[DONE]")).unwrap();
+        let turn = a.finish().unwrap();
+        assert_eq!(turn.finish_reason, "tool_calls");
+        assert!(turn.content.is_empty());
+        assert!(turn.reasoning_content.is_none());
+        assert_eq!(turn.tool_calls, vec![ToolCall {
+            index: 0, id: "t".into(), name: "read".into(), arguments: JsonValue::Object(vec![]),
+        }]);
+        assert_eq!(turn.usage, Some(Parser::new(PARTICLE_USAGE).unwrap().parse().unwrap()));
+    }
+
+    #[test]
+    fn repeated_finish_rejects_late_payload_and_mismatched_metadata() {
+        for choice in [
+            TRAILER_CHOICE.replace(r#""content":"""#, r#""content":"late""#),
+            TRAILER_CHOICE.replace(r#""content":"""#, r#""content":"","tool_calls":[]"#),
+            TRAILER_CHOICE.replace(r#""content":"""#, r#""content":"","reasoning":"late""#),
+            TRAILER_CHOICE.replace("assistant", "user"),
+            TRAILER_CHOICE.replace("tool_calls", "stop"),
+            TRAILER_CHOICE.replace(r#""index":0"#, r#""index":1"#),
+            TRAILER_CHOICE.replace(r#""index":0"#, r#""index":0,"message":{}"#),
+            format!("{TRAILER_CHOICE},{TRAILER_CHOICE}"),
+        ] {
+            let mut a = Assembler::new();
+            a.accept(frame(TOOL_FINISH)).unwrap();
+            assert_eq!(a.accept(frame(&trailer(&choice, PARTICLE_USAGE))).unwrap_err(),
+                       "CHOICE_AFTER_TERMINAL", "{choice}");
+            assert_eq!(a.finish().unwrap_err(), "ASSEMBLER_POISONED");
+        }
+    }
+
+    #[test]
+    fn repeated_finish_requires_valid_consistent_usage() {
+        let mut a = Assembler::new();
+        a.accept(frame(TOOL_FINISH)).unwrap();
+        for data in [
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":null}]}"#,
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":null}],"usage":null}"#,
+        ] { a.accept(frame(data)).unwrap(); }
+        for (data, error) in [
+            (format!(r#"{{"choices":[{TRAILER_CHOICE}]}}"#), "CHOICE_AFTER_TERMINAL"),
+            (trailer(TRAILER_CHOICE, "null"), "CHOICE_AFTER_TERMINAL"),
+            (trailer(TRAILER_CHOICE, "{}"), "CHOICE_AFTER_TERMINAL"),
+            (trailer(TRAILER_CHOICE, "5"), "USAGE_NOT_OBJECT"),
+            (trailer(TRAILER_CHOICE, r#"{"total_tokens":-1}"#), "INVALID_USAGE_TOKENS"),
+        ] {
+            assert_eq!(a.clone().accept(frame(&data)).unwrap_err(), error, "{data}");
+        }
+        a.accept(frame(&trailer(TRAILER_CHOICE, PARTICLE_USAGE))).unwrap();
+        a.accept(frame(&trailer(TRAILER_CHOICE, PARTICLE_USAGE))).unwrap();
+        let conflicting = PARTICLE_USAGE.replace("3323", "3324");
+        assert_eq!(a.accept(frame(&trailer(TRAILER_CHOICE, &conflicting))).unwrap_err(), "CONFLICTING_USAGE");
+    }
 
     #[test]
     fn nested_usage_identity_conflicts_and_estimation() {

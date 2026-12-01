@@ -24,7 +24,10 @@ pub(crate) fn run(argv: &[String], paths: &CommandPaths) -> Result<CommandReceip
     let ok = snap.is_some_and(|file| {
         if argv[1] == "markdown" {
             std::str::from_utf8(&file.bytes)
-                .is_ok_and(|text| !text.trim().is_empty() && !text.contains('\0'))
+                .is_ok_and(|text| {
+                    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+                    !text.trim().is_empty() && !text.contains('\0')
+                })
         } else {
             file.sha256.eq_ignore_ascii_case(&argv[3])
         }

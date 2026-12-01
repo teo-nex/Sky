@@ -135,9 +135,38 @@ fn usage(log: &Path, successful: bool) -> Result<JsonValue, String> {
     Ok(util::obj(fields))
 }
 
-fn measured_usage(usage: &JsonValue) -> bool {
-    usage.get("state").and_then(JsonValue::as_str) == Some("complete")
-        && usage.get("usage_evidence").and_then(JsonValue::as_str) == Some("reported")
+// A numeric field covers every attempt in that receipt. The other fields may
+// still be unknown, and an estimated receipt cannot support an exact delta.
+fn measured_tokens(usage: Option<&JsonValue>, field: &str) -> Option<u64> {
+    let usage = usage?;
+    if usage.get("usage_evidence")?.as_str()? != "reported" {
+        return None;
+    }
+    usage.get(field)?.as_u64()
+}
+
+fn compare_tokens(
+    solo: Option<&JsonValue>,
+    parent: Option<&JsonValue>,
+    worker: Option<&JsonValue>,
+    passed: bool,
+) -> (JsonValue, JsonValue) {
+    let mut totals = Vec::new();
+    let mut deltas = Vec::new();
+    for field in TOKENS {
+        let combined = measured_tokens(parent, field)
+            .zip(measured_tokens(worker, field))
+            .and_then(|(a, b)| a.checked_add(b));
+        totals.push((field.to_owned(), combined.map(util::n).unwrap_or(JsonValue::Null)));
+        if passed {
+            if let Some((team, alone)) = combined.zip(measured_tokens(solo, field)) {
+                let difference = i128::from(team) - i128::from(alone);
+                deltas.push((field.to_owned(), JsonValue::Number(difference.to_string())));
+            }
+        }
+    }
+    let deltas = if deltas.is_empty() { JsonValue::Null } else { JsonValue::Object(deltas) };
+    (JsonValue::Object(totals), deltas)
 }
 
 fn arm(
@@ -401,41 +430,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
     );
     let passed = a.get("accepted").and_then(JsonValue::as_bool) == Some(true)
         && b.get("accepted").and_then(JsonValue::as_bool) == Some(true);
-    let mut combined_tokens = JsonValue::Object(vec![]);
-    let mut delta = JsonValue::Object(vec![]);
-    let team_measured = b.get("usage").is_some_and(measured_usage)
-        && details.get("usage").is_some_and(measured_usage);
-    let solo_measured = a.get("usage").is_some_and(measured_usage);
-    for k in TOKENS {
-        let combined = if team_measured {
-            nested(&b, &["usage", k])
-                .and_then(JsonValue::as_u64)
-                .zip(nested(details, &["usage", k]).and_then(JsonValue::as_u64))
-                .and_then(|(x, y)| x.checked_add(y))
-        } else {
-            None
-        };
-        util::set_field(
-            &mut combined_tokens,
-            k,
-            combined.map(util::n).unwrap_or(JsonValue::Null),
-        );
-        if let Some((x, y)) = combined.zip(nested(&a, &["usage", k]).and_then(JsonValue::as_u64)) {
-            util::set_field(
-                &mut delta,
-                k,
-                JsonValue::Number((i128::from(x) - i128::from(y)).to_string()),
-            );
-        }
-    }
+    let (combined_tokens, sky_minus_codex_tokens) =
+        compare_tokens(a.get("usage"), b.get("usage"), details.get("usage"), passed);
     util::set_field(&mut b, "combined_tokens", combined_tokens);
-    let delta_complete =
-        is_number(delta.get("input_tokens")) && is_number(delta.get("output_tokens"));
-    let sky_minus_codex_tokens = if passed && solo_measured && delta_complete {
-        delta
-    } else {
-        JsonValue::Null
-    };
     let report = util::obj(vec![
         ("schema", util::n(1)),
         ("task", util::s("value-assignment-exact-v1")),
@@ -517,8 +514,26 @@ mod audit_grading_tests {
             let counts = usage(&log, true).unwrap();
             assert_eq!(counts.get("state").and_then(JsonValue::as_str), Some("complete"));
             assert_eq!(counts.get("usage_evidence").and_then(JsonValue::as_str), Some(evidence));
-            assert!(!measured_usage(&counts));
+            assert!(measured_tokens(Some(&counts), "input_tokens").is_none());
         }
+    }
+
+    #[test]
+    fn partial_reported_usage_preserves_each_measured_total_and_delta() {
+        let solo = util::parse_json(r#"{"usage_evidence":"reported","input_tokens":100,"output_tokens":20,"cached_input_tokens":0}"#).unwrap();
+        let worker = util::parse_json(r#"{"state":"partial","usage_evidence":"reported","input_tokens":300,"output_tokens":null,"cached_input_tokens":39}"#).unwrap();
+        let (totals, deltas) = compare_tokens(Some(&solo), Some(&solo), Some(&worker), true);
+        assert_eq!(totals.get("input_tokens").and_then(JsonValue::as_u64), Some(400));
+        assert_eq!(totals.get("cached_input_tokens").and_then(JsonValue::as_u64), Some(39));
+        assert_eq!(totals.get("output_tokens"), Some(&JsonValue::Null));
+        assert_eq!(deltas.get("input_tokens").and_then(JsonValue::as_i64), Some(300));
+        assert_eq!(deltas.get("cached_input_tokens").and_then(JsonValue::as_i64), Some(39));
+        assert!(deltas.get("output_tokens").is_none());
+        assert_eq!(compare_tokens(Some(&solo), Some(&solo), Some(&worker), false).1, JsonValue::Null);
+        let mut estimated = worker.clone();
+        util::set_field(&mut estimated, "usage_evidence", util::s("estimated"));
+        assert_eq!(compare_tokens(Some(&solo), Some(&solo), Some(&estimated), true).1, JsonValue::Null);
+        assert_eq!(compare_tokens(Some(&estimated), Some(&solo), Some(&worker), true).1, JsonValue::Null);
     }
 
     #[test]

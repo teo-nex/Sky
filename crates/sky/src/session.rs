@@ -48,18 +48,17 @@ pub(crate) fn resolve_search_scope(scope: &str, selected: &[String]) -> Result<V
         return Ok(matches);
     }
 
-    if crate::contract::validate_path_syntax(scope, false).is_err() {
-        return Err(DENIED);
+    if !directory && selected.iter().any(|path| path == scope) {
+        crate::contract::validate_path_syntax(scope, false).map_err(|_| DENIED)?;
+        return Ok(vec![scope.to_owned()]);
     }
 
-    let mut matches = Vec::new();
+    crate::contract::validate_private_directory_path(scope).map_err(|_| DENIED)?;
     let dir_prefix = format!("{}/", scope);
-
-    for p in selected {
-        if (!directory && p == scope) || p.starts_with(&dir_prefix) {
-            matches.push(p.clone());
-        }
-    }
+    let matches: Vec<String> = selected.iter()
+        .filter(|path| path.starts_with(&dir_prefix))
+        .cloned()
+        .collect();
 
     if matches.is_empty() {
         return Err(DENIED);
@@ -768,5 +767,22 @@ mod search_scope_compatibility_tests {
     #[test] fn files_still_require_exact_names() {
         assert_eq!(resolve_search_scope("./rules/current.md", &selected()).unwrap(), vec!["rules/current.md"]);
         assert!(resolve_search_scope("rules/current", &selected()).is_err());
+    }
+
+    #[test]
+    fn route_directories_only_match_their_selected_descendants() {
+        let files = [
+            "app/[lang]/page.tsx", "app/[lang]/docs/[...slug]/page.tsx",
+            "app/[language]/page.tsx", "app/static/page.tsx", "Inputs/app/[[...rest]]/page.tsx",
+        ].map(String::from);
+        for scope in ["app/[lang]", "app/[lang]/", "./app/[lang]/"] {
+            assert_eq!(resolve_search_scope(scope, &files).unwrap(), files[..2]);
+        }
+        for (scope, index) in [("app/[lang]/docs/[...slug]", 1), ("Inputs/app/[[...rest]]/", 4)] {
+            assert_eq!(resolve_search_scope(scope, &files).unwrap(), files[index..=index]);
+        }
+        for scope in ["app/[l*]/", "app/[lang]/../", "app/[missing]", "docs/[lang]/", "app/[lang]/page.tsx/"] {
+            assert_eq!(resolve_search_scope(scope, &files), Err(super::DENIED));
+        }
     }
 }

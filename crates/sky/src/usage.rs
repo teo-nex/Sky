@@ -35,7 +35,8 @@ impl Counts {
             "input_tokens_details",
             "cached_tokens",
         )
-        .or_else(|| count("prompt_cache_hit_tokens"));
+        .or_else(|| count("prompt_cache_hit_tokens"))
+        .or_else(|| count("cached_input_tokens"));
         Self {
             input,
             cached,
@@ -46,7 +47,8 @@ impl Counts {
                 "completion_tokens_details",
                 "output_tokens_details",
                 "reasoning_tokens",
-            ),
+            )
+            .or_else(|| count("reasoning_tokens")),
             origin: if raw.get("estimated").and_then(JsonValue::as_bool) == Some(true) {
                 "estimated"
             } else {
@@ -70,5 +72,27 @@ impl Counts {
         } else {
             self.origin
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_top_level_counts_and_prefers_nested_reasoning() {
+        for (text, expected) in [
+            (r#"{"reasoning_tokens":11}"#, Some(11)),
+            (r#"{"completion_tokens_details":{"reasoning_tokens":0},"reasoning_tokens":11}"#, Some(0)),
+            (r#"{"output_tokens_details":{"reasoning_tokens":7},"reasoning_tokens":11}"#, Some(7)),
+            (r#"{"reasoning_tokens":-1}"#, None),
+        ] {
+            let value = crate::json::parse(text).unwrap();
+            assert_eq!(Counts::from_provider(&value).reasoning, expected);
+        }
+        let cache_only = crate::json::parse(r#"{"cached_input_tokens":0}"#).unwrap();
+        let counts = Counts::from_provider(&cache_only);
+        assert_eq!(counts.cached, Some(0));
+        assert_eq!(counts.evidence(), "reported");
     }
 }

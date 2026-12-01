@@ -742,8 +742,14 @@ mod tests {
             assert!(validate_path_syntax(path, false).is_ok(), "{path}");
             assert!(validate_path_syntax(path, true).is_err(), "{path}");
         }
-        assert!(validate_private_directory_path("app/[lang]").is_ok());
-        assert!(validate_private_directory_path("Inputs/app/[lang]").is_ok());
+        for directory in ["app/[lang]", "Inputs/app/[lang]", "src/app/docs/[...slug]", "app/[[...rest]]"] {
+            assert!(validate_private_directory_path(directory).is_ok(), "{directory}");
+            assert!(validate_path_syntax(directory, false).is_err(), "{directory}");
+            assert!(validate_path_syntax(directory, true).is_err(), "{directory}");
+        }
+        for directory in ["docs/[lang]", "app/[secret]", "app/[l*]", "app/[[lang]]", "app/[lang]/.."] {
+            assert!(validate_private_directory_path(directory).is_err(), "{directory}");
+        }
         for path in [
             ".editorconfig/auth.json", "app/[lang]/auth.json", "app/[secret]/page.tsx",
             "app/[lang]/../page.tsx", "app/[lang]suffix/page.tsx", "app/[[lang]]/page.tsx",

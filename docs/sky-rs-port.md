@@ -1,10 +1,10 @@
 # Standalone Rust client
 
-`sky-rs` is the user-facing binary in Sky Beta 4.8. Install it into a **new** prefix. It contains the launcher, worker, provider adapters, checks and MCP server. No bundled Python, `sky.py`, or separate Sky core executable is required. Python is a project dependency only when a selected check uses it. Do not install this binary over a packaged beta installation or point its uninstaller at one.
+`sky-rs` is the user-facing binary in Sky Beta 4.8.5. Install it into a **new** prefix. It contains the launcher, worker, provider adapters, checks and MCP server. No bundled Python, `sky.py`, or separate Sky core executable is required. Python is a project dependency only when a selected check uses it. Do not install this binary over a packaged beta installation or point its uninstaller at one.
 
 ## Build and install
 
-Download the archive for your OS from the [GitHub release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8), verify it against the release SHA256SUMS, then extract it. Run `./sky-rs install --prefix "$HOME/.sky-native"` (on Windows PowerShell, `.\sky-rs.exe install --prefix "$env:USERPROFILE\.sky-native"`).
+Download the archive for your OS from the [GitHub release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.5), verify it against the release SHA256SUMS, then extract it. Run `./sky-rs install --prefix "$HOME/.sky-native"` (on Windows PowerShell, `.\sky-rs.exe install --prefix "$env:USERPROFILE\.sky-native"`).
 
 To build from source, use a current stable Rust toolchain:
 
@@ -49,7 +49,7 @@ For Docker and Podman, Sky checks that each required check command exists in the
 - `connect --codex --codex-handoff-only` with an explicit project scope installs the read-only plan profile. Reconnect with the project or the policy path and digest. Connection checks use zero model calls.
 - Codex integration places the Sky block at the start of the active root instructions, including a nonempty `AGENTS.override.md`. After editing that file, remove the whole block from its opening through closing HTML comment and keep your own changes. Run `agent-remove --project PATH` again to finish removal. Project removal preserves independently issued fixed policies. For older registrations with uncertain policy ownership, the operator can explicitly revoke a leftover policy by digest.
 - `serve --session-projects` supports bounded delegation to the active project, without unsandboxed host fallback. `serve --policy PATH --policy-sha256 HASH` launches only native workers. `connect`, `onboard`, and `demo --allow-model-calls` provide fixed-policy setup and a disposable task.
-- `benchmark --against codex --codex-home DIR --model NAME --allow-model-calls` runs **two real model-backed arms** and writes `BENCHMARK.json`. It is not part of installation or readiness checks. The author's [core benchmarks](NATIVE-RUST-BENCHMARKS.md) remain development tools, not installation dependencies. The report exposes coverage in `usage.state` and origin in `usage.usage_evidence`. Only complete, provider-reported input and output totals qualify for `sky_minus_codex_tokens`. Estimated, mixed and partially observed counts remain available in the arm receipts. A missing cache count stays null.
+- `benchmark --against codex --codex-home DIR --model NAME --allow-model-calls` runs **two real model-backed arms** and writes `BENCHMARK.json`. It is not part of installation or readiness checks. The author's [core benchmarks](NATIVE-RUST-BENCHMARKS.md) remain development tools, not installation dependencies. The report exposes coverage in `usage.state` and origin in `usage.usage_evidence`. When both arms pass, `sky_minus_codex_tokens` includes each input, output or cached-input delta for which all three participants report that counter on every attempt. A missing output count can leave input and cache deltas intact. The arm receipts retain any partial sums and estimates.
 - `uninstall --yes` requires a verified installation receipt. Nonempty run evidence requires explicit `--purge`. On Windows invoke uninstall from the original binary outside the installation.
 
 ## Verification boundary

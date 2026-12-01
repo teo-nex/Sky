@@ -43,9 +43,16 @@ enum Upstream {
     Relay(super::relay::Relay),
 }
 
+impl Upstream {
+    fn omit_none_effort(&self) -> bool {
+        matches!(self, Self::Remote(_, _))
+    }
+}
+
 pub struct Bridge {
     pub url: String,
     pub token: String,
+    pub omit_none_effort: bool,
     port: u16,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -114,6 +121,7 @@ impl Bridge {
             .map_err(|_| "Missing worker route address")?
             .port();
         let bearer = format!("Bearer {token}");
+        let omit_none_effort = upstream.omit_none_effort();
         let model = model.to_owned();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -124,6 +132,7 @@ impl Bridge {
         Ok(Self {
             url: format!("http://127.0.0.1:{port}/v1"),
             token,
+            omit_none_effort,
             port,
             stop,
             thread: Some(thread),
@@ -182,9 +191,9 @@ fn serve_connection(
 ) {
     let _ = socket.set_read_timeout(Some(LOCAL_TIMEOUT));
     let _ = socket.set_write_timeout(Some(LOCAL_TIMEOUT));
-    // The Python custom bridge strips reasoning_effort for remote providers;
-    // the ChatGPT adapter forwards it. Match that split.
-    let strip_reasoning = matches!(upstream, Upstream::Remote(_, _));
+    // Keep the custom-provider wire convention for bridge clients that send
+    // an explicit "none". The native worker applies it before logging the route.
+    let strip_reasoning = upstream.omit_none_effort();
     let body = match read_request(&mut socket, bearer, model, strip_reasoning) {
         Ok(body) => body,
         Err(code) => {

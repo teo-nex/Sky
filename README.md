@@ -4,7 +4,7 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Sky 0.1.0-beta.4.8** ships the standalone Rust launcher for macOS Apple Silicon, Linux x64 and Windows x64. [Download 4.8](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8) · [Installation and MCP](docs/sky-rs-port.md).
+**Sky 0.1.0-beta.4.8.5** ships the standalone Rust launcher for macOS Apple Silicon, Linux x64 and Windows x64. [Download 4.8.5](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.5) · [Installation and MCP](docs/sky-rs-port.md).
 
 Install in a fresh prefix, configure an engine and sign in to ChatGPT or configure an API gateway. Run `doctor`, then register Sky once with `agent-config --codex`. For other MCP clients use the settings printed by `agent-config`. Open your existing project and ask the agent to use Sky.
 
@@ -15,6 +15,8 @@ The [4.6 release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.6) r
 ## Agent First · headless
 
 With shared registration, the parent calls `sky_delegate` with the active project and task scope. Sky returns a candidate for explicit review. The [project-local MCP setup](docs/sky-rs-port.md#task-and-mcp-commands) lets the operator pin scope, checks and budgets ahead of time.
+
+For short questions that can be answered from the conversation, the parent can answer directly when delegation is optional. For a requested Sky task, pass the scope and acceptance check once. A terminal receipt identifies the candidate and the checks that ran. Verify the delivered content against any additional user requirements.
 
 ## How it works
 

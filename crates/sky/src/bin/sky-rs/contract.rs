@@ -40,6 +40,7 @@ pub fn build(
     commands: &[Vec<String>],
     timeout: u64,
     requirement: &str,
+    requirement_source: &str,
     goal: &str,
 ) -> Result<Documents, String> {
     if commands.is_empty() || commands.len() > 16 {
@@ -90,7 +91,7 @@ pub fn build(
         },
         requirements: vec![Requirement {
             text: requirement.to_string(),
-            source: "user".to_string(),
+            source: requirement_source.to_string(),
             checks: check_ids.clone(),
         }],
         budgets: budget.clone(),
@@ -124,11 +125,11 @@ pub fn seal(
     Ok(sky::json::stringify(&value))
 }
 
-pub fn request(goal: &str) -> JsonValue {
+pub fn request(task_text: &str) -> JsonValue {
     obj(vec![
         (
             "messages",
-            JsonValue::Array(vec![obj(vec![("role", s("user")), ("content", s(goal))])]),
+            JsonValue::Array(vec![obj(vec![("role", s("user")), ("content", s(task_text))])]),
         ),
         (
             "limits",
@@ -143,11 +144,11 @@ pub fn request(goal: &str) -> JsonValue {
     ])
 }
 
-pub fn task_file_goal(
+pub fn task_file_text<'a>(
     name: &str,
-    selection: &Selection,
+    selection: &'a Selection,
     writable: &[String],
-) -> Result<String, String> {
+) -> Result<&'a str, String> {
     if !selection.files.contains_key(name) || writable.iter().any(|w| w == name) {
         return Err("--task-file must name a selected read-only project file".into());
     }
@@ -157,19 +158,11 @@ pub fn task_file_goal(
     }
     let text = std::str::from_utf8(&snapshot.bytes)
         .map_err(|_| "--task-file must contain 1-16000 bytes of UTF-8 task text")?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.trim().is_empty() {
         return Err("--task-file must contain 1-16000 bytes of UTF-8 task text".into());
     }
-    let goal = format!(
-        "Read {} for the full task specification before editing. Implement all requirements within \
-         the sealed writable scope. {}",
-        JsonValue::String(name.to_string()),
-        VERIFY_CANDIDATE
-    );
-    if goal.chars().count() > 4000 {
-        return Err("--task-file goal exceeds 4000 characters".into());
-    }
-    Ok(goal)
+    Ok(text)
 }
 
 pub fn inline_goal(task: &str) -> String {
@@ -238,6 +231,7 @@ mod tests {
             &[vec!["sky-file-check".into(), "markdown".into(), name.into()]],
             20,
             "write OK",
+            "user",
             "write OK",
         ).unwrap();
         let baseline = BTreeMap::from([(name.into(), sky::sha256::hex(b"original"))]);
@@ -265,6 +259,7 @@ mod tests {
             &[command.clone()],
             30,
             "write OK",
+            "user",
             "write OK",
         )
         .unwrap();
@@ -283,6 +278,7 @@ mod tests {
             ],
             20,
             "r",
+            "user",
             "g",
         )
         .unwrap();

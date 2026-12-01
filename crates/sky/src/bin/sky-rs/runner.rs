@@ -295,7 +295,8 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     } else {
         None
     };
-    let task = task_stdin.as_deref().or_else(|| opts.one("task"));
+    let task = task_stdin.as_deref().or_else(|| opts.one("task"))
+        .map(|text| text.strip_prefix('\u{feff}').unwrap_or(text));
     if task.is_some() == task_file.is_some() {
         return Err("Use exactly one of --task or --task-file".into());
     }
@@ -338,20 +339,24 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         }
     }
 
-    let (goal, requirement) = match task_file {
+    let (goal, task_text) = match task_file {
         Some(name) => {
-            let mut goal = contract::task_file_goal(name, &selection, &scope.writable)?;
+            let text = contract::task_file_text(name, &selection, &scope.writable)?;
+            let mut goal = format!(
+                "Implement the supplied task specification from {} within the sealed writable scope. {}",
+                s(name), contract::VERIFY_CANDIDATE
+            );
             if let Some(report) = opts.one("workspace-report") {
                 goal.push_str(&format!(
                     " Deliver the answer as UTF-8 Markdown at {report}."
                 ));
             }
-            (goal.clone(), goal)
+            (goal, text)
         }
         None => {
             let task = task.unwrap();
             selection::validate_task(task)?;
-            (contract::inline_goal(task), task.to_string())
+            (contract::inline_goal(task), task)
         }
     };
     let baselines = selection.baselines();
@@ -426,7 +431,8 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         &scope.writable,
         &commands,
         timeout,
-        &requirement,
+        task.unwrap_or(&goal),
+        task_file.unwrap_or("user"),
         &goal,
     )?;
     util::save_json_unsynced(&run.join("draft.json"), &docs.draft.to_json_value())?;
@@ -497,7 +503,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         }
     }
 
-    let mut request = contract::request(&goal);
+    let mut request = contract::request(task_text);
     if let Some(control) = opts.one("parent-feedback-control") {
         if !cfg!(feature = "study-parent-feedback") {
             return Err("Build sky-rs with study-parent-feedback".into());
@@ -672,8 +678,11 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     };
     let seconds = started.elapsed().as_secs_f64();
     let candidate = run.join("state/prepared/workspace");
+    let result_ok = ok && apply_error.is_none();
+    let status = status.unwrap_or(if result_ok { "DONE" } else { "FAILED" });
     let mut result = obj(vec![
-        ("ok", JsonValue::Bool(ok && apply_error.is_none())),
+        ("ok", JsonValue::Bool(result_ok)),
+        ("status", s(status)),
         ("version", s(VERSION)),
         ("submitted", JsonValue::Bool(ok)),
         ("applied", JsonValue::Bool(applied)),
@@ -703,14 +712,10 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         ("source_changed_without_apply", source_changed),
         ("usage", usage),
     ]);
-    if let Some(status) = status {
-        util::set_field(&mut result, "status", s(status));
-    }
     if let Some((_, text)) = handoff {
         util::set_field(&mut result, "handoff_text", s(text));
     }
     if error.as_deref() == Some(sky::checks::CHECK_EXECUTABLE_MISSING) {
-        util::set_field(&mut result, "status", s("FAILED"));
         error_code = Some(sky::checks::CHECK_EXECUTABLE_MISSING);
         let diagnostic = result.get("worker_telemetry").and_then(|v| v.get("diagnostic"));
         // Accept only the check/tool pair declared by this sealed contract.
@@ -794,29 +799,14 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         );
     }
     if let Some(name) = task_file {
-        if result.get("status").is_none() {
-            util::set_field(
-                &mut result,
-                "status",
-                s(if ok && apply_error.is_none() {
-                    "DONE"
-                } else {
-                    "FAILED"
-                }),
-            );
-        }
         util::set_field(&mut result, "task_input_sha256", s(baselines[name].clone()));
     }
     save_json(&run.join("RESULT.json"), &result)?;
-    let result_ok = result.get("ok") == Some(&JsonValue::Bool(true));
     run_event(
         &trace,
         "run_done",
         vec![
-            (
-                "status",
-                s(status.unwrap_or(if result_ok { "DONE" } else { "FAILED" })),
-            ),
+            ("status", s(status)),
             ("submitted", JsonValue::Bool(ok)),
             ("applied", JsonValue::Bool(applied)),
             ("ok", JsonValue::Bool(result_ok)),
@@ -1719,7 +1709,7 @@ fn worker_observations(
 
 fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
     let turns = response.get("turns").and_then(JsonValue::as_array);
-    let mut known = [0u64; 3];
+    let mut known = [0u128; 3];
     let mut counts = [0u64; 3];
     let mut estimated = 0u64;
     let mut reported = 0u64;
@@ -1737,14 +1727,16 @@ fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
             let values = [normalized.input, normalized.output, normalized.cached];
             for (index, value) in values.into_iter().enumerate() {
                 if let Some(value) = value {
-                    known[index] = known[index].saturating_add(value);
+                    known[index] += u128::from(value);
                     counts[index] = counts[index].saturating_add(1);
                 }
             }
         }
     }
     let attempts = observed_attempts.max(turns.map(Vec::len).unwrap_or(0) as u64);
-    let complete = attempts > 0 && counts[0] == attempts && counts[1] == attempts;
+    let known = known.map(|sum| u64::try_from(sum).ok());
+    let total = |i: usize| known[i].filter(|_| attempts > 0 && counts[i] == attempts);
+    let complete = total(0).is_some() && total(1).is_some();
     let state = if complete {
         "complete"
     } else if counts.iter().any(|c| *c > 0) {
@@ -1752,18 +1744,11 @@ fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
     } else {
         "unknown"
     };
-    let val = |index: usize| {
-        if complete {
-            n(known[index])
-        } else {
-            JsonValue::Null
-        }
-    };
     let names = ["input_tokens", "output_tokens", "cached_input_tokens"];
     let mut known_rows = Vec::new();
     for index in 0..3 {
-        if counts[index] > 0 {
-            known_rows.push((names[index].to_string(), n(known[index])));
+        if let Some(sum) = known[index].filter(|_| counts[index] > 0) {
+            known_rows.push((names[index].to_string(), n(sum)));
         }
     }
     obj(vec![
@@ -1778,16 +1763,9 @@ fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
         ("reported_attempts", n(reported)),
         ("unknown_usage_attempts", n(attempts - estimated - reported)),
         ("observed_attempts", n(attempts)),
-        ("input_tokens", val(0)),
-        ("output_tokens", val(1)),
-        (
-            "cached_input_tokens",
-            if attempts > 0 && counts[2] == attempts {
-                n(known[2])
-            } else {
-                JsonValue::Null
-            },
-        ),
+        ("input_tokens", total(0).map(n).unwrap_or(JsonValue::Null)),
+        ("output_tokens", total(1).map(n).unwrap_or(JsonValue::Null)),
+        ("cached_input_tokens", total(2).map(n).unwrap_or(JsonValue::Null)),
         ("known_tokens", JsonValue::Object(known_rows)),
         (
             "usage_counts",
@@ -2084,6 +2062,27 @@ mod tests {
         assert_eq!(usage.get("state").unwrap().as_str(), Some("complete"));
         assert_eq!(usage.get("usage_evidence").unwrap().as_str(), Some("unknown"));
         assert_eq!(usage.get("unknown_usage_attempts").unwrap().as_u64(), Some(1));
+    }
+
+    #[test]
+    fn worker_usage_exposes_a_total_only_when_that_counter_covers_all_attempts() {
+        for missing in ["prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens"] {
+            let full = util::parse_json(r#"{"prompt_tokens":100,"completion_tokens":20,"prompt_cache_hit_tokens":13}"#).unwrap();
+            let JsonValue::Object(mut partial) = full.clone() else { unreachable!() };
+            partial.retain(|(field, _)| field != missing);
+            let turns = vec![full.clone(), full, JsonValue::Object(partial)]
+                .into_iter().map(|usage| obj(vec![("usage", usage)])).collect();
+            let receipt = worker_usage(&obj(vec![("turns", JsonValue::Array(turns))]), 3);
+            for (provider_field, counter, sum) in [
+                ("prompt_tokens", "input_tokens", 300),
+                ("completion_tokens", "output_tokens", 60),
+                ("prompt_cache_hit_tokens", "cached_input_tokens", 39),
+            ] {
+                assert_eq!(receipt.get(counter).unwrap().as_u64(), (missing != provider_field).then_some(sum));
+                let known = if provider_field == missing { sum * 2 / 3 } else { sum };
+                assert_eq!(receipt.get("known_tokens").unwrap().get(counter).unwrap().as_u64(), Some(known));
+            }
+        }
     }
 
     #[test]

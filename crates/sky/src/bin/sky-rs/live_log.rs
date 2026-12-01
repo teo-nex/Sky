@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MAX_EVENT_LINE_BYTES: usize = 8192;
+const NO_RECORDED_RUNS: &str = "No runs with recorded events yet.";
 
 fn read_line_capped(reader: &mut impl BufRead) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
@@ -65,7 +66,13 @@ fn validate_events_file(target: &Path) -> Result<PathBuf, String> {
 /// The first published event identifies the start; later writes (including
 /// RESULT.json) must not reorder overlapping runs.
 pub fn latest_run(runs: &Path) -> Result<PathBuf, String> {
-    let entries = fs::read_dir(runs).map_err(|error| error.to_string())?;
+    let entries = fs::read_dir(runs).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            NO_RECORDED_RUNS.to_owned()
+        } else {
+            error.to_string()
+        }
+    })?;
     entries.filter_map(Result::ok).filter_map(|entry| {
         let path = entry.path();
         if !super::valid_run_id(&entry.file_name().to_string_lossy()) {
@@ -89,7 +96,7 @@ pub fn latest_run(runs: &Path) -> Result<PathBuf, String> {
                 .map_or(event_ts, |elapsed| elapsed.as_millis() as u64)
         };
         Some((start, path))
-    }).max().map(|(_, path)| path).ok_or_else(|| "No runs with recorded events yet.".into())
+    }).max().map(|(_, path)| path).ok_or_else(|| NO_RECORDED_RUNS.into())
 }
 
 /// Print complete event lines unchanged. In follow mode, stop at `run_done`;
@@ -137,6 +144,21 @@ pub fn run_watch(target: &Path, once: bool) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latest_run_reports_the_same_empty_queue_before_initialization() {
+        let temp = super::super::util::TempDir::new().unwrap();
+        let runs = temp.path().join("runs");
+        let empty_queue = "No runs with recorded events yet.";
+        assert_eq!(latest_run(&runs).unwrap_err(), empty_queue);
+        assert!(!runs.exists());
+        fs::create_dir(&runs).unwrap();
+        assert_eq!(latest_run(&runs).unwrap_err(), empty_queue);
+
+        let file = temp.path().join("ordinary-file");
+        fs::write(&file, b"").unwrap();
+        assert_ne!(latest_run(&file).unwrap_err(), empty_queue);
+    }
 
     #[test]
     fn latest_run_orders_overlapping_tasks_by_start() {

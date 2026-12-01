@@ -791,7 +791,7 @@ fn real_main() -> i32 {
                 ("error", util::s(error)),
                 (
                     "next_step",
-                    util::s("Run sky-rs --help or see docs/sky-rs-port.md."),
+                    util::s("Run sky-rs --help for command usage."),
                 ),
             ]));
             return 2;
@@ -805,7 +805,7 @@ fn real_main() -> i32 {
                 ("error", util::s(error)),
                 (
                     "next_step",
-                    util::s("Run sky-rs --help or see docs/sky-rs-port.md."),
+                    util::s("Run sky-rs --help for command usage."),
                 ),
             ]));
             return 2;
@@ -834,8 +834,10 @@ fn real_main() -> i32 {
                 "Resolve the reported failure and rerun the same setup step."
             } else if command == "run" {
                 "Run doctor; include run RESULT.json/stderr.log in a private bug report. Never attach keys."
+            } else if command == "work" {
+                "Run sky-rs setup --help for configuration or sky-rs work --help for workspace options."
             } else {
-                "See docs/sky-rs-port.md for command usage."
+                "Run sky-rs --help for command usage."
             };
             print_error_json(&util::obj(vec![
                 ("ok", sky::json::JsonValue::Bool(false)),

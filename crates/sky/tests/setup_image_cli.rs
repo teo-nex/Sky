@@ -60,6 +60,32 @@ fn error(out: Output) -> String {
 }
 
 #[test]
+fn fresh_installation_work_error_links_to_available_setup_help() {
+    let dir = Fixture::new();
+    let base = dir.0.join("install");
+    dir.install(&base);
+    let installed = |args: &[&str]| {
+        Command::new(base.join("bin/sky-rs"))
+            .current_dir(&dir.0)
+            .env("HOME", &dir.0)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let base_path = base.to_str().unwrap();
+    success(installed(&["work", "--base", base_path, "--prepare"]));
+    let work = installed(&["work", "--base", base_path]);
+    assert_eq!(work.status.code(), Some(2), "{work:?}");
+    let doc = json::parse(std::str::from_utf8(&work.stderr).unwrap()).unwrap();
+    assert!(doc.get("error").unwrap().as_str().unwrap().contains("Sky setup is incomplete"));
+    let next = doc.get("next_step").unwrap().as_str().unwrap();
+    assert!(next.contains("sky-rs setup --help"), "{next}");
+    let help = installed(&["setup", "--help"]);
+    assert!(help.status.success(), "{help:?}");
+    assert!(std::str::from_utf8(&help.stdout).unwrap().contains("usage: sky-rs setup"));
+}
+
+#[test]
 fn setup_requires_an_installation_and_an_existing_explicit_python() {
     let dir = Fixture::new();
     let base = dir.0.join("install");

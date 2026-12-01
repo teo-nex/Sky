@@ -519,7 +519,7 @@ fn append_projected_history(
     outcome
 }
 
-const SELECTIVE_INPUT_GUIDANCE: &str = "\nThe task contract inputs list readable permissions, not a required reading list. Read TASK.md first, then choose the relevant source files, tests and referenced specifications. Batch only reads whose relevance is already established. A path being listed as readable is not by itself a reason to read it.";
+const SELECTIVE_INPUT_GUIDANCE: &str = "\nThe task contract inputs list readable permissions, not a required reading list. Follow the supplied task specification and choose the relevant source files, tests and referenced specifications. Batch only reads whose relevance is already established. A path being listed as readable is not by itself a reason to read it.";
 const MAX_INLINE_INPUT_BYTES: usize = 16_384;
 
 fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &JsonValue, duplicate_run: bool, economy: &crate::model_economy::Policy) -> JsonValue {
@@ -528,11 +528,10 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
     if bounded_inputs {
         let mut preview = Vec::new();
         let mut bytes = 2;
-        for path in draft.inputs.iter().filter(|path| {
-            path.as_str() == "TASK.md" || draft.write_scope.contains(path)
-        }).chain(draft.inputs.iter().filter(|path| {
-            path.as_str() != "TASK.md" && !draft.write_scope.contains(path)
-        })) {
+        let prioritized = |path: &String| draft.write_scope.contains(path)
+            || draft.requirements.iter().any(|r| r.source != "user" && r.source == *path);
+        for path in draft.inputs.iter().filter(|path| prioritized(path))
+            .chain(draft.inputs.iter().filter(|path| !prioritized(path))) {
             let entry = JsonValue::String(path.clone());
             bytes += json::stringify(&entry).len() + 1;
             if bytes > MAX_INLINE_INPUT_BYTES {
@@ -583,14 +582,6 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
     if let Some(translated) = economy.workflow(duplicate_run) {
         system_instructions = translated;
         if selective_inputs { system_instructions.push_str(SELECTIVE_INPUT_GUIDANCE); }
-    }
-    // Real repositories need not contain the research bank's TASK.md. Never
-    // instruct the worker to request a file outside its sealed readable inputs.
-    if !draft.inputs.iter().any(|path| path == "TASK.md") {
-        system_instructions = system_instructions.replace(
-            "Read TASK.md first, then choose",
-            "Use the supplied contract goal and requirements as the task specification; no TASK.md file is required. Choose",
-        );
     }
     #[cfg(feature = "study-post-write-receipt")]
     {
@@ -1866,7 +1857,8 @@ mod selective_translation_regression {
     fn long_input_catalog_keeps_task_and_writable_paths_in_bounded_prompt() {
         let mut repository = draft();
         repository.inputs.extend((0..2000).map(|n| format!("generated/{n:04}-{}.txt", "fixture".repeat(21))));
-        repository.inputs.push("zz-edit.md".into());
+        repository.inputs.extend(["zz-task.md", "zz-edit.md"].map(str::to_owned));
+        repository.requirements[0].source = "zz-task.md".into();
         repository.write_scope = vec!["zz-edit.md".into()];
         let caller = J::Array(vec![]);
         let policy = crate::model_economy::Policy::default();
@@ -1879,7 +1871,7 @@ mod selective_translation_regression {
         let inputs = payload.get("inputs").unwrap();
         assert!(json::stringify(inputs).len() <= MAX_INLINE_INPUT_BYTES);
         let entries = inputs.as_array().unwrap();
-        assert!(entries.iter().any(|path| path.as_str() == Some("TASK.md")));
+        assert!(entries.iter().any(|path| path.as_str() == Some("zz-task.md")));
         assert!(entries.iter().any(|path| path.as_str() == Some("zz-edit.md")));
         assert!(entries.len() < repository.inputs.len());
     }
@@ -1910,7 +1902,7 @@ mod selective_translation_regression {
         let messages=result.as_array().unwrap();
         let system=messages[0].get("content").and_then(J::as_str).unwrap();
         assert!(system.contains("inputs list readable permissions, not a required reading list"),"workflow translation discarded selective input policy: {}",language);
-        assert!(system.contains("TASK.md first"));
+        assert!(system.contains("Follow the supplied task specification"));
         assert!(system.contains("STALE_READ"));
         assert!(system.contains("complete:true"));
         assert_eq!(&messages[1..],&control.as_array().unwrap()[1..],"translation policy changed literal task/caller data");
@@ -1943,10 +1935,10 @@ mod selective_translation_regression {
     }
 
     #[test]
-    fn repository_without_task_file_uses_supplied_goal() {
+    fn archived_task_file_does_not_override_supplied_goal() {
         let mut repository = draft();
         repository.goal = "Fix the repository regression".into();
-        repository.inputs.retain(|path| path != "TASK.md");
+        repository.requirements[0].source = "user".into();
         let caller = json::parse(r#"[{"role":"user","content":"Fix the repository regression"}]"#).unwrap();
         for language in ["en", "zh", "ru"] {
             let selected = crate::model_economy::Policy::parse(&json::parse(&format!(
@@ -1955,7 +1947,7 @@ mod selective_translation_regression {
             let result = compile_briefing_messages(&repository, &caller, false, &selected);
             let system = result.as_array().unwrap()[0].get("content").and_then(J::as_str).unwrap();
             assert!(!system.contains("Read TASK.md first"));
-            assert!(system.contains("no TASK.md file is required"));
+            assert!(system.contains("Follow the supplied task specification"));
             assert!(system.contains("STALE_READ"));
             assert!(system.contains("complete:true"));
         }

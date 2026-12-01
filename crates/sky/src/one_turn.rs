@@ -22,6 +22,13 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
+fn check_failure(name: &str, result: &JsonValue) -> Option<&'static str> {
+    (name == "code_verify"
+        && result.get("ok").and_then(JsonValue::as_bool) == Some(false)
+        && result.get("code").and_then(JsonValue::as_str) == Some(crate::checks::CHECK_EXECUTABLE_MISSING))
+        .then_some(crate::checks::CHECK_EXECUTABLE_MISSING)
+}
+
 fn constrain_code_run_command_ids(mut schema: JsonValue, command_ids: &[String]) -> JsonValue {
     if command_ids.is_empty() {
         return schema;
@@ -488,13 +495,16 @@ pub fn run_with_tool_limit(
             for (call, result) in turn.tool_calls.iter().zip(&results) {
                 crate::telemetry::tool(call, result);
             }
+            let error = turn.tool_calls.iter().zip(&results)
+                .find_map(|(call, result)| check_failure(&call.name, result))
+                .map(|code| if cancel.load(Ordering::Acquire) { "CANCELLED" } else { code }.to_owned());
             Outcome { rejected_tool_turn: None,
             content: Some(turn.content), reasoning_content: turn.reasoning_content,
             finish_reason: Some(turn.finish_reason),
             usage: turn.usage,
             tool_calls: turn.tool_calls,
             tool_results: results,
-            error: None,
+            error,
         }},
         Err(e) => Outcome { rejected_tool_turn: None,
             content: Some(turn.content), reasoning_content: turn.reasoning_content,
@@ -504,5 +514,25 @@ pub fn run_with_tool_limit(
             tool_results: Vec::new(),
             error: Some(e.to_string()),
         },
+    }
+}
+
+#[cfg(test)]
+mod check_failure_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_confirmed_missing_acceptance_executable_ends_the_turn() {
+        let code = crate::checks::CHECK_EXECUTABLE_MISSING;
+        let result = crate::tool_protocol::error_response(Some("verify"), code);
+        let call = crate::stream_turn::ToolCall {
+            index: 0, id: "verify".into(), name: "code_verify".into(),
+            arguments: json::parse(r#"{"checks":["acceptance"]}"#).unwrap(),
+        };
+        assert!(crate::model_tool_result::validate(&call, &result, &["acceptance".into()], 192_000).is_ok());
+        assert_eq!(check_failure(&call.name, &result), Some(code));
+        assert_eq!(check_failure("code_run", &result), None);
+        let failed_test = json::parse(r#"{"ok":true,"passed":false,"exit_code":127}"#).unwrap();
+        assert_eq!(check_failure(&call.name, &failed_test), None);
     }
 }

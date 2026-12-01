@@ -349,6 +349,7 @@ pub(crate) fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>
 }
 
 pub const CHECK_BACKEND_FAILED: &str = "CHECK_BACKEND_FAILED";
+pub const CHECK_EXECUTABLE_MISSING: &str = "CHECK_EXECUTABLE_MISSING";
 
 pub fn run_check(prepared: &Prepared, id: &str) -> Result<CheckReceipt, String> {
     run_check_until(prepared, id, &std::sync::atomic::AtomicBool::new(false), crate::model_client::Deadline::Unlimited)
@@ -485,6 +486,23 @@ pub fn run_check_until_with(prepared: &Prepared, id: &str,
         "CANCELLED" | "BUDGET_EXHAUSTED" | "DEADLINE_EXCEEDED" => err,
         _ => CHECK_BACKEND_FAILED.to_string(),
     })?;
+
+    // A shell, script or application can itself return 127. Only a separate
+    // lookup of this mandatory command in the pinned image proves its absence.
+    if cmd_receipt.exit_code == Some(127) && !cmd_receipt.timed_out
+        && let Some(profile) = std::env::var_os("SKY_STANDALONE_OCI")
+        && let Ok(Some(row)) = crate::container_engine::missing_check_executable(
+            std::slice::from_ref(&execution_row), &command_paths, cancel, deadline,
+            std::path::Path::new(&profile),
+        )
+    {
+        crate::live_log::emit(vec![
+            ("event".into(), JsonValue::String("check_executable_missing".into())),
+            ("check_id".into(), JsonValue::String(row.id.clone())),
+            ("executable".into(), JsonValue::String(row.argv[0].clone())),
+        ]);
+        return Err(CHECK_EXECUTABLE_MISSING.into());
+    }
 
     let passed = cmd_receipt.exit_code == Some(0)
         && !cmd_receipt.timed_out

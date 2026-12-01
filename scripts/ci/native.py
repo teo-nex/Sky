@@ -146,7 +146,8 @@ def build(args, result):
     if result["platform"] == "linux-x86_64":
         result["phase"] = "installed-cli-regressions"
         installed = job / "acceptance" / "install" / "bin" / executable
-        for suite in ("project_connection_cli", "worker_file_contract_cli", "work_and_check_cli", "selected_task_cli"):
+        for suite in ("project_connection_cli", "worker_file_contract_cli", "work_and_check_cli",
+                      "work_reuse_cli", "selected_task_cli"):
             run_logged(
                 [sys.executable, "-E", "-s", "-B", str(source / "crates/sky/tests" / (suite + ".py")),
                  "--binary", str(installed)],

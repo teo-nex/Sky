@@ -28,6 +28,9 @@ RUST_BIN = ROOT / "crates/sky/target/release/sky"
 
 
 def stats_ms(samples: list[float]) -> dict:
+    """Summarize measured timings, using nearest rank for p95."""
+    if not samples:
+        raise ValueError("Cannot summarize an empty measurement set")
     s = sorted(samples)
     return {
         "runs": len(s),

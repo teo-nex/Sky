@@ -427,7 +427,7 @@ pub fn access_token_sync(base: &Path) -> Result<String, TokenError> {
             ("resource", API),
         ],
     )?;
-    let changes = checked_tokens(&data, false)?;
+    let changes = checked_tokens(&data, false).map_err(|detail| TokenError { status: 502, detail })?;
     if let JsonValue::Object(rows) = changes {
         for (key, value) in rows {
             set(&mut creds, &key, value);

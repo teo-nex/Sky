@@ -34,15 +34,21 @@ def progress(message):
 
 def local_env():
     env = os.environ.copy()
-    env.pop('DOCKER_CONTEXT', None)
-    env.pop('DOCKER_HOST', None)
+    for name in ('DOCKER_CONTEXT', 'DOCKER_HOST', 'BUILDKIT_HOST', 'BUILDX_BUILDER',
+                 'CONTAINER_HOST', 'CONTAINER_CONNECTION'):
+        env.pop(name, None)
     return env
+
+
+def selected_macos_engine():
+    from macos_engine import CONFIG, discover, load_engine
+    return load_engine() if os.path.lexists(CONFIG) else discover()
 
 
 def local_engine_command(*, windows_executable=None, macos_selection=None):
     if sys.platform == 'darwin':
-        from macos_engine import command_prefix, selected_engine
-        return command_prefix(macos_selection if macos_selection is not None else selected_engine())
+        from macos_engine import command_prefix
+        return command_prefix(macos_selection if macos_selection is not None else selected_macos_engine())
     if sys.platform == 'win32':
         from oci_windows import DAEMON, DOCKER_PATH_FILE, configured_docker, discover_docker
         if windows_executable is None:

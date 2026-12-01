@@ -117,6 +117,7 @@ class ImageSelection(unittest.TestCase):
                     self.assertEqual(command[:len(prefix)], prefix)
                     self.assertNotIn('DOCKER_CONTEXT', env)
                     self.assertNotIn('DOCKER_HOST', env)
+                    self.assertNotIn('BUILDX_BUILDER', env)
                     args = command[len(prefix):]
                     result = ''
                     if args[:2] == ['image', 'inspect']:
@@ -133,7 +134,8 @@ class ImageSelection(unittest.TestCase):
                 stack.enter_context(patch('platform.machine', return_value=arch))
                 stack.enter_context(patch.object(sky, 'BASE', base))
                 stack.enter_context(patch.object(sky, 'verify'))
-                stack.enter_context(patch.dict(os.environ, {'DOCKER_CONTEXT':'other', 'DOCKER_HOST':'tcp://other.invalid:1234'}))
+                stack.enter_context(patch.dict(os.environ, {'DOCKER_CONTEXT':'other', 'DOCKER_HOST':'tcp://other.invalid:1234',
+                                                            'BUILDX_BUILDER':'other-builder'}))
                 stack.enter_context(patch.object(subprocess, 'run', side_effect=engine))
                 stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 prepare_image.main(SimpleNamespace(project=project, base=old_id, output=output, tag=tag,

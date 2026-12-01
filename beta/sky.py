@@ -65,14 +65,19 @@ def verify():
         if Path(name).is_absolute() or '..' in Path(name).parts or not p.resolve().is_relative_to(BASE) or p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1 or digest(p)!=sha:raise ValueError('Package integrity failed: '+name)
     return manifest
 def docker(*args, windows_executable=None, macos_selection=None):
-    if sys.platform=='darwin':
-        from macos_engine import invoke
-        return invoke(args, macos_selection)
     from engine_install import local_engine_command, local_env
-    command = local_engine_command(windows_executable=windows_executable)
+    command = local_engine_command(windows_executable=windows_executable, macos_selection=macos_selection)
     timeout = 600 if args and args[0] == 'pull' else 90
-    return subprocess.run([*command, *args], env=local_env(), stdin=subprocess.DEVNULL,
-                          capture_output=True,text=True,timeout=timeout)
+    result = subprocess.run([*command, *args], env=local_env(), stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=timeout)
+    if sys.platform == 'darwin' and result.returncode == 0 and args[:2] == ('image', 'inspect'):
+        images = json.loads(result.stdout)
+        for image in images:
+            if len(image.get('Id', '')) == 64:
+                image['Id'] = 'sha256:' + image['Id']
+        result.stdout = json.dumps(images)
+    return result
+
 def model_config(a):
     effort=getattr(a,'reasoning_effort','high')
     if effort not in REASONING_EFFORTS:raise ValueError('Invalid reasoning effort')
@@ -208,8 +213,8 @@ def setup(a):
             from oci_windows import DOCKER_PATH_FILE
             docker_options['windows_executable'] = local_engine_command()[0]
         elif sys.platform == 'darwin':
-            from macos_engine import selected_engine
-            docker_options['macos_selection'] = selected_engine()
+            from engine_install import selected_macos_engine
+            docker_options['macos_selection'] = selected_macos_engine()
         image,timing=prepare_setup(a,config,chatgpt,docker_options)
         from platform import machine
         architecture='arm64' if sys.platform=='darwin' and machine().lower() in ('arm64','aarch64') else 'amd64'

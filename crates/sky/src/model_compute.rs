@@ -47,6 +47,7 @@ const NUMBERS: &str =
     "Return integers or lists of integers, with at most 128 entries in total and 2048 bytes.";
 const EMPTY_INDEX: &str = "The list is empty; it has no valid index.";
 const INDEX_PREFIX: &str = "List index must satisfy 0 <= index < ";
+const BINDING: &str = "let(name,value,body) needs a variable name other than x, i, acc or data.";
 
 // Preserve the original messages for checkpoints containing earlier rejections.
 const MESSAGES: &[&str] = &[
@@ -71,6 +72,7 @@ const MESSAGES: &[&str] = &[
     STRING_SIZE,
     NUMBERS,
     EMPTY_INDEX,
+    BINDING,
 ];
 
 pub(crate) fn trusted_hint(message: Option<&str>) -> Option<&str> {
@@ -217,6 +219,32 @@ fn list(items: Vec<Value>) -> R<Value> {
         return Err(DEPTH_LIMIT);
     }
     Ok(Value::List(items.into(), depth))
+}
+
+// Keep an immutable list when any formula still holds a reference to it.
+// In a fold the previous state usually has one owner after the operands are
+// evaluated. A scalar update then needs no new allocation or full-list scan.
+fn set_item(mut target: Value, index: usize, item: Value, budget: &mut Budget) -> EvalResult<Value> {
+    let Value::List(items, depth) = &mut target else {
+        return Err(TYPE.into());
+    };
+    let item_depth = item.depth() + 1;
+    if item_depth > DEPTH {
+        return Err(DEPTH_LIMIT.into());
+    }
+    if Rc::get_mut(items).is_none() {
+        budget.cells(items.len())?;
+    }
+    let items = Rc::make_mut(items);
+    let old_depth = items[index].depth() + 1;
+    items[index] = item;
+    if old_depth == *depth && item_depth < old_depth {
+        budget.charge(items.len())?;
+        *depth = items.iter().map(Value::depth).max().unwrap_or(0) + 1;
+    } else {
+        *depth = (*depth).max(item_depth);
+    }
+    Ok(target)
 }
 
 fn tokens(source: &str) -> R<Vec<&str>> {
@@ -481,6 +509,23 @@ impl Eval<'_, '_> {
                 )?)
             }
             Expr::Call(f, args) => match (*f, args.as_slice()) {
+                ("let", [binding, value, body]) => {
+                    let Expr::Var(key) = self.ast[*binding] else {
+                        return Err(BINDING.into());
+                    };
+                    if matches!(key, "x" | "i" | "acc" | "data") {
+                        return Err(BINDING.into());
+                    }
+                    let value = self.eval(*value, frame, d)?;
+                    let previous = self.vars.insert(key.into(), value);
+                    let result = self.eval(*body, frame, d);
+                    if let Some(value) = previous {
+                        self.vars.insert(key.into(), value);
+                    } else {
+                        self.vars.remove(key);
+                    }
+                    result
+                }
                 ("if", [cond, yes, no]) => {
                     let branch = if self.eval(*cond, frame, d)?.int()? != 0 {
                         yes
@@ -538,26 +583,35 @@ impl Eval<'_, '_> {
                 }
                 ("set", [v, k, new]) => {
                     let v = self.eval(*v, frame, d)?;
-                    let values = v.list()?;
-                    let k = list_index(&self.eval(*k, frame, d)?, values.len())?;
-                    self.budget.cells(values.len())?;
-                    let mut values = values.to_vec();
-                    values[k] = self.eval(*new, frame, d)?;
-                    Ok(list(values)?)
+                    let len = v.list()?.len();
+                    let k = list_index(&self.eval(*k, frame, d)?, len)?;
+                    let item = self.eval(*new, frame, d)?;
+                    set_item(v, k, item, self.budget)
                 }
                 ("fold", [v, init, body]) => {
                     let v = self.eval(*v, frame, d)?;
                     let mut acc = self.eval(*init, frame, d)?;
+                    // The operands see the entire previous state. Consume it
+                    // only after both finish, equivalent to set(acc,k,v).
+                    let update = match &self.ast[*body] {
+                        Expr::Call("set", args) => match args.as_slice() {
+                            [target, key, value] if matches!(self.ast[*target], Expr::Var("acc")) => Some((*key, *value)),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
                     for (i, x) in v.list()?.iter().enumerate() {
-                        acc = self.eval(
-                            *body,
-                            &Frame {
-                                x: Some(x),
-                                i: Some(i),
-                                acc: Some(&acc),
-                            },
-                            d,
-                        )?;
+                        let iteration = Frame { x: Some(x), i: Some(i), acc: Some(&acc) };
+                        acc = if let Some((key, value)) = update {
+                            if d + 1 > DEPTH { return Err(DEPTH_LIMIT.into()); }
+                            self.budget.charge(2)?; // set() and its acc operand
+                            let len = acc.list()?.len();
+                            let index = list_index(&self.eval(key, &iteration, d + 1)?, len)?;
+                            let item = self.eval(value, &iteration, d + 1)?;
+                            set_item(acc, index, item, self.budget)?
+                        } else {
+                            self.eval(*body, &iteration, d)?
+                        };
                     }
                     Ok(acc)
                 }
@@ -757,6 +811,26 @@ mod tests {
         }
         assert_eq!(run("1/0; 7"), Err(MATH.into()));
         assert_eq!(run("map([6]; x)"), Err(SEPARATOR.into()));
+    }
+
+    #[test]
+    fn worksheet_local_bindings_capture_outer_iterations_and_restore_scope() {
+        let expr = "row=71; [sum(map([3,5],let(row,x,sum(map([2,4],row*x))))),row]";
+        assert_eq!(json::stringify(&run(expr).unwrap()), "[48,71]");
+        assert_eq!(run("let(q,4,let(q,7,q)+q)"), run("11"));
+        assert_eq!(run("let(q,8,q); q"), Err(TYPE.into()));
+        for expr in ["let(data,2,7)", "let(x,1,1)", "let(1,2,3)"] {
+            assert_eq!(run(expr), Err(BINDING.into()));
+        }
+    }
+
+    #[test]
+    fn worksheet_fold_updates_unique_state_without_copying_shared_lists() {
+        let expr = "a=range(512); b=fold(a,a,set(acc,i,acc[i]+1)); [a[19],b[19],sum(b)]";
+        assert_eq!(json::stringify(&run(expr).unwrap()), "[19,20,131328]");
+        assert_eq!(run("a=[4,8]; b=fold([0],a,set(acc,x,acc)); [a,b]"), run("[[4,8],[[4,8],8]]"));
+        assert_eq!(run("fold(range(40),[0],set(acc,0,acc))"), Err(DEPTH_LIMIT.into()));
+        assert_eq!(run("fold([0],[],set(acc,i,7))"), Err(EMPTY_INDEX.into()));
     }
 
     #[test]

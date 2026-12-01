@@ -182,7 +182,7 @@ pub fn tool_schema() -> JsonValue {
     "type": "function",
     "function": {
       "name": "code_compute",
-      "description": "Exact i128. Statements use ; return the last. name=expr binds at statement start. Compare == != < <= > >= (= inside expressions). Lists [a,b], 0-based indexing, + - * / % (truncate), pow(a,n) n=0..127, bitwise xor(a,b), if(c,t,f), range(n), len/sum/min/max(list), set(list,i,v), map(list,expr) binds x,i; fold(list,init,expr) binds acc,x,i. Granted JSON/header CSV/TSV becomes data; row.field or row[key]. Numeric strings compare as integers.",
+      "description": "Exact i128. Statements use ; return the last. name=expr binds at statement start. Compare == != < <= > >= (= inside expressions). Lists [a,b], 0-based indexing, + - * / % (truncate), pow(a,n) n=0..127, xor(a,b), if(c,t,f), range(n), len/sum/min/max(list), set(list,i,v). map(list,expr) binds x,i; fold(list,init,expr) binds acc,x,i. Nested calls rebind their iteration variables; let(name,value,body) captures an outer value. Granted JSON/header CSV/TSV becomes data; row.field or row[key]. Numeric strings compare as integers.",
       "parameters": {
         "type":"object","additionalProperties":false,
         "properties":{"expr":{"type":"string","maxLength":4096},"path":{"type":"string"}},

@@ -1,0 +1,197 @@
+{
+  "design": "one fresh first attempt per arm with original arm-specific Click prompts",
+  "release_source": "f30798cc47ba59a019f134895af2641cf189578f",
+  "linux_binary_sha256": "3421c3b7bffa18d860da60ef4d3bd56eaae8cc27fb90dadf29242e1757de9e8e",
+  "routes": "clean parent codex/gpt-6.2-sol xhigh and ordinary Sky parent codex/gpt-6.2-sol xhigh, worker codex/gpt-6-luna high via historical Chat to Responses bridge, public Click only",
+  "price_units": "USD API equivalent; historical fixed rates",
+  "solo": {
+    "accepted": true,
+    "current": "407 passed in 1.55s",
+    "extended": [
+      "435 passed in 1.66s"
+    ],
+    "public": [
+      "5 passed in 0.03s"
+    ],
+    "seconds_without_external_grader": 101.51,
+    "external_grader_seconds": 8.14,
+    "returned_wait_calls": 0,
+    "model_calls_in_grader": 0,
+    "scope_ok": true,
+    "tests_untouched": true,
+    "protocol_ok": true,
+    "delivery_receipt_sha256": null,
+    "roles": {
+      "parent": {
+        "calls": 9,
+        "input": 205026,
+        "cached": 173312,
+        "uncached": 31714,
+        "output": 2589,
+        "reasoning": 562,
+        "total_tokens": 207615,
+        "usd": 0.1066492
+      },
+      "worker": {
+        "calls": 0,
+        "input": 0,
+        "cached": 0,
+        "uncached": 0,
+        "output": 0,
+        "reasoning": 0,
+        "total_tokens": 0,
+        "usd": 0.0
+      },
+      "all": {
+        "calls": 9,
+        "input": 205026,
+        "cached": 173312,
+        "uncached": 31714,
+        "output": 2589,
+        "reasoning": 562,
+        "total_tokens": 207615,
+        "usd": 0.1066492
+      }
+    },
+    "ledger_matched": 9,
+    "personal_rules_or_paths_seen": 0
+  },
+  "sky": {
+    "accepted": true,
+    "current": "407 passed in 1.50s",
+    "extended": [
+      "435 passed in 1.53s"
+    ],
+    "public": [
+      "5 passed in 0.03s"
+    ],
+    "seconds_without_external_grader": 96.54,
+    "external_grader_seconds": 7.08,
+    "returned_wait_calls": 0,
+    "model_calls_in_grader": 0,
+    "scope_ok": true,
+    "tests_untouched": true,
+    "protocol_ok": true,
+    "delivery_receipt_sha256": "8fe1cc9ddc2139c7a2bb921b43c8ece020ec68215a25df5b4115cbdb98796c7d",
+    "roles": {
+      "parent": {
+        "calls": 5,
+        "input": 66522,
+        "cached": 61312,
+        "uncached": 5210,
+        "output": 469,
+        "reasoning": 61,
+        "total_tokens": 66991,
+        "usd": 0.0212412
+      },
+      "worker": {
+        "calls": 9,
+        "input": 166505,
+        "cached": 141440,
+        "uncached": 25065,
+        "output": 1396,
+        "reasoning": 338,
+        "total_tokens": 167901,
+        "usd": 0.0046189
+      },
+      "all": {
+        "calls": 14,
+        "input": 233027,
+        "cached": 202752,
+        "uncached": 30275,
+        "output": 1865,
+        "reasoning": 399,
+        "total_tokens": 234892,
+        "usd": 0.0258601
+      }
+    },
+    "ledger_matched": 14,
+    "personal_rules_or_paths_seen": 0
+  },
+  "pair": {
+    "both_accepted": true,
+    "wall_seconds_delta_sky_minus_solo": -4.969999999999999,
+    "relative_wall_seconds_sky_minus_solo_percent": -4.896069352773125,
+    "usd_saving_sky_vs_solo_percent": 75.75218567040352,
+    "total_tokens_sky_minus_solo_percent": 13.138260722972817
+  },
+  "parent_delegation_observation": [
+    {
+      "parent_turn": 2,
+      "context": {
+        "instructions": {
+          "marker": false,
+          "720000": false,
+          "yield_time_ms": false
+        },
+        "tools": {
+          "marker": false,
+          "720000": false,
+          "yield_time_ms": false
+        },
+        "input": {
+          "marker": true,
+          "720000": true,
+          "yield_time_ms": true
+        }
+      },
+      "specific_marker_seen": true,
+      "yield_720000_in_request": true,
+      "tool": "exec",
+      "code_bytes": 852,
+      "wire_type": "custom_tool_call",
+      "direct_sky_run_plan_syntax": true,
+      "sky_run_plan_text_in_code": true,
+      "mentions_delivery": false,
+      "mentions_public_check": false,
+      "yield_time_ms": 720000,
+      "valid_first_line_pragma": true,
+      "has_720000_in_code": true,
+      "has_yield_in_code": true
+    }
+  ],
+  "mcp_timing": [
+    {
+      "server": "sky",
+      "tool": "sky_run_plan",
+      "yield_time_ms_present": false,
+      "yield_time_ms": null,
+      "mcp_elapsed_seconds": 64.554
+    },
+    {
+      "server": "click",
+      "tool": "deliver_candidate",
+      "yield_time_ms_present": false,
+      "yield_time_ms": null,
+      "mcp_elapsed_seconds": 0.091
+    },
+    {
+      "server": "click",
+      "tool": "public_check",
+      "yield_time_ms_present": false,
+      "yield_time_ms": null,
+      "mcp_elapsed_seconds": 1.305
+    }
+  ],
+  "historical_parent_wait_responses": 4,
+  "ledger": {
+    "finalclean": {
+      "metered": 9,
+      "matched": 9,
+      "ambiguous_multiplicity": 0,
+      "missing_usage": 0,
+      "tiers": {
+        "standard": 9
+      }
+    },
+    "finalsky": {
+      "metered": 14,
+      "matched": 14,
+      "ambiguous_multiplicity": 0,
+      "missing_usage": 0,
+      "tiers": {
+        "standard": 14
+      }
+    }
+  }
+}

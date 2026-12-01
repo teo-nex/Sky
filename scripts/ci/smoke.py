@@ -1,4 +1,5 @@
 """Install a just-built archive and run MCP against a loopback model fixture."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -88,8 +89,20 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-with ThreadingHTTPServer(('127.0.0.1',0),Fixture) as provider:
-    threading.Thread(target=provider.serve_forever,daemon=True).start()
+@contextmanager
+def local_provider():
+    with ThreadingHTTPServer(('127.0.0.1',0),Fixture) as provider:
+        thread = threading.Thread(target=provider.serve_forever)
+        thread.start()
+        try:
+            yield provider
+        finally:
+            end_fixture.set()
+            provider.shutdown()
+            thread.join()
+
+
+with local_provider() as provider:
     system=platform.system()
     check='python3 -I -B -c "from pathlib import Path; assert Path(\'answer.md\').read_text() == \'OK\'"'
     if system=='Darwin':

@@ -1,0 +1,4480 @@
+{
+  "date_msk": "2026-12-02",
+  "platform": "Linux x86_64",
+  "route": "OmniRoute",
+  "price_kind": "fixed API-equivalent USD, per million uncached input / cached input / output",
+  "rates": {
+    "parent": [
+      2,
+      0.1,
+      10
+    ],
+    "worker": [
+      0.1,
+      0.01,
+      0.5
+    ]
+  },
+  "models": {
+    "parent": "Sol 6.2 xhigh",
+    "worker": "Luna high"
+  },
+  "fresh_first_attempts": 133,
+  "control": "Solo ran once and is reused; deterministic external grader; sequential arms, shared gateway cache",
+  "builds": {
+    "sky_a": {
+      "git": "c77c6258c1e6bf45afc0075b9ebcd3687e5efd54",
+      "tree": "d0cec358c597508e203ff16c128d6f12faa4c3d4",
+      "binary_sha256": "0887000fe7f500f3dfadca13b77a98731d3a9c2fbd1bb63fc79a1f4f23092a5a",
+      "harness_sha256": "ad83b94c093f0cdd8176a6bc8005a461bdf23a759863e157d40f562b8a9d664d"
+    },
+    "sky_b": {
+      "git": "468d8fac5d3febc77e0d6c0b657e420eaa96dff6",
+      "tree": "7c5746cb42790ddd82823fc2dc9876ba6d6343fb",
+      "binary_sha256": "891a3714295d24eadf945d08a616873ef55d87282036b48df23614df35d72bf8",
+      "harness_sha256": "ad83b94c093f0cdd8176a6bc8005a461bdf23a759863e157d40f562b8a9d664d"
+    },
+    "handoff_only": {
+      "git": "8b481d8fd4d1f10ab45942078dbc1d124ae138ee",
+      "tree": "5bb9c700d890a379860dfcddf162860a741d9879",
+      "binary_sha256": "dfbb8769f172751a6896119cfeaa8d1b0dd47a117af2505ec75154d13c3e083e",
+      "harness_sha256": "ad83b94c093f0cdd8176a6bc8005a461bdf23a759863e157d40f562b8a9d664d"
+    }
+  },
+  "suites": {
+    "base-easy": {
+      "previous_sky": {
+        "n": 30,
+        "strict_accepted": 26,
+        "median_seconds": 39.08,
+        "roles": {
+          "parent": {
+            "calls": 134,
+            "input": 1760855,
+            "uncached": 242263,
+            "cached": 1518592,
+            "output": 15725,
+            "api_usd": 0.7936352,
+            "reasoning_in_output": 3589
+          },
+          "worker": {
+            "calls": 70,
+            "input": 184682,
+            "uncached": 55786,
+            "cached": 128896,
+            "output": 17111,
+            "api_usd": 0.01542306,
+            "reasoning_in_output": 11969
+          }
+        },
+        "total": {
+          "calls": 204,
+          "input": 1945537,
+          "uncached": 298049,
+          "cached": 1647488,
+          "output": 32836,
+          "api_usd": 0.80905826
+        }
+      },
+      "solo": {
+        "n": 30,
+        "strict_accepted": 30,
+        "median_seconds": 12.8515,
+        "roles": {
+          "parent": {
+            "calls": 48,
+            "input": 537377,
+            "uncached": 22561,
+            "cached": 514816,
+            "output": 13719,
+            "api_usd": 0.2337936,
+            "reasoning_in_output": 9300,
+            "cache_write_reported_calls": 48,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 48,
+          "input": 537377,
+          "uncached": 22561,
+          "cached": 514816,
+          "output": 13719,
+          "api_usd": 0.2337936
+        },
+        "failed_ids": [],
+        "model_timeouts": [],
+        "chained_delivery_tasks": 0,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "n": 30,
+        "strict_accepted": 24,
+        "median_seconds": 46.8646,
+        "roles": {
+          "parent": {
+            "calls": 102,
+            "input": 1308545,
+            "uncached": 178689,
+            "cached": 1129856,
+            "output": 15991,
+            "api_usd": 0.6302736,
+            "reasoning_in_output": 3030,
+            "cache_write_reported_calls": 102,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 101,
+            "input": 319474,
+            "uncached": 78834,
+            "cached": 240640,
+            "output": 31975,
+            "api_usd": 0.0262773,
+            "reasoning_in_output": 19926,
+            "cache_write_reported_calls": 101,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 203,
+          "input": 1628019,
+          "uncached": 257523,
+          "cached": 1370496,
+          "output": 47966,
+          "api_usd": 0.6565509
+        },
+        "failed_ids": [
+          "R01",
+          "R03",
+          "R04",
+          "R05",
+          "R06",
+          "D06"
+        ],
+        "model_timeouts": [],
+        "chained_delivery_tasks": 30,
+        "compute_calls": 21,
+        "compute_failures": 14
+      },
+      "sky_b": {
+        "n": 30,
+        "strict_accepted": 27,
+        "median_seconds": 43.4836,
+        "roles": {
+          "parent": {
+            "calls": 102,
+            "input": 1308145,
+            "uncached": 174577,
+            "cached": 1133568,
+            "output": 16067,
+            "api_usd": 0.6231808,
+            "reasoning_in_output": 2809,
+            "cache_write_reported_calls": 102,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 107,
+            "input": 363745,
+            "uncached": 79073,
+            "cached": 284672,
+            "output": 40817,
+            "api_usd": 0.03116252,
+            "reasoning_in_output": 28561,
+            "cache_write_reported_calls": 107,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 209,
+          "input": 1671890,
+          "uncached": 253650,
+          "cached": 1418240,
+          "output": 56884,
+          "api_usd": 0.65434332
+        },
+        "failed_ids": [
+          "R04",
+          "R06",
+          "D06"
+        ],
+        "model_timeouts": [],
+        "chained_delivery_tasks": 30,
+        "compute_calls": 46,
+        "compute_failures": 23
+      },
+      "handoff_only": {
+        "n": 30,
+        "strict_accepted": 28,
+        "median_seconds": 38.3537,
+        "roles": {
+          "parent": {
+            "calls": 101,
+            "input": 1295853,
+            "uncached": 152941,
+            "cached": 1142912,
+            "output": 16781,
+            "api_usd": 0.5879832,
+            "reasoning_in_output": 3414,
+            "cache_write_reported_calls": 101,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 69,
+            "input": 182405,
+            "uncached": 49669,
+            "cached": 132736,
+            "output": 21038,
+            "api_usd": 0.01681326,
+            "reasoning_in_output": 15567,
+            "cache_write_reported_calls": 69,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 170,
+          "input": 1478258,
+          "uncached": 202610,
+          "cached": 1275648,
+          "output": 37819,
+          "api_usd": 0.60479646
+        },
+        "failed_ids": [
+          "R06",
+          "D05"
+        ],
+        "model_timeouts": [],
+        "chained_delivery_tasks": 30,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "timeline": {
+      "previous_sky": {
+        "n": 1,
+        "strict_accepted": 1,
+        "median_seconds": 67.0393,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 55069,
+            "uncached": 9501,
+            "cached": 45568,
+            "output": 611,
+            "api_usd": 0.0296688,
+            "reasoning_in_output": 67
+          },
+          "worker": {
+            "calls": 4,
+            "input": 12533,
+            "uncached": 3957,
+            "cached": 8576,
+            "output": 1111,
+            "api_usd": 0.00103696,
+            "reasoning_in_output": 782
+          }
+        },
+        "total": {
+          "calls": 8,
+          "input": 67602,
+          "uncached": 13458,
+          "cached": 54144,
+          "output": 1722,
+          "api_usd": 0.03070576
+        }
+      },
+      "solo": {
+        "n": 1,
+        "strict_accepted": 1,
+        "median_seconds": 13.4476,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11821,
+            "uncached": 173,
+            "cached": 11648,
+            "output": 457,
+            "api_usd": 0.0060808,
+            "reasoning_in_output": 146,
+            "cache_write_reported_calls": 1,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 1,
+          "input": 11821,
+          "uncached": 173,
+          "cached": 11648,
+          "output": 457,
+          "api_usd": 0.0060808
+        },
+        "failed_ids": [],
+        "model_timeouts": [],
+        "chained_delivery_tasks": 0,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "n": 1,
+        "strict_accepted": 1,
+        "median_seconds": 102.5632,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 55845,
+            "uncached": 4133,
+            "cached": 51712,
+            "output": 1715,
+            "api_usd": 0.0305872,
+            "reasoning_in_output": 768,
+            "cache_write_reported_calls": 4,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 6,
+            "input": 19981,
+            "uncached": 5389,
+            "cached": 14592,
+            "output": 1911,
+            "api_usd": 0.00164032,
+            "reasoning_in_output": 1057,
+            "cache_write_reported_calls": 6,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 10,
+          "input": 75826,
+          "uncached": 9522,
+          "cached": 66304,
+          "output": 3626,
+          "api_usd": 0.03222752
+        },
+        "failed_ids": [],
+        "model_timeouts": [],
+        "chained_delivery_tasks": 1,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_b": {
+        "n": 1,
+        "strict_accepted": 1,
+        "median_seconds": 89.8444,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 56179,
+            "uncached": 10611,
+            "cached": 45568,
+            "output": 1827,
+            "api_usd": 0.0440488,
+            "reasoning_in_output": 880,
+            "cache_write_reported_calls": 4,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 4,
+            "input": 12414,
+            "uncached": 3838,
+            "cached": 8576,
+            "output": 1424,
+            "api_usd": 0.00118156,
+            "reasoning_in_output": 778,
+            "cache_write_reported_calls": 4,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 8,
+          "input": 68593,
+          "uncached": 14449,
+          "cached": 54144,
+          "output": 3251,
+          "api_usd": 0.04523036
+        },
+        "failed_ids": [],
+        "model_timeouts": [],
+        "chained_delivery_tasks": 1,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "n": 1,
+        "strict_accepted": 1,
+        "median_seconds": 55.5809,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 40249,
+            "uncached": 4537,
+            "cached": 35712,
+            "output": 633,
+            "api_usd": 0.0189752,
+            "reasoning_in_output": 28,
+            "cache_write_reported_calls": 3,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8967,
+            "uncached": 2055,
+            "cached": 6912,
+            "output": 1145,
+            "api_usd": 0.00084712,
+            "reasoning_in_output": 832,
+            "cache_write_reported_calls": 3,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 6,
+          "input": 49216,
+          "uncached": 6592,
+          "cached": 42624,
+          "output": 1778,
+          "api_usd": 0.01982232
+        },
+        "failed_ids": [],
+        "model_timeouts": [],
+        "chained_delivery_tasks": 1,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "holdout": {
+      "solo": {
+        "n": 3,
+        "strict_accepted": 3,
+        "median_seconds": 10.4396,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 32923,
+            "uncached": 1051,
+            "cached": 31872,
+            "output": 484,
+            "api_usd": 0.0101292,
+            "cache_write_reported_calls": 3,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 3,
+          "input": 32923,
+          "uncached": 1051,
+          "cached": 31872,
+          "output": 484,
+          "api_usd": 0.0101292
+        }
+      },
+      "sky_a": {
+        "n": 3,
+        "strict_accepted": 3,
+        "median_seconds": 28.9321,
+        "roles": {
+          "parent": {
+            "calls": 9,
+            "input": 112518,
+            "uncached": 14598,
+            "cached": 97920,
+            "output": 1045,
+            "api_usd": 0.049438,
+            "cache_write_reported_calls": 9,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 10,
+            "input": 28122,
+            "uncached": 5850,
+            "cached": 22272,
+            "output": 1155,
+            "api_usd": 0.00138522,
+            "cache_write_reported_calls": 10,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 19,
+          "input": 140640,
+          "uncached": 20448,
+          "cached": 120192,
+          "output": 2200,
+          "api_usd": 0.05082322
+        }
+      },
+      "sky_b": {
+        "n": 3,
+        "strict_accepted": 3,
+        "median_seconds": 49.1262,
+        "roles": {
+          "parent": {
+            "calls": 9,
+            "input": 112865,
+            "uncached": 15969,
+            "cached": 96896,
+            "output": 1433,
+            "api_usd": 0.0559576,
+            "cache_write_reported_calls": 9,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 9,
+            "input": 25996,
+            "uncached": 8844,
+            "cached": 17152,
+            "output": 1673,
+            "api_usd": 0.00189242,
+            "cache_write_reported_calls": 9,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 18,
+          "input": 138861,
+          "uncached": 24813,
+          "cached": 114048,
+          "output": 3106,
+          "api_usd": 0.05785002
+        }
+      }
+    }
+  },
+  "per_task": {
+    "R01": {
+      "suite": "base-easy",
+      "family": "reasoning",
+      "solo": {
+        "strict": true,
+        "seconds": 13.6431,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11020,
+            "uncached": 140,
+            "cached": 10880,
+            "output": 267,
+            "api_usd": 0.004038,
+            "reasoning_in_output": 253
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": false,
+        "seconds": 54.448,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37614,
+            "uncached": 3950,
+            "cached": 33664,
+            "output": 327,
+            "api_usd": 0.0145364,
+            "reasoning_in_output": 0
+          },
+          "worker": {
+            "calls": 5,
+            "input": 14924,
+            "uncached": 3916,
+            "cached": 11008,
+            "output": 1156,
+            "api_usd": 0.00107968,
+            "reasoning_in_output": 775
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 2,
+        "compute_failures": 2
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 40.87,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51945,
+            "uncached": 4585,
+            "cached": 47360,
+            "output": 450,
+            "api_usd": 0.018406,
+            "reasoning_in_output": 52
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5420,
+            "uncached": 1196,
+            "cached": 4224,
+            "output": 422,
+            "api_usd": 0.00037284,
+            "reasoning_in_output": 336
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 52.1611,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37680,
+            "uncached": 2480,
+            "cached": 35200,
+            "output": 372,
+            "api_usd": 0.0122,
+            "reasoning_in_output": 35
+          },
+          "worker": {
+            "calls": 4,
+            "input": 11706,
+            "uncached": 4410,
+            "cached": 7296,
+            "output": 852,
+            "api_usd": 0.00093996,
+            "reasoning_in_output": 658
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 2,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 34.0884,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37815,
+            "uncached": 2615,
+            "cached": 35200,
+            "output": 474,
+            "api_usd": 0.01349,
+            "reasoning_in_output": 120
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5137,
+            "uncached": 1297,
+            "cached": 3840,
+            "output": 381,
+            "api_usd": 0.0003586,
+            "reasoning_in_output": 268
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "R02": {
+      "suite": "base-easy",
+      "family": "reasoning",
+      "solo": {
+        "strict": true,
+        "seconds": 7.5344,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10887,
+            "uncached": 1287,
+            "cached": 9600,
+            "output": 41,
+            "api_usd": 0.003944,
+            "reasoning_in_output": 30
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 39.3188,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37427,
+            "uncached": 4019,
+            "cached": 33408,
+            "output": 506,
+            "api_usd": 0.0164388,
+            "reasoning_in_output": 166
+          },
+          "worker": {
+            "calls": 4,
+            "input": 10741,
+            "uncached": 2165,
+            "cached": 8576,
+            "output": 281,
+            "api_usd": 0.00044276,
+            "reasoning_in_output": 146
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 30.414,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51052,
+            "uncached": 8556,
+            "cached": 42496,
+            "output": 311,
+            "api_usd": 0.0244716,
+            "reasoning_in_output": 44
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4785,
+            "uncached": 2609,
+            "cached": 2176,
+            "output": 136,
+            "api_usd": 0.00035066,
+            "reasoning_in_output": 40
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 28.0986,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37195,
+            "uncached": 7115,
+            "cached": 30080,
+            "output": 297,
+            "api_usd": 0.020208,
+            "reasoning_in_output": 0
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5264,
+            "uncached": 2960,
+            "cached": 2304,
+            "output": 218,
+            "api_usd": 0.00042804,
+            "reasoning_in_output": 106
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 31.0061,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37184,
+            "uncached": 5824,
+            "cached": 31360,
+            "output": 282,
+            "api_usd": 0.017604,
+            "reasoning_in_output": 27
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4509,
+            "uncached": 1181,
+            "cached": 3328,
+            "output": 156,
+            "api_usd": 0.00022938,
+            "reasoning_in_output": 60
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "R03": {
+      "suite": "base-easy",
+      "family": "reasoning",
+      "solo": {
+        "strict": true,
+        "seconds": 17.0047,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10902,
+            "uncached": 22,
+            "cached": 10880,
+            "output": 494,
+            "api_usd": 0.006072,
+            "reasoning_in_output": 483
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": false,
+        "seconds": 112.1619,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37224,
+            "uncached": 7144,
+            "cached": 30080,
+            "output": 283,
+            "api_usd": 0.020126,
+            "reasoning_in_output": 23
+          },
+          "worker": {
+            "calls": 13,
+            "input": 40671,
+            "uncached": 7135,
+            "cached": 33536,
+            "output": 2390,
+            "api_usd": 0.00224386,
+            "reasoning_in_output": 1538
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 11,
+        "compute_failures": 6
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 70.151,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51382,
+            "uncached": 4790,
+            "cached": 46592,
+            "output": 439,
+            "api_usd": 0.0186292,
+            "reasoning_in_output": 125
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4969,
+            "uncached": 2793,
+            "cached": 2176,
+            "output": 1891,
+            "api_usd": 0.00124656,
+            "reasoning_in_output": 1781
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 144.1136,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37400,
+            "uncached": 4760,
+            "cached": 32640,
+            "output": 472,
+            "api_usd": 0.017504,
+            "reasoning_in_output": 116
+          },
+          "worker": {
+            "calls": 10,
+            "input": 41077,
+            "uncached": 7541,
+            "cached": 33536,
+            "output": 5495,
+            "api_usd": 0.00383696,
+            "reasoning_in_output": 3118
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 11,
+        "compute_failures": 8
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 68.3657,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37304,
+            "uncached": 2616,
+            "cached": 34688,
+            "output": 355,
+            "api_usd": 0.0122508,
+            "reasoning_in_output": 32
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7415,
+            "uncached": 1911,
+            "cached": 5504,
+            "output": 2271,
+            "api_usd": 0.00138164,
+            "reasoning_in_output": 2146
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "R04": {
+      "suite": "base-easy",
+      "family": "reasoning",
+      "solo": {
+        "strict": true,
+        "seconds": 13.7956,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10927,
+            "uncached": 303,
+            "cached": 10624,
+            "output": 430,
+            "api_usd": 0.0059684,
+            "reasoning_in_output": 419
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": false,
+        "seconds": 56.7199,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37378,
+            "uncached": 2690,
+            "cached": 34688,
+            "output": 350,
+            "api_usd": 0.0123488,
+            "reasoning_in_output": 34
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7811,
+            "uncached": 1283,
+            "cached": 6528,
+            "output": 1536,
+            "api_usd": 0.00096158,
+            "reasoning_in_output": 1404
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": false,
+        "seconds": 34.926,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 50978,
+            "uncached": 8482,
+            "cached": 42496,
+            "output": 201,
+            "api_usd": 0.0232236,
+            "reasoning_in_output": 0
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4552,
+            "uncached": 1224,
+            "cached": 3328,
+            "output": 690,
+            "api_usd": 0.00050068,
+            "reasoning_in_output": 580
+          }
+        }
+      },
+      "sky_b": {
+        "strict": false,
+        "seconds": 43.29,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37272,
+            "uncached": 7192,
+            "cached": 30080,
+            "output": 495,
+            "api_usd": 0.022342,
+            "reasoning_in_output": 215
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7943,
+            "uncached": 1543,
+            "cached": 6400,
+            "output": 694,
+            "api_usd": 0.0005653,
+            "reasoning_in_output": 446
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 1,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 38.3922,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37397,
+            "uncached": 2709,
+            "cached": 34688,
+            "output": 359,
+            "api_usd": 0.0124768,
+            "reasoning_in_output": 46
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4813,
+            "uncached": 973,
+            "cached": 3840,
+            "output": 819,
+            "api_usd": 0.0005452,
+            "reasoning_in_output": 723
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "R05": {
+      "suite": "base-easy",
+      "family": "reasoning",
+      "solo": {
+        "strict": true,
+        "seconds": 14.4981,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10975,
+            "uncached": 351,
+            "cached": 10624,
+            "output": 428,
+            "api_usd": 0.0060444,
+            "reasoning_in_output": 417
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": false,
+        "seconds": 246.2638,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37449,
+            "uncached": 4041,
+            "cached": 33408,
+            "output": 302,
+            "api_usd": 0.0144428,
+            "reasoning_in_output": 0
+          },
+          "worker": {
+            "calls": 12,
+            "input": 59211,
+            "uncached": 12363,
+            "cached": 46848,
+            "output": 10762,
+            "api_usd": 0.00708578,
+            "reasoning_in_output": 6818
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 7,
+        "compute_failures": 5
+      },
+      "previous_sky": {
+        "strict": false,
+        "seconds": 78.392,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51419,
+            "uncached": 7643,
+            "cached": 43776,
+            "output": 331,
+            "api_usd": 0.0229736,
+            "reasoning_in_output": 50
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7423,
+            "uncached": 1151,
+            "cached": 6272,
+            "output": 2501,
+            "api_usd": 0.00142832,
+            "reasoning_in_output": 2389
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 240.7004,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37572,
+            "uncached": 2884,
+            "cached": 34688,
+            "output": 436,
+            "api_usd": 0.0135968,
+            "reasoning_in_output": 143
+          },
+          "worker": {
+            "calls": 17,
+            "input": 75492,
+            "uncached": 10596,
+            "cached": 64896,
+            "output": 9396,
+            "api_usd": 0.00640656,
+            "reasoning_in_output": 6867
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 15,
+        "compute_failures": 7
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 109.6997,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37719,
+            "uncached": 7639,
+            "cached": 30080,
+            "output": 607,
+            "api_usd": 0.024356,
+            "reasoning_in_output": 187
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5324,
+            "uncached": 1228,
+            "cached": 4096,
+            "output": 4167,
+            "api_usd": 0.00224726,
+            "reasoning_in_output": 4084
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "R06": {
+      "suite": "base-easy",
+      "family": "reasoning",
+      "solo": {
+        "strict": true,
+        "seconds": 16.6074,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10893,
+            "uncached": 269,
+            "cached": 10624,
+            "output": 527,
+            "api_usd": 0.0068704,
+            "reasoning_in_output": 516
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": false,
+        "seconds": 109.2531,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37215,
+            "uncached": 3807,
+            "cached": 33408,
+            "output": 309,
+            "api_usd": 0.0140448,
+            "reasoning_in_output": 0
+          },
+          "worker": {
+            "calls": 3,
+            "input": 9768,
+            "uncached": 3112,
+            "cached": 6656,
+            "output": 4229,
+            "api_usd": 0.00249226,
+            "reasoning_in_output": 2141
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 1,
+        "compute_failures": 1
+      },
+      "previous_sky": {
+        "strict": false,
+        "seconds": 57.364,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51110,
+            "uncached": 6054,
+            "cached": 45056,
+            "output": 340,
+            "api_usd": 0.0200136,
+            "reasoning_in_output": 47
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4858,
+            "uncached": 1018,
+            "cached": 3840,
+            "output": 1750,
+            "api_usd": 0.0010152,
+            "reasoning_in_output": 1640
+          }
+        }
+      },
+      "sky_b": {
+        "strict": false,
+        "seconds": 295.6273,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37595,
+            "uncached": 6235,
+            "cached": 31360,
+            "output": 667,
+            "api_usd": 0.022276,
+            "reasoning_in_output": 283
+          },
+          "worker": {
+            "calls": 14,
+            "input": 56918,
+            "uncached": 9942,
+            "cached": 46976,
+            "output": 12224,
+            "api_usd": 0.00757596,
+            "reasoning_in_output": 10439
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 12,
+        "compute_failures": 8
+      },
+      "handoff_only": {
+        "strict": false,
+        "seconds": 99.9217,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37325,
+            "uncached": 5965,
+            "cached": 31360,
+            "output": 396,
+            "api_usd": 0.019026,
+            "reasoning_in_output": 90
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7161,
+            "uncached": 1145,
+            "cached": 6016,
+            "output": 3567,
+            "api_usd": 0.00195816,
+            "reasoning_in_output": 3451
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "C01": {
+      "suite": "base-easy",
+      "family": "code",
+      "solo": {
+        "strict": true,
+        "seconds": 7.6804,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10939,
+            "uncached": 315,
+            "cached": 10624,
+            "output": 101,
+            "api_usd": 0.0027024,
+            "reasoning_in_output": 24
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 39.2278,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37639,
+            "uncached": 5511,
+            "cached": 32128,
+            "output": 558,
+            "api_usd": 0.0198148,
+            "reasoning_in_output": 95
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8506,
+            "uncached": 1594,
+            "cached": 6912,
+            "output": 394,
+            "api_usd": 0.00042552,
+            "reasoning_in_output": 73
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 36.287,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51368,
+            "uncached": 8872,
+            "cached": 42496,
+            "output": 466,
+            "api_usd": 0.0266536,
+            "reasoning_in_output": 72
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5038,
+            "uncached": 1710,
+            "cached": 3328,
+            "output": 340,
+            "api_usd": 0.00037428,
+            "reasoning_in_output": 143
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 34.5868,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37713,
+            "uncached": 4305,
+            "cached": 33408,
+            "output": 633,
+            "api_usd": 0.0182808,
+            "reasoning_in_output": 168
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5550,
+            "uncached": 1198,
+            "cached": 4352,
+            "output": 329,
+            "api_usd": 0.00032782,
+            "reasoning_in_output": 128
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 28.6015,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37538,
+            "uncached": 4130,
+            "cached": 33408,
+            "output": 489,
+            "api_usd": 0.0164908,
+            "reasoning_in_output": 59
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4930,
+            "uncached": 1602,
+            "cached": 3328,
+            "output": 271,
+            "api_usd": 0.00032898,
+            "reasoning_in_output": 70
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "C02": {
+      "suite": "base-easy",
+      "family": "code",
+      "solo": {
+        "strict": true,
+        "seconds": 7.335,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11011,
+            "uncached": 387,
+            "cached": 10624,
+            "output": 83,
+            "api_usd": 0.0026664,
+            "reasoning_in_output": 31
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 30.0192,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37720,
+            "uncached": 5592,
+            "cached": 32128,
+            "output": 466,
+            "api_usd": 0.0190568,
+            "reasoning_in_output": 77
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5332,
+            "uncached": 1236,
+            "cached": 4096,
+            "output": 260,
+            "api_usd": 0.00029456,
+            "reasoning_in_output": 85
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 37.25,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51779,
+            "uncached": 6467,
+            "cached": 45312,
+            "output": 478,
+            "api_usd": 0.0222452,
+            "reasoning_in_output": 134
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5041,
+            "uncached": 2865,
+            "cached": 2176,
+            "output": 358,
+            "api_usd": 0.00048726,
+            "reasoning_in_output": 225
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 33.4971,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37710,
+            "uncached": 7374,
+            "cached": 30336,
+            "output": 414,
+            "api_usd": 0.0219216,
+            "reasoning_in_output": 30
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5466,
+            "uncached": 1626,
+            "cached": 3840,
+            "output": 224,
+            "api_usd": 0.000313,
+            "reasoning_in_output": 56
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 35.633,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37897,
+            "uncached": 5769,
+            "cached": 32128,
+            "output": 577,
+            "api_usd": 0.0205208,
+            "reasoning_in_output": 117
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5368,
+            "uncached": 1400,
+            "cached": 3968,
+            "output": 274,
+            "api_usd": 0.00031668,
+            "reasoning_in_output": 96
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "C03": {
+      "suite": "base-easy",
+      "family": "code",
+      "solo": {
+        "strict": true,
+        "seconds": 9.9865,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10927,
+            "uncached": 47,
+            "cached": 10880,
+            "output": 329,
+            "api_usd": 0.004472,
+            "reasoning_in_output": 158
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 36.8236,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37623,
+            "uncached": 7543,
+            "cached": 30080,
+            "output": 588,
+            "api_usd": 0.023974,
+            "reasoning_in_output": 88
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5458,
+            "uncached": 1874,
+            "cached": 3584,
+            "output": 584,
+            "api_usd": 0.00051524,
+            "reasoning_in_output": 335
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 38.778,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51499,
+            "uncached": 7723,
+            "cached": 43776,
+            "output": 619,
+            "api_usd": 0.0260136,
+            "reasoning_in_output": 145
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5131,
+            "uncached": 1163,
+            "cached": 3968,
+            "output": 307,
+            "api_usd": 0.00030948,
+            "reasoning_in_output": 55
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 31.5333,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37547,
+            "uncached": 4139,
+            "cached": 33408,
+            "output": 523,
+            "api_usd": 0.0168488,
+            "reasoning_in_output": 41
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5526,
+            "uncached": 1174,
+            "cached": 4352,
+            "output": 394,
+            "api_usd": 0.00035792,
+            "reasoning_in_output": 136
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 39.6816,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37726,
+            "uncached": 4318,
+            "cached": 33408,
+            "output": 667,
+            "api_usd": 0.0186468,
+            "reasoning_in_output": 215
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4816,
+            "uncached": 1488,
+            "cached": 3328,
+            "output": 477,
+            "api_usd": 0.00042058,
+            "reasoning_in_output": 214
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "C04": {
+      "suite": "base-easy",
+      "family": "code",
+      "solo": {
+        "strict": true,
+        "seconds": 9.2842,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10947,
+            "uncached": 323,
+            "cached": 10624,
+            "output": 252,
+            "api_usd": 0.0042284,
+            "reasoning_in_output": 110
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 37.2812,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37740,
+            "uncached": 3052,
+            "cached": 34688,
+            "output": 637,
+            "api_usd": 0.0159428,
+            "reasoning_in_output": 135
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5240,
+            "uncached": 1656,
+            "cached": 3584,
+            "output": 321,
+            "api_usd": 0.00036194,
+            "reasoning_in_output": 80
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 32.256,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51625,
+            "uncached": 7849,
+            "cached": 43776,
+            "output": 545,
+            "api_usd": 0.0255256,
+            "reasoning_in_output": 85
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5213,
+            "uncached": 1245,
+            "cached": 3968,
+            "output": 379,
+            "api_usd": 0.00035368,
+            "reasoning_in_output": 104
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 28.5693,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37585,
+            "uncached": 5457,
+            "cached": 32128,
+            "output": 523,
+            "api_usd": 0.0193568,
+            "reasoning_in_output": 8
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5623,
+            "uncached": 1143,
+            "cached": 4480,
+            "output": 383,
+            "api_usd": 0.0003506,
+            "reasoning_in_output": 108
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 35.3851,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37755,
+            "uncached": 3067,
+            "cached": 34688,
+            "output": 671,
+            "api_usd": 0.0163128,
+            "reasoning_in_output": 116
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5225,
+            "uncached": 1897,
+            "cached": 3328,
+            "output": 375,
+            "api_usd": 0.00041048,
+            "reasoning_in_output": 71
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "C05": {
+      "suite": "base-easy",
+      "family": "code",
+      "solo": {
+        "strict": true,
+        "seconds": 8.8849,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10971,
+            "uncached": 91,
+            "cached": 10880,
+            "output": 236,
+            "api_usd": 0.00363,
+            "reasoning_in_output": 102
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 50.4953,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37975,
+            "uncached": 5847,
+            "cached": 32128,
+            "output": 770,
+            "api_usd": 0.0226068,
+            "reasoning_in_output": 257
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5567,
+            "uncached": 1983,
+            "cached": 3584,
+            "output": 430,
+            "api_usd": 0.00044914,
+            "reasoning_in_output": 180
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 39.206,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51699,
+            "uncached": 8947,
+            "cached": 42752,
+            "output": 512,
+            "api_usd": 0.0272892,
+            "reasoning_in_output": 118
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4817,
+            "uncached": 721,
+            "cached": 4096,
+            "output": 534,
+            "api_usd": 0.00038006,
+            "reasoning_in_output": 275
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 35.3236,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37767,
+            "uncached": 5127,
+            "cached": 32640,
+            "output": 555,
+            "api_usd": 0.019068,
+            "reasoning_in_output": 65
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5581,
+            "uncached": 1229,
+            "cached": 4352,
+            "output": 370,
+            "api_usd": 0.00035142,
+            "reasoning_in_output": 126
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 29.221,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37541,
+            "uncached": 4133,
+            "cached": 33408,
+            "output": 441,
+            "api_usd": 0.0160168,
+            "reasoning_in_output": 34
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4715,
+            "uncached": 1387,
+            "cached": 3328,
+            "output": 425,
+            "api_usd": 0.00038448,
+            "reasoning_in_output": 163
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "C06": {
+      "suite": "base-easy",
+      "family": "code",
+      "solo": {
+        "strict": true,
+        "seconds": 107.2013,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11009,
+            "uncached": 385,
+            "cached": 10624,
+            "output": 5209,
+            "api_usd": 0.0539224,
+            "reasoning_in_output": 4611
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 42.3596,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37789,
+            "uncached": 8989,
+            "cached": 28800,
+            "output": 514,
+            "api_usd": 0.025998,
+            "reasoning_in_output": 68
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5101,
+            "uncached": 1517,
+            "cached": 3584,
+            "output": 441,
+            "api_usd": 0.00040804,
+            "reasoning_in_output": 172
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 36.132,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51813,
+            "uncached": 6245,
+            "cached": 45568,
+            "output": 561,
+            "api_usd": 0.0226568,
+            "reasoning_in_output": 132
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5065,
+            "uncached": 1737,
+            "cached": 3328,
+            "output": 530,
+            "api_usd": 0.00047198,
+            "reasoning_in_output": 252
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 67.8718,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 38370,
+            "uncached": 9570,
+            "cached": 28800,
+            "output": 1025,
+            "api_usd": 0.03227,
+            "reasoning_in_output": 145
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5355,
+            "uncached": 1515,
+            "cached": 3840,
+            "output": 1685,
+            "api_usd": 0.0010324,
+            "reasoning_in_output": 953
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 58.7827,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 38408,
+            "uncached": 4744,
+            "cached": 33664,
+            "output": 1084,
+            "api_usd": 0.0236944,
+            "reasoning_in_output": 325
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8630,
+            "uncached": 1974,
+            "cached": 6656,
+            "output": 923,
+            "api_usd": 0.00072546,
+            "reasoning_in_output": 387
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "S01": {
+      "suite": "base-easy",
+      "family": "sql",
+      "solo": {
+        "strict": true,
+        "seconds": 8.3326,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10895,
+            "uncached": 15,
+            "cached": 10880,
+            "output": 137,
+            "api_usd": 0.002488,
+            "reasoning_in_output": 67
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 33.873,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37419,
+            "uncached": 4011,
+            "cached": 33408,
+            "output": 623,
+            "api_usd": 0.0175928,
+            "reasoning_in_output": 223
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5243,
+            "uncached": 1019,
+            "cached": 4224,
+            "output": 226,
+            "api_usd": 0.00025714,
+            "reasoning_in_output": 77
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 56.287,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51747,
+            "uncached": 9251,
+            "cached": 42496,
+            "output": 706,
+            "api_usd": 0.0298116,
+            "reasoning_in_output": 285
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5129,
+            "uncached": 1161,
+            "cached": 3968,
+            "output": 420,
+            "api_usd": 0.00036578,
+            "reasoning_in_output": 262
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 34.6909,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37314,
+            "uncached": 5186,
+            "cached": 32128,
+            "output": 413,
+            "api_usd": 0.0177148,
+            "reasoning_in_output": 46
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5254,
+            "uncached": 1414,
+            "cached": 3840,
+            "output": 256,
+            "api_usd": 0.0003078,
+            "reasoning_in_output": 95
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 45.8085,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37665,
+            "uncached": 4257,
+            "cached": 33408,
+            "output": 766,
+            "api_usd": 0.0195148,
+            "reasoning_in_output": 346
+          },
+          "worker": {
+            "calls": 4,
+            "input": 10463,
+            "uncached": 1503,
+            "cached": 8960,
+            "output": 346,
+            "api_usd": 0.0004129,
+            "reasoning_in_output": 103
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "S02": {
+      "suite": "base-easy",
+      "family": "sql",
+      "solo": {
+        "strict": true,
+        "seconds": 8.5903,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10884,
+            "uncached": 260,
+            "cached": 10624,
+            "output": 125,
+            "api_usd": 0.0028324,
+            "reasoning_in_output": 57
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 27.1425,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37335,
+            "uncached": 16855,
+            "cached": 20480,
+            "output": 419,
+            "api_usd": 0.039948,
+            "reasoning_in_output": 47
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5160,
+            "uncached": 1064,
+            "cached": 4096,
+            "output": 199,
+            "api_usd": 0.00024686,
+            "reasoning_in_output": 67
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 38.467,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 50977,
+            "uncached": 5921,
+            "cached": 45056,
+            "output": 307,
+            "api_usd": 0.0194176,
+            "reasoning_in_output": 0
+          },
+          "worker": {
+            "calls": 4,
+            "input": 10441,
+            "uncached": 1993,
+            "cached": 8448,
+            "output": 401,
+            "api_usd": 0.00048428,
+            "reasoning_in_output": 158
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 29.9472,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37264,
+            "uncached": 2832,
+            "cached": 34432,
+            "output": 427,
+            "api_usd": 0.0133772,
+            "reasoning_in_output": 32
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5291,
+            "uncached": 1451,
+            "cached": 3840,
+            "output": 351,
+            "api_usd": 0.000359,
+            "reasoning_in_output": 171
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 28.077,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37408,
+            "uncached": 7328,
+            "cached": 30080,
+            "output": 485,
+            "api_usd": 0.022514,
+            "reasoning_in_output": 62
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5022,
+            "uncached": 1054,
+            "cached": 3968,
+            "output": 180,
+            "api_usd": 0.00023508,
+            "reasoning_in_output": 32
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "S03": {
+      "suite": "base-easy",
+      "family": "sql",
+      "solo": {
+        "strict": true,
+        "seconds": 20.4117,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10925,
+            "uncached": 301,
+            "cached": 10624,
+            "output": 846,
+            "api_usd": 0.0101244,
+            "reasoning_in_output": 615
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 47.2135,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37670,
+            "uncached": 4262,
+            "cached": 33408,
+            "output": 685,
+            "api_usd": 0.0187148,
+            "reasoning_in_output": 175
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8957,
+            "uncached": 1789,
+            "cached": 7168,
+            "output": 571,
+            "api_usd": 0.00053608,
+            "reasoning_in_output": 209
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 36.089,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51343,
+            "uncached": 7823,
+            "cached": 43520,
+            "output": 445,
+            "api_usd": 0.024448,
+            "reasoning_in_output": 64
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4607,
+            "uncached": 2943,
+            "cached": 1664,
+            "output": 392,
+            "api_usd": 0.00050694,
+            "reasoning_in_output": 169
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 45.3404,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37550,
+            "uncached": 4142,
+            "cached": 33408,
+            "output": 559,
+            "api_usd": 0.0172148,
+            "reasoning_in_output": 75
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7984,
+            "uncached": 1200,
+            "cached": 6784,
+            "output": 676,
+            "api_usd": 0.00052584,
+            "reasoning_in_output": 369
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 32.8933,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37397,
+            "uncached": 6037,
+            "cached": 31360,
+            "output": 435,
+            "api_usd": 0.01956,
+            "reasoning_in_output": 34
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4748,
+            "uncached": 1036,
+            "cached": 3712,
+            "output": 376,
+            "api_usd": 0.00032872,
+            "reasoning_in_output": 155
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "S04": {
+      "suite": "base-easy",
+      "family": "sql",
+      "solo": {
+        "strict": true,
+        "seconds": 12.9968,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10899,
+            "uncached": 19,
+            "cached": 10880,
+            "output": 488,
+            "api_usd": 0.006006,
+            "reasoning_in_output": 296
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 60.0641,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37704,
+            "uncached": 5576,
+            "cached": 32128,
+            "output": 814,
+            "api_usd": 0.0225048,
+            "reasoning_in_output": 323
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7979,
+            "uncached": 1195,
+            "cached": 6784,
+            "output": 777,
+            "api_usd": 0.00057584,
+            "reasoning_in_output": 553
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 40.711,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51334,
+            "uncached": 8838,
+            "cached": 42496,
+            "output": 827,
+            "api_usd": 0.0301956,
+            "reasoning_in_output": 416
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4749,
+            "uncached": 1421,
+            "cached": 3328,
+            "output": 404,
+            "api_usd": 0.00037738,
+            "reasoning_in_output": 186
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 43.6772,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37387,
+            "uncached": 7307,
+            "cached": 30080,
+            "output": 523,
+            "api_usd": 0.022852,
+            "reasoning_in_output": 107
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5150,
+            "uncached": 926,
+            "cached": 4224,
+            "output": 437,
+            "api_usd": 0.00035334,
+            "reasoning_in_output": 211
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 42.8482,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37461,
+            "uncached": 6101,
+            "cached": 31360,
+            "output": 641,
+            "api_usd": 0.021748,
+            "reasoning_in_output": 174
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5040,
+            "uncached": 1200,
+            "cached": 3840,
+            "output": 427,
+            "api_usd": 0.0003719,
+            "reasoning_in_output": 201
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "S05": {
+      "suite": "base-easy",
+      "family": "sql",
+      "solo": {
+        "strict": true,
+        "seconds": 12.7535,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10913,
+            "uncached": 289,
+            "cached": 10624,
+            "output": 184,
+            "api_usd": 0.0034804,
+            "reasoning_in_output": 87
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 32.8608,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37462,
+            "uncached": 5334,
+            "cached": 32128,
+            "output": 480,
+            "api_usd": 0.0186808,
+            "reasoning_in_output": 56
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5330,
+            "uncached": 1106,
+            "cached": 4224,
+            "output": 276,
+            "api_usd": 0.00029084,
+            "reasoning_in_output": 81
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 67.212,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 81969,
+            "uncached": 16433,
+            "cached": 65536,
+            "output": 1000,
+            "api_usd": 0.0494196,
+            "reasoning_in_output": 401
+          },
+          "worker": {
+            "calls": 5,
+            "input": 12100,
+            "uncached": 2884,
+            "cached": 9216,
+            "output": 708,
+            "api_usd": 0.00073456,
+            "reasoning_in_output": 304
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 43.9452,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37726,
+            "uncached": 6366,
+            "cached": 31360,
+            "output": 773,
+            "api_usd": 0.023598,
+            "reasoning_in_output": 315
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5476,
+            "uncached": 1124,
+            "cached": 4352,
+            "output": 340,
+            "api_usd": 0.00032592,
+            "reasoning_in_output": 142
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 32.4534,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37392,
+            "uncached": 6032,
+            "cached": 31360,
+            "output": 412,
+            "api_usd": 0.01932,
+            "reasoning_in_output": 28
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4748,
+            "uncached": 1420,
+            "cached": 3328,
+            "output": 436,
+            "api_usd": 0.00039328,
+            "reasoning_in_output": 233
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "S06": {
+      "suite": "base-easy",
+      "family": "sql",
+      "solo": {
+        "strict": true,
+        "seconds": 12.9495,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 10920,
+            "uncached": 296,
+            "cached": 10624,
+            "output": 295,
+            "api_usd": 0.0046044,
+            "reasoning_in_output": 156
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 40.1471,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37697,
+            "uncached": 4289,
+            "cached": 33408,
+            "output": 672,
+            "api_usd": 0.0186388,
+            "reasoning_in_output": 200
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5259,
+            "uncached": 1163,
+            "cached": 4096,
+            "output": 362,
+            "api_usd": 0.00033826,
+            "reasoning_in_output": 130
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 38.954,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 51835,
+            "uncached": 6267,
+            "cached": 45568,
+            "output": 818,
+            "api_usd": 0.0252708,
+            "reasoning_in_output": 309
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5289,
+            "uncached": 1321,
+            "cached": 3968,
+            "output": 421,
+            "api_usd": 0.00038228,
+            "reasoning_in_output": 173
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 38.4294,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37645,
+            "uncached": 7565,
+            "cached": 30080,
+            "output": 648,
+            "api_usd": 0.024618,
+            "reasoning_in_output": 108
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5642,
+            "uncached": 1162,
+            "cached": 4480,
+            "output": 315,
+            "api_usd": 0.0003185,
+            "reasoning_in_output": 65
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 38.3151,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37518,
+            "uncached": 4878,
+            "cached": 32640,
+            "output": 495,
+            "api_usd": 0.01797,
+            "reasoning_in_output": 23
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7820,
+            "uncached": 2060,
+            "cached": 5760,
+            "output": 556,
+            "api_usd": 0.0005416,
+            "reasoning_in_output": 115
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "D01": {
+      "suite": "base-easy",
+      "family": "data",
+      "solo": {
+        "strict": true,
+        "seconds": 4.2258,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11121,
+            "uncached": 497,
+            "cached": 10624,
+            "output": 60,
+            "api_usd": 0.0026564,
+            "reasoning_in_output": 0
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 27.2709,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37940,
+            "uncached": 5812,
+            "cached": 32128,
+            "output": 327,
+            "api_usd": 0.0181068,
+            "reasoning_in_output": 0
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5139,
+            "uncached": 2963,
+            "cached": 2176,
+            "output": 216,
+            "api_usd": 0.00042606,
+            "reasoning_in_output": 64
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 30.578,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 52033,
+            "uncached": 9025,
+            "cached": 43008,
+            "output": 351,
+            "api_usd": 0.0258608,
+            "reasoning_in_output": 51
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4893,
+            "uncached": 1181,
+            "cached": 3712,
+            "output": 214,
+            "api_usd": 0.00026222,
+            "reasoning_in_output": 62
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 33.7328,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37992,
+            "uncached": 6120,
+            "cached": 31872,
+            "output": 379,
+            "api_usd": 0.0192172,
+            "reasoning_in_output": 22
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5378,
+            "uncached": 1538,
+            "cached": 3840,
+            "output": 241,
+            "api_usd": 0.0003127,
+            "reasoning_in_output": 75
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 31.3026,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 37995,
+            "uncached": 6123,
+            "cached": 31872,
+            "output": 417,
+            "api_usd": 0.0196032,
+            "reasoning_in_output": 74
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4929,
+            "uncached": 1601,
+            "cached": 3328,
+            "output": 395,
+            "api_usd": 0.00039088,
+            "reasoning_in_output": 241
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "D02": {
+      "suite": "base-easy",
+      "family": "data",
+      "solo": {
+        "strict": true,
+        "seconds": 5.9288,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11176,
+            "uncached": 40,
+            "cached": 11136,
+            "output": 30,
+            "api_usd": 0.0014936,
+            "reasoning_in_output": 19
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 39.3708,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 38285,
+            "uncached": 4365,
+            "cached": 33920,
+            "output": 497,
+            "api_usd": 0.017092,
+            "reasoning_in_output": 171
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8233,
+            "uncached": 1449,
+            "cached": 6784,
+            "output": 197,
+            "api_usd": 0.00031124,
+            "reasoning_in_output": 96
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 25.385,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 52201,
+            "uncached": 5097,
+            "cached": 47104,
+            "output": 290,
+            "api_usd": 0.0178044,
+            "reasoning_in_output": 21
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5101,
+            "uncached": 1261,
+            "cached": 3840,
+            "output": 148,
+            "api_usd": 0.0002385,
+            "reasoning_in_output": 38
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 36.7664,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 38202,
+            "uncached": 4282,
+            "cached": 33920,
+            "output": 395,
+            "api_usd": 0.015906,
+            "reasoning_in_output": 50
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8699,
+            "uncached": 1403,
+            "cached": 7296,
+            "output": 223,
+            "api_usd": 0.00032476,
+            "reasoning_in_output": 86
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 1,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 31.6579,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 38222,
+            "uncached": 6350,
+            "cached": 31872,
+            "output": 435,
+            "api_usd": 0.0202372,
+            "reasoning_in_output": 115
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4978,
+            "uncached": 1266,
+            "cached": 3712,
+            "output": 125,
+            "api_usd": 0.00022622,
+            "reasoning_in_output": 30
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "D03": {
+      "suite": "base-easy",
+      "family": "data",
+      "solo": {
+        "strict": true,
+        "seconds": 8.5862,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11614,
+            "uncached": 990,
+            "cached": 10624,
+            "output": 130,
+            "api_usd": 0.0043424,
+            "reasoning_in_output": 39
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 29.138,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 39433,
+            "uncached": 4745,
+            "cached": 34688,
+            "output": 373,
+            "api_usd": 0.0166888,
+            "reasoning_in_output": 0
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5635,
+            "uncached": 1667,
+            "cached": 3968,
+            "output": 433,
+            "api_usd": 0.00042288,
+            "reasoning_in_output": 235
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 35.902,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 54050,
+            "uncached": 7458,
+            "cached": 46592,
+            "output": 403,
+            "api_usd": 0.0236052,
+            "reasoning_in_output": 26
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5629,
+            "uncached": 2301,
+            "cached": 3328,
+            "output": 418,
+            "api_usd": 0.00047238,
+            "reasoning_in_output": 220
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 35.793,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 39519,
+            "uncached": 4575,
+            "cached": 34944,
+            "output": 426,
+            "api_usd": 0.0169044,
+            "reasoning_in_output": 30
+          },
+          "worker": {
+            "calls": 2,
+            "input": 6045,
+            "uncached": 2205,
+            "cached": 3840,
+            "output": 311,
+            "api_usd": 0.0004144,
+            "reasoning_in_output": 113
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 33.2119,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 39520,
+            "uncached": 4576,
+            "cached": 34944,
+            "output": 409,
+            "api_usd": 0.0167364,
+            "reasoning_in_output": 45
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5401,
+            "uncached": 2073,
+            "cached": 3328,
+            "output": 346,
+            "api_usd": 0.00041358,
+            "reasoning_in_output": 148
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "D04": {
+      "suite": "base-easy",
+      "family": "data",
+      "solo": {
+        "strict": true,
+        "seconds": 7.9339,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11804,
+            "uncached": 156,
+            "cached": 11648,
+            "output": 91,
+            "api_usd": 0.0023868,
+            "reasoning_in_output": 50
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 34.4287,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 39934,
+            "uncached": 2430,
+            "cached": 37504,
+            "output": 304,
+            "api_usd": 0.0116504,
+            "reasoning_in_output": 0
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5807,
+            "uncached": 3631,
+            "cached": 2176,
+            "output": 358,
+            "api_usd": 0.00056386,
+            "reasoning_in_output": 213
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 28.191,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 54683,
+            "uncached": 7579,
+            "cached": 47104,
+            "output": 329,
+            "api_usd": 0.0231584,
+            "reasoning_in_output": 50
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5675,
+            "uncached": 2347,
+            "cached": 3328,
+            "output": 250,
+            "api_usd": 0.00039298,
+            "reasoning_in_output": 107
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 28.2936,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 40055,
+            "uncached": 4855,
+            "cached": 35200,
+            "output": 376,
+            "api_usd": 0.01699,
+            "reasoning_in_output": 45
+          },
+          "worker": {
+            "calls": 2,
+            "input": 6049,
+            "uncached": 1825,
+            "cached": 4224,
+            "output": 311,
+            "api_usd": 0.00038024,
+            "reasoning_in_output": 168
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 31.2595,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 39972,
+            "uncached": 4772,
+            "cached": 35200,
+            "output": 325,
+            "api_usd": 0.016314,
+            "reasoning_in_output": 22
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5522,
+            "uncached": 1810,
+            "cached": 3712,
+            "output": 379,
+            "api_usd": 0.00040762,
+            "reasoning_in_output": 248
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "D05": {
+      "suite": "base-easy",
+      "family": "data",
+      "solo": {
+        "strict": true,
+        "seconds": 8.3474,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 13180,
+            "uncached": 252,
+            "cached": 12928,
+            "output": 160,
+            "api_usd": 0.0033968,
+            "reasoning_in_output": 118
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 64.4144,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 44170,
+            "uncached": 6154,
+            "cached": 38016,
+            "output": 381,
+            "api_usd": 0.0199196,
+            "reasoning_in_output": 32
+          },
+          "worker": {
+            "calls": 4,
+            "input": 17439,
+            "uncached": 6815,
+            "cached": 10624,
+            "output": 1601,
+            "api_usd": 0.00158824,
+            "reasoning_in_output": 1385
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 45.636,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 60218,
+            "uncached": 12090,
+            "cached": 48128,
+            "output": 313,
+            "api_usd": 0.0321228,
+            "reasoning_in_output": 45
+          },
+          "worker": {
+            "calls": 3,
+            "input": 11647,
+            "uncached": 3839,
+            "cached": 7808,
+            "output": 821,
+            "api_usd": 0.00087248,
+            "reasoning_in_output": 625
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 45.74,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 44101,
+            "uncached": 2501,
+            "cached": 41600,
+            "output": 321,
+            "api_usd": 0.012372,
+            "reasoning_in_output": 27
+          },
+          "worker": {
+            "calls": 3,
+            "input": 11732,
+            "uncached": 3540,
+            "cached": 8192,
+            "output": 1203,
+            "api_usd": 0.00103742,
+            "reasoning_in_output": 993
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": false,
+        "seconds": 44.6765,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 44133,
+            "uncached": 2533,
+            "cached": 41600,
+            "output": 345,
+            "api_usd": 0.012676,
+            "reasoning_in_output": 24
+          },
+          "worker": {
+            "calls": 3,
+            "input": 11099,
+            "uncached": 3419,
+            "cached": 7680,
+            "output": 928,
+            "api_usd": 0.0008827,
+            "reasoning_in_output": 730
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "D06": {
+      "suite": "base-easy",
+      "family": "data",
+      "solo": {
+        "strict": true,
+        "seconds": 11.1428,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 13626,
+            "uncached": 186,
+            "cached": 13440,
+            "output": 146,
+            "api_usd": 0.003176,
+            "reasoning_in_output": 135
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": false,
+        "seconds": 55.3664,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 45515,
+            "uncached": 6731,
+            "cached": 38784,
+            "output": 424,
+            "api_usd": 0.0215804,
+            "reasoning_in_output": 59
+          },
+          "worker": {
+            "calls": 3,
+            "input": 12981,
+            "uncached": 4661,
+            "cached": 8320,
+            "output": 1240,
+            "api_usd": 0.0011693,
+            "reasoning_in_output": 1077
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": false,
+        "seconds": 34.419,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 61878,
+            "uncached": 7094,
+            "cached": 54784,
+            "output": 239,
+            "api_usd": 0.0220564,
+            "reasoning_in_output": 0
+          },
+          "worker": {
+            "calls": 3,
+            "input": 12135,
+            "uncached": 4327,
+            "cached": 7808,
+            "output": 690,
+            "api_usd": 0.00085578,
+            "reasoning_in_output": 528
+          }
+        }
+      },
+      "sky_b": {
+        "strict": false,
+        "seconds": 46.3552,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 45355,
+            "uncached": 6571,
+            "cached": 38784,
+            "output": 285,
+            "api_usd": 0.0198704,
+            "reasoning_in_output": 16
+          },
+          "worker": {
+            "calls": 3,
+            "input": 12606,
+            "uncached": 3902,
+            "cached": 8704,
+            "output": 948,
+            "api_usd": 0.00095124,
+            "reasoning_in_output": 786
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 41.5222,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 45386,
+            "uncached": 8394,
+            "cached": 36992,
+            "output": 328,
+            "api_usd": 0.0237672,
+            "reasoning_in_output": 32
+          },
+          "worker": {
+            "calls": 3,
+            "input": 12144,
+            "uncached": 4336,
+            "cached": 7808,
+            "output": 744,
+            "api_usd": 0.00088368,
+            "reasoning_in_output": 582
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "T01": {
+      "suite": "base-easy",
+      "family": "tools",
+      "solo": {
+        "strict": true,
+        "seconds": 21.1621,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 44678,
+            "uncached": 2182,
+            "cached": 42496,
+            "output": 425,
+            "api_usd": 0.0128636,
+            "reasoning_in_output": 94
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 59.7895,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64603,
+            "uncached": 6107,
+            "cached": 58496,
+            "output": 843,
+            "api_usd": 0.0264936,
+            "reasoning_in_output": 275
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7859,
+            "uncached": 1971,
+            "cached": 5888,
+            "output": 333,
+            "api_usd": 0.00042248,
+            "reasoning_in_output": 213
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 43.514,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 77858,
+            "uncached": 8738,
+            "cached": 69120,
+            "output": 661,
+            "api_usd": 0.030998,
+            "reasoning_in_output": 108
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4810,
+            "uncached": 1482,
+            "cached": 3328,
+            "output": 166,
+            "api_usd": 0.00026448,
+            "reasoning_in_output": 52
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 52.6033,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64419,
+            "uncached": 10531,
+            "cached": 53888,
+            "output": 723,
+            "api_usd": 0.0336808,
+            "reasoning_in_output": 140
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8121,
+            "uncached": 1209,
+            "cached": 6912,
+            "output": 369,
+            "api_usd": 0.00037452,
+            "reasoning_in_output": 244
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 1,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 61.0842,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64801,
+            "uncached": 1953,
+            "cached": 62848,
+            "output": 1083,
+            "api_usd": 0.0210208,
+            "reasoning_in_output": 370
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7553,
+            "uncached": 2049,
+            "cached": 5504,
+            "output": 417,
+            "api_usd": 0.00046844,
+            "reasoning_in_output": 295
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "T02": {
+      "suite": "base-easy",
+      "family": "tools",
+      "solo": {
+        "strict": true,
+        "seconds": 19.9772,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 44656,
+            "uncached": 3696,
+            "cached": 40960,
+            "output": 399,
+            "api_usd": 0.015478,
+            "reasoning_in_output": 26
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 49.2408,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64607,
+            "uncached": 8415,
+            "cached": 56192,
+            "output": 706,
+            "api_usd": 0.0295092,
+            "reasoning_in_output": 120
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7710,
+            "uncached": 1950,
+            "cached": 5760,
+            "output": 476,
+            "api_usd": 0.0004906,
+            "reasoning_in_output": 369
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 57.793,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 78843,
+            "uncached": 12027,
+            "cached": 66816,
+            "output": 1020,
+            "api_usd": 0.0409356,
+            "reasoning_in_output": 289
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4904,
+            "uncached": 1576,
+            "cached": 3328,
+            "output": 378,
+            "api_usd": 0.00037988,
+            "reasoning_in_output": 277
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 40.4073,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64364,
+            "uncached": 7148,
+            "cached": 57216,
+            "output": 601,
+            "api_usd": 0.0260276,
+            "reasoning_in_output": 21
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5203,
+            "uncached": 1363,
+            "cached": 3840,
+            "output": 284,
+            "api_usd": 0.0003167,
+            "reasoning_in_output": 169
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 45.462,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64673,
+            "uncached": 9505,
+            "cached": 55168,
+            "output": 783,
+            "api_usd": 0.0323568,
+            "reasoning_in_output": 125
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4853,
+            "uncached": 1141,
+            "cached": 3712,
+            "output": 331,
+            "api_usd": 0.00031672,
+            "reasoning_in_output": 216
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "T03": {
+      "suite": "base-easy",
+      "family": "tools",
+      "solo": {
+        "strict": true,
+        "seconds": 17.2541,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 44498,
+            "uncached": 3282,
+            "cached": 41216,
+            "output": 309,
+            "api_usd": 0.0137756,
+            "reasoning_in_output": 27
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 55.8087,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64340,
+            "uncached": 6868,
+            "cached": 57472,
+            "output": 650,
+            "api_usd": 0.0259832,
+            "reasoning_in_output": 95
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7926,
+            "uncached": 1398,
+            "cached": 6528,
+            "output": 432,
+            "api_usd": 0.00042108,
+            "reasoning_in_output": 294
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 50.776,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 77739,
+            "uncached": 8363,
+            "cached": 69376,
+            "output": 628,
+            "api_usd": 0.0299436,
+            "reasoning_in_output": 50
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4881,
+            "uncached": 1169,
+            "cached": 3712,
+            "output": 332,
+            "api_usd": 0.00032002,
+            "reasoning_in_output": 218
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 54.153,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64479,
+            "uncached": 7007,
+            "cached": 57472,
+            "output": 736,
+            "api_usd": 0.0271212,
+            "reasoning_in_output": 160
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8168,
+            "uncached": 2024,
+            "cached": 6144,
+            "output": 381,
+            "api_usd": 0.00045434,
+            "reasoning_in_output": 252
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 1,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 57.3805,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 65016,
+            "uncached": 4984,
+            "cached": 60032,
+            "output": 1154,
+            "api_usd": 0.0275112,
+            "reasoning_in_output": 453
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5059,
+            "uncached": 1219,
+            "cached": 3840,
+            "output": 291,
+            "api_usd": 0.0003058,
+            "reasoning_in_output": 177
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "T04": {
+      "suite": "base-easy",
+      "family": "tools",
+      "solo": {
+        "strict": true,
+        "seconds": 20.3906,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 44788,
+            "uncached": 2548,
+            "cached": 42240,
+            "output": 462,
+            "api_usd": 0.01394,
+            "reasoning_in_output": 56
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 54.9535,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64340,
+            "uncached": 10452,
+            "cached": 53888,
+            "output": 676,
+            "api_usd": 0.0330528,
+            "reasoning_in_output": 116
+          },
+          "worker": {
+            "calls": 4,
+            "input": 10892,
+            "uncached": 1932,
+            "cached": 8960,
+            "output": 435,
+            "api_usd": 0.0005003,
+            "reasoning_in_output": 309
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 47.77,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 77998,
+            "uncached": 8622,
+            "cached": 69376,
+            "output": 616,
+            "api_usd": 0.0303416,
+            "reasoning_in_output": 80
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7455,
+            "uncached": 2079,
+            "cached": 5376,
+            "output": 554,
+            "api_usd": 0.00053866,
+            "reasoning_in_output": 448
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 46.546,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64280,
+            "uncached": 6808,
+            "cached": 57472,
+            "output": 559,
+            "api_usd": 0.0249532,
+            "reasoning_in_output": 43
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8353,
+            "uncached": 2209,
+            "cached": 6144,
+            "output": 499,
+            "api_usd": 0.00053184,
+            "reasoning_in_output": 358
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 33.0284,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 50975,
+            "uncached": 5151,
+            "cached": 45824,
+            "output": 552,
+            "api_usd": 0.0204044,
+            "reasoning_in_output": 31
+          },
+          "worker": {
+            "calls": 2,
+            "input": 4967,
+            "uncached": 1639,
+            "cached": 3328,
+            "output": 203,
+            "api_usd": 0.00029868,
+            "reasoning_in_output": 89
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "T05": {
+      "suite": "base-easy",
+      "family": "tools",
+      "solo": {
+        "strict": true,
+        "seconds": 25.7274,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 44690,
+            "uncached": 1170,
+            "cached": 43520,
+            "output": 531,
+            "api_usd": 0.012002,
+            "reasoning_in_output": 122
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 46.5156,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64527,
+            "uncached": 5775,
+            "cached": 58752,
+            "output": 723,
+            "api_usd": 0.0246552,
+            "reasoning_in_output": 94
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5327,
+            "uncached": 1231,
+            "cached": 4096,
+            "output": 524,
+            "api_usd": 0.00042606,
+            "reasoning_in_output": 408
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 68.487,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 78502,
+            "uncached": 8614,
+            "cached": 69888,
+            "output": 900,
+            "api_usd": 0.0332168,
+            "reasoning_in_output": 341
+          },
+          "worker": {
+            "calls": 3,
+            "input": 7909,
+            "uncached": 1381,
+            "cached": 6528,
+            "output": 372,
+            "api_usd": 0.00038938,
+            "reasoning_in_output": 252
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 54.9572,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64348,
+            "uncached": 6876,
+            "cached": 57472,
+            "output": 589,
+            "api_usd": 0.0253892,
+            "reasoning_in_output": 76
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8491,
+            "uncached": 4267,
+            "cached": 4224,
+            "output": 433,
+            "api_usd": 0.00068544,
+            "reasoning_in_output": 287
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 1,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 39.7104,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64219,
+            "uncached": 7003,
+            "cached": 57216,
+            "output": 630,
+            "api_usd": 0.0260276,
+            "reasoning_in_output": 22
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5006,
+            "uncached": 1678,
+            "cached": 3328,
+            "output": 186,
+            "api_usd": 0.00029408,
+            "reasoning_in_output": 86
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "T06": {
+      "suite": "base-easy",
+      "family": "tools",
+      "solo": {
+        "strict": true,
+        "seconds": 22.1737,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 44702,
+            "uncached": 2462,
+            "cached": 42240,
+            "output": 504,
+            "api_usd": 0.014188,
+            "reasoning_in_output": 182
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 60.8977,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64771,
+            "uncached": 8323,
+            "cached": 56448,
+            "output": 784,
+            "api_usd": 0.0301308,
+            "reasoning_in_output": 101
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8268,
+            "uncached": 1996,
+            "cached": 6272,
+            "output": 535,
+            "api_usd": 0.00052982,
+            "reasoning_in_output": 399
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 40.602,
+        "roles": {
+          "parent": {
+            "calls": 6,
+            "input": 77978,
+            "uncached": 6810,
+            "cached": 71168,
+            "output": 619,
+            "api_usd": 0.0269268,
+            "reasoning_in_output": 49
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5016,
+            "uncached": 1688,
+            "cached": 3328,
+            "output": 184,
+            "api_usd": 0.00029408,
+            "reasoning_in_output": 70
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 70.3525,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64739,
+            "uncached": 7267,
+            "cached": 57472,
+            "output": 922,
+            "api_usd": 0.0295012,
+            "reasoning_in_output": 247
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8602,
+            "uncached": 1434,
+            "cached": 7168,
+            "output": 975,
+            "api_usd": 0.00070258,
+            "reasoning_in_output": 836
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 1,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 44.396,
+        "roles": {
+          "parent": {
+            "calls": 5,
+            "input": 64491,
+            "uncached": 3435,
+            "cached": 61056,
+            "output": 684,
+            "api_usd": 0.0198156,
+            "reasoning_in_output": 66
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5010,
+            "uncached": 1682,
+            "cached": 3328,
+            "output": 266,
+            "api_usd": 0.00033448,
+            "reasoning_in_output": 153
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    },
+    "event-timeline": {
+      "suite": "timeline",
+      "family": "timeline",
+      "solo": {
+        "strict": true,
+        "seconds": 13.4476,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11821,
+            "uncached": 173,
+            "cached": 11648,
+            "output": 457,
+            "api_usd": 0.0060808,
+            "reasoning_in_output": 146
+          }
+        },
+        "verified_candidate": false,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "sky_a": {
+        "strict": true,
+        "seconds": 102.5632,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 55845,
+            "uncached": 4133,
+            "cached": 51712,
+            "output": 1715,
+            "api_usd": 0.0305872,
+            "reasoning_in_output": 768
+          },
+          "worker": {
+            "calls": 6,
+            "input": 19981,
+            "uncached": 5389,
+            "cached": 14592,
+            "output": 1911,
+            "api_usd": 0.00164032,
+            "reasoning_in_output": 1057
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "previous_sky": {
+        "strict": true,
+        "seconds": 67.0393,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 55069,
+            "uncached": 9501,
+            "cached": 45568,
+            "output": 611,
+            "api_usd": 0.0296688,
+            "reasoning_in_output": 67
+          },
+          "worker": {
+            "calls": 4,
+            "input": 12533,
+            "uncached": 3957,
+            "cached": 8576,
+            "output": 1111,
+            "api_usd": 0.00103696,
+            "reasoning_in_output": 782
+          }
+        }
+      },
+      "sky_b": {
+        "strict": true,
+        "seconds": 89.8444,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 56179,
+            "uncached": 10611,
+            "cached": 45568,
+            "output": 1827,
+            "api_usd": 0.0440488,
+            "reasoning_in_output": 880
+          },
+          "worker": {
+            "calls": 4,
+            "input": 12414,
+            "uncached": 3838,
+            "cached": 8576,
+            "output": 1424,
+            "api_usd": 0.00118156,
+            "reasoning_in_output": 778
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      },
+      "handoff_only": {
+        "strict": true,
+        "seconds": 55.5809,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 40249,
+            "uncached": 4537,
+            "cached": 35712,
+            "output": 633,
+            "api_usd": 0.0189752,
+            "reasoning_in_output": 28
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8967,
+            "uncached": 2055,
+            "cached": 6912,
+            "output": 1145,
+            "api_usd": 0.00084712,
+            "reasoning_in_output": 832
+          }
+        },
+        "verified_candidate": true,
+        "compute_calls": 0,
+        "compute_failures": 0
+      }
+    }
+  }
+}

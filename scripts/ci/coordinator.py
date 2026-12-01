@@ -5,11 +5,14 @@ import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shlex
+import signal
 import subprocess
 import sys
 import tarfile
@@ -19,6 +22,7 @@ REPO = "teo-nex/Sky"
 SHA = re.compile(r"[0-9a-f]{40}")
 PLATFORMS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
 CHUNK = 1024 * 1024
+TRANSPORT_SECONDS = 75 * 60  # Worker build budget is 4050s; allow time for both transfers.
 HERE = Path(__file__).resolve().parent
 
 
@@ -76,6 +80,35 @@ def snapshot(config, state, job, commit):
     return path
 
 
+def time_left(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("Runner transport deadline exceeded")
+    return left
+
+
+class TransportReader(io.RawIOBase):
+    """Wait for each OS pipe read only until the original dispatch deadline."""
+
+    def __init__(self, pipe, deadline):
+        self.pipe = pipe
+        self.deadline = deadline
+        self.selector = selectors.DefaultSelector()
+        self.selector.register(pipe, selectors.EVENT_READ)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        if not self.selector.select(time_left(self.deadline)):
+            raise TimeoutError("Runner transport deadline exceeded")
+        return self.pipe.readinto(buffer)
+
+    def close(self):
+        self.selector.close()
+        super().close()
+
+
 def dispatch(name, lane, archive, commit, job):
     output = job / name
     output.mkdir(exist_ok=True)
@@ -98,28 +131,43 @@ def dispatch(name, lane, archive, commit, job):
     download = output / "evidence.tar.gz"
     temp = download.with_suffix(".tmp")
     with archive.open("rb") as source, (output / "transport.log").open("ab") as errors:
-        with subprocess.Popen(argv, stdin=source, stdout=subprocess.PIPE, stderr=errors) as proc:
+        deadline = time.monotonic() + TRANSPORT_SECONDS
+        with subprocess.Popen(argv, stdin=source, stdout=subprocess.PIPE, stderr=errors,
+                              bufsize=0, start_new_session=True) as proc:
             try:
-                payload = proc.stdout.readline(8192)
-                if not payload:
-                    raise RuntimeError("Runner returned no receipt. See transport.log")
-                result = json.loads(payload)
-                if (result["commit"], result["platform"], result["source_sha256"]) != (commit, name, args["source_sha256"]):
-                    raise RuntimeError("Runner receipt does not match the scheduled snapshot")
-                remaining = result["evidence_size"]
-                if not isinstance(remaining, int) or not 1 <= remaining <= 64 * CHUNK:
-                    raise RuntimeError("Invalid evidence size")
-                with temp.open("wb") as stream:
-                    while remaining:
-                        block = proc.stdout.read(min(remaining, CHUNK))
-                        if not block:
-                            raise RuntimeError("Truncated runner evidence")
-                        stream.write(block)
-                        remaining -= len(block)
-                if proc.stdout.read(1) or proc.wait(timeout=30) != 0:
-                    raise RuntimeError("Unexpected runner protocol or exit status")
+                with io.BufferedReader(TransportReader(proc.stdout, deadline)) as response:
+                    payload = response.readline(8192)
+                    if not payload:
+                        raise RuntimeError("Runner returned no receipt. See transport.log")
+                    if not payload.endswith(b"\n"):
+                        raise RuntimeError("Invalid or oversized runner receipt")
+                    result = json.loads(payload)
+                    if (result["commit"], result["platform"], result["source_sha256"]) != (commit, name, args["source_sha256"]):
+                        raise RuntimeError("Runner receipt does not match the scheduled snapshot")
+                    remaining = result["evidence_size"]
+                    if not isinstance(remaining, int) or not 1 <= remaining <= 64 * CHUNK:
+                        raise RuntimeError("Invalid evidence size")
+                    with temp.open("wb") as stream:
+                        while remaining:
+                            block = response.read(min(remaining, CHUNK))
+                            if not block:
+                                raise RuntimeError("Truncated runner evidence")
+                            stream.write(block)
+                            remaining -= len(block)
+                    if response.read(1):
+                        raise RuntimeError("Unexpected data after runner evidence")
+                    try:
+                        status = proc.wait(timeout=min(30, time_left(deadline)))
+                    except subprocess.TimeoutExpired as error:
+                        raise TimeoutError("Runner did not exit before its deadline") from error
+                    if status != 0:
+                        raise RuntimeError("Unexpected runner exit status")
             except BaseException:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                temp.unlink(missing_ok=True)
                 raise
     if sha256(temp) != result["evidence_sha256"]:
         raise RuntimeError("Runner evidence digest mismatch")

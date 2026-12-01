@@ -626,6 +626,7 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
         system_instructions = translated;
         if selective_inputs { system_instructions.push_str(SELECTIVE_INPUT_GUIDANCE); }
     }
+    system_instructions.push_str("\nFor multi-step numerical results, verify the value with code_compute or an independent calculation before writing. A format check alone cannot verify a number. Batch the first read of existing files you will change, even empty ones, with relevant input reads.");
     #[cfg(feature = "study-post-write-receipt")]
     {
         system_instructions = system_instructions.replace(
@@ -1906,6 +1907,8 @@ mod selective_translation_regression {
         assert!(system.contains("Follow the supplied task specification"));
         assert!(system.contains("STALE_READ"));
         assert!(system.contains("complete:true"));
+        assert!(system.contains("verify the value with code_compute"));
+        assert!(system.contains("existing files you will change, even empty ones"));
         for stale in ["conclude with concise ordinary text", "用简短普通文本结束", "заверши кратким обычным текстом"] {
             assert!(!system.contains(stale), "conflicting completion guidance in {language}");
         }

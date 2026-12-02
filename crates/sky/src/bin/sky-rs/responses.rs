@@ -15,13 +15,14 @@ const MIN_RETRY_HEADROOM: Duration = Duration::from_secs(5);
 
 struct RequestPrefix {
     ordinal: u64,
+    model: Option<[u8; 32]>,
     items: Vec<([u8; 32], usize)>,
     tools: Option<[u8; 32]>,
     reasoning: Option<[u8; 32]>,
 }
 
 pub struct Conversation {
-    // Keyed by the worker-visible history through the matching assistant turn.
+    // Keyed by model and worker-visible history through the matching assistant turn.
     // This also distinguishes identical responses reached on different branches.
     outputs: BTreeMap<Vec<u8>, (usize, Vec<JsonValue>)>,
     previous: Option<RequestPrefix>,
@@ -98,7 +99,12 @@ fn hash_message(history: &mut Context, message: &JsonValue) -> Result<(), u16> {
 
 impl Conversation {
     fn request(&self, worker: &JsonValue) -> Result<(JsonValue, Context), u16> {
+        let model = text_field(worker, "model")?;
         let mut history = Context::new(&SHA256);
+        // Provider response IDs and encrypted reasoning belong to the originating model.
+        // This digest is local only. It never changes the provider's input prefix.
+        history.update(&(model.len() as u64).to_be_bytes());
+        history.update(model.as_bytes());
         let mut input = Vec::new();
         for message in field(worker, "messages")?.as_array().ok_or(400u16)? {
             let role = text_field(message, "role")?;
@@ -150,7 +156,7 @@ impl Conversation {
             }
         }
         let mut request = object(vec![
-            ("model", JsonValue::String(text_field(worker, "model")?.into())),
+            ("model", JsonValue::String(model.into())),
             ("input", JsonValue::Array(input)),
             ("stream", JsonValue::Bool(true)),
             ("store", JsonValue::Bool(false)),
@@ -353,6 +359,7 @@ impl Conversation {
         let fingerprint = |key| request.get(key).map(|v| sky::sha256::digest(json::stringify(v).as_bytes()));
         let tools = fingerprint("tools");
         let reasoning = fingerprint("reasoning");
+        let model = fingerprint("model");
         let previous = self.previous.as_ref();
         let ordinal = previous.map_or(1, |p| p.ordinal + 1);
         let matching = previous.map_or(0, |p| p.items.iter().zip(&items).take_while(|(a, b)| a == b).count());
@@ -362,11 +369,12 @@ impl Conversation {
             ("previous_input_items", previous.map_or(JsonValue::Null, |p| n(p.items.len() as u64))),
             ("matching_input_items", n(matching as u64)),
             ("matching_input_item_bytes", n(items[..matching].iter().map(|(_, size)| *size as u64).sum())),
+            ("model_unchanged", previous.map_or(JsonValue::Null, |p| JsonValue::Bool(p.model == model))),
             ("tools_unchanged", previous.map_or(JsonValue::Null, |p| JsonValue::Bool(p.tools == tools))),
             ("reasoning_unchanged", previous.map_or(JsonValue::Null, |p| JsonValue::Bool(p.reasoning == reasoning))),
             ("cache_key_present", JsonValue::Bool(request.get("prompt_cache_key").is_some())),
         ]);
-        self.previous = Some(RequestPrefix { ordinal, items, tools, reasoning });
+        self.previous = Some(RequestPrefix { ordinal, model, items, tools, reasoning });
         ordinal
     }
 
@@ -597,6 +605,16 @@ mod audit_request_tests {
         assert_eq!(input3[9].get("phase").unwrap().as_str(), Some("final_answer"));
         assert!(input3[9].get("created_by").is_none());
 
+        let mut switched = worker(messages.clone());
+        set(&mut switched, "model", JsonValue::String("another-worker".into()));
+        let (handoff, _) = adapter.request(&switched).unwrap();
+        let projected = handoff.get("input").unwrap().as_array().unwrap();
+        assert_eq!(&projected[..2], &input[..2]);
+        assert!(projected.iter().all(|item| item.get("id").is_none()
+            && item.get("encrypted_content").is_none()));
+        assert!(projected.iter().any(|item| item.get("output").and_then(JsonValue::as_str) == Some("file A")));
+        assert_eq!(adapter.request(&worker(messages.clone())).unwrap().0, third);
+
         // A projected tool result changes only the subsequent prefix. No stale
         // response IDs or hidden reasoning should be spliced into a new branch.
         set(&mut messages[3], "content", JsonValue::String("different".into()));
@@ -709,6 +727,7 @@ mod audit_request_tests {
         assert_eq!(rows[2].get("matching_input_items").unwrap().as_u64(), Some(1));
         assert!(rows[2].get("matching_input_item_bytes").unwrap().as_u64().unwrap() > 0);
         assert_eq!(rows[2].get("tools_unchanged").unwrap().as_bool(), Some(true));
+        assert_eq!(rows[2].get("model_unchanged").unwrap().as_bool(), Some(true));
         assert_eq!(rows[2].get("reasoning_unchanged").unwrap().as_bool(), Some(true));
         assert_eq!(rows[2].get("cache_key_present").unwrap().as_bool(), Some(true));
         assert_eq!(rows[1].get("input_tokens"), Some(&JsonValue::Null));

@@ -71,7 +71,15 @@ fn cursor_rejects_stale_file_bad_ranges_and_invalid_encodings() {
     assert!(read_view(&[255],None,None).is_err());
     assert!(read_view(&vec![b'a';4_194_305],None,None).is_err());
 }
-struct Fixture { root: PathBuf, session: Tools<'static, 'static> }
+struct FixtureDirectory(PathBuf);
+
+impl Drop for FixtureDirectory {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+
+// Fields are dropped in declaration order. Windows must close the worker's
+// directory handles before the fixture attempts to remove its files.
+struct Fixture { session: Tools<'static, 'static>, _directory: FixtureDirectory }
 impl Fixture {
     fn new() -> Self {
         Self::with_files(&[("long.txt", &"🦀".repeat(26000))])
@@ -91,9 +99,16 @@ impl Fixture {
             fs::create_dir_all(&runs).unwrap();
             runs
         };
-        let root = base.join(format!("sky-read-page-{}-{}",
-            std::process::id(), NEXT.fetch_add(1,Ordering::Relaxed)));
-        fs::create_dir(&root).unwrap();
+        let directory = loop {
+            let path = base.join(format!("sky-read-page-{}-{}",
+                std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            match fs::create_dir(&path) {
+                Ok(()) => break FixtureDirectory(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("cannot create read fixture: {error}"),
+            }
+        };
+        let root = &directory.0;
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&root,fs::Permissions::from_mode(0o700)).unwrap(); }
         let source=root.join("source");fs::create_dir(&source).unwrap();
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&source,fs::Permissions::from_mode(0o700)).unwrap(); }
@@ -108,7 +123,7 @@ impl Fixture {
         let contract=envelope::seal(&source,&draft,&policy).unwrap();
         let prepared=Prepared::open(&source,&json::stringify(&contract),&policy,&root.join("run")).unwrap();
         let session=Tools::open(prepared,&root.join("private")).unwrap();
-        Self {root,session}
+        Self {session, _directory: directory}
     }
     fn read(&mut self, args: J, id: &str) -> (ToolCall,J) {
         self.call("code_read", args, id)
@@ -120,7 +135,13 @@ impl Fixture {
         (call,self.session.dispatch(&json::stringify(&req), &AtomicBool::new(false)))
     }
 }
-impl Drop for Fixture { fn drop(&mut self) { let _=fs::remove_dir_all(&self.root); } }
+#[test]
+fn releases_read_fixture_after_session_closes() {
+    let fixture = Fixture::new();
+    let path = fixture._directory.0.clone();
+    drop(fixture);
+    assert!(!path.exists());
+}
 #[test]
 fn binary_input_is_visible_to_the_worker_without_write_access() {
     let mut fixture = Fixture::with_files(&[("long.txt", "editable"), ("sample.dat", "X\0\x01")]);

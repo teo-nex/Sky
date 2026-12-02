@@ -1092,6 +1092,12 @@ pub fn validate_resume_arguments(
                 LexVal::Str(s, _) => s,
                 _ => return Err(INVALID_ARGUMENT),
             };
+            if action == "gltf_track" {
+                return match (count, get_val("path"), get_val("new")) {
+                    (3, Some(LexVal::Str(_, _)), Some(LexVal::Str(_, _))) => Ok(()),
+                    _ => Err(INVALID_ARGUMENT),
+                };
+            }
             if action != "create" && action != "replace" && action != "delete" {
                 return Err(INVALID_ARGUMENT);
             }

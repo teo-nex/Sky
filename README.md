@@ -4,9 +4,11 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Beta 4.8.7 is available for prerelease testing** on macOS Apple Silicon, Windows x64 and Linux x64. Download the archive for your platform and verify it against the release's `SHA256SUMS`. [4.8.7 packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.7) · [Installation and MCP](docs/sky-rs-port.md) · [Current Latest release](https://github.com/teo-nex/Sky/releases/latest).
+**Download Sky Beta 4.8.7** for macOS Apple Silicon, Windows x64 or Linux x64. Verify the archive against the published `SHA256SUMS`, then follow the native installation and MCP instructions. [Release packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.7%2Brelease.1) · [Installation and MCP](docs/sky-rs-port.md).
 
-The prerelease preserves same-model Responses history, isolates it when the worker model changes, and reduces parent calls when waiting for a terminal result. Worker promotion to Terra is experimental. For generated assets, include a format validator and a check of the requested behavior in your project checks. The release includes the matched Sky/solo study, with cost per accepted result and separate parent and worker usage. [Benchmark and limitations](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.7/BENCHMARK.ru.md).
+The final build adds checked glTF animation-track edits. It preserves Responses history while the worker model stays the same and reduces parent calls while waiting for a terminal result. Worker promotion to Terra is experimental. Include a format validator and a check of the requested behavior when generating assets.
+
+On the four Linux Skybench practical tasks, this build and solo Codex both passed all four independent checks. Recorded usage priced at standard API rates totaled $0.10268 for Sky and $0.19386 for solo. Two overloaded parent requests returned no provider usage. Both waits are included in the observed timings. [Benchmark and limitations](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.7%2Brelease.1/BENCHMARK.ru.md).
 
 Install in a fresh prefix, configure an engine and sign in to ChatGPT or configure an API gateway. Run `doctor`, then register Sky once with `agent-config --codex`. For other MCP clients use the settings printed by `agent-config`. Open your existing project and ask the agent to use Sky.
 

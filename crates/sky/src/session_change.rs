@@ -256,6 +256,16 @@ fn mutate(session: &mut Session, id: &str, args: &JsonValue, whole_write: bool, 
             };
             CheckedMutation::Create(bytes)
         }
+        "gltf_track" if path.ends_with(".gltf") && old_opt.is_none() => {
+            let Some(snap) = current_snap_opt else { return error_response(Some(id), FILE_NOT_FOUND) };
+            if session.fresh_reads.get(&path) != Some(&snap.sha256) {
+                return error_response(Some(id), STALE_READ);
+            }
+            let Some(bytes) = crate::gltf_track::apply(&snap.bytes, &new_val) else {
+                return error_response(Some(id), INVALID_ARGUMENTS);
+            };
+            CheckedMutation::Replace(bytes, snap.sha256)
+        }
         "replace" => {
             let snap = match current_snap_opt {
                 Some(s) => s,

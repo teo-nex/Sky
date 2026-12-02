@@ -1660,7 +1660,7 @@ pub fn validate(
                 }
                 let sha_val = pr_field(root_kvs, "sha256")?;
                 match act {
-                    action if matches!(action, "create" | "replace" | "write")
+                    action if matches!(action, "create" | "replace" | "write" | "gltf_track")
                         || (cfg!(feature = "study-atomic-edits") && action == "batch_replace") => {
                         let digest = pr_hex(sha_val, max_bytes)?;
                         if tool == RvTool::CodeWrite {
@@ -1821,6 +1821,10 @@ fn trusted_error_hint(call: &crate::stream_turn::ToolCall, code: &str, message: 
         if let Some(hint) = crate::atomic_edits::trusted_failure_message(&call.arguments, message) {
             return Some(hint);
         }
+    }
+    if call.name == "code_change" && code == "INVALID_ARGUMENTS"
+        && call.arguments.get("action").and_then(PPJ::as_str) == Some("gltf_track") {
+        return Some(crate::gltf_track::FORM.into());
     }
     if call.name == "code_compute" && code == "INVALID_ARGUMENTS" {
         return crate::model_compute::trusted_hint(message).map(str::to_string);

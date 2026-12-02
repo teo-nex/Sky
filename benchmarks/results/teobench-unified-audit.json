@@ -1,0 +1,3055 @@
+{
+  "schema": 1,
+  "date_msk": "2026-12-02",
+  "platform": "Linux x86_64",
+  "route": "OmniRoute",
+  "models": {
+    "parent": "Sol 6.2 xhigh",
+    "worker": "Luna high"
+  },
+  "rates_per_million_uncached_cached_output_usd": {
+    "parent": [
+      2,
+      0.1,
+      10
+    ],
+    "worker": [
+      0.1,
+      0.01,
+      0.5
+    ]
+  },
+  "historical_aggregate": "teobench-verified-worker-economy.json",
+  "historical_sha256": "5739fec249581ce5dc3f9177084fe06d49828d96e2988c45b3d472f2a3cc50bc",
+  "method": "One first attempt per task per build. All parent and worker provider requests including failures and internal redelegations. Frozen solo reused between TeoBench arms; shared gateway cache. Wall time to delivery, excluding external grading. Reasoning tokens form part of output; cache reads form part of input. API equivalent, no subscription charge observed.",
+  "suites": {
+    "base-easy": {
+      "previous": {
+        "n": 30,
+        "strict_accepted": 26,
+        "failed_ids": [
+          "R04",
+          "R05",
+          "R06",
+          "D06"
+        ],
+        "median_seconds": 39.08,
+        "sum_seconds": 1318.799,
+        "roles": {
+          "parent": {
+            "calls": 134,
+            "input": 1760855,
+            "uncached": 242263,
+            "cached": 1518592,
+            "output": 15725,
+            "api_usd": 0.7936352,
+            "reasoning_in_output": 3589
+          },
+          "worker": {
+            "calls": 70,
+            "input": 184682,
+            "uncached": 55786,
+            "cached": 128896,
+            "output": 17111,
+            "api_usd": 0.01542306,
+            "reasoning_in_output": 11969
+          }
+        },
+        "total": {
+          "calls": 204,
+          "input": 1945537,
+          "uncached": 298049,
+          "cached": 1647488,
+          "output": 32836,
+          "reasoning_in_output": 15558,
+          "observed_cache_write_tokens": null,
+          "cache_write_reported_calls": null,
+          "api_usd": 0.80905826
+        },
+        "api_usd_per_accepted": 0.03111763
+      },
+      "solo": {
+        "n": 30,
+        "strict_accepted": 30,
+        "failed_ids": [],
+        "median_seconds": 12.8515,
+        "sum_seconds": 482.34,
+        "roles": {
+          "parent": {
+            "calls": 48,
+            "input": 537377,
+            "uncached": 22561,
+            "cached": 514816,
+            "output": 13719,
+            "api_usd": 0.2337936,
+            "reasoning_in_output": 9300,
+            "cache_write_reported_calls": 48,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 48,
+          "input": 537377,
+          "uncached": 22561,
+          "cached": 514816,
+          "output": 13719,
+          "reasoning_in_output": 9300,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 48,
+          "api_usd": 0.2337936
+        },
+        "api_usd_per_accepted": 0.00779312
+      },
+      "A": {
+        "n": 30,
+        "strict_accepted": 24,
+        "failed_ids": [
+          "R01",
+          "R03",
+          "R04",
+          "R05",
+          "R06",
+          "D06"
+        ],
+        "median_seconds": 46.8646,
+        "sum_seconds": 1672.8682,
+        "roles": {
+          "parent": {
+            "calls": 102,
+            "input": 1308545,
+            "uncached": 178689,
+            "cached": 1129856,
+            "output": 15991,
+            "api_usd": 0.6302736,
+            "reasoning_in_output": 3030,
+            "cache_write_reported_calls": 102,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 101,
+            "input": 319474,
+            "uncached": 78834,
+            "cached": 240640,
+            "output": 31975,
+            "api_usd": 0.0262773,
+            "reasoning_in_output": 19926,
+            "cache_write_reported_calls": 101,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 203,
+          "input": 1628019,
+          "uncached": 257523,
+          "cached": 1370496,
+          "output": 47966,
+          "reasoning_in_output": 22956,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 203,
+          "api_usd": 0.6565509
+        },
+        "api_usd_per_accepted": 0.02735629
+      },
+      "B": {
+        "n": 30,
+        "strict_accepted": 27,
+        "failed_ids": [
+          "R04",
+          "R06",
+          "D06"
+        ],
+        "median_seconds": 43.4836,
+        "sum_seconds": 1817.1035,
+        "roles": {
+          "parent": {
+            "calls": 102,
+            "input": 1308145,
+            "uncached": 174577,
+            "cached": 1133568,
+            "output": 16067,
+            "api_usd": 0.6231808,
+            "reasoning_in_output": 2809,
+            "cache_write_reported_calls": 102,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 107,
+            "input": 363745,
+            "uncached": 79073,
+            "cached": 284672,
+            "output": 40817,
+            "api_usd": 0.03116252,
+            "reasoning_in_output": 28561,
+            "cache_write_reported_calls": 107,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 209,
+          "input": 1671890,
+          "uncached": 253650,
+          "cached": 1418240,
+          "output": 56884,
+          "reasoning_in_output": 31370,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 209,
+          "api_usd": 0.65434332
+        },
+        "api_usd_per_accepted": 0.02423494
+      },
+      "C": {
+        "n": 30,
+        "strict_accepted": 28,
+        "failed_ids": [
+          "R06",
+          "D05"
+        ],
+        "median_seconds": 38.3537,
+        "sum_seconds": 1323.8663,
+        "roles": {
+          "parent": {
+            "calls": 101,
+            "input": 1295853,
+            "uncached": 152941,
+            "cached": 1142912,
+            "output": 16781,
+            "api_usd": 0.5879832,
+            "reasoning_in_output": 3414,
+            "cache_write_reported_calls": 101,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 69,
+            "input": 182405,
+            "uncached": 49669,
+            "cached": 132736,
+            "output": 21038,
+            "api_usd": 0.01681326,
+            "reasoning_in_output": 15567,
+            "cache_write_reported_calls": 69,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 170,
+          "input": 1478258,
+          "uncached": 202610,
+          "cached": 1275648,
+          "output": 37819,
+          "reasoning_in_output": 18981,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 170,
+          "api_usd": 0.60479646
+        },
+        "api_usd_per_accepted": 0.02159987
+      },
+      "D": {
+        "n": 30,
+        "strict_accepted": 29,
+        "failed_ids": [
+          "R06"
+        ],
+        "median_seconds": 41.8201,
+        "sum_seconds": 2037.8397,
+        "queue_wall_seconds": 1042.948,
+        "roles": {
+          "parent": {
+            "calls": 102,
+            "input": 1314838,
+            "uncached": 156566,
+            "cached": 1158272,
+            "output": 16978,
+            "reasoning_in_output": 3403,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 102,
+            "api_usd": 0.5987392
+          },
+          "worker": {
+            "calls": 142,
+            "input": 466914,
+            "uncached": 169442,
+            "cached": 297472,
+            "output": 43692,
+            "reasoning_in_output": 30003,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 142,
+            "api_usd": 0.04176492
+          }
+        },
+        "total": {
+          "calls": 244,
+          "input": 1781752,
+          "uncached": 326008,
+          "cached": 1455744,
+          "output": 60670,
+          "reasoning_in_output": 33406,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 244,
+          "api_usd": 0.64050412
+        },
+        "api_usd_per_accepted": 0.02208635,
+        "compute_calls": 74,
+        "compute_errors": 38,
+        "actual_mcp_summary_only": {
+          "sky_run": {
+            "true": 30
+          }
+        },
+        "usage_by_returned_action": {
+          "parent.delegate_and_read": {
+            "calls": 30,
+            "input": 402729,
+            "cached": 320384,
+            "uncached": 82345,
+            "output": 9779,
+            "usd": 0.2945184
+          },
+          "parent.lookup": {
+            "calls": 12,
+            "input": 158576,
+            "cached": 137472,
+            "uncached": 21104,
+            "output": 2440,
+            "usd": 0.0803552
+          },
+          "parent.no_tool_response": {
+            "calls": 30,
+            "input": 414631,
+            "cached": 376320,
+            "uncached": 38311,
+            "output": 2286,
+            "usd": 0.137114
+          },
+          "parent.other_tool_response": {
+            "calls": 30,
+            "input": 338902,
+            "cached": 324096,
+            "uncached": 14806,
+            "output": 2473,
+            "usd": 0.0867516
+          },
+          "worker.compute": {
+            "calls": 74,
+            "input": 286558,
+            "cached": 227968,
+            "uncached": 58590,
+            "output": 27530,
+            "usd": 0.02190368
+          },
+          "worker.other_tool_response": {
+            "calls": 5,
+            "input": 12244,
+            "cached": 7680,
+            "uncached": 4564,
+            "output": 1460,
+            "usd": 0.0012632000000000001
+          },
+          "worker.read": {
+            "calls": 33,
+            "input": 74467,
+            "cached": 5248,
+            "uncached": 69219,
+            "output": 3608,
+            "usd": 0.00877838
+          },
+          "worker.write_or_verify": {
+            "calls": 30,
+            "input": 93645,
+            "cached": 56576,
+            "uncached": 37069,
+            "output": 11094,
+            "usd": 0.00981966
+          }
+        },
+        "first_local_exec": {
+          "observed_initial_local_exec": 30,
+          "usd": 0.0867516,
+          "min_js_bytes": 53,
+          "max_js_bytes": 104,
+          "next_request_acquired_handoff_marker_and_tool_output": 30
+        },
+        "paired_change": {
+          "solo": {
+            "both_accepted": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D05",
+              "D06",
+              "R01",
+              "R02",
+              "R03",
+              "R04",
+              "R05",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T04",
+              "T05",
+              "T06"
+            ],
+            "less_expensive": [
+              "C06"
+            ],
+            "faster": [
+              "C06"
+            ],
+            "now_pass": [],
+            "now_fail": [
+              "R06"
+            ]
+          },
+          "C": {
+            "both_accepted": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D06",
+              "R01",
+              "R02",
+              "R03",
+              "R04",
+              "R05",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T04",
+              "T05",
+              "T06"
+            ],
+            "less_expensive": [
+              "C02",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D06",
+              "R05",
+              "S01",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T02",
+              "T05"
+            ],
+            "faster": [
+              "C04",
+              "C06",
+              "D02",
+              "D03",
+              "D04",
+              "R02",
+              "S01",
+              "S04",
+              "T02",
+              "T03"
+            ],
+            "now_pass": [
+              "D05"
+            ],
+            "now_fail": []
+          },
+          "B": {
+            "both_accepted": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D05",
+              "R01",
+              "R02",
+              "R03",
+              "R05",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T04",
+              "T05",
+              "T06"
+            ],
+            "less_expensive": [
+              "C02",
+              "C04",
+              "C06",
+              "D01",
+              "D03",
+              "D04",
+              "D06",
+              "R04",
+              "R05",
+              "R06",
+              "S01",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T05",
+              "T06"
+            ],
+            "faster": [
+              "C05",
+              "C06",
+              "D02",
+              "D03",
+              "D04",
+              "R05",
+              "S03",
+              "S04",
+              "S05"
+            ],
+            "now_pass": [
+              "D06",
+              "R04"
+            ],
+            "now_fail": []
+          },
+          "previous": {
+            "both_accepted": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D05",
+              "R01",
+              "R02",
+              "R03",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T04",
+              "T05",
+              "T06"
+            ],
+            "less_expensive": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D05",
+              "D06",
+              "R04",
+              "R05",
+              "S01",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T04",
+              "T05",
+              "T06"
+            ],
+            "faster": [
+              "C05",
+              "D03",
+              "D04",
+              "R02",
+              "S01",
+              "S02",
+              "S04",
+              "S05",
+              "T02"
+            ],
+            "now_pass": [
+              "D06",
+              "R04",
+              "R05"
+            ],
+            "now_fail": []
+          }
+        }
+      }
+    },
+    "timeline": {
+      "previous": {
+        "n": 1,
+        "strict_accepted": 1,
+        "failed_ids": [],
+        "median_seconds": 67.0393,
+        "sum_seconds": 67.0393,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 55069,
+            "uncached": 9501,
+            "cached": 45568,
+            "output": 611,
+            "api_usd": 0.0296688,
+            "reasoning_in_output": 67
+          },
+          "worker": {
+            "calls": 4,
+            "input": 12533,
+            "uncached": 3957,
+            "cached": 8576,
+            "output": 1111,
+            "api_usd": 0.00103696,
+            "reasoning_in_output": 782
+          }
+        },
+        "total": {
+          "calls": 8,
+          "input": 67602,
+          "uncached": 13458,
+          "cached": 54144,
+          "output": 1722,
+          "reasoning_in_output": 849,
+          "observed_cache_write_tokens": null,
+          "cache_write_reported_calls": null,
+          "api_usd": 0.03070576
+        },
+        "api_usd_per_accepted": 0.03070576
+      },
+      "solo": {
+        "n": 1,
+        "strict_accepted": 1,
+        "failed_ids": [],
+        "median_seconds": 13.4476,
+        "sum_seconds": 13.4476,
+        "roles": {
+          "parent": {
+            "calls": 1,
+            "input": 11821,
+            "uncached": 173,
+            "cached": 11648,
+            "output": 457,
+            "api_usd": 0.0060808,
+            "reasoning_in_output": 146,
+            "cache_write_reported_calls": 1,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 1,
+          "input": 11821,
+          "uncached": 173,
+          "cached": 11648,
+          "output": 457,
+          "reasoning_in_output": 146,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 1,
+          "api_usd": 0.0060808
+        },
+        "api_usd_per_accepted": 0.0060808
+      },
+      "A": {
+        "n": 1,
+        "strict_accepted": 1,
+        "failed_ids": [],
+        "median_seconds": 102.5632,
+        "sum_seconds": 102.5632,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 55845,
+            "uncached": 4133,
+            "cached": 51712,
+            "output": 1715,
+            "api_usd": 0.0305872,
+            "reasoning_in_output": 768,
+            "cache_write_reported_calls": 4,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 6,
+            "input": 19981,
+            "uncached": 5389,
+            "cached": 14592,
+            "output": 1911,
+            "api_usd": 0.00164032,
+            "reasoning_in_output": 1057,
+            "cache_write_reported_calls": 6,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 10,
+          "input": 75826,
+          "uncached": 9522,
+          "cached": 66304,
+          "output": 3626,
+          "reasoning_in_output": 1825,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 10,
+          "api_usd": 0.03222752
+        },
+        "api_usd_per_accepted": 0.03222752
+      },
+      "B": {
+        "n": 1,
+        "strict_accepted": 1,
+        "failed_ids": [],
+        "median_seconds": 89.8444,
+        "sum_seconds": 89.8444,
+        "roles": {
+          "parent": {
+            "calls": 4,
+            "input": 56179,
+            "uncached": 10611,
+            "cached": 45568,
+            "output": 1827,
+            "api_usd": 0.0440488,
+            "reasoning_in_output": 880,
+            "cache_write_reported_calls": 4,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 4,
+            "input": 12414,
+            "uncached": 3838,
+            "cached": 8576,
+            "output": 1424,
+            "api_usd": 0.00118156,
+            "reasoning_in_output": 778,
+            "cache_write_reported_calls": 4,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 8,
+          "input": 68593,
+          "uncached": 14449,
+          "cached": 54144,
+          "output": 3251,
+          "reasoning_in_output": 1658,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 8,
+          "api_usd": 0.04523036
+        },
+        "api_usd_per_accepted": 0.04523036
+      },
+      "C": {
+        "n": 1,
+        "strict_accepted": 1,
+        "failed_ids": [],
+        "median_seconds": 55.5809,
+        "sum_seconds": 55.5809,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 40249,
+            "uncached": 4537,
+            "cached": 35712,
+            "output": 633,
+            "api_usd": 0.0189752,
+            "reasoning_in_output": 28,
+            "cache_write_reported_calls": 3,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8967,
+            "uncached": 2055,
+            "cached": 6912,
+            "output": 1145,
+            "api_usd": 0.00084712,
+            "reasoning_in_output": 832,
+            "cache_write_reported_calls": 3,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 6,
+          "input": 49216,
+          "uncached": 6592,
+          "cached": 42624,
+          "output": 1778,
+          "reasoning_in_output": 860,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 6,
+          "api_usd": 0.01982232
+        },
+        "api_usd_per_accepted": 0.01982232
+      },
+      "D": {
+        "n": 1,
+        "strict_accepted": 1,
+        "failed_ids": [],
+        "median_seconds": 56.386,
+        "sum_seconds": 56.386,
+        "queue_wall_seconds": 58.964,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 40354,
+            "uncached": 4642,
+            "cached": 35712,
+            "output": 634,
+            "reasoning_in_output": 45,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 3,
+            "api_usd": 0.0191952
+          },
+          "worker": {
+            "calls": 3,
+            "input": 8716,
+            "uncached": 3852,
+            "cached": 4864,
+            "output": 1280,
+            "reasoning_in_output": 722,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 3,
+            "api_usd": 0.00107384
+          }
+        },
+        "total": {
+          "calls": 6,
+          "input": 49070,
+          "uncached": 8494,
+          "cached": 40576,
+          "output": 1914,
+          "reasoning_in_output": 767,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 6,
+          "api_usd": 0.02026904
+        },
+        "api_usd_per_accepted": 0.02026904,
+        "compute_calls": 0,
+        "compute_errors": 0,
+        "actual_mcp_summary_only": {
+          "sky_run": {
+            "true": 1
+          }
+        },
+        "usage_by_returned_action": {
+          "parent.delegate_and_read": {
+            "calls": 1,
+            "input": 13961,
+            "cached": 11904,
+            "uncached": 2057,
+            "output": 285,
+            "usd": 0.0081544
+          },
+          "parent.no_tool_response": {
+            "calls": 1,
+            "input": 14435,
+            "cached": 11904,
+            "uncached": 2531,
+            "output": 285,
+            "usd": 0.0091024
+          },
+          "parent.other_tool_response": {
+            "calls": 1,
+            "input": 11958,
+            "cached": 11904,
+            "uncached": 54,
+            "output": 64,
+            "usd": 0.0019384
+          },
+          "worker.other_tool_response": {
+            "calls": 1,
+            "input": 3162,
+            "cached": 1792,
+            "uncached": 1370,
+            "output": 654,
+            "usd": 0.00048192
+          },
+          "worker.read": {
+            "calls": 1,
+            "input": 1960,
+            "cached": 0,
+            "uncached": 1960,
+            "output": 62,
+            "usd": 0.000227
+          },
+          "worker.write_or_verify": {
+            "calls": 1,
+            "input": 3594,
+            "cached": 3072,
+            "uncached": 522,
+            "output": 564,
+            "usd": 0.00036492
+          }
+        },
+        "paired_change": {
+          "solo": {
+            "both_accepted": [
+              "event-timeline"
+            ],
+            "less_expensive": [],
+            "faster": [],
+            "now_pass": [],
+            "now_fail": []
+          },
+          "C": {
+            "both_accepted": [
+              "event-timeline"
+            ],
+            "less_expensive": [],
+            "faster": [],
+            "now_pass": [],
+            "now_fail": []
+          },
+          "B": {
+            "both_accepted": [
+              "event-timeline"
+            ],
+            "less_expensive": [
+              "event-timeline"
+            ],
+            "faster": [
+              "event-timeline"
+            ],
+            "now_pass": [],
+            "now_fail": []
+          },
+          "previous": {
+            "both_accepted": [
+              "event-timeline"
+            ],
+            "less_expensive": [
+              "event-timeline"
+            ],
+            "faster": [
+              "event-timeline"
+            ],
+            "now_pass": [],
+            "now_fail": []
+          }
+        }
+      }
+    },
+    "holdout": {
+      "solo": {
+        "n": 3,
+        "strict_accepted": 3,
+        "failed_ids": [],
+        "median_seconds": 10.4396,
+        "sum_seconds": null,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 32923,
+            "uncached": 1051,
+            "cached": 31872,
+            "output": 484,
+            "api_usd": 0.0101292,
+            "cache_write_reported_calls": 3,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 3,
+          "input": 32923,
+          "uncached": 1051,
+          "cached": 31872,
+          "output": 484,
+          "reasoning_in_output": null,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 3,
+          "api_usd": 0.0101292
+        },
+        "api_usd_per_accepted": 0.0033764
+      },
+      "A": {
+        "n": 3,
+        "strict_accepted": 3,
+        "failed_ids": [],
+        "median_seconds": 28.9321,
+        "sum_seconds": null,
+        "roles": {
+          "parent": {
+            "calls": 9,
+            "input": 112518,
+            "uncached": 14598,
+            "cached": 97920,
+            "output": 1045,
+            "api_usd": 0.049438,
+            "cache_write_reported_calls": 9,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 10,
+            "input": 28122,
+            "uncached": 5850,
+            "cached": 22272,
+            "output": 1155,
+            "api_usd": 0.00138522,
+            "cache_write_reported_calls": 10,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 19,
+          "input": 140640,
+          "uncached": 20448,
+          "cached": 120192,
+          "output": 2200,
+          "reasoning_in_output": null,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 19,
+          "api_usd": 0.05082322
+        },
+        "api_usd_per_accepted": 0.01694107
+      },
+      "B": {
+        "n": 3,
+        "strict_accepted": 3,
+        "failed_ids": [],
+        "median_seconds": 49.1262,
+        "sum_seconds": null,
+        "roles": {
+          "parent": {
+            "calls": 9,
+            "input": 112865,
+            "uncached": 15969,
+            "cached": 96896,
+            "output": 1433,
+            "api_usd": 0.0559576,
+            "cache_write_reported_calls": 9,
+            "observed_cache_write_tokens": 0
+          },
+          "worker": {
+            "calls": 9,
+            "input": 25996,
+            "uncached": 8844,
+            "cached": 17152,
+            "output": 1673,
+            "api_usd": 0.00189242,
+            "cache_write_reported_calls": 9,
+            "observed_cache_write_tokens": 0
+          }
+        },
+        "total": {
+          "calls": 18,
+          "input": 138861,
+          "uncached": 24813,
+          "cached": 114048,
+          "output": 3106,
+          "reasoning_in_output": null,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 18,
+          "api_usd": 0.05785002
+        },
+        "api_usd_per_accepted": 0.01928334
+      },
+      "D": {
+        "n": 3,
+        "strict_accepted": 3,
+        "failed_ids": [],
+        "median_seconds": 40.4844,
+        "sum_seconds": 132.0269,
+        "queue_wall_seconds": null,
+        "roles": {
+          "parent": {
+            "calls": 9,
+            "input": 113140,
+            "uncached": 31476,
+            "cached": 81664,
+            "output": 1143,
+            "reasoning_in_output": 130,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 9,
+            "api_usd": 0.0825484
+          },
+          "worker": {
+            "calls": 10,
+            "input": 23416,
+            "uncached": 12664,
+            "cached": 10752,
+            "output": 1862,
+            "reasoning_in_output": 1298,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 10,
+            "api_usd": 0.00230492
+          }
+        },
+        "total": {
+          "calls": 19,
+          "input": 136556,
+          "uncached": 44140,
+          "cached": 92416,
+          "output": 3005,
+          "reasoning_in_output": 1428,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 19,
+          "api_usd": 0.08485332
+        },
+        "api_usd_per_accepted": 0.02828444,
+        "compute_calls": 4,
+        "compute_errors": null,
+        "actual_mcp_summary_only": {
+          "sky_run": {
+            "true": 3
+          }
+        }
+      }
+    }
+  },
+  "builds": {
+    "D": {
+      "git": "d59e30662e0886d8a7921f67ce1236db42826944",
+      "binary_sha256": "cd52e31d5384daaf69f7c3bca9a8db162b994e480ab73ab3e408317b517fbc4f",
+      "codex_sha256": "ad83b94c093f0cdd8176a6bc8005a461bdf23a759863e157d40f562b8a9d664d",
+      "registration_sha256": "eaaeac0562bd7b8bd2272badf7d66ee3f0dbb218a07a16874ca513ef352e2b2e",
+      "holdout_registration_sha256": "4a997f9b5ea02868362ac48b28040aaf1021625dc3b23cbe0b330c82458ad430",
+      "independent_regrades": 62,
+      "regrade_disagreements": 0,
+      "model_calls_in_regrade": 0,
+      "provider_signatures_matched": 269
+    }
+  },
+  "new_slots": {
+    "D": {
+      "base-easy": {
+        "R01": {
+          "strict_accepted": true,
+          "seconds": 85.1013,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37905,
+              "cached": 31872,
+              "uncached": 6033,
+              "output": 421,
+              "reasoning_in_output": 52,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0194632,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 7,
+              "input": 18559,
+              "cached": 12032,
+              "uncached": 6527,
+              "output": 1891,
+              "reasoning_in_output": 1460,
+              "cache_write_reported_calls": 7,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00171852,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 5,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "R02": {
+          "strict_accepted": true,
+          "seconds": 30.1346,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37461,
+              "cached": 28288,
+              "uncached": 9173,
+              "output": 371,
+              "reasoning_in_output": 59,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0248848,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4294,
+              "cached": 1920,
+              "uncached": 2374,
+              "output": 186,
+              "reasoning_in_output": 76,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0003496,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "R03": {
+          "strict_accepted": true,
+          "seconds": 235.4711,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37345,
+              "cached": 23808,
+              "uncached": 13537,
+              "output": 283,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0322848,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 31,
+              "input": 127514,
+              "cached": 108800,
+              "uncached": 18714,
+              "output": 6428,
+              "reasoning_in_output": 3610,
+              "cache_write_reported_calls": 31,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0061734,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 29,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 15,
+          "compute_errors": 15,
+          "grader_model_calls": 0,
+          "worker_trace": [
+            {
+              "turns": 31,
+              "successful_read_operations": 3,
+              "first_compute_failure": {
+                "turn": 2,
+                "category": "expression_separator"
+              },
+              "compute_failure_counts": {
+                "expression_separator": 3,
+                "range_argument": 1,
+                "value_index_function_or_arity": 9,
+                "index_bounds": 2
+              },
+              "successful_compute_turns": [
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                11,
+                12,
+                13,
+                16,
+                26,
+                27,
+                28,
+                29
+              ],
+              "successful_write_turns": [
+                31
+              ],
+              "last_verify_tool_ok_turn": 31,
+              "other_tool_counts": {}
+            }
+          ]
+        },
+        "R04": {
+          "strict_accepted": true,
+          "seconds": 88.3637,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37624,
+              "cached": 33408,
+              "uncached": 4216,
+              "output": 427,
+              "reasoning_in_output": 42,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0160428,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 9,
+              "input": 30146,
+              "cached": 21120,
+              "uncached": 9026,
+              "output": 2632,
+              "reasoning_in_output": 1729,
+              "cache_write_reported_calls": 9,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0024298,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 7,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 2,
+          "compute_errors": 2,
+          "grader_model_calls": 0
+        },
+        "R05": {
+          "strict_accepted": true,
+          "seconds": 120.039,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37721,
+              "cached": 34688,
+              "uncached": 3033,
+              "output": 382,
+              "reasoning_in_output": 52,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0133548,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 6,
+              "input": 17054,
+              "cached": 9856,
+              "uncached": 7198,
+              "output": 4671,
+              "reasoning_in_output": 3737,
+              "cache_write_reported_calls": 6,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00315386,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 4,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 3,
+          "compute_errors": 3,
+          "grader_model_calls": 0
+        },
+        "R06": {
+          "strict_accepted": false,
+          "seconds": 388.4357,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37354,
+              "cached": 32640,
+              "uncached": 4714,
+              "output": 308,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.015772,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 26,
+              "input": 115342,
+              "cached": 92160,
+              "uncached": 23182,
+              "output": 16071,
+              "reasoning_in_output": 12754,
+              "cache_write_reported_calls": 26,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0112753,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 23,
+          "candidate_strict": false,
+          "final_strict": false,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 18,
+          "compute_errors": 18,
+          "grader_model_calls": 0,
+          "worker_trace": [
+            {
+              "turns": 26,
+              "successful_read_operations": 4,
+              "first_compute_failure": {
+                "turn": 2,
+                "category": "formula_syntax"
+              },
+              "compute_failure_counts": {
+                "formula_syntax": 4,
+                "allocation_budget": 4,
+                "result_shape": 1,
+                "value_index_function_or_arity": 1,
+                "expression_separator": 7,
+                "range_argument": 1
+              },
+              "successful_compute_turns": [
+                4,
+                6,
+                15,
+                16,
+                25
+              ],
+              "successful_write_turns": [
+                26
+              ],
+              "last_verify_tool_ok_turn": 26,
+              "other_tool_counts": {}
+            }
+          ]
+        },
+        "C01": {
+          "strict_accepted": true,
+          "seconds": 43.243,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37922,
+              "cached": 33408,
+              "uncached": 4514,
+              "output": 698,
+              "reasoning_in_output": 237,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0193488,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4652,
+              "cached": 0,
+              "uncached": 4652,
+              "output": 230,
+              "reasoning_in_output": 33,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0005802,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "C02": {
+          "strict_accepted": true,
+          "seconds": 42.3381,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37986,
+              "cached": 33664,
+              "uncached": 4322,
+              "output": 574,
+              "reasoning_in_output": 172,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0177504,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4676,
+              "cached": 2048,
+              "uncached": 2628,
+              "output": 213,
+              "reasoning_in_output": 35,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00038978,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "C03": {
+          "strict_accepted": true,
+          "seconds": 40.4944,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 38012,
+              "cached": 33408,
+              "uncached": 4604,
+              "output": 836,
+              "reasoning_in_output": 308,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0209088,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4868,
+              "cached": 0,
+              "uncached": 4868,
+              "output": 321,
+              "reasoning_in_output": 71,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0006473,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "C04": {
+          "strict_accepted": true,
+          "seconds": 33.1826,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37856,
+              "cached": 34688,
+              "uncached": 3168,
+              "output": 664,
+              "reasoning_in_output": 110,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0164448,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4863,
+              "cached": 2176,
+              "uncached": 2687,
+              "output": 405,
+              "reasoning_in_output": 120,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00049296,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "C05": {
+          "strict_accepted": true,
+          "seconds": 30.9203,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37885,
+              "cached": 32128,
+              "uncached": 5757,
+              "output": 599,
+              "reasoning_in_output": 120,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0207168,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4551,
+              "cached": 1920,
+              "uncached": 2631,
+              "output": 365,
+              "reasoning_in_output": 106,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0004648,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "C06": {
+          "strict_accepted": true,
+          "seconds": 58.4797,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37944,
+              "cached": 32128,
+              "uncached": 5816,
+              "output": 540,
+              "reasoning_in_output": 59,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0202448,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 7304,
+              "cached": 4224,
+              "uncached": 3080,
+              "output": 913,
+              "reasoning_in_output": 410,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00080674,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 1,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "S01": {
+          "strict_accepted": true,
+          "seconds": 38.1383,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37577,
+              "cached": 33408,
+              "uncached": 4169,
+              "output": 538,
+              "reasoning_in_output": 89,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0170588,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4782,
+              "cached": 0,
+              "uncached": 4782,
+              "output": 241,
+              "reasoning_in_output": 77,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0005987,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "S02": {
+          "strict_accepted": true,
+          "seconds": 34.2158,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37510,
+              "cached": 30080,
+              "uncached": 7430,
+              "output": 445,
+              "reasoning_in_output": 51,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.022318,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4531,
+              "cached": 0,
+              "uncached": 4531,
+              "output": 225,
+              "reasoning_in_output": 68,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0005656,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "S03": {
+          "strict_accepted": true,
+          "seconds": 38.4967,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37744,
+              "cached": 32640,
+              "uncached": 5104,
+              "output": 531,
+              "reasoning_in_output": 62,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.018782,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 7318,
+              "cached": 1920,
+              "uncached": 5398,
+              "output": 546,
+              "reasoning_in_output": 151,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.000832,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": true,
+          "worker_tool_errors": 1,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "S04": {
+          "strict_accepted": true,
+          "seconds": 32.778,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37655,
+              "cached": 33408,
+              "uncached": 4247,
+              "output": 646,
+              "reasoning_in_output": 157,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0182948,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4492,
+              "cached": 0,
+              "uncached": 4492,
+              "output": 366,
+              "reasoning_in_output": 119,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0006322,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "S05": {
+          "strict_accepted": true,
+          "seconds": 35.4391,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37636,
+              "cached": 34688,
+              "uncached": 2948,
+              "output": 576,
+              "reasoning_in_output": 117,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0151248,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 7270,
+              "cached": 2304,
+              "uncached": 4966,
+              "output": 422,
+              "reasoning_in_output": 91,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00073064,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": true,
+          "worker_tool_errors": 1,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "S06": {
+          "strict_accepted": true,
+          "seconds": 41.3021,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37641,
+              "cached": 34688,
+              "uncached": 2953,
+              "output": 576,
+              "reasoning_in_output": 99,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0151348,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4723,
+              "cached": 2048,
+              "uncached": 2675,
+              "output": 340,
+              "reasoning_in_output": 122,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00045798,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "D01": {
+          "strict_accepted": true,
+          "seconds": 38.0314,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 38168,
+              "cached": 35456,
+              "uncached": 2712,
+              "output": 400,
+              "reasoning_in_output": 39,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0129696,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 7474,
+              "cached": 4352,
+              "uncached": 3122,
+              "output": 357,
+              "reasoning_in_output": 96,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00053422,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 1,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "D02": {
+          "strict_accepted": true,
+          "seconds": 28.6269,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 38265,
+              "cached": 33408,
+              "uncached": 4857,
+              "output": 340,
+              "reasoning_in_output": 35,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0164548,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4625,
+              "cached": 1920,
+              "uncached": 2705,
+              "output": 139,
+              "reasoning_in_output": 30,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0003592,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": true,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "D03": {
+          "strict_accepted": true,
+          "seconds": 31.5426,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 39564,
+              "cached": 34944,
+              "uncached": 4620,
+              "output": 359,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0163244,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4922,
+              "cached": 0,
+              "uncached": 4922,
+              "output": 339,
+              "reasoning_in_output": 155,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0006617,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "D04": {
+          "strict_accepted": true,
+          "seconds": 26.1794,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 40136,
+              "cached": 37504,
+              "uncached": 2632,
+              "output": 356,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0125744,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 5277,
+              "cached": 0,
+              "uncached": 5277,
+              "output": 282,
+              "reasoning_in_output": 139,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0006687,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "D05": {
+          "strict_accepted": true,
+          "seconds": 50.9131,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 44241,
+              "cached": 35968,
+              "uncached": 8273,
+              "output": 318,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0233228,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 10853,
+              "cached": 5760,
+              "uncached": 5093,
+              "output": 1242,
+              "reasoning_in_output": 1032,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0011879,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "D06": {
+          "strict_accepted": true,
+          "seconds": 66.7931,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 45505,
+              "cached": 41088,
+              "uncached": 4417,
+              "output": 270,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0156428,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 10900,
+              "cached": 3712,
+              "uncached": 7188,
+              "output": 1307,
+              "reasoning_in_output": 1131,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00140942,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "T01": {
+          "strict_accepted": true,
+          "seconds": 68.3879,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 5,
+              "input": 65060,
+              "cached": 60032,
+              "uncached": 5028,
+              "output": 1131,
+              "reasoning_in_output": 438,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0273692,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 7049,
+              "cached": 4096,
+              "uncached": 2953,
+              "output": 479,
+              "reasoning_in_output": 336,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00057576,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            4
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 1,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "T02": {
+          "strict_accepted": true,
+          "seconds": 41.12,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 5,
+              "input": 64847,
+              "cached": 61312,
+              "uncached": 3535,
+              "output": 728,
+              "reasoning_in_output": 121,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0204812,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4425,
+              "cached": 0,
+              "uncached": 4425,
+              "output": 276,
+              "reasoning_in_output": 161,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0005805,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            4
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "T03": {
+          "strict_accepted": true,
+          "seconds": 54.3097,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 5,
+              "input": 64886,
+              "cached": 56192,
+              "uncached": 8694,
+              "output": 834,
+              "reasoning_in_output": 182,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0313472,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 7043,
+              "cached": 1920,
+              "uncached": 5123,
+              "output": 438,
+              "reasoning_in_output": 295,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0007505,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 1,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            4
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "T04": {
+          "strict_accepted": true,
+          "seconds": 59.4371,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 5,
+              "input": 65028,
+              "cached": 57984,
+              "uncached": 7044,
+              "output": 1014,
+              "reasoning_in_output": 311,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0300264,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 7198,
+              "cached": 4352,
+              "uncached": 2846,
+              "output": 684,
+              "reasoning_in_output": 546,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00067012,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 1,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            4
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "T05": {
+          "strict_accepted": true,
+          "seconds": 76.6873,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 5,
+              "input": 65088,
+              "cached": 60032,
+              "uncached": 5056,
+              "output": 838,
+              "reasoning_in_output": 252,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0244952,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 5,
+              "input": 12886,
+              "cached": 6912,
+              "uncached": 5974,
+              "output": 1000,
+              "reasoning_in_output": 759,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00116652,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 3,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            4
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "T06": {
+          "strict_accepted": true,
+          "seconds": 79.2377,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 5,
+              "input": 65272,
+              "cached": 61312,
+              "uncached": 3960,
+              "output": 975,
+              "reasoning_in_output": 239,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0238012,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 7323,
+              "cached": 1920,
+              "uncached": 5403,
+              "output": 683,
+              "reasoning_in_output": 554,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.000901,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 1,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            4
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        }
+      },
+      "timeline": {
+        "event-timeline": {
+          "strict_accepted": true,
+          "seconds": 56.386,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 40354,
+              "cached": 35712,
+              "uncached": 4642,
+              "output": 634,
+              "reasoning_in_output": 45,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0191952,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 8716,
+              "cached": 4864,
+              "uncached": 3852,
+              "output": 1280,
+              "reasoning_in_output": 722,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00107384,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 1,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        }
+      },
+      "holdout": {
+        "H01": {
+          "strict_accepted": true,
+          "seconds": 66.1768,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37896,
+              "cached": 20736,
+              "uncached": 17160,
+              "output": 404,
+              "reasoning_in_output": 53,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0404336
+            },
+            "worker": {
+              "calls": 5,
+              "input": 11959,
+              "cached": 6528,
+              "uncached": 5431,
+              "output": 1161,
+              "reasoning_in_output": 936,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00118888
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 3,
+          "verified_candidate": true
+        },
+        "H02": {
+          "strict_accepted": true,
+          "seconds": 40.4844,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37693,
+              "cached": 32128,
+              "uncached": 5565,
+              "output": 369,
+              "reasoning_in_output": 41,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.0180328
+            },
+            "worker": {
+              "calls": 3,
+              "input": 7132,
+              "cached": 4224,
+              "uncached": 2908,
+              "output": 574,
+              "reasoning_in_output": 347,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.00062004
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 1,
+          "verified_candidate": true
+        },
+        "H03": {
+          "strict_accepted": true,
+          "seconds": 25.3657,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37551,
+              "cached": 28800,
+              "uncached": 8751,
+              "output": 370,
+              "reasoning_in_output": 36,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.024082
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4325,
+              "cached": 0,
+              "uncached": 4325,
+              "output": 127,
+              "reasoning_in_output": 15,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "api_usd": 0.000496
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "verified_candidate": true
+        }
+      }
+    }
+  },
+  "base_first_subsequent_cache": {
+    "basis": "30 registered Easy slots per arm. First and subsequent observed HTTP calls per role and slot. The gateway may already be warm on the first request. Reasoning is included in output.",
+    "arms": {
+      "solo": {
+        "parent": {
+          "first": {
+            "calls": 30,
+            "input": 334882,
+            "cached": 324864,
+            "output": 11469,
+            "reasoning": 8849,
+            "cache_writes": 0,
+            "reported_cache_writes": 30,
+            "requests_with_read_hit": 30,
+            "cached_input_fraction": 0.970085,
+            "cache_hit_request_fraction": 1.0,
+            "api_equivalent_usd": 0.1672124
+          },
+          "subsequent": {
+            "calls": 18,
+            "input": 202495,
+            "cached": 189952,
+            "output": 2250,
+            "reasoning": 451,
+            "cache_writes": 0,
+            "reported_cache_writes": 18,
+            "requests_with_read_hit": 18,
+            "cached_input_fraction": 0.938058,
+            "cache_hit_request_fraction": 1.0,
+            "api_equivalent_usd": 0.0665812
+          }
+        }
+      },
+      "A": {
+        "parent": {
+          "first": {
+            "calls": 30,
+            "input": 338902,
+            "cached": 301824,
+            "output": 2435,
+            "reasoning": 751,
+            "cache_writes": 0,
+            "reported_cache_writes": 30,
+            "requests_with_read_hit": 30,
+            "cached_input_fraction": 0.890594,
+            "cache_hit_request_fraction": 1.0,
+            "api_equivalent_usd": 0.1286884
+          },
+          "subsequent": {
+            "calls": 72,
+            "input": 969643,
+            "cached": 828032,
+            "output": 13556,
+            "reasoning": 2279,
+            "cache_writes": 0,
+            "reported_cache_writes": 72,
+            "requests_with_read_hit": 71,
+            "cached_input_fraction": 0.853956,
+            "cache_hit_request_fraction": 0.986111,
+            "api_equivalent_usd": 0.5015852
+          }
+        },
+        "worker": {
+          "first": {
+            "calls": 30,
+            "input": 73451,
+            "cached": 46592,
+            "output": 2293,
+            "reasoning": 360,
+            "cache_writes": 0,
+            "reported_cache_writes": 30,
+            "requests_with_read_hit": 26,
+            "cached_input_fraction": 0.634328,
+            "cache_hit_request_fraction": 0.866667,
+            "api_equivalent_usd": 0.00429832
+          },
+          "subsequent": {
+            "calls": 71,
+            "input": 246023,
+            "cached": 194048,
+            "output": 29682,
+            "reasoning": 19566,
+            "cache_writes": 0,
+            "reported_cache_writes": 71,
+            "requests_with_read_hit": 71,
+            "cached_input_fraction": 0.788739,
+            "cache_hit_request_fraction": 1.0,
+            "api_equivalent_usd": 0.02197898
+          }
+        }
+      },
+      "B": {
+        "parent": {
+          "first": {
+            "calls": 30,
+            "input": 338902,
+            "cached": 310784,
+            "output": 2295,
+            "reasoning": 647,
+            "cache_writes": 0,
+            "reported_cache_writes": 30,
+            "requests_with_read_hit": 30,
+            "cached_input_fraction": 0.917032,
+            "cache_hit_request_fraction": 1.0,
+            "api_equivalent_usd": 0.1102644
+          },
+          "subsequent": {
+            "calls": 72,
+            "input": 969243,
+            "cached": 822784,
+            "output": 13772,
+            "reasoning": 2162,
+            "cache_writes": 0,
+            "reported_cache_writes": 72,
+            "requests_with_read_hit": 72,
+            "cached_input_fraction": 0.848893,
+            "cache_hit_request_fraction": 1.0,
+            "api_equivalent_usd": 0.5129164
+          }
+        },
+        "worker": {
+          "first": {
+            "calls": 30,
+            "input": 75305,
+            "cached": 55680,
+            "output": 2464,
+            "reasoning": 259,
+            "cache_writes": 0,
+            "reported_cache_writes": 30,
+            "requests_with_read_hit": 29,
+            "cached_input_fraction": 0.739393,
+            "cache_hit_request_fraction": 0.966667,
+            "api_equivalent_usd": 0.0037513
+          },
+          "subsequent": {
+            "calls": 77,
+            "input": 288440,
+            "cached": 228992,
+            "output": 38353,
+            "reasoning": 28302,
+            "cache_writes": 0,
+            "reported_cache_writes": 77,
+            "requests_with_read_hit": 75,
+            "cached_input_fraction": 0.793898,
+            "cache_hit_request_fraction": 0.974026,
+            "api_equivalent_usd": 0.02741122
+          }
+        }
+      },
+      "C": {
+        "parent": {
+          "first": {
+            "calls": 30,
+            "input": 338902,
+            "cached": 323072,
+            "output": 2462,
+            "reasoning": 768,
+            "cache_writes": 0,
+            "reported_cache_writes": 30,
+            "requests_with_read_hit": 30,
+            "cached_input_fraction": 0.95329,
+            "cache_hit_request_fraction": 1.0,
+            "api_equivalent_usd": 0.0885872
+          },
+          "subsequent": {
+            "calls": 71,
+            "input": 956951,
+            "cached": 819840,
+            "output": 14319,
+            "reasoning": 2646,
+            "cache_writes": 0,
+            "reported_cache_writes": 71,
+            "requests_with_read_hit": 71,
+            "cached_input_fraction": 0.856721,
+            "cache_hit_request_fraction": 1.0,
+            "api_equivalent_usd": 0.499396
+          }
+        },
+        "worker": {
+          "first": {
+            "calls": 30,
+            "input": 68858,
+            "cached": 49920,
+            "output": 2485,
+            "reasoning": 388,
+            "cache_writes": 0,
+            "reported_cache_writes": 30,
+            "requests_with_read_hit": 30,
+            "cached_input_fraction": 0.72497,
+            "cache_hit_request_fraction": 1.0,
+            "api_equivalent_usd": 0.0036355
+          },
+          "subsequent": {
+            "calls": 39,
+            "input": 113547,
+            "cached": 82816,
+            "output": 18553,
+            "reasoning": 15179,
+            "cache_writes": 0,
+            "reported_cache_writes": 39,
+            "requests_with_read_hit": 39,
+            "cached_input_fraction": 0.729354,
+            "cache_hit_request_fraction": 1.0,
+            "api_equivalent_usd": 0.01317776
+          }
+        }
+      },
+      "D": {
+        "parent": {
+          "first": {
+            "calls": 30,
+            "input": 338902,
+            "cached": 324096,
+            "output": 2473,
+            "reasoning": 798,
+            "cache_writes": 0,
+            "reported_cache_writes": 30,
+            "requests_with_read_hit": 30,
+            "cached_input_fraction": 0.956312,
+            "cache_hit_request_fraction": 1.0,
+            "api_equivalent_usd": 0.0867516
+          },
+          "subsequent": {
+            "calls": 72,
+            "input": 975936,
+            "cached": 834176,
+            "output": 14505,
+            "reasoning": 2605,
+            "cache_writes": 0,
+            "reported_cache_writes": 72,
+            "requests_with_read_hit": 71,
+            "cached_input_fraction": 0.854745,
+            "cache_hit_request_fraction": 0.986111,
+            "api_equivalent_usd": 0.5119876
+          }
+        },
+        "worker": {
+          "first": {
+            "calls": 30,
+            "input": 63052,
+            "cached": 0,
+            "output": 2499,
+            "reasoning": 254,
+            "cache_writes": 0,
+            "reported_cache_writes": 30,
+            "requests_with_read_hit": 0,
+            "cached_input_fraction": 0.0,
+            "cache_hit_request_fraction": 0.0,
+            "api_equivalent_usd": 0.0075547
+          },
+          "subsequent": {
+            "calls": 112,
+            "input": 403862,
+            "cached": 297472,
+            "output": 41193,
+            "reasoning": 29749,
+            "cache_writes": 0,
+            "reported_cache_writes": 112,
+            "requests_with_read_hit": 91,
+            "cached_input_fraction": 0.736568,
+            "cache_hit_request_fraction": 0.8125,
+            "api_equivalent_usd": 0.03421022
+          }
+        }
+      }
+    }
+  },
+  "worker_responses_fingerprints": {
+    "B": {
+      "first_calls": 30,
+      "distinct_first_responses_tool_schema_hashes": 1,
+      "distinct_first_input_item_hashes_by_position": [
+        1,
+        30,
+        30
+      ],
+      "first_cache_token_counts": {
+        "0": 1,
+        "1920": 29
+      },
+      "second_call_prior_input_prefix_and_tools_preserved": 30,
+      "second_calls": 30,
+      "second_calls_with_any_provider_cache": 30,
+      "subsequent_adjacent_calls": 77,
+      "previous_input_prefix_and_tool_schema_preserved": 77
+    },
+    "C": {
+      "first_calls": 30,
+      "distinct_first_responses_tool_schema_hashes": 1,
+      "distinct_first_input_item_hashes_by_position": [
+        1,
+        30,
+        30
+      ],
+      "first_cache_token_counts": {
+        "1664": 30
+      },
+      "second_call_prior_input_prefix_and_tools_preserved": 30,
+      "second_calls": 30,
+      "second_calls_with_any_provider_cache": 30,
+      "subsequent_adjacent_calls": 39,
+      "previous_input_prefix_and_tool_schema_preserved": 39
+    },
+    "D": {
+      "first_calls": 30,
+      "distinct_first_responses_tool_schema_hashes": 1,
+      "distinct_first_input_item_hashes_by_position": [
+        1,
+        30,
+        30
+      ],
+      "first_cache_token_counts": {
+        "0": 30
+      },
+      "second_call_prior_input_prefix_and_tools_preserved": 30,
+      "second_calls": 30,
+      "second_calls_with_any_provider_cache": 17,
+      "subsequent_adjacent_calls": 112,
+      "previous_input_prefix_and_tool_schema_preserved": 112
+    }
+  },
+  "click": {
+    "source_commit": "d59e30662e0886d8a7921f67ce1236db42826944",
+    "linux_binary_sha256": "cd52e31d5384daaf69f7c3bca9a8db162b994e480ab73ab3e408317b517fbc4f",
+    "registration_sha256": "97c2eac6e08bdf9ecebb9c1661ff9aae5ae882cd9264c5b95b70be46a4826104",
+    "attempts_per_arm": 1,
+    "pair": {
+      "both_accepted": true,
+      "tokens_sky_minus_solo": 151929,
+      "tokens_sky_minus_solo_percent": 90.695,
+      "usd_saving_sky_vs_solo_percent": 57.467,
+      "wall_seconds_sky_minus_solo": 20.95,
+      "wall_sky_minus_solo_percent": 24.483
+    },
+    "worker_transport": "historical Chat to Responses bridge",
+    "source_measurement_sha256": "2e348e06eba4f86f16e4762303c3874ae099adb649ed5bb9209973eb33fb1ac9",
+    "solo": {
+      "accepted": true,
+      "seconds_without_external_grader": 85.57,
+      "ledger_matched": 8,
+      "ledger_metered": 8,
+      "model_calls_in_grader": 0,
+      "delivery_hash_verified": null,
+      "returned_wait_calls": 0,
+      "independent_suites": true,
+      "roles": {
+        "parent": {
+          "calls": 8,
+          "input": 165358,
+          "cached": 144640,
+          "uncached": 20718,
+          "output": 2158,
+          "reasoning_in_output": 241,
+          "cache_write_reported_calls": 8,
+          "observed_cache_write_tokens": 0,
+          "api_usd": 0.07748,
+          "failed_requests": 0
+        }
+      }
+    },
+    "sky": {
+      "accepted": true,
+      "seconds_without_external_grader": 106.52,
+      "ledger_matched": 16,
+      "ledger_metered": 16,
+      "model_calls_in_grader": 0,
+      "delivery_hash_verified": true,
+      "returned_wait_calls": 0,
+      "independent_suites": true,
+      "roles": {
+        "parent": {
+          "calls": 5,
+          "input": 66776,
+          "cached": 60032,
+          "uncached": 6744,
+          "output": 738,
+          "reasoning_in_output": 257,
+          "cache_write_reported_calls": 5,
+          "observed_cache_write_tokens": 0,
+          "api_usd": 0.0268712,
+          "failed_requests": 0
+        },
+        "worker": {
+          "calls": 11,
+          "input": 250399,
+          "cached": 219136,
+          "uncached": 31263,
+          "output": 1532,
+          "reasoning_in_output": 275,
+          "cache_write_reported_calls": 11,
+          "observed_cache_write_tokens": 0,
+          "api_usd": 0.00608366,
+          "failed_requests": 0
+        }
+      }
+    }
+  }
+}

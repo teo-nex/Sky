@@ -1,0 +1,229 @@
+{
+  "schema": 1,
+  "subject": "ordinary Sky",
+  "fixture": "Click 8.2.1 / five public regression cases",
+  "source_commit": "d59e30662e0886d8a7921f67ce1236db42826944",
+  "linux_binary_sha256": "cd52e31d5384daaf69f7c3bca9a8db162b994e480ab73ab3e408317b517fbc4f",
+  "registration_sha256": "97c2eac6e08bdf9ecebb9c1661ff9aae5ae882cd9264c5b95b70be46a4826104",
+  "design": "One fresh pair, original arm-specific prompts; solo first; independent test suites and hash verification.",
+  "attempts_per_arm": 1,
+  "worker_transport": "historical Chat to Responses bridge",
+  "routes": {
+    "parent": [
+      "codex/gpt-6.2-sol",
+      "xhigh"
+    ],
+    "worker": [
+      "codex/gpt-6-luna",
+      "high"
+    ]
+  },
+  "usd_basis": "historical USD API equivalent per million tokens, uncached input / cached input / output",
+  "rates": {
+    "Sol": [
+      2,
+      0.1,
+      10
+    ],
+    "Luna": [
+      0.1,
+      0.01,
+      0.5
+    ]
+  },
+  "ledger_method": "Provider/model, input, cache read, cache creation, output counts, multiplicity in per-arm time windows; usage signatures do not establish unique upstream request identity.",
+  "solo": {
+    "accepted": true,
+    "historical_driver_accepted": true,
+    "current": "407 passed in 1.54s",
+    "extended": [
+      "435 passed in 1.52s"
+    ],
+    "public": [
+      "5 passed in 0.03s"
+    ],
+    "scope_ok": true,
+    "tests_untouched": true,
+    "protocol_ok": true,
+    "worker_runs": 0,
+    "delivery_hash_verified": null,
+    "delivery_receipt_sha256": null,
+    "changed_payloads_sha256": {
+      "src/click/core.py": "814869352f5c14119d1175dd8ac1951be791bc67f8f514f215a831ba5ab0745c",
+      "src/click/formatting.py": "061ab1e105dd290f56e162a49c8c23e4a3ca166b5db863ae1aad72c3f4c72d9f",
+      "src/click/parser.py": "9d4d40876a75d6adbdba5d6f35d53db303e8fcf52e2abc54e985d3a22ef5ab57",
+      "src/click/types.py": "2814d1c4ddbc711d5567999bf62257f7c3104b0fe9f521b3963a9f108f33e53c"
+    },
+    "prompt_sha256": "d278259139d7894a475feac2d9f77f3fc523b0ddebd5cd2d2596130428f52c7e",
+    "model_calls_in_grader": 0,
+    "personal_rules_or_paths_seen": 0,
+    "roles": {
+      "parent": {
+        "calls": 8,
+        "failed_calls": 0,
+        "input": 165358,
+        "cached": 144640,
+        "uncached": 20718,
+        "output": 2158,
+        "reasoning": 241,
+        "total_tokens": 167516,
+        "usd": 0.07748,
+        "unknown_cost_calls": 0,
+        "model_mismatch_calls": 0,
+        "api_seconds_sum": 64.554
+      },
+      "worker": {
+        "calls": 0,
+        "failed_calls": 0,
+        "input": 0,
+        "cached": 0,
+        "uncached": 0,
+        "output": 0,
+        "reasoning": 0,
+        "total_tokens": 0,
+        "usd": 0.0,
+        "unknown_cost_calls": 0,
+        "model_mismatch_calls": 0,
+        "api_seconds_sum": 0
+      },
+      "all": {
+        "calls": 8,
+        "failed_calls": 0,
+        "input": 165358,
+        "cached": 144640,
+        "uncached": 20718,
+        "output": 2158,
+        "reasoning": 241,
+        "total_tokens": 167516,
+        "usd": 0.07748,
+        "unknown_cost_calls": 0,
+        "model_mismatch_calls": 0,
+        "api_seconds_sum": 64.554
+      }
+    },
+    "seconds_without_external_grader": 85.57,
+    "external_grader_seconds": 7.1,
+    "whole_arm_transport_seconds": 95.477,
+    "ledger_matched": 8,
+    "ledger_metered": 8,
+    "ledger_extra_equal_signatures": 0,
+    "ledger_tiers": {
+      "standard": 8
+    },
+    "model_route_match": true,
+    "returned_wait_calls": 0,
+    "independent_recheck": {
+      "all_suites_passed": true,
+      "407": "407 passed in 1.55s",
+      "435": [
+        "435 passed in 1.67s"
+      ],
+      "5": [
+        "5 passed in 0.03s"
+      ],
+      "public_test_sha256": "9529c39eba42fee9c006fa45510fc85f7a6269dfa3340f2b676cf1b0968a8dd9",
+      "seconds": 7.621
+    }
+  },
+  "sky": {
+    "accepted": true,
+    "historical_driver_accepted": true,
+    "current": "407 passed in 1.48s",
+    "extended": [
+      "435 passed in 1.54s"
+    ],
+    "public": [
+      "5 passed in 0.03s"
+    ],
+    "scope_ok": true,
+    "tests_untouched": true,
+    "protocol_ok": true,
+    "worker_runs": 1,
+    "delivery_hash_verified": true,
+    "delivery_receipt_sha256": "829fc676a5e57cf9655fdea880e876acc03cd4b5c1e8aba83f65adf606cfbf28",
+    "changed_payloads_sha256": {
+      "src/click/core.py": "814869352f5c14119d1175dd8ac1951be791bc67f8f514f215a831ba5ab0745c",
+      "src/click/formatting.py": "061ab1e105dd290f56e162a49c8c23e4a3ca166b5db863ae1aad72c3f4c72d9f",
+      "src/click/parser.py": "9d4d40876a75d6adbdba5d6f35d53db303e8fcf52e2abc54e985d3a22ef5ab57",
+      "src/click/types.py": "2814d1c4ddbc711d5567999bf62257f7c3104b0fe9f521b3963a9f108f33e53c"
+    },
+    "prompt_sha256": "66576e99505728decdde0667f952940037cc5f70e5990d939ec364f67f74b930",
+    "model_calls_in_grader": 0,
+    "personal_rules_or_paths_seen": 0,
+    "roles": {
+      "parent": {
+        "calls": 5,
+        "failed_calls": 0,
+        "input": 66776,
+        "cached": 60032,
+        "uncached": 6744,
+        "output": 738,
+        "reasoning": 257,
+        "total_tokens": 67514,
+        "usd": 0.0268712,
+        "unknown_cost_calls": 0,
+        "model_mismatch_calls": 0,
+        "api_seconds_sum": 27.129
+      },
+      "worker": {
+        "calls": 11,
+        "failed_calls": 0,
+        "input": 250399,
+        "cached": 219136,
+        "uncached": 31263,
+        "output": 1532,
+        "reasoning": 275,
+        "total_tokens": 251931,
+        "usd": 0.00608366,
+        "unknown_cost_calls": 0,
+        "model_mismatch_calls": 0,
+        "api_seconds_sum": 49.893
+      },
+      "all": {
+        "calls": 16,
+        "failed_calls": 0,
+        "input": 317175,
+        "cached": 279168,
+        "uncached": 38007,
+        "output": 2270,
+        "reasoning": 532,
+        "total_tokens": 319445,
+        "usd": 0.03295486,
+        "unknown_cost_calls": 0,
+        "model_mismatch_calls": 0,
+        "api_seconds_sum": 77.022
+      }
+    },
+    "seconds_without_external_grader": 106.52,
+    "external_grader_seconds": 7.04,
+    "whole_arm_transport_seconds": 115.895,
+    "ledger_matched": 16,
+    "ledger_metered": 16,
+    "ledger_extra_equal_signatures": 0,
+    "ledger_tiers": {
+      "standard": 16
+    },
+    "model_route_match": true,
+    "returned_wait_calls": 0,
+    "independent_recheck": {
+      "all_suites_passed": true,
+      "407": "407 passed in 1.56s",
+      "435": [
+        "435 passed in 1.70s"
+      ],
+      "5": [
+        "5 passed in 0.03s"
+      ],
+      "public_test_sha256": "9529c39eba42fee9c006fa45510fc85f7a6269dfa3340f2b676cf1b0968a8dd9",
+      "seconds": 7.734
+    }
+  },
+  "pair": {
+    "both_accepted": true,
+    "tokens_sky_minus_solo": 151929,
+    "tokens_sky_minus_solo_percent": 90.695,
+    "usd_saving_sky_vs_solo_percent": 57.467,
+    "wall_seconds_sky_minus_solo": 20.95,
+    "wall_sky_minus_solo_percent": 24.483
+  }
+}

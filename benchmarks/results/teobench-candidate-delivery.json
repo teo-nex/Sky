@@ -1,0 +1,105 @@
+{
+  "A": {
+    "base-easy": {
+      "n": 30,
+      "accepted_both": 24,
+      "parent_gained_pass": 0,
+      "parent_lost_pass": 0,
+      "outer_whitespace_only": 26,
+      "identical_bytes": 4
+    },
+    "timeline": {
+      "n": 1,
+      "accepted_both": 1,
+      "parent_gained_pass": 0,
+      "parent_lost_pass": 0,
+      "same_json_value": 1
+    }
+  },
+  "B": {
+    "base-easy": {
+      "n": 30,
+      "accepted_both": 27,
+      "parent_gained_pass": 0,
+      "parent_lost_pass": 0,
+      "outer_whitespace_only": 28,
+      "identical_bytes": 2
+    },
+    "timeline": {
+      "n": 1,
+      "accepted_both": 1,
+      "parent_gained_pass": 0,
+      "parent_lost_pass": 0,
+      "same_json_value": 1
+    }
+  },
+  "C": {
+    "base-easy": {
+      "n": 30,
+      "accepted_both": 28,
+      "parent_gained_pass": 0,
+      "parent_lost_pass": 0,
+      "outer_whitespace_only": 28,
+      "identical_bytes": 2
+    },
+    "timeline": {
+      "n": 1,
+      "accepted_both": 1,
+      "parent_gained_pass": 0,
+      "parent_lost_pass": 0,
+      "same_json_value": 1
+    }
+  },
+  "D": {
+    "base-easy": {
+      "n": 30,
+      "accepted_both": 29,
+      "parent_gained_pass": 0,
+      "parent_lost_pass": 0,
+      "outer_whitespace_only": 27,
+      "identical_bytes": 3
+    },
+    "timeline": {
+      "n": 1,
+      "accepted_both": 1,
+      "parent_gained_pass": 0,
+      "parent_lost_pass": 0,
+      "same_json_value": 1
+    }
+  },
+  "E": {
+    "base-easy": {
+      "n": 30,
+      "accepted_both": 28,
+      "parent_gained_pass": 0,
+      "parent_lost_pass": 0,
+      "outer_whitespace_only": 27,
+      "identical_bytes": 3
+    },
+    "timeline": {
+      "n": 1,
+      "accepted_both": 1,
+      "parent_gained_pass": 0,
+      "parent_lost_pass": 0,
+      "same_json_value": 1
+    }
+  },
+  "F": {
+    "base-easy": {
+      "n": 30,
+      "accepted_both": 26,
+      "parent_gained_pass": 0,
+      "parent_lost_pass": 0,
+      "outer_whitespace_only": 25,
+      "identical_bytes": 3,
+      "no_candidate": 2
+    },
+    "timeline": {
+      "n": 1,
+      "accepted_both": 1,
+      "parent_gained_pass": 0,
+      "parent_lost_pass": 0,
+      "same_json_value": 1
+    }
+  }
+}

@@ -4,11 +4,13 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Download Sky Beta 4.8.7** for macOS Apple Silicon, Windows x64 or Linux x64. Verify the archive against the published `SHA256SUMS`, then follow the native installation and MCP instructions. [Release packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.7%2Brelease.1) · [Installation and MCP](docs/sky-rs-port.md).
+**Download Sky Beta 4.8.8** for macOS Apple Silicon, Windows x64 or Linux x64. Verify the archive against the published `SHA256SUMS`, then follow the native installation and MCP instructions. [Release packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.8) · [Installation and MCP](docs/sky-rs-port.md).
 
-The final build adds checked glTF animation-track edits. It preserves Responses history while the worker model stays the same and reduces parent calls while waiting for a terminal result. Worker promotion to Terra is experimental. Include a format validator and a check of the requested behavior when generating assets.
+In 4.8.8, the worker can inspect read-only binary inputs in small pages of hex bytes with offsets. This lets it identify a file format from the data in the project. A run started before setup now reports the missing setup even when disk space is low.
 
-On the four Linux Skybench practical tasks, this build and solo Codex both passed all four independent checks. Recorded usage priced at standard API rates totaled $0.10268 for Sky and $0.19386 for solo. Two overloaded parent requests returned no provider usage. Both waits are included in the observed timings. [Benchmark and limitations](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.7%2Brelease.1/BENCHMARK.ru.md).
+Sky 4.8.7 introduced checked glTF animation-track edits. It preserves Responses history while the worker model stays the same and reduces parent calls while waiting for a terminal result. Worker promotion to Terra is experimental. Include a format validator and a check of the requested behavior when generating assets.
+
+On the four Linux Skybench practical tasks, Sky 4.8.7 and solo Codex both passed all four independent checks. Recorded usage priced at standard API rates totaled $0.10268 for Sky and $0.19386 for solo. Two overloaded parent requests returned no provider usage. Both waits are included in the observed timings. [Benchmark and limitations](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.7%2Brelease.1/BENCHMARK.ru.md).
 
 Install in a fresh prefix, configure an engine and sign in to ChatGPT or configure an API gateway. Run `doctor`, then register Sky once with `agent-config --codex`. For other MCP clients use the settings printed by `agent-config`. Open your existing project and ask the agent to use Sky.
 

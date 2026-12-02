@@ -16,8 +16,8 @@ pub(super) fn load(path: &str, bytes: &[u8], budget: &mut Budget) -> R<Value> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     match path.rsplit('.').next() {
         Some("json") => convert(&crate::json::parse(text).map_err(|_| INPUT)?, budget, 0),
-        Some("csv") => table(text, ',', budget),
-        Some("tsv") => table(text, '\t', budget),
+        Some("csv") => list(table(text, ',', budget)?.rows),
+        Some("tsv") => list(table(text, '\t', budget)?.rows),
         _ => Err(INPUT),
     }
 }
@@ -67,7 +67,12 @@ fn convert(v: &J, budget: &mut Budget, depth: usize) -> R<Value> {
 
 // A doubled quote inside a quoted field is literal. Embedded CR/LF and blank
 // fields are preserved. Reject ragged rows, ambiguous headers and stray quotes.
-fn table(text: &str, separator: char, budget: &mut Budget) -> R<Value> {
+pub(super) struct Table {
+    pub(super) headers: Vec<Rc<str>>,
+    pub(super) rows: Vec<Value>,
+}
+
+pub(super) fn table(text: &str, separator: char, budget: &mut Budget) -> R<Table> {
     let mut chars = text.chars().peekable();
     let mut headers: Option<Vec<Rc<str>>> = None;
     let mut rows = Vec::new();
@@ -139,9 +144,6 @@ fn table(text: &str, separator: char, budget: &mut Budget) -> R<Value> {
             headers = Some(fields);
         }
     }
-    if headers.is_none() {
-        return Err(INPUT);
-    }
     budget.cells(rows.len())?;
-    list(rows)
+    Ok(Table { headers: headers.ok_or(INPUT)?, rows })
 }

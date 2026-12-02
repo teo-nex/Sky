@@ -333,7 +333,9 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
         // token directories and data files retain the previous rejection policy.
         let is_lexical_source = is_terminal && seg.is_ascii()
             && seg_lower.rsplit_once('.').map_or(false, |(stem, ext)| {
-                matches!(stem, "tokenize" | "tokenizer" | "tokenization")
+                (matches!(stem, "tokenize" | "tokenizer" | "tokenization")
+                    || matches!(stem.strip_prefix('_').unwrap_or(stem),
+                        "option_tokens" | "syntax_tokens" | "grammar_tokens" | "lexer_tokens" | "parser_tokens"))
                     && SOURCE_EXTS.contains(&ext)
             });
         // An exact Python source name for validation logic is a read-only input.
@@ -778,6 +780,18 @@ mod tests {
             "src/TokenPasswordForm.tsx", "src/PasswordComponents/Form.tsx",
         ] {
             assert!(validate_path_syntax(path, false).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn lexical_modules_remain_scoped_source_files() {
+        for write in [false, true] {
+            for path in ["cli/_option_tokens.py", "src/grammar_tokens.rs", "syntax_tokens.ts"] {
+                assert!(validate_path_syntax(path, write).is_ok(), "{path}");
+            }
+            for path in ["cli/api_tokens.py", "cli/_option_tokens.json", "lexer_tokens/config.py", "secret/grammar_tokens.rs"] {
+                assert!(validate_path_syntax(path, write).is_err(), "{path}");
+            }
         }
     }
 

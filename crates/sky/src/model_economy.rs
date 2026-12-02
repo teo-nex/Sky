@@ -574,7 +574,7 @@ pub(crate) fn tools(schema: &J, messages: &J) -> J {
         .collect();
     if !available.is_empty() {
         let names = J::Array(available.into_iter().map(J::String).collect());
-        let mut discovery = json::parse(r#"{"type":"function","function":{"name":"code_tools","description":"Load optional tool schemas for subsequent turns. code_compute evaluates exact integer formulas and folds over tables.","parameters":{"type":"object","additionalProperties":false,"properties":{"names":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string"}}},"required":["names"]}}}"#).unwrap();
+        let mut discovery = json::parse(r#"{"type":"function","function":{"name":"code_tools","description":"Load optional tool schemas for subsequent turns. code_compute evaluates integer formulas or SQLite queries on scoped CSV/TSV.","parameters":{"type":"object","additionalProperties":false,"properties":{"names":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string"}}},"required":["names"]}}}"#).unwrap();
         if let J::Object(items) = &mut discovery {
             if let Some((_, J::Object(function))) = items.iter_mut().find(|(k, _)| k == "function")
             {

@@ -13,6 +13,8 @@ use crate::tool_protocol::{error_response, error_response_with_message, ok_respo
 
 #[path = "model_compute_input.rs"]
 mod input;
+#[path = "model_compute_sql.rs"]
+mod sql;
 
 type R<T> = Result<T, &'static str>;
 type EvalResult<T> = Result<T, Cow<'static, str>>;
@@ -73,6 +75,7 @@ const MESSAGES: &[&str] = &[
     NUMBERS,
     EMPTY_INDEX,
     BINDING,
+    sql::QUERY, sql::FORM, sql::CELLS, sql::WORK, sql::COLUMNS,
 ];
 
 pub(crate) fn trusted_hint(message: Option<&str>) -> Option<&str> {
@@ -121,6 +124,9 @@ pub(crate) fn dispatch(session: &mut Session, id: &str, args: &J) -> J {
     let mut budget = Budget::new();
     let mut receipt = Vec::new();
     let mut vars = BTreeMap::new();
+    let query = sql::is_query(expr);
+    if query && path.is_none() { return invalid(sql::FORM); }
+    let mut tabular = None;
     if let Some(path) = path {
         if !session.state.selected().iter().any(|grant| grant == path) {
             return error_response(Some(id), "DENIED");
@@ -133,15 +139,18 @@ pub(crate) fn dispatch(session: &mut Session, id: &str, args: &J) -> J {
                 return error_response(Some(id), "INTEGRITY_ERROR");
             }
         };
-        let data = match input::load(path, &snapshot.bytes, &mut budget) {
-            Ok(data) => data,
-            Err(e) => return invalid(e),
-        };
-        vars.insert("data".into(), data);
+        if query {
+            tabular = Some(sql::query(expr, path, &snapshot.bytes, &mut budget));
+        } else {
+            match input::load(path, &snapshot.bytes, &mut budget) {
+                Ok(data) => { vars.insert("data".into(), data); }
+                Err(e) => return invalid(e),
+            }
+        }
         receipt.push(("path".into(), J::String(path.into())));
         receipt.push(("sha256".into(), J::String(snapshot.sha256)));
     }
-    match calculate(expr, vars, &mut budget) {
+    match tabular.map(|r| r.map_err(Cow::Borrowed)).unwrap_or_else(|| calculate(expr, vars, &mut budget)) {
         Ok(value) => {
             receipt.push(("value".into(), value));
             ok_response(id, receipt)
@@ -731,7 +740,7 @@ fn valid_output(v: &J, remaining: &mut usize, depth: usize) -> bool {
 
 pub(crate) fn validate_success(call: &crate::stream_turn::ToolCall, result: &J) -> R<()> {
     let bad = "PROTOCOL_ERROR";
-    let (_, path) = arguments(&call.arguments).map_err(|_| bad)?;
+    let (expr, path) = arguments(&call.arguments).map_err(|_| bad)?;
     let fields = result.as_object().ok_or(bad)?;
     if fields.len() != if path.is_some() { 5 } else { 3 }
         || result.get("id").and_then(J::as_str) != Some(call.id.as_str())
@@ -752,7 +761,8 @@ pub(crate) fn validate_success(call: &crate::stream_turn::ToolCall, result: &J) 
     }
     let value = result.get("value").ok_or(bad)?;
     let mut remaining = MAX_RESULT_ITEMS;
-    if !valid_output(value, &mut remaining, 0) || json::stringify(value).len() > MAX_RESULT_BYTES {
+    let valid = if sql::is_query(expr) { path.is_some() && sql::valid_rows(value) } else { valid_output(value, &mut remaining, 0) };
+    if !valid || json::stringify(value).len() > MAX_RESULT_BYTES {
         return Err(bad);
     }
     Ok(())

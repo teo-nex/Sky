@@ -626,6 +626,9 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
         system_instructions = translated;
         if selective_inputs { system_instructions.push_str(SELECTIVE_INPUT_GUIDANCE); }
     }
+    if draft.inputs.iter().any(|path| path.ends_with(".csv") || path.ends_with(".tsv")) {
+        system_instructions.push_str("\nFor tabular calculations, load code_compute and run a SQLite SELECT over the granted file (path, expr, table data). Compute grouped results in one query when possible and use the returned rows in the deliverable.");
+    }
     system_instructions.push_str("\nFor multi-step numerical results, verify the value with code_compute or an independent calculation before writing. A format check alone cannot verify a number. Batch the first read of existing files you will change, even empty ones, with relevant input reads.");
     #[cfg(feature = "study-post-write-receipt")]
     {

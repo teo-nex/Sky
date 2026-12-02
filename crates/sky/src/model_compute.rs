@@ -13,6 +13,8 @@ use crate::tool_protocol::{error_response, error_response_with_message, ok_respo
 
 #[path = "model_compute_input.rs"]
 mod input;
+#[path = "model_compute_pack.rs"]
+mod packed;
 #[path = "model_compute_sql.rs"]
 mod sql;
 
@@ -75,7 +77,7 @@ const MESSAGES: &[&str] = &[
     NUMBERS,
     EMPTY_INDEX,
     BINDING,
-    sql::QUERY, sql::FORM, sql::CELLS, sql::WORK, sql::COLUMNS,
+    packed::FORM, sql::QUERY, sql::FORM, sql::CELLS, sql::WORK, sql::COLUMNS,
 ];
 
 pub(crate) fn trusted_hint(message: Option<&str>) -> Option<&str> {
@@ -122,6 +124,15 @@ pub(crate) fn dispatch(session: &mut Session, id: &str, args: &J) -> J {
         Err(e) => return invalid(e),
     };
     let mut budget = Budget::new();
+    if packed::requested(expr) {
+        if path.is_some() {
+            return invalid(packed::FORM);
+        }
+        return match packed::pack(expr) {
+            Ok(value) => ok_response(id, vec![("value".into(), value)]),
+            Err(hint) => invalid(hint),
+        };
+    }
     let mut receipt = Vec::new();
     let mut vars = BTreeMap::new();
     let query = sql::is_query(expr);
@@ -761,7 +772,13 @@ pub(crate) fn validate_success(call: &crate::stream_turn::ToolCall, result: &J) 
     }
     let value = result.get("value").ok_or(bad)?;
     let mut remaining = MAX_RESULT_ITEMS;
-    let valid = if sql::is_query(expr) { path.is_some() && sql::valid_rows(value) } else { valid_output(value, &mut remaining, 0) };
+    let valid = if packed::requested(expr) {
+        path.is_none() && packed::pack(expr).as_ref() == Ok(value)
+    } else if sql::is_query(expr) {
+        path.is_some() && sql::valid_rows(value)
+    } else {
+        valid_output(value, &mut remaining, 0)
+    };
     if !valid || json::stringify(value).len() > MAX_RESULT_BYTES {
         return Err(bad);
     }

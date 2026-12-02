@@ -5,6 +5,7 @@ edition = "2024"
 license = "MPL-2.0"
 
 [dependencies]
+base64 = "0.22.1"
 flate2 = "1.1.10"
 ring = "0.17"
 rusqlite = { version = "0.37", features = ["bundled", "hooks", "limits", "extra_check"] }

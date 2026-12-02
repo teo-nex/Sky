@@ -560,6 +560,10 @@ impl<'a> Parser<'a> {
     }
 }
 
+pub(crate) fn parse_project_file(input: &str) -> Result<JsonValue, String> {
+    Parser::bounded(input, crate::patch_text::MAX_BYTES)?.parse()
+}
+
 pub fn parse(input: &str) -> Result<JsonValue, String> {
     Parser::new(input)?.parse()
 }

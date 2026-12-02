@@ -43,7 +43,9 @@
             "cached": 1518592,
             "output": 15725,
             "api_usd": 0.7936352,
-            "reasoning_in_output": 3589
+            "reasoning_in_output": 3589,
+            "known_api_usd": 0.7936352,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 70,
@@ -52,7 +54,9 @@
             "cached": 128896,
             "output": 17111,
             "api_usd": 0.01542306,
-            "reasoning_in_output": 11969
+            "reasoning_in_output": 11969,
+            "known_api_usd": 0.01542306,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -64,7 +68,9 @@
           "reasoning_in_output": 15558,
           "observed_cache_write_tokens": null,
           "cache_write_reported_calls": null,
-          "api_usd": 0.80905826
+          "api_usd": 0.80905826,
+          "known_api_usd": 0.80905826,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.03111763
       },
@@ -84,7 +90,9 @@
             "api_usd": 0.2337936,
             "reasoning_in_output": 9300,
             "cache_write_reported_calls": 48,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.2337936,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -96,7 +104,9 @@
           "reasoning_in_output": 9300,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 48,
-          "api_usd": 0.2337936
+          "api_usd": 0.2337936,
+          "known_api_usd": 0.2337936,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.00779312
       },
@@ -123,7 +133,9 @@
             "api_usd": 0.6302736,
             "reasoning_in_output": 3030,
             "cache_write_reported_calls": 102,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.6302736,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 101,
@@ -134,7 +146,9 @@
             "api_usd": 0.0262773,
             "reasoning_in_output": 19926,
             "cache_write_reported_calls": 101,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.0262773,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -146,7 +160,9 @@
           "reasoning_in_output": 22956,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 203,
-          "api_usd": 0.6565509
+          "api_usd": 0.6565509,
+          "known_api_usd": 0.6565509,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.02735629
       },
@@ -170,7 +186,9 @@
             "api_usd": 0.6231808,
             "reasoning_in_output": 2809,
             "cache_write_reported_calls": 102,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.6231808,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 107,
@@ -181,7 +199,9 @@
             "api_usd": 0.03116252,
             "reasoning_in_output": 28561,
             "cache_write_reported_calls": 107,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.03116252,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -193,7 +213,9 @@
           "reasoning_in_output": 31370,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 209,
-          "api_usd": 0.65434332
+          "api_usd": 0.65434332,
+          "known_api_usd": 0.65434332,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.02423494
       },
@@ -216,7 +238,9 @@
             "api_usd": 0.5879832,
             "reasoning_in_output": 3414,
             "cache_write_reported_calls": 101,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.5879832,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 69,
@@ -227,7 +251,9 @@
             "api_usd": 0.01681326,
             "reasoning_in_output": 15567,
             "cache_write_reported_calls": 69,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.01681326,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -239,7 +265,9 @@
           "reasoning_in_output": 18981,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 170,
-          "api_usd": 0.60479646
+          "api_usd": 0.60479646,
+          "known_api_usd": 0.60479646,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.02159987
       },
@@ -262,7 +290,9 @@
             "reasoning_in_output": 3403,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 102,
-            "api_usd": 0.5987392
+            "api_usd": 0.5987392,
+            "known_api_usd": 0.5987392,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 142,
@@ -273,7 +303,9 @@
             "reasoning_in_output": 30003,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 142,
-            "api_usd": 0.04176492
+            "api_usd": 0.04176492,
+            "known_api_usd": 0.04176492,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -285,9 +317,12 @@
           "reasoning_in_output": 33406,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 244,
-          "api_usd": 0.64050412
+          "api_usd": 0.64050412,
+          "known_api_usd": 0.64050412,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.02208635,
+        "known_api_usd_per_accepted": 0.02208635,
         "compute_calls": 74,
         "compute_errors": 38,
         "actual_mcp_summary_only": {
@@ -295,6 +330,8 @@
             "true": 30
           }
         },
+        "queue_start_utc": "2026-12-01T23:31:59.537177Z",
+        "queue_end_utc": "2026-12-01T23:49:22.485612Z",
         "usage_by_returned_action": {
           "parent.delegate_and_read": {
             "calls": 30,
@@ -302,7 +339,9 @@
             "cached": 320384,
             "uncached": 82345,
             "output": 9779,
-            "usd": 0.2945184
+            "usd": 0.2945184,
+            "known_usd": 0.2945184,
+            "unknown_usage_calls": 0
           },
           "parent.lookup": {
             "calls": 12,
@@ -310,7 +349,9 @@
             "cached": 137472,
             "uncached": 21104,
             "output": 2440,
-            "usd": 0.0803552
+            "usd": 0.0803552,
+            "known_usd": 0.0803552,
+            "unknown_usage_calls": 0
           },
           "parent.no_tool_response": {
             "calls": 30,
@@ -318,7 +359,9 @@
             "cached": 376320,
             "uncached": 38311,
             "output": 2286,
-            "usd": 0.137114
+            "usd": 0.137114,
+            "known_usd": 0.137114,
+            "unknown_usage_calls": 0
           },
           "parent.other_tool_response": {
             "calls": 30,
@@ -326,7 +369,9 @@
             "cached": 324096,
             "uncached": 14806,
             "output": 2473,
-            "usd": 0.0867516
+            "usd": 0.0867516,
+            "known_usd": 0.0867516,
+            "unknown_usage_calls": 0
           },
           "worker.compute": {
             "calls": 74,
@@ -334,7 +379,9 @@
             "cached": 227968,
             "uncached": 58590,
             "output": 27530,
-            "usd": 0.02190368
+            "usd": 0.02190368,
+            "known_usd": 0.02190368,
+            "unknown_usage_calls": 0
           },
           "worker.other_tool_response": {
             "calls": 5,
@@ -342,7 +389,9 @@
             "cached": 7680,
             "uncached": 4564,
             "output": 1460,
-            "usd": 0.0012632000000000001
+            "usd": 0.0012632000000000001,
+            "known_usd": 0.0012632,
+            "unknown_usage_calls": 0
           },
           "worker.read": {
             "calls": 33,
@@ -350,7 +399,9 @@
             "cached": 5248,
             "uncached": 69219,
             "output": 3608,
-            "usd": 0.00877838
+            "usd": 0.00877838,
+            "known_usd": 0.00877838,
+            "unknown_usage_calls": 0
           },
           "worker.write_or_verify": {
             "calls": 30,
@@ -358,7 +409,9 @@
             "cached": 56576,
             "uncached": 37069,
             "output": 11094,
-            "usd": 0.00981966
+            "usd": 0.00981966,
+            "known_usd": 0.00981966,
+            "unknown_usage_calls": 0
           }
         },
         "first_local_exec": {
@@ -404,6 +457,7 @@
             "less_expensive": [
               "C06"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "C06"
             ],
@@ -460,6 +514,7 @@
               "T02",
               "T05"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "C04",
               "C06",
@@ -527,6 +582,7 @@
               "T05",
               "T06"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "C05",
               "C06",
@@ -599,6 +655,7 @@
               "T05",
               "T06"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "C05",
               "D03",
@@ -644,6 +701,7 @@
               "T05",
               "T06"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "C03",
               "C04",
@@ -692,6 +750,86 @@
               "T05",
               "T06"
             ]
+          },
+          "F": {
+            "now_pass": [
+              "D06",
+              "R05",
+              "T05"
+            ],
+            "now_fail": [],
+            "less_expensive": [
+              "C02",
+              "C04",
+              "C06",
+              "D01",
+              "D03",
+              "D04",
+              "D05",
+              "D06",
+              "R03",
+              "R04",
+              "R06",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T04",
+              "T05",
+              "T06"
+            ],
+            "cost_indeterminate": [
+              "R05"
+            ],
+            "faster": [
+              "C03",
+              "C05",
+              "D02",
+              "D04",
+              "R04",
+              "R05",
+              "R06",
+              "S01",
+              "S03",
+              "S04",
+              "S05",
+              "T02",
+              "T03",
+              "T04",
+              "T06"
+            ],
+            "both_accepted": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D05",
+              "R01",
+              "R02",
+              "R03",
+              "R04",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T04",
+              "T06"
+            ]
           }
         }
       },
@@ -715,7 +853,9 @@
             "reasoning_in_output": 3362,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 103,
-            "api_usd": 0.7001
+            "api_usd": 0.7001,
+            "known_api_usd": 0.7001,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 70,
@@ -726,7 +866,9 @@
             "reasoning_in_output": 15721,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 70,
-            "api_usd": 0.02210888
+            "api_usd": 0.02210888,
+            "known_api_usd": 0.02210888,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -738,9 +880,12 @@
           "reasoning_in_output": 19083,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 173,
-          "api_usd": 0.72220888
+          "api_usd": 0.72220888,
+          "known_api_usd": 0.72220888,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.02579317,
+        "known_api_usd_per_accepted": 0.02579317,
         "compute_calls": 0,
         "compute_errors": 0,
         "actual_mcp_summary_only": {
@@ -752,6 +897,8 @@
             "true": 1
           }
         },
+        "queue_start_utc": "2026-12-01T23:58:21.954201Z",
+        "queue_end_utc": "2026-12-02T00:07:13.721815Z",
         "usage_by_returned_action": {
           "parent.delegate_and_read": {
             "calls": 31,
@@ -759,7 +906,9 @@
             "cached": 333952,
             "uncached": 82235,
             "output": 10141,
-            "usd": 0.2992752
+            "usd": 0.2992752,
+            "known_usd": 0.2992752,
+            "unknown_usage_calls": 0
           },
           "parent.lookup": {
             "calls": 12,
@@ -767,7 +916,9 @@
             "cached": 125696,
             "uncached": 33031,
             "output": 2255,
-            "usd": 0.1011816
+            "usd": 0.1011816,
+            "known_usd": 0.1011816,
+            "unknown_usage_calls": 0
           },
           "parent.no_tool_response": {
             "calls": 30,
@@ -775,7 +926,9 @@
             "cached": 366080,
             "uncached": 48906,
             "output": 2102,
-            "usd": 0.15544
+            "usd": 0.15544,
+            "known_usd": 0.15544,
+            "unknown_usage_calls": 0
           },
           "parent.other_tool_response": {
             "calls": 30,
@@ -783,7 +936,9 @@
             "cached": 293632,
             "uncached": 45270,
             "output": 2430,
-            "usd": 0.1442032
+            "usd": 0.1442032,
+            "known_usd": 0.1442032,
+            "unknown_usage_calls": 0
           },
           "worker.other_tool_response": {
             "calls": 5,
@@ -791,7 +946,9 @@
             "cached": 3456,
             "uncached": 7795,
             "output": 4845,
-            "usd": 0.00323656
+            "usd": 0.00323656,
+            "known_usd": 0.00323656,
+            "unknown_usage_calls": 0
           },
           "worker.read": {
             "calls": 34,
@@ -799,7 +956,9 @@
             "cached": 1792,
             "uncached": 67496,
             "output": 2829,
-            "usd": 0.00818202
+            "usd": 0.00818202,
+            "known_usd": 0.00818202,
+            "unknown_usage_calls": 0
           },
           "worker.write_or_verify": {
             "calls": 31,
@@ -807,7 +966,9 @@
             "cached": 42240,
             "uncached": 35429,
             "output": 13450,
-            "usd": 0.0106903
+            "usd": 0.0106903,
+            "known_usd": 0.0106903,
+            "unknown_usage_calls": 0
           }
         },
         "first_local_exec": {
@@ -852,6 +1013,7 @@
             "less_expensive": [
               "C06"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "C06"
             ],
@@ -898,6 +1060,7 @@
               "R05",
               "S02"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "C02",
               "C04",
@@ -963,6 +1126,7 @@
               "S06",
               "T04"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "C02",
               "C06",
@@ -1034,6 +1198,7 @@
               "T03",
               "T04"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "C02",
               "D01",
@@ -1068,6 +1233,7 @@
               "T03",
               "T04"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "C01",
               "C02",
@@ -1114,7 +1280,647 @@
               "T05",
               "T06"
             ]
+          },
+          "F": {
+            "now_pass": [
+              "R05",
+              "T05"
+            ],
+            "now_fail": [],
+            "less_expensive": [
+              "C01",
+              "C04",
+              "C06",
+              "D01",
+              "D03",
+              "R01",
+              "R02",
+              "R03",
+              "R04",
+              "R06",
+              "S02",
+              "T04"
+            ],
+            "cost_indeterminate": [
+              "R05"
+            ],
+            "faster": [
+              "C06",
+              "D01",
+              "R01",
+              "R04",
+              "R05",
+              "R06",
+              "S01",
+              "S02",
+              "S03",
+              "T02",
+              "T06"
+            ],
+            "both_accepted": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D05",
+              "R01",
+              "R02",
+              "R03",
+              "R04",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T04",
+              "T06"
+            ]
           }
+        }
+      },
+      "F": {
+        "n": 30,
+        "strict_accepted": 26,
+        "failed_ids": [
+          "R05",
+          "R06",
+          "D06",
+          "T05"
+        ],
+        "median_seconds": 44.6764,
+        "sum_seconds": 1982.4991,
+        "queue_wall_seconds": 866.789,
+        "roles": {
+          "parent": {
+            "calls": 102,
+            "input": 1314252,
+            "uncached": 204876,
+            "cached": 1109376,
+            "output": 16578,
+            "reasoning_in_output": 3507,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 102,
+            "api_usd": 0.6864696,
+            "known_api_usd": 0.6864696,
+            "unknown_usage_calls": 0
+          },
+          "worker": {
+            "calls": 112,
+            "input": 368960,
+            "uncached": 156224,
+            "cached": 212736,
+            "output": 29789,
+            "reasoning_in_output": 18864,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 111,
+            "api_usd": null,
+            "known_api_usd": 0.03264426,
+            "unknown_usage_calls": 1
+          }
+        },
+        "total": {
+          "calls": 214,
+          "input": 1683212,
+          "uncached": 361100,
+          "cached": 1322112,
+          "output": 46367,
+          "reasoning_in_output": 22371,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 213,
+          "api_usd": null,
+          "known_api_usd": 0.71911386,
+          "unknown_usage_calls": 1
+        },
+        "api_usd_per_accepted": null,
+        "known_api_usd_per_accepted": 0.02765823,
+        "compute_calls": 47,
+        "compute_errors": 30,
+        "actual_mcp_summary_only": {
+          "sky_run": {
+            "true": 30
+          }
+        },
+        "queue_start_utc": "2026-12-02T09:53:43.756282Z",
+        "queue_end_utc": "2026-12-02T10:08:10.544977Z",
+        "usage_by_returned_action": {
+          "parent.delegate": {
+            "calls": 2,
+            "input": 26138,
+            "cached": 20480,
+            "uncached": 5658,
+            "output": 620,
+            "usd": 0.019563999999999998,
+            "known_usd": 0.019564,
+            "unknown_usage_calls": 0
+          },
+          "parent.delegate_and_read": {
+            "calls": 28,
+            "input": 376068,
+            "cached": 296704,
+            "uncached": 79364,
+            "output": 9076,
+            "usd": 0.27915840000000003,
+            "known_usd": 0.2791584,
+            "unknown_usage_calls": 0
+          },
+          "parent.lookup": {
+            "calls": 12,
+            "input": 158489,
+            "cached": 136960,
+            "uncached": 21529,
+            "output": 2415,
+            "usd": 0.080904,
+            "known_usd": 0.080904,
+            "unknown_usage_calls": 0
+          },
+          "parent.no_tool_response": {
+            "calls": 30,
+            "input": 414655,
+            "cached": 376832,
+            "uncached": 37823,
+            "output": 2394,
+            "usd": 0.1372692,
+            "known_usd": 0.1372692,
+            "unknown_usage_calls": 0
+          },
+          "parent.other_tool_response": {
+            "calls": 30,
+            "input": 338902,
+            "cached": 278400,
+            "uncached": 60502,
+            "output": 2073,
+            "usd": 0.169574,
+            "known_usd": 0.169574,
+            "unknown_usage_calls": 0
+          },
+          "worker.compute": {
+            "calls": 47,
+            "input": 210797,
+            "cached": 166144,
+            "uncached": 44653,
+            "output": 20254,
+            "usd": 0.01625374,
+            "known_usd": 0.01625374,
+            "unknown_usage_calls": 0
+          },
+          "worker.native_error_without_wire_receipt": {
+            "calls": 1,
+            "input": null,
+            "cached": null,
+            "uncached": null,
+            "output": null,
+            "usd": null,
+            "known_usd": null,
+            "unknown_usage_calls": 1
+          },
+          "worker.other_tool_response": {
+            "calls": 3,
+            "input": 7575,
+            "cached": 4224,
+            "uncached": 3351,
+            "output": 235,
+            "usd": 0.00049484,
+            "known_usd": 0.00049484,
+            "unknown_usage_calls": 0
+          },
+          "worker.read": {
+            "calls": 33,
+            "input": 72622,
+            "cached": 3840,
+            "uncached": 68782,
+            "output": 2816,
+            "usd": 0.0083246,
+            "known_usd": 0.0083246,
+            "unknown_usage_calls": 0
+          },
+          "worker.write_or_verify": {
+            "calls": 28,
+            "input": 77966,
+            "cached": 38528,
+            "uncached": 39438,
+            "output": 6484,
+            "usd": 0.00757108,
+            "known_usd": 0.00757108,
+            "unknown_usage_calls": 0
+          }
+        },
+        "first_local_exec": {
+          "observed_initial_local_exec": 30,
+          "usd": 0.169574,
+          "min_js_bytes": 53,
+          "max_js_bytes": 98,
+          "next_request_acquired_handoff_marker_and_tool_output": 30
+        },
+        "paired_change": {
+          "solo": {
+            "both_accepted": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D05",
+              "R01",
+              "R02",
+              "R03",
+              "R04",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T04",
+              "T06"
+            ],
+            "less_expensive": [
+              "C06"
+            ],
+            "cost_indeterminate": [],
+            "faster": [
+              "C06"
+            ],
+            "now_pass": [],
+            "now_fail": [
+              "D06",
+              "R05",
+              "R06",
+              "T05"
+            ]
+          },
+          "C": {
+            "both_accepted": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "R01",
+              "R02",
+              "R03",
+              "R04",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T04",
+              "T06"
+            ],
+            "less_expensive": [
+              "C02",
+              "C06",
+              "D01",
+              "D02",
+              "S01",
+              "S06",
+              "T03"
+            ],
+            "cost_indeterminate": [
+              "R05"
+            ],
+            "faster": [
+              "C02",
+              "C04",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "R02",
+              "R03",
+              "S02",
+              "S06",
+              "T01",
+              "T03"
+            ],
+            "now_pass": [
+              "D05"
+            ],
+            "now_fail": [
+              "D06",
+              "R05",
+              "T05"
+            ]
+          },
+          "B": {
+            "both_accepted": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D05",
+              "R01",
+              "R02",
+              "R03",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T04",
+              "T06"
+            ],
+            "less_expensive": [
+              "C02",
+              "C06",
+              "D01",
+              "D02",
+              "S05",
+              "S06",
+              "T01",
+              "T03"
+            ],
+            "cost_indeterminate": [
+              "R05"
+            ],
+            "faster": [
+              "C02",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "R01",
+              "R03",
+              "S02",
+              "S03",
+              "S05",
+              "S06",
+              "T01",
+              "T05"
+            ],
+            "now_pass": [
+              "R04"
+            ],
+            "now_fail": [
+              "R05",
+              "T05"
+            ]
+          },
+          "previous": {
+            "both_accepted": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D05",
+              "R01",
+              "R02",
+              "R03",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T04",
+              "T06"
+            ],
+            "less_expensive": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D04",
+              "D05",
+              "R02",
+              "S01",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T05"
+            ],
+            "cost_indeterminate": [
+              "R05"
+            ],
+            "faster": [
+              "C01",
+              "C02",
+              "C05",
+              "D01",
+              "D03",
+              "R01",
+              "R02",
+              "R03",
+              "S01",
+              "S02",
+              "S05",
+              "S06",
+              "T05"
+            ],
+            "now_pass": [
+              "R04"
+            ],
+            "now_fail": [
+              "T05"
+            ]
+          },
+          "D": {
+            "now_pass": [],
+            "now_fail": [
+              "D06",
+              "R05",
+              "T05"
+            ],
+            "less_expensive": [
+              "C01",
+              "C03",
+              "C05",
+              "D02",
+              "R01",
+              "R02",
+              "T03"
+            ],
+            "cost_indeterminate": [
+              "R05"
+            ],
+            "faster": [
+              "C01",
+              "C02",
+              "C04",
+              "C06",
+              "D01",
+              "D03",
+              "D05",
+              "D06",
+              "R01",
+              "R02",
+              "R03",
+              "S02",
+              "S06",
+              "T01",
+              "T05"
+            ],
+            "both_accepted": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D05",
+              "R01",
+              "R02",
+              "R03",
+              "R04",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T04",
+              "T06"
+            ]
+          },
+          "E": {
+            "now_pass": [],
+            "now_fail": [
+              "R05",
+              "T05"
+            ],
+            "less_expensive": [
+              "C02",
+              "C03",
+              "C05",
+              "D02",
+              "D04",
+              "D05",
+              "D06",
+              "S01",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T05",
+              "T06"
+            ],
+            "cost_indeterminate": [
+              "R05"
+            ],
+            "faster": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "D02",
+              "D03",
+              "D04",
+              "D05",
+              "D06",
+              "R02",
+              "R03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T03",
+              "T04",
+              "T05"
+            ],
+            "both_accepted": [
+              "C01",
+              "C02",
+              "C03",
+              "C04",
+              "C05",
+              "C06",
+              "D01",
+              "D02",
+              "D03",
+              "D04",
+              "D05",
+              "R01",
+              "R02",
+              "R03",
+              "R04",
+              "S01",
+              "S02",
+              "S03",
+              "S04",
+              "S05",
+              "S06",
+              "T01",
+              "T02",
+              "T03",
+              "T04",
+              "T06"
+            ]
+          }
+        },
+        "aggregate_cost_vs": {
+          "previous": "undetermined",
+          "solo": "higher",
+          "A": "higher",
+          "B": "higher",
+          "C": "higher",
+          "D": "higher",
+          "E": "undetermined"
         }
       }
     },
@@ -1133,7 +1939,9 @@
             "cached": 45568,
             "output": 611,
             "api_usd": 0.0296688,
-            "reasoning_in_output": 67
+            "reasoning_in_output": 67,
+            "known_api_usd": 0.0296688,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 4,
@@ -1142,7 +1950,9 @@
             "cached": 8576,
             "output": 1111,
             "api_usd": 0.00103696,
-            "reasoning_in_output": 782
+            "reasoning_in_output": 782,
+            "known_api_usd": 0.00103696,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -1154,7 +1964,9 @@
           "reasoning_in_output": 849,
           "observed_cache_write_tokens": null,
           "cache_write_reported_calls": null,
-          "api_usd": 0.03070576
+          "api_usd": 0.03070576,
+          "known_api_usd": 0.03070576,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.03070576
       },
@@ -1174,7 +1986,9 @@
             "api_usd": 0.0060808,
             "reasoning_in_output": 146,
             "cache_write_reported_calls": 1,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.0060808,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -1186,7 +2000,9 @@
           "reasoning_in_output": 146,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 1,
-          "api_usd": 0.0060808
+          "api_usd": 0.0060808,
+          "known_api_usd": 0.0060808,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.0060808
       },
@@ -1206,7 +2022,9 @@
             "api_usd": 0.0305872,
             "reasoning_in_output": 768,
             "cache_write_reported_calls": 4,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.0305872,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 6,
@@ -1217,7 +2035,9 @@
             "api_usd": 0.00164032,
             "reasoning_in_output": 1057,
             "cache_write_reported_calls": 6,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.00164032,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -1229,7 +2049,9 @@
           "reasoning_in_output": 1825,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 10,
-          "api_usd": 0.03222752
+          "api_usd": 0.03222752,
+          "known_api_usd": 0.03222752,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.03222752
       },
@@ -1249,7 +2071,9 @@
             "api_usd": 0.0440488,
             "reasoning_in_output": 880,
             "cache_write_reported_calls": 4,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.0440488,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 4,
@@ -1260,7 +2084,9 @@
             "api_usd": 0.00118156,
             "reasoning_in_output": 778,
             "cache_write_reported_calls": 4,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.00118156,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -1272,7 +2098,9 @@
           "reasoning_in_output": 1658,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 8,
-          "api_usd": 0.04523036
+          "api_usd": 0.04523036,
+          "known_api_usd": 0.04523036,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.04523036
       },
@@ -1292,7 +2120,9 @@
             "api_usd": 0.0189752,
             "reasoning_in_output": 28,
             "cache_write_reported_calls": 3,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.0189752,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 3,
@@ -1303,7 +2133,9 @@
             "api_usd": 0.00084712,
             "reasoning_in_output": 832,
             "cache_write_reported_calls": 3,
-            "observed_cache_write_tokens": 0
+            "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.00084712,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -1315,7 +2147,9 @@
           "reasoning_in_output": 860,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 6,
-          "api_usd": 0.01982232
+          "api_usd": 0.01982232,
+          "known_api_usd": 0.01982232,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.01982232
       },
@@ -1336,7 +2170,9 @@
             "reasoning_in_output": 45,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 3,
-            "api_usd": 0.0191952
+            "api_usd": 0.0191952,
+            "known_api_usd": 0.0191952,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 3,
@@ -1347,7 +2183,9 @@
             "reasoning_in_output": 722,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 3,
-            "api_usd": 0.00107384
+            "api_usd": 0.00107384,
+            "known_api_usd": 0.00107384,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -1359,9 +2197,12 @@
           "reasoning_in_output": 767,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 6,
-          "api_usd": 0.02026904
+          "api_usd": 0.02026904,
+          "known_api_usd": 0.02026904,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.02026904,
+        "known_api_usd_per_accepted": 0.02026904,
         "compute_calls": 0,
         "compute_errors": 0,
         "actual_mcp_summary_only": {
@@ -1369,6 +2210,8 @@
             "true": 1
           }
         },
+        "queue_start_utc": "2026-12-01T23:31:59.536053Z",
+        "queue_end_utc": "2026-12-01T23:32:58.499928Z",
         "usage_by_returned_action": {
           "parent.delegate_and_read": {
             "calls": 1,
@@ -1376,7 +2219,9 @@
             "cached": 11904,
             "uncached": 2057,
             "output": 285,
-            "usd": 0.0081544
+            "usd": 0.0081544,
+            "known_usd": 0.0081544,
+            "unknown_usage_calls": 0
           },
           "parent.no_tool_response": {
             "calls": 1,
@@ -1384,7 +2229,9 @@
             "cached": 11904,
             "uncached": 2531,
             "output": 285,
-            "usd": 0.0091024
+            "usd": 0.0091024,
+            "known_usd": 0.0091024,
+            "unknown_usage_calls": 0
           },
           "parent.other_tool_response": {
             "calls": 1,
@@ -1392,7 +2239,9 @@
             "cached": 11904,
             "uncached": 54,
             "output": 64,
-            "usd": 0.0019384
+            "usd": 0.0019384,
+            "known_usd": 0.0019384,
+            "unknown_usage_calls": 0
           },
           "worker.other_tool_response": {
             "calls": 1,
@@ -1400,7 +2249,9 @@
             "cached": 1792,
             "uncached": 1370,
             "output": 654,
-            "usd": 0.00048192
+            "usd": 0.00048192,
+            "known_usd": 0.00048192,
+            "unknown_usage_calls": 0
           },
           "worker.read": {
             "calls": 1,
@@ -1408,7 +2259,9 @@
             "cached": 0,
             "uncached": 1960,
             "output": 62,
-            "usd": 0.000227
+            "usd": 0.000227,
+            "known_usd": 0.000227,
+            "unknown_usage_calls": 0
           },
           "worker.write_or_verify": {
             "calls": 1,
@@ -1416,7 +2269,9 @@
             "cached": 3072,
             "uncached": 522,
             "output": 564,
-            "usd": 0.00036492
+            "usd": 0.00036492,
+            "known_usd": 0.00036492,
+            "unknown_usage_calls": 0
           }
         },
         "paired_change": {
@@ -1425,6 +2280,7 @@
               "event-timeline"
             ],
             "less_expensive": [],
+            "cost_indeterminate": [],
             "faster": [],
             "now_pass": [],
             "now_fail": []
@@ -1434,6 +2290,7 @@
               "event-timeline"
             ],
             "less_expensive": [],
+            "cost_indeterminate": [],
             "faster": [],
             "now_pass": [],
             "now_fail": []
@@ -1445,6 +2302,7 @@
             "less_expensive": [
               "event-timeline"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "event-timeline"
             ],
@@ -1458,6 +2316,7 @@
             "less_expensive": [
               "event-timeline"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "event-timeline"
             ],
@@ -1470,9 +2329,22 @@
             "less_expensive": [
               "event-timeline"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "event-timeline"
             ],
+            "both_accepted": [
+              "event-timeline"
+            ]
+          },
+          "F": {
+            "now_pass": [],
+            "now_fail": [],
+            "less_expensive": [
+              "event-timeline"
+            ],
+            "cost_indeterminate": [],
+            "faster": [],
             "both_accepted": [
               "event-timeline"
             ]
@@ -1496,7 +2368,9 @@
             "reasoning_in_output": 742,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 4,
-            "api_usd": 0.039122
+            "api_usd": 0.039122,
+            "known_api_usd": 0.039122,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 5,
@@ -1507,7 +2381,9 @@
             "reasoning_in_output": 1596,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 5,
-            "api_usd": 0.00235654
+            "api_usd": 0.00235654,
+            "known_api_usd": 0.00235654,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -1519,9 +2395,12 @@
           "reasoning_in_output": 2338,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 9,
-          "api_usd": 0.04147854
+          "api_usd": 0.04147854,
+          "known_api_usd": 0.04147854,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.04147854,
+        "known_api_usd_per_accepted": 0.04147854,
         "compute_calls": 0,
         "compute_errors": 0,
         "actual_mcp_summary_only": {
@@ -1532,6 +2411,8 @@
             "true": 1
           }
         },
+        "queue_start_utc": "2026-12-01T23:58:21.955985Z",
+        "queue_end_utc": "2026-12-02T00:00:22.742516Z",
         "usage_by_returned_action": {
           "parent.delegate_and_read": {
             "calls": 2,
@@ -1539,7 +2420,9 @@
             "cached": 21504,
             "uncached": 6954,
             "output": 1244,
-            "usd": 0.0284984
+            "usd": 0.0284984,
+            "known_usd": 0.0284984,
+            "unknown_usage_calls": 0
           },
           "parent.no_tool_response": {
             "calls": 1,
@@ -1547,7 +2430,9 @@
             "cached": 13952,
             "uncached": 1850,
             "output": 346,
-            "usd": 0.0085552
+            "usd": 0.0085552,
+            "known_usd": 0.0085552,
+            "unknown_usage_calls": 0
           },
           "parent.other_tool_response": {
             "calls": 1,
@@ -1555,7 +2440,9 @@
             "cached": 11904,
             "uncached": 54,
             "output": 77,
-            "usd": 0.0020684
+            "usd": 0.0020684,
+            "known_usd": 0.0020684,
+            "unknown_usage_calls": 0
           },
           "worker.other_tool_response": {
             "calls": 1,
@@ -1563,7 +2450,9 @@
             "cached": 0,
             "uncached": 3092,
             "output": 1111,
-            "usd": 0.0008647
+            "usd": 0.0008647,
+            "known_usd": 0.0008647,
+            "unknown_usage_calls": 0
           },
           "worker.read": {
             "calls": 2,
@@ -1571,7 +2460,9 @@
             "cached": 0,
             "uncached": 3850,
             "output": 138,
-            "usd": 0.000454
+            "usd": 0.000454,
+            "known_usd": 0.000454,
+            "unknown_usage_calls": 0
           },
           "worker.write_or_verify": {
             "calls": 2,
@@ -1579,7 +2470,9 @@
             "cached": 2944,
             "uncached": 3804,
             "output": 1256,
-            "usd": 0.00103784
+            "usd": 0.00103784,
+            "known_usd": 0.00103784,
+            "unknown_usage_calls": 0
           }
         },
         "paired_change": {
@@ -1588,6 +2481,7 @@
               "event-timeline"
             ],
             "less_expensive": [],
+            "cost_indeterminate": [],
             "faster": [],
             "now_pass": [],
             "now_fail": []
@@ -1597,6 +2491,7 @@
               "event-timeline"
             ],
             "less_expensive": [],
+            "cost_indeterminate": [],
             "faster": [],
             "now_pass": [],
             "now_fail": []
@@ -1608,6 +2503,7 @@
             "less_expensive": [
               "event-timeline"
             ],
+            "cost_indeterminate": [],
             "faster": [],
             "now_pass": [],
             "now_fail": []
@@ -1617,6 +2513,7 @@
               "event-timeline"
             ],
             "less_expensive": [],
+            "cost_indeterminate": [],
             "faster": [],
             "now_pass": [],
             "now_fail": []
@@ -1625,7 +2522,206 @@
             "now_pass": [],
             "now_fail": [],
             "less_expensive": [],
+            "cost_indeterminate": [],
             "faster": [],
+            "both_accepted": [
+              "event-timeline"
+            ]
+          },
+          "F": {
+            "now_pass": [],
+            "now_fail": [],
+            "less_expensive": [],
+            "cost_indeterminate": [],
+            "faster": [],
+            "both_accepted": [
+              "event-timeline"
+            ]
+          }
+        }
+      },
+      "F": {
+        "n": 1,
+        "strict_accepted": 1,
+        "failed_ids": [],
+        "median_seconds": 41.5007,
+        "sum_seconds": 41.5007,
+        "queue_wall_seconds": 43.976,
+        "roles": {
+          "parent": {
+            "calls": 3,
+            "input": 40468,
+            "uncached": 14612,
+            "cached": 25856,
+            "output": 644,
+            "reasoning_in_output": 54,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 3,
+            "api_usd": 0.0382496,
+            "known_api_usd": 0.0382496,
+            "unknown_usage_calls": 0
+          },
+          "worker": {
+            "calls": 2,
+            "input": 5248,
+            "uncached": 3328,
+            "cached": 1920,
+            "output": 733,
+            "reasoning_in_output": 426,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 2,
+            "api_usd": 0.0007185,
+            "known_api_usd": 0.0007185,
+            "unknown_usage_calls": 0
+          }
+        },
+        "total": {
+          "calls": 5,
+          "input": 45716,
+          "uncached": 17940,
+          "cached": 27776,
+          "output": 1377,
+          "reasoning_in_output": 480,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 5,
+          "api_usd": 0.0389681,
+          "known_api_usd": 0.0389681,
+          "unknown_usage_calls": 0
+        },
+        "api_usd_per_accepted": 0.0389681,
+        "known_api_usd_per_accepted": 0.0389681,
+        "compute_calls": 0,
+        "compute_errors": 0,
+        "actual_mcp_summary_only": {
+          "sky_run": {
+            "true": 1
+          }
+        },
+        "queue_start_utc": "2026-12-02T09:53:43.755742Z",
+        "queue_end_utc": "2026-12-02T09:54:27.731936Z",
+        "usage_by_returned_action": {
+          "parent.delegate_and_read": {
+            "calls": 1,
+            "input": 14017,
+            "cached": 11904,
+            "uncached": 2113,
+            "output": 241,
+            "usd": 0.0078264,
+            "known_usd": 0.0078264,
+            "unknown_usage_calls": 0
+          },
+          "parent.no_tool_response": {
+            "calls": 1,
+            "input": 14493,
+            "cached": 13952,
+            "uncached": 541,
+            "output": 285,
+            "usd": 0.0053272,
+            "known_usd": 0.0053272,
+            "unknown_usage_calls": 0
+          },
+          "parent.other_tool_response": {
+            "calls": 1,
+            "input": 11958,
+            "cached": 0,
+            "uncached": 11958,
+            "output": 118,
+            "usd": 0.025096,
+            "known_usd": 0.025096,
+            "unknown_usage_calls": 0
+          },
+          "worker.read": {
+            "calls": 1,
+            "input": 2023,
+            "cached": 0,
+            "uncached": 2023,
+            "output": 62,
+            "usd": 0.0002333,
+            "known_usd": 0.0002333,
+            "unknown_usage_calls": 0
+          },
+          "worker.write_or_verify": {
+            "calls": 1,
+            "input": 3225,
+            "cached": 1920,
+            "uncached": 1305,
+            "output": 671,
+            "usd": 0.0004852,
+            "known_usd": 0.0004852,
+            "unknown_usage_calls": 0
+          }
+        },
+        "paired_change": {
+          "solo": {
+            "both_accepted": [
+              "event-timeline"
+            ],
+            "less_expensive": [],
+            "cost_indeterminate": [],
+            "faster": [],
+            "now_pass": [],
+            "now_fail": []
+          },
+          "C": {
+            "both_accepted": [
+              "event-timeline"
+            ],
+            "less_expensive": [],
+            "cost_indeterminate": [],
+            "faster": [
+              "event-timeline"
+            ],
+            "now_pass": [],
+            "now_fail": []
+          },
+          "B": {
+            "both_accepted": [
+              "event-timeline"
+            ],
+            "less_expensive": [
+              "event-timeline"
+            ],
+            "cost_indeterminate": [],
+            "faster": [
+              "event-timeline"
+            ],
+            "now_pass": [],
+            "now_fail": []
+          },
+          "previous": {
+            "both_accepted": [
+              "event-timeline"
+            ],
+            "less_expensive": [],
+            "cost_indeterminate": [],
+            "faster": [
+              "event-timeline"
+            ],
+            "now_pass": [],
+            "now_fail": []
+          },
+          "D": {
+            "now_pass": [],
+            "now_fail": [],
+            "less_expensive": [],
+            "cost_indeterminate": [],
+            "faster": [
+              "event-timeline"
+            ],
+            "both_accepted": [
+              "event-timeline"
+            ]
+          },
+          "E": {
+            "now_pass": [],
+            "now_fail": [],
+            "less_expensive": [
+              "event-timeline"
+            ],
+            "cost_indeterminate": [],
+            "faster": [
+              "event-timeline"
+            ],
             "both_accepted": [
               "event-timeline"
             ]
@@ -1650,7 +2746,9 @@
             "reasoning_in_output": 441,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 3,
-            "api_usd": 0.0101292
+            "api_usd": 0.0101292,
+            "known_api_usd": 0.0101292,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -1662,7 +2760,9 @@
           "reasoning_in_output": 441,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 3,
-          "api_usd": 0.0101292
+          "api_usd": 0.0101292,
+          "known_api_usd": 0.0101292,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.0033764
       },
@@ -1682,7 +2782,9 @@
             "reasoning_in_output": 144,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 9,
-            "api_usd": 0.049438
+            "api_usd": 0.049438,
+            "known_api_usd": 0.049438,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 10,
@@ -1693,7 +2795,9 @@
             "reasoning_in_output": 469,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 10,
-            "api_usd": 0.00138522
+            "api_usd": 0.00138522,
+            "known_api_usd": 0.00138522,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -1705,7 +2809,9 @@
           "reasoning_in_output": 613,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 19,
-          "api_usd": 0.05082322
+          "api_usd": 0.05082322,
+          "known_api_usd": 0.05082322,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.01694107
       },
@@ -1725,7 +2831,9 @@
             "reasoning_in_output": 399,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 9,
-            "api_usd": 0.0559576
+            "api_usd": 0.0559576,
+            "known_api_usd": 0.0559576,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 9,
@@ -1736,7 +2844,9 @@
             "reasoning_in_output": 922,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 9,
-            "api_usd": 0.00189242
+            "api_usd": 0.00189242,
+            "known_api_usd": 0.00189242,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -1748,7 +2858,9 @@
           "reasoning_in_output": 1321,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 18,
-          "api_usd": 0.05785002
+          "api_usd": 0.05785002,
+          "known_api_usd": 0.05785002,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.01928334
       },
@@ -1769,7 +2881,9 @@
             "reasoning_in_output": 130,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 9,
-            "api_usd": 0.0825484
+            "api_usd": 0.0825484,
+            "known_api_usd": 0.0825484,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 10,
@@ -1780,7 +2894,9 @@
             "reasoning_in_output": 1298,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 10,
-            "api_usd": 0.00230492
+            "api_usd": 0.00230492,
+            "known_api_usd": 0.00230492,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -1792,9 +2908,12 @@
           "reasoning_in_output": 1428,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 19,
-          "api_usd": 0.08485332
+          "api_usd": 0.08485332,
+          "known_api_usd": 0.08485332,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.02828444,
+        "known_api_usd_per_accepted": 0.02828444,
         "compute_calls": 4,
         "compute_errors": null,
         "actual_mcp_summary_only": {
@@ -1807,9 +2926,24 @@
             "now_pass": [],
             "now_fail": [],
             "less_expensive": [],
+            "cost_indeterminate": [],
             "faster": [
               "H02",
               "H03"
+            ],
+            "both_accepted": [
+              "H01",
+              "H02",
+              "H03"
+            ]
+          },
+          "F": {
+            "now_pass": [],
+            "now_fail": [],
+            "less_expensive": [],
+            "cost_indeterminate": [],
+            "faster": [
+              "H01"
             ],
             "both_accepted": [
               "H01",
@@ -1836,7 +2970,9 @@
             "reasoning_in_output": 155,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 9,
-            "api_usd": 0.0536188
+            "api_usd": 0.0536188,
+            "known_api_usd": 0.0536188,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 7,
@@ -1847,7 +2983,9 @@
             "reasoning_in_output": 934,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 7,
-            "api_usd": 0.00185072
+            "api_usd": 0.00185072,
+            "known_api_usd": 0.00185072,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -1859,9 +2997,12 @@
           "reasoning_in_output": 1089,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 16,
-          "api_usd": 0.05546952
+          "api_usd": 0.05546952,
+          "known_api_usd": 0.05546952,
+          "unknown_usage_calls": 0
         },
         "api_usd_per_accepted": 0.01848984,
+        "known_api_usd_per_accepted": 0.01848984,
         "compute_calls": 0,
         "compute_errors": null,
         "actual_mcp_summary_only": {
@@ -1878,8 +3019,121 @@
               "H02",
               "H03"
             ],
+            "cost_indeterminate": [],
             "faster": [
               "H01"
+            ],
+            "both_accepted": [
+              "H01",
+              "H02",
+              "H03"
+            ]
+          },
+          "F": {
+            "now_pass": [],
+            "now_fail": [],
+            "less_expensive": [],
+            "cost_indeterminate": [],
+            "faster": [
+              "H01"
+            ],
+            "both_accepted": [
+              "H01",
+              "H02",
+              "H03"
+            ]
+          }
+        }
+      },
+      "F": {
+        "n": 3,
+        "strict_accepted": 3,
+        "failed_ids": [],
+        "median_seconds": 32.7167,
+        "sum_seconds": 125.7041,
+        "queue_wall_seconds": null,
+        "roles": {
+          "parent": {
+            "calls": 9,
+            "input": 113095,
+            "uncached": 12359,
+            "cached": 100736,
+            "output": 1199,
+            "reasoning_in_output": 191,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 9,
+            "api_usd": 0.0467816,
+            "known_api_usd": 0.0467816,
+            "unknown_usage_calls": 0
+          },
+          "worker": {
+            "calls": 10,
+            "input": 24004,
+            "uncached": 19780,
+            "cached": 4224,
+            "output": 1589,
+            "reasoning_in_output": 1013,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 10,
+            "api_usd": 0.00281474,
+            "known_api_usd": 0.00281474,
+            "unknown_usage_calls": 0
+          }
+        },
+        "total": {
+          "calls": 19,
+          "input": 137099,
+          "uncached": 32139,
+          "cached": 104960,
+          "output": 2788,
+          "reasoning_in_output": 1204,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 19,
+          "api_usd": 0.04959634,
+          "known_api_usd": 0.04959634,
+          "unknown_usage_calls": 0
+        },
+        "api_usd_per_accepted": 0.01653211,
+        "known_api_usd_per_accepted": 0.01653211,
+        "compute_calls": 4,
+        "compute_errors": null,
+        "actual_mcp_summary_only": {
+          "sky_run": {
+            "true": 3
+          }
+        },
+        "paired_change": {
+          "D": {
+            "now_pass": [],
+            "now_fail": [],
+            "less_expensive": [
+              "H01",
+              "H02",
+              "H03"
+            ],
+            "cost_indeterminate": [],
+            "faster": [
+              "H02",
+              "H03"
+            ],
+            "both_accepted": [
+              "H01",
+              "H02",
+              "H03"
+            ]
+          },
+          "E": {
+            "now_pass": [],
+            "now_fail": [],
+            "less_expensive": [
+              "H01",
+              "H02",
+              "H03"
+            ],
+            "cost_indeterminate": [],
+            "faster": [
+              "H02",
+              "H03"
             ],
             "both_accepted": [
               "H01",
@@ -1901,7 +3155,9 @@
       "independent_regrades": 62,
       "regrade_disagreements": 0,
       "model_calls_in_regrade": 0,
-      "provider_signatures_matched": 269
+      "provider_signatures_matched": 269,
+      "observed_requests": 269,
+      "requests_without_usage": 0
     },
     "E": {
       "git": "1d27f4a16de9dbbaac51cbc5fceea3af87ba71c2",
@@ -1912,7 +3168,28 @@
       "independent_regrades": 62,
       "regrade_disagreements": 0,
       "model_calls_in_regrade": 0,
-      "provider_signatures_matched": 198
+      "provider_signatures_matched": 198,
+      "observed_requests": 198,
+      "requests_without_usage": 0
+    },
+    "F": {
+      "git": "5ea6886849c01919fd1a30828f8e6178a8562164",
+      "binary_sha256": "db61ec230c2f58002747fca59c1f4c6f271575ae8ab9e8c71936456013c124aa",
+      "codex_sha256": "ad83b94c093f0cdd8176a6bc8005a461bdf23a759863e157d40f562b8a9d664d",
+      "registration_sha256": "73b897a400f9adcca793aecab48ceec207cb25844fb29fabf51700f9b85b365a",
+      "holdout_registration_sha256": "20c4c3e4db074ea6f7fcd9c16562662be0331499dd968add38b0a017083b2d74",
+      "independent_regrades": 60,
+      "regrade_disagreements": 0,
+      "model_calls_in_regrade": 0,
+      "provider_signatures_matched": 237,
+      "observed_requests": 238,
+      "requests_without_usage": 1,
+      "identity_binding": {
+        "registered_base": "d59e30662e0886d8a7921f67ce1236db42826944",
+        "registered_utc": "2026-12-02T00:03:14.858455+00:00",
+        "source_identified_utc": "2026-12-02T09:53:21.123941+00:00",
+        "linux_binary_verified_utc": "2026-12-02T09:53:22.691449+00:00"
+      }
     }
   },
   "new_slots": {
@@ -1932,6 +3209,8 @@
               "reasoning_in_output": 52,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0194632,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0194632,
               "failed_requests": 0
             },
@@ -1944,6 +3223,8 @@
               "reasoning_in_output": 1460,
               "cache_write_reported_calls": 7,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00171852,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00171852,
               "failed_requests": 0
             }
@@ -1975,6 +3256,8 @@
               "reasoning_in_output": 59,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0248848,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0248848,
               "failed_requests": 0
             },
@@ -1987,6 +3270,8 @@
               "reasoning_in_output": 76,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0003496,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0003496,
               "failed_requests": 0
             }
@@ -2018,6 +3303,8 @@
               "reasoning_in_output": 0,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0322848,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0322848,
               "failed_requests": 0
             },
@@ -2030,6 +3317,8 @@
               "reasoning_in_output": 3610,
               "cache_write_reported_calls": 31,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0061734,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0061734,
               "failed_requests": 0
             }
@@ -2098,6 +3387,8 @@
               "reasoning_in_output": 42,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0160428,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0160428,
               "failed_requests": 0
             },
@@ -2110,6 +3401,8 @@
               "reasoning_in_output": 1729,
               "cache_write_reported_calls": 9,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0024298,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0024298,
               "failed_requests": 0
             }
@@ -2141,6 +3434,8 @@
               "reasoning_in_output": 52,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0133548,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0133548,
               "failed_requests": 0
             },
@@ -2153,6 +3448,8 @@
               "reasoning_in_output": 3737,
               "cache_write_reported_calls": 6,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00315386,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00315386,
               "failed_requests": 0
             }
@@ -2184,6 +3481,8 @@
               "reasoning_in_output": 0,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.015772,
+              "unknown_usage_calls": 0,
               "api_usd": 0.015772,
               "failed_requests": 0
             },
@@ -2196,6 +3495,8 @@
               "reasoning_in_output": 12754,
               "cache_write_reported_calls": 26,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0112753,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0112753,
               "failed_requests": 0
             }
@@ -2257,6 +3558,8 @@
               "reasoning_in_output": 237,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0193488,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0193488,
               "failed_requests": 0
             },
@@ -2269,6 +3572,8 @@
               "reasoning_in_output": 33,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005802,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0005802,
               "failed_requests": 0
             }
@@ -2300,6 +3605,8 @@
               "reasoning_in_output": 172,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0177504,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0177504,
               "failed_requests": 0
             },
@@ -2312,6 +3619,8 @@
               "reasoning_in_output": 35,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00038978,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00038978,
               "failed_requests": 0
             }
@@ -2343,6 +3652,8 @@
               "reasoning_in_output": 308,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0209088,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0209088,
               "failed_requests": 0
             },
@@ -2355,6 +3666,8 @@
               "reasoning_in_output": 71,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0006473,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0006473,
               "failed_requests": 0
             }
@@ -2386,6 +3699,8 @@
               "reasoning_in_output": 110,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0164448,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0164448,
               "failed_requests": 0
             },
@@ -2398,6 +3713,8 @@
               "reasoning_in_output": 120,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00049296,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00049296,
               "failed_requests": 0
             }
@@ -2429,6 +3746,8 @@
               "reasoning_in_output": 120,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0207168,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0207168,
               "failed_requests": 0
             },
@@ -2441,6 +3760,8 @@
               "reasoning_in_output": 106,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0004648,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0004648,
               "failed_requests": 0
             }
@@ -2472,6 +3793,8 @@
               "reasoning_in_output": 59,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0202448,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0202448,
               "failed_requests": 0
             },
@@ -2484,6 +3807,8 @@
               "reasoning_in_output": 410,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00080674,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00080674,
               "failed_requests": 0
             }
@@ -2515,6 +3840,8 @@
               "reasoning_in_output": 89,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0170588,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0170588,
               "failed_requests": 0
             },
@@ -2527,6 +3854,8 @@
               "reasoning_in_output": 77,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005987,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0005987,
               "failed_requests": 0
             }
@@ -2558,6 +3887,8 @@
               "reasoning_in_output": 51,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.022318,
+              "unknown_usage_calls": 0,
               "api_usd": 0.022318,
               "failed_requests": 0
             },
@@ -2570,6 +3901,8 @@
               "reasoning_in_output": 68,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005656,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0005656,
               "failed_requests": 0
             }
@@ -2601,6 +3934,8 @@
               "reasoning_in_output": 62,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.018782,
+              "unknown_usage_calls": 0,
               "api_usd": 0.018782,
               "failed_requests": 0
             },
@@ -2613,6 +3948,8 @@
               "reasoning_in_output": 151,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.000832,
+              "unknown_usage_calls": 0,
               "api_usd": 0.000832,
               "failed_requests": 0
             }
@@ -2644,6 +3981,8 @@
               "reasoning_in_output": 157,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0182948,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0182948,
               "failed_requests": 0
             },
@@ -2656,6 +3995,8 @@
               "reasoning_in_output": 119,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0006322,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0006322,
               "failed_requests": 0
             }
@@ -2687,6 +4028,8 @@
               "reasoning_in_output": 117,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0151248,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0151248,
               "failed_requests": 0
             },
@@ -2699,6 +4042,8 @@
               "reasoning_in_output": 91,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00073064,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00073064,
               "failed_requests": 0
             }
@@ -2730,6 +4075,8 @@
               "reasoning_in_output": 99,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0151348,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0151348,
               "failed_requests": 0
             },
@@ -2742,6 +4089,8 @@
               "reasoning_in_output": 122,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00045798,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00045798,
               "failed_requests": 0
             }
@@ -2773,6 +4122,8 @@
               "reasoning_in_output": 39,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0129696,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0129696,
               "failed_requests": 0
             },
@@ -2785,6 +4136,8 @@
               "reasoning_in_output": 96,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00053422,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00053422,
               "failed_requests": 0
             }
@@ -2816,6 +4169,8 @@
               "reasoning_in_output": 35,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0164548,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0164548,
               "failed_requests": 0
             },
@@ -2828,6 +4183,8 @@
               "reasoning_in_output": 30,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0003592,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0003592,
               "failed_requests": 0
             }
@@ -2859,6 +4216,8 @@
               "reasoning_in_output": 0,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0163244,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0163244,
               "failed_requests": 0
             },
@@ -2871,6 +4230,8 @@
               "reasoning_in_output": 155,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0006617,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0006617,
               "failed_requests": 0
             }
@@ -2902,6 +4263,8 @@
               "reasoning_in_output": 0,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0125744,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0125744,
               "failed_requests": 0
             },
@@ -2914,6 +4277,8 @@
               "reasoning_in_output": 139,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0006687,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0006687,
               "failed_requests": 0
             }
@@ -2945,6 +4310,8 @@
               "reasoning_in_output": 0,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0233228,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0233228,
               "failed_requests": 0
             },
@@ -2957,6 +4324,8 @@
               "reasoning_in_output": 1032,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0011879,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0011879,
               "failed_requests": 0
             }
@@ -2988,6 +4357,8 @@
               "reasoning_in_output": 0,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0156428,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0156428,
               "failed_requests": 0
             },
@@ -3000,6 +4371,8 @@
               "reasoning_in_output": 1131,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00140942,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00140942,
               "failed_requests": 0
             }
@@ -3031,6 +4404,8 @@
               "reasoning_in_output": 438,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0273692,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0273692,
               "failed_requests": 0
             },
@@ -3043,6 +4418,8 @@
               "reasoning_in_output": 336,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00057576,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00057576,
               "failed_requests": 0
             }
@@ -3074,6 +4451,8 @@
               "reasoning_in_output": 121,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0204812,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0204812,
               "failed_requests": 0
             },
@@ -3086,6 +4465,8 @@
               "reasoning_in_output": 161,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005805,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0005805,
               "failed_requests": 0
             }
@@ -3117,6 +4498,8 @@
               "reasoning_in_output": 182,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0313472,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0313472,
               "failed_requests": 0
             },
@@ -3129,6 +4512,8 @@
               "reasoning_in_output": 295,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0007505,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0007505,
               "failed_requests": 0
             }
@@ -3160,6 +4545,8 @@
               "reasoning_in_output": 311,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0300264,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0300264,
               "failed_requests": 0
             },
@@ -3172,6 +4559,8 @@
               "reasoning_in_output": 546,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00067012,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00067012,
               "failed_requests": 0
             }
@@ -3203,6 +4592,8 @@
               "reasoning_in_output": 252,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0244952,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0244952,
               "failed_requests": 0
             },
@@ -3215,6 +4606,8 @@
               "reasoning_in_output": 759,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00116652,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00116652,
               "failed_requests": 0
             }
@@ -3246,6 +4639,8 @@
               "reasoning_in_output": 239,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0238012,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0238012,
               "failed_requests": 0
             },
@@ -3258,6 +4653,8 @@
               "reasoning_in_output": 554,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.000901,
+              "unknown_usage_calls": 0,
               "api_usd": 0.000901,
               "failed_requests": 0
             }
@@ -3291,6 +4688,8 @@
               "reasoning_in_output": 45,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0191952,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0191952,
               "failed_requests": 0
             },
@@ -3303,6 +4702,8 @@
               "reasoning_in_output": 722,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00107384,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00107384,
               "failed_requests": 0
             }
@@ -3336,6 +4737,8 @@
               "reasoning_in_output": 53,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0404336,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0404336
             },
             "worker": {
@@ -3347,6 +4750,8 @@
               "reasoning_in_output": 936,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00118888,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00118888
             }
           },
@@ -3368,6 +4773,8 @@
               "reasoning_in_output": 41,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0180328,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0180328
             },
             "worker": {
@@ -3379,6 +4786,8 @@
               "reasoning_in_output": 347,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00062004,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00062004
             }
           },
@@ -3400,6 +4809,8 @@
               "reasoning_in_output": 36,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.024082,
+              "unknown_usage_calls": 0,
               "api_usd": 0.024082
             },
             "worker": {
@@ -3411,6 +4822,8 @@
               "reasoning_in_output": 15,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.000496,
+              "unknown_usage_calls": 0,
               "api_usd": 0.000496
             }
           },
@@ -3436,6 +4849,8 @@
               "reasoning_in_output": 21,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0146664,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0146664,
               "failed_requests": 0
             },
@@ -3448,6 +4863,8 @@
               "reasoning_in_output": 278,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00043654,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00043654,
               "failed_requests": 0
             }
@@ -3479,6 +4896,8 @@
               "reasoning_in_output": 25,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.016704,
+              "unknown_usage_calls": 0,
               "api_usd": 0.016704,
               "failed_requests": 0
             },
@@ -3491,6 +4910,8 @@
               "reasoning_in_output": 104,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0003696,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0003696,
               "failed_requests": 0
             }
@@ -3522,6 +4943,8 @@
               "reasoning_in_output": 34,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0147068,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0147068,
               "failed_requests": 0
             },
@@ -3534,6 +4957,8 @@
               "reasoning_in_output": 1641,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0012672,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0012672,
               "failed_requests": 0
             }
@@ -3579,6 +5004,8 @@
               "reasoning_in_output": 0,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.020876,
+              "unknown_usage_calls": 0,
               "api_usd": 0.020876,
               "failed_requests": 0
             },
@@ -3591,6 +5018,8 @@
               "reasoning_in_output": 1456,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0012584,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0012584,
               "failed_requests": 0
             }
@@ -3622,6 +5051,8 @@
               "reasoning_in_output": 57,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0176688,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0176688,
               "failed_requests": 0
             },
@@ -3634,6 +5065,8 @@
               "reasoning_in_output": 4776,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00294334,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00294334,
               "failed_requests": 0
             }
@@ -3665,6 +5098,8 @@
               "reasoning_in_output": 62,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0213,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0213,
               "failed_requests": 0
             },
@@ -3677,6 +5112,8 @@
               "reasoning_in_output": 2418,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00149344,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00149344,
               "failed_requests": 0
             }
@@ -3722,6 +5159,8 @@
               "reasoning_in_output": 99,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0175088,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0175088,
               "failed_requests": 0
             },
@@ -3734,6 +5173,8 @@
               "reasoning_in_output": 110,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00074602,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00074602,
               "failed_requests": 0
             }
@@ -3765,6 +5206,8 @@
               "reasoning_in_output": 118,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.025882,
+              "unknown_usage_calls": 0,
               "api_usd": 0.025882,
               "failed_requests": 0
             },
@@ -3777,6 +5220,8 @@
               "reasoning_in_output": 71,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005388,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0005388,
               "failed_requests": 0
             }
@@ -3808,6 +5253,8 @@
               "reasoning_in_output": 346,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0206748,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0206748,
               "failed_requests": 0
             },
@@ -3820,6 +5267,8 @@
               "reasoning_in_output": 25,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0006651,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0006651,
               "failed_requests": 0
             }
@@ -3851,6 +5300,8 @@
               "reasoning_in_output": 0,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0165448,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0165448,
               "failed_requests": 0
             },
@@ -3863,6 +5314,8 @@
               "reasoning_in_output": 92,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00042844,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00042844,
               "failed_requests": 0
             }
@@ -3894,6 +5347,8 @@
               "reasoning_in_output": 162,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0212768,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0212768,
               "failed_requests": 0
             },
@@ -3906,6 +5361,8 @@
               "reasoning_in_output": 217,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00049772,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00049772,
               "failed_requests": 0
             }
@@ -3937,6 +5394,8 @@
               "reasoning_in_output": 81,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0201204,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0201204,
               "failed_requests": 0
             },
@@ -3949,6 +5408,8 @@
               "reasoning_in_output": 481,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00064334,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00064334,
               "failed_requests": 0
             }
@@ -3980,6 +5441,8 @@
               "reasoning_in_output": 121,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0198008,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0198008,
               "failed_requests": 0
             },
@@ -3992,6 +5455,8 @@
               "reasoning_in_output": 118,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005656,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0005656,
               "failed_requests": 0
             }
@@ -4023,6 +5488,8 @@
               "reasoning_in_output": 40,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.021786,
+              "unknown_usage_calls": 0,
               "api_usd": 0.021786,
               "failed_requests": 0
             },
@@ -4035,6 +5502,8 @@
               "reasoning_in_output": 90,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00037922,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00037922,
               "failed_requests": 0
             }
@@ -4066,6 +5535,8 @@
               "reasoning_in_output": 36,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.023158,
+              "unknown_usage_calls": 0,
               "api_usd": 0.023158,
               "failed_requests": 0
             },
@@ -4078,6 +5549,8 @@
               "reasoning_in_output": 106,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005705,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0005705,
               "failed_requests": 0
             }
@@ -4109,6 +5582,8 @@
               "reasoning_in_output": 511,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.028658,
+              "unknown_usage_calls": 0,
               "api_usd": 0.028658,
               "failed_requests": 0
             },
@@ -4121,6 +5596,8 @@
               "reasoning_in_output": 103,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00043262,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00043262,
               "failed_requests": 0
             }
@@ -4152,6 +5629,8 @@
               "reasoning_in_output": 472,
               "cache_write_reported_calls": 4,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.034548,
+              "unknown_usage_calls": 0,
               "api_usd": 0.034548,
               "failed_requests": 0
             },
@@ -4164,6 +5643,8 @@
               "reasoning_in_output": 259,
               "cache_write_reported_calls": 4,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0010286,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0010286,
               "failed_requests": 0
             }
@@ -4196,6 +5677,8 @@
               "reasoning_in_output": 191,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0213388,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0213388,
               "failed_requests": 0
             },
@@ -4208,6 +5691,8 @@
               "reasoning_in_output": 146,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0006235,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0006235,
               "failed_requests": 0
             }
@@ -4239,6 +5724,8 @@
               "reasoning_in_output": 0,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.014906,
+              "unknown_usage_calls": 0,
               "api_usd": 0.014906,
               "failed_requests": 0
             },
@@ -4251,6 +5738,8 @@
               "reasoning_in_output": 59,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00036914,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00036914,
               "failed_requests": 0
             }
@@ -4282,6 +5771,8 @@
               "reasoning_in_output": 36,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0199712,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0199712,
               "failed_requests": 0
             },
@@ -4294,6 +5785,8 @@
               "reasoning_in_output": 44,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005015,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0005015,
               "failed_requests": 0
             }
@@ -4325,6 +5818,8 @@
               "reasoning_in_output": 0,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0170824,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0170824,
               "failed_requests": 0
             },
@@ -4337,6 +5832,8 @@
               "reasoning_in_output": 265,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00055872,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00055872,
               "failed_requests": 0
             }
@@ -4368,6 +5865,8 @@
               "reasoning_in_output": 28,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0245704,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0245704,
               "failed_requests": 0
             },
@@ -4380,6 +5879,8 @@
               "reasoning_in_output": 185,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0006201,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0006201,
               "failed_requests": 0
             }
@@ -4411,6 +5912,8 @@
               "reasoning_in_output": 133,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0284912,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0284912,
               "failed_requests": 0
             },
@@ -4423,6 +5926,8 @@
               "reasoning_in_output": 733,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00117922,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00117922,
               "failed_requests": 0
             }
@@ -4454,6 +5959,8 @@
               "reasoning_in_output": 48,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0288264,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0288264,
               "failed_requests": 0
             },
@@ -4466,6 +5973,8 @@
               "reasoning_in_output": 660,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00116526,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00116526,
               "failed_requests": 0
             }
@@ -4497,6 +6006,8 @@
               "reasoning_in_output": 99,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0370088,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0370088,
               "failed_requests": 0
             },
@@ -4509,6 +6020,8 @@
               "reasoning_in_output": 97,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00035234,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00035234,
               "failed_requests": 0
             }
@@ -4540,6 +6053,8 @@
               "reasoning_in_output": 74,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0326488,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0326488,
               "failed_requests": 0
             },
@@ -4552,6 +6067,8 @@
               "reasoning_in_output": 208,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00041604,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00041604,
               "failed_requests": 0
             }
@@ -4583,6 +6100,8 @@
               "reasoning_in_output": 211,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0283832,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0283832,
               "failed_requests": 0
             },
@@ -4595,6 +6114,8 @@
               "reasoning_in_output": 415,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00056678,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00056678,
               "failed_requests": 0
             }
@@ -4626,6 +6147,8 @@
               "reasoning_in_output": 136,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0229256,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0229256,
               "failed_requests": 0
             },
@@ -4638,6 +6161,8 @@
               "reasoning_in_output": 282,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00054988,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00054988,
               "failed_requests": 0
             }
@@ -4669,6 +6194,8 @@
               "reasoning_in_output": 196,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0337684,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0337684,
               "failed_requests": 0
             },
@@ -4681,6 +6208,8 @@
               "reasoning_in_output": 84,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00037162,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00037162,
               "failed_requests": 0
             }
@@ -4712,6 +6241,8 @@
               "reasoning_in_output": 25,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0342984,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0342984,
               "failed_requests": 0
             },
@@ -4724,6 +6255,8 @@
               "reasoning_in_output": 198,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005703,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0005703,
               "failed_requests": 0
             }
@@ -4757,6 +6290,8 @@
               "reasoning_in_output": 742,
               "cache_write_reported_calls": 4,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.039122,
+              "unknown_usage_calls": 0,
               "api_usd": 0.039122,
               "failed_requests": 0
             },
@@ -4769,6 +6304,8 @@
               "reasoning_in_output": 1596,
               "cache_write_reported_calls": 5,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00235654,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00235654,
               "failed_requests": 0
             }
@@ -4803,6 +6340,8 @@
               "reasoning_in_output": 39,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0190272,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0190272
             },
             "worker": {
@@ -4814,6 +6353,8 @@
               "reasoning_in_output": 226,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00042152,
+              "unknown_usage_calls": 0,
               "api_usd": 0.00042152
             }
           },
@@ -4835,6 +6376,8 @@
               "reasoning_in_output": 87,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0168388,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0168388
             },
             "worker": {
@@ -4846,6 +6389,8 @@
               "reasoning_in_output": 603,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0009174,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0009174
             }
           },
@@ -4867,6 +6412,8 @@
               "reasoning_in_output": 29,
               "cache_write_reported_calls": 3,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0177528,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0177528
             },
             "worker": {
@@ -4878,7 +6425,1636 @@
               "reasoning_in_output": 105,
               "cache_write_reported_calls": 2,
               "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005118,
+              "unknown_usage_calls": 0,
               "api_usd": 0.0005118
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "verified_candidate": true
+        }
+      }
+    },
+    "F": {
+      "base-easy": {
+        "R01": {
+          "strict_accepted": true,
+          "seconds": 35.2916,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37700,
+              "cached": 30336,
+              "uncached": 7364,
+              "output": 273,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0204916,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0204916,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 6783,
+              "cached": 3968,
+              "uncached": 2815,
+              "output": 385,
+              "reasoning_in_output": 140,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00051368,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00051368,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 1,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "R02": {
+          "strict_accepted": true,
+          "seconds": 28.5782,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37411,
+              "cached": 30080,
+              "uncached": 7331,
+              "output": 362,
+              "reasoning_in_output": 30,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.02129,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.02129,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4504,
+              "cached": 2048,
+              "uncached": 2456,
+              "output": 158,
+              "reasoning_in_output": 63,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00034508,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00034508,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "R03": {
+          "strict_accepted": true,
+          "seconds": 49.7173,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37306,
+              "cached": 20480,
+              "uncached": 16826,
+              "output": 244,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.03814,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.03814,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 6,
+              "input": 14698,
+              "cached": 8576,
+              "uncached": 6122,
+              "output": 913,
+              "reasoning_in_output": 393,
+              "cache_write_reported_calls": 6,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00115446,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00115446,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 3,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 3,
+          "compute_errors": 2,
+          "grader_model_calls": 0,
+          "worker_trace": [
+            {
+              "turns": 6,
+              "successful_read_operations": 4,
+              "first_compute_failure": {
+                "turn": 2,
+                "category": "value_index_function_or_arity"
+              },
+              "compute_failure_counts": {
+                "value_index_function_or_arity": 1,
+                "other": 1
+              },
+              "successful_compute_turns": [
+                4
+              ],
+              "successful_write_turns": [
+                6
+              ],
+              "last_verify_tool_ok_turn": 6,
+              "other_tool_counts": {
+                "code_change": 1
+              }
+            }
+          ]
+        },
+        "R04": {
+          "strict_accepted": true,
+          "seconds": 88.7963,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37665,
+              "cached": 30080,
+              "uncached": 7585,
+              "output": 483,
+              "reasoning_in_output": 138,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.023008,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.023008,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 7,
+              "input": 20351,
+              "cached": 12928,
+              "uncached": 7423,
+              "output": 2201,
+              "reasoning_in_output": 1403,
+              "cache_write_reported_calls": 7,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00197208,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00197208,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 5,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 3,
+          "compute_errors": 3,
+          "grader_model_calls": 0
+        },
+        "R05": {
+          "strict_accepted": false,
+          "seconds": 319.7997,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37816,
+              "cached": 33408,
+              "uncached": 4408,
+              "output": 287,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0150268,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0150268,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 1913,
+              "cached": 0,
+              "uncached": 1913,
+              "output": 96,
+              "reasoning_in_output": 17,
+              "cache_write_reported_calls": 1,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0002393,
+              "unknown_usage_calls": 1,
+              "api_usd": null,
+              "requests_without_usage": [
+                {
+                  "request_within_role": 2,
+                  "http_status": 504,
+                  "runtime_status": "MODEL_PROVIDER_UNAVAILABLE",
+                  "source": "native model response error and matching outgoing worker and gateway counters; no provider usage receipt"
+                }
+              ],
+              "failed_requests": 1
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": null,
+          "final_strict": false,
+          "verified_candidate": false,
+          "chained_delivery": [],
+          "candidate_final_same_bytes": null,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "R06": {
+          "strict_accepted": false,
+          "seconds": 415.8524,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37806,
+              "cached": 32128,
+              "uncached": 5678,
+              "output": 592,
+              "reasoning_in_output": 203,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0204888,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0204888,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 32,
+              "input": 168298,
+              "cached": 140544,
+              "uncached": 27754,
+              "output": 15662,
+              "reasoning_in_output": 11201,
+              "cache_write_reported_calls": 32,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.01201184,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.01201184,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 31,
+          "candidate_strict": null,
+          "final_strict": false,
+          "verified_candidate": false,
+          "chained_delivery": [],
+          "candidate_final_same_bytes": null,
+          "worker_tool_errors": 25,
+          "compute_errors": 25,
+          "grader_model_calls": 0,
+          "worker_trace": [
+            {
+              "turns": 32,
+              "successful_read_operations": 4,
+              "first_compute_failure": {
+                "turn": 2,
+                "category": "other"
+              },
+              "compute_failure_counts": {
+                "other": 16,
+                "index_bounds": 2,
+                "allocation_budget": 7
+              },
+              "successful_compute_turns": [
+                6,
+                8,
+                9,
+                10,
+                18,
+                29
+              ],
+              "successful_write_turns": [],
+              "last_verify_tool_ok_turn": null,
+              "other_tool_counts": {}
+            }
+          ]
+        },
+        "C01": {
+          "strict_accepted": true,
+          "seconds": 35.6685,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37680,
+              "cached": 32128,
+              "uncached": 5552,
+              "output": 448,
+              "reasoning_in_output": 42,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0187968,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0187968,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4454,
+              "cached": 0,
+              "uncached": 4454,
+              "output": 234,
+              "reasoning_in_output": 33,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005624,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0005624,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "C02": {
+          "strict_accepted": true,
+          "seconds": 27.8931,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37864,
+              "cached": 32128,
+              "uncached": 5736,
+              "output": 439,
+              "reasoning_in_output": 24,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0190748,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0190748,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4712,
+              "cached": 0,
+              "uncached": 4712,
+              "output": 246,
+              "reasoning_in_output": 77,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005942,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0005942,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "C03": {
+          "strict_accepted": true,
+          "seconds": 42.0074,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37812,
+              "cached": 33408,
+              "uncached": 4404,
+              "output": 684,
+              "reasoning_in_output": 162,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0189888,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0189888,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4748,
+              "cached": 0,
+              "uncached": 4748,
+              "output": 469,
+              "reasoning_in_output": 210,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0007093,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0007093,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "C04": {
+          "strict_accepted": true,
+          "seconds": 32.9777,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37761,
+              "cached": 32128,
+              "uncached": 5633,
+              "output": 514,
+              "reasoning_in_output": 24,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0196188,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0196188,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4587,
+              "cached": 2048,
+              "uncached": 2539,
+              "output": 351,
+              "reasoning_in_output": 80,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00044988,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00044988,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "C05": {
+          "strict_accepted": true,
+          "seconds": 36.6308,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37941,
+              "cached": 33408,
+              "uncached": 4533,
+              "output": 666,
+              "reasoning_in_output": 128,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0190668,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0190668,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4779,
+              "cached": 2048,
+              "uncached": 2731,
+              "output": 356,
+              "reasoning_in_output": 97,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00047158,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00047158,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "C06": {
+          "strict_accepted": true,
+          "seconds": 47.8071,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 38070,
+              "cached": 32128,
+              "uncached": 5942,
+              "output": 672,
+              "reasoning_in_output": 189,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0218168,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0218168,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4643,
+              "cached": 1920,
+              "uncached": 2723,
+              "output": 814,
+              "reasoning_in_output": 524,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0006985,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0006985,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "S01": {
+          "strict_accepted": true,
+          "seconds": 46.1237,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37651,
+              "cached": 33408,
+              "uncached": 4243,
+              "output": 736,
+              "reasoning_in_output": 294,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0191868,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0191868,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 7421,
+              "cached": 2048,
+              "uncached": 5373,
+              "output": 310,
+              "reasoning_in_output": 45,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00071278,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00071278,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": true,
+          "worker_tool_errors": 1,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "S02": {
+          "strict_accepted": true,
+          "seconds": 27.82,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37492,
+              "cached": 30080,
+              "uncached": 7412,
+              "output": 450,
+              "reasoning_in_output": 29,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.022332,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.022332,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4627,
+              "cached": 0,
+              "uncached": 4627,
+              "output": 198,
+              "reasoning_in_output": 36,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005617,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0005617,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "S03": {
+          "strict_accepted": true,
+          "seconds": 43.3851,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37674,
+              "cached": 32128,
+              "uncached": 5546,
+              "output": 532,
+              "reasoning_in_output": 98,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0196248,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0196248,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4320,
+              "cached": 1920,
+              "uncached": 2400,
+              "output": 474,
+              "reasoning_in_output": 251,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0004962,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0004962,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": true,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "S04": {
+          "strict_accepted": true,
+          "seconds": 49.3068,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37681,
+              "cached": 32128,
+              "uncached": 5553,
+              "output": 856,
+              "reasoning_in_output": 386,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0228788,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0228788,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4678,
+              "cached": 0,
+              "uncached": 4678,
+              "output": 334,
+              "reasoning_in_output": 111,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0006348,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0006348,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": true,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "S05": {
+          "strict_accepted": true,
+          "seconds": 36.0904,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37600,
+              "cached": 30080,
+              "uncached": 7520,
+              "output": 471,
+              "reasoning_in_output": 32,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.022758,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.022758,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4338,
+              "cached": 0,
+              "uncached": 4338,
+              "output": 431,
+              "reasoning_in_output": 196,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0006493,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0006493,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "S06": {
+          "strict_accepted": true,
+          "seconds": 34.5806,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37620,
+              "cached": 33408,
+              "uncached": 4212,
+              "output": 450,
+              "reasoning_in_output": 45,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0162648,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0162648,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4381,
+              "cached": 0,
+              "uncached": 4381,
+              "output": 335,
+              "reasoning_in_output": 119,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0006056,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0006056,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "D01": {
+          "strict_accepted": true,
+          "seconds": 28.714,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 38083,
+              "cached": 32384,
+              "uncached": 5699,
+              "output": 359,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0182264,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0182264,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4477,
+              "cached": 0,
+              "uncached": 4477,
+              "output": 198,
+              "reasoning_in_output": 46,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005467,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0005467,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "D02": {
+          "strict_accepted": true,
+          "seconds": 30.5136,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 38237,
+              "cached": 33920,
+              "uncached": 4317,
+              "output": 326,
+              "reasoning_in_output": 27,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.015286,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.015286,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4568,
+              "cached": 0,
+              "uncached": 4568,
+              "output": 241,
+              "reasoning_in_output": 143,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005773,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0005773,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "D03": {
+          "strict_accepted": true,
+          "seconds": 29.1871,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 39564,
+              "cached": 30848,
+              "uncached": 8716,
+              "output": 360,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0241168,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0241168,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4961,
+              "cached": 1792,
+              "uncached": 3169,
+              "output": 329,
+              "reasoning_in_output": 131,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00049932,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00049932,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "D04": {
+          "strict_accepted": true,
+          "seconds": 28.8844,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 40192,
+              "cached": 33152,
+              "uncached": 7040,
+              "output": 366,
+              "reasoning_in_output": 46,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0210552,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0210552,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 5175,
+              "cached": 0,
+              "uncached": 5175,
+              "output": 248,
+              "reasoning_in_output": 105,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0006415,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0006415,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "D05": {
+          "strict_accepted": true,
+          "seconds": 45.9677,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 44408,
+              "cached": 34432,
+              "uncached": 9976,
+              "output": 520,
+              "reasoning_in_output": 159,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0285952,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0285952,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 10826,
+              "cached": 3840,
+              "uncached": 6986,
+              "output": 623,
+              "reasoning_in_output": 413,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0010485,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0010485,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "D06": {
+          "strict_accepted": false,
+          "seconds": 61.161,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 45523,
+              "cached": 36992,
+              "uncached": 8531,
+              "output": 287,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0236312,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0236312,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 4,
+              "input": 16444,
+              "cached": 10880,
+              "uncached": 5564,
+              "output": 1576,
+              "reasoning_in_output": 1361,
+              "cache_write_reported_calls": 4,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0014532,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0014532,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 1,
+          "candidate_strict": false,
+          "final_strict": false,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "T01": {
+          "strict_accepted": true,
+          "seconds": 49.9808,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 5,
+              "input": 64593,
+              "cached": 56192,
+              "uncached": 8401,
+              "output": 734,
+              "reasoning_in_output": 166,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0297612,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0297612,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 6806,
+              "cached": 0,
+              "uncached": 6806,
+              "output": 395,
+              "reasoning_in_output": 257,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0008781,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0008781,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 1,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            4
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "T02": {
+          "strict_accepted": true,
+          "seconds": 58.3096,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 5,
+              "input": 65030,
+              "cached": 56448,
+              "uncached": 8582,
+              "output": 922,
+              "reasoning_in_output": 317,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0320288,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0320288,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 7003,
+              "cached": 0,
+              "uncached": 7003,
+              "output": 265,
+              "reasoning_in_output": 108,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0008328,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0008328,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            4
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 1,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "T03": {
+          "strict_accepted": true,
+          "seconds": 55.1601,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 5,
+              "input": 64850,
+              "cached": 60032,
+              "uncached": 4818,
+              "output": 771,
+              "reasoning_in_output": 186,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0233492,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0233492,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 4,
+              "input": 9862,
+              "cached": 4352,
+              "uncached": 5510,
+              "output": 431,
+              "reasoning_in_output": 251,
+              "cache_write_reported_calls": 4,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00081002,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00081002,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 2,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            4
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "T04": {
+          "strict_accepted": true,
+          "seconds": 60.4777,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 5,
+              "input": 64884,
+              "cached": 56448,
+              "uncached": 8436,
+              "output": 794,
+              "reasoning_in_output": 136,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0304568,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0304568,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 6952,
+              "cached": 4224,
+              "uncached": 2728,
+              "output": 554,
+              "reasoning_in_output": 434,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00059204,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00059204,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            4
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "T05": {
+          "strict_accepted": false,
+          "seconds": 54.8267,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 5,
+              "input": 64992,
+              "cached": 56704,
+              "uncached": 8288,
+              "output": 912,
+              "reasoning_in_output": 232,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0313664,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0313664,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 3,
+              "input": 7266,
+              "cached": 2432,
+              "uncached": 4834,
+              "output": 229,
+              "reasoning_in_output": 68,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00062222,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00062222,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 1,
+          "candidate_strict": false,
+          "final_strict": false,
+          "verified_candidate": true,
+          "chained_delivery": [
+            4
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        },
+        "T06": {
+          "strict_accepted": true,
+          "seconds": 80.9897,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 5,
+              "input": 65346,
+              "cached": 58752,
+              "uncached": 6594,
+              "output": 1068,
+              "reasoning_in_output": 414,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0297432,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0297432,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 4,
+              "input": 10385,
+              "cached": 7168,
+              "uncached": 3217,
+              "output": 733,
+              "reasoning_in_output": 551,
+              "cache_write_reported_calls": 4,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00075988,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00075988,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 2,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            4
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        }
+      },
+      "timeline": {
+        "event-timeline": {
+          "strict_accepted": true,
+          "seconds": 41.5007,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 40468,
+              "cached": 25856,
+              "uncached": 14612,
+              "output": 644,
+              "reasoning_in_output": 54,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0382496,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0382496,
+              "failed_requests": 0
+            },
+            "worker": {
+              "calls": 2,
+              "input": 5248,
+              "cached": 1920,
+              "uncached": 3328,
+              "output": 733,
+              "reasoning_in_output": 426,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0007185,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0007185,
+              "failed_requests": 0
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 0,
+          "candidate_strict": true,
+          "final_strict": true,
+          "verified_candidate": true,
+          "chained_delivery": [
+            2
+          ],
+          "candidate_final_same_bytes": false,
+          "worker_tool_errors": 0,
+          "compute_errors": 0,
+          "grader_model_calls": 0
+        }
+      },
+      "holdout": {
+        "H01": {
+          "strict_accepted": true,
+          "seconds": 68.3517,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 38044,
+              "cached": 33920,
+              "uncached": 4124,
+              "output": 561,
+              "reasoning_in_output": 191,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.01725,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.01725
+            },
+            "worker": {
+              "calls": 5,
+              "input": 12654,
+              "cached": 2432,
+              "uncached": 10222,
+              "output": 1080,
+              "reasoning_in_output": 863,
+              "cache_write_reported_calls": 5,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00158652,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00158652
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 3,
+          "verified_candidate": true
+        },
+        "H02": {
+          "strict_accepted": true,
+          "seconds": 32.7167,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37581,
+              "cached": 33408,
+              "uncached": 4173,
+              "output": 298,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0146668,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0146668
+            },
+            "worker": {
+              "calls": 3,
+              "input": 6830,
+              "cached": 1792,
+              "uncached": 5038,
+              "output": 378,
+              "reasoning_in_output": 116,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.00071072,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.00071072
+            }
+          },
+          "worker_runs": 1,
+          "worker_compute_calls": 1,
+          "verified_candidate": true
+        },
+        "H03": {
+          "strict_accepted": true,
+          "seconds": 24.6357,
+          "protocol_ok": true,
+          "roles": {
+            "parent": {
+              "calls": 3,
+              "input": 37470,
+              "cached": 33408,
+              "uncached": 4062,
+              "output": 340,
+              "reasoning_in_output": 0,
+              "cache_write_reported_calls": 3,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0148648,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0148648
+            },
+            "worker": {
+              "calls": 2,
+              "input": 4520,
+              "cached": 0,
+              "uncached": 4520,
+              "output": 131,
+              "reasoning_in_output": 34,
+              "cache_write_reported_calls": 2,
+              "observed_cache_write_tokens": 0,
+              "known_api_usd": 0.0005175,
+              "unknown_usage_calls": 0,
+              "api_usd": 0.0005175
             }
           },
           "worker_runs": 1,
@@ -4902,8 +8078,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 30,
             "requests_with_read_hit": 30,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.970085,
+            "metered_calls": 30,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.1672124,
             "api_equivalent_usd": 0.1672124
           },
           "subsequent": {
@@ -4915,8 +8094,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 18,
             "requests_with_read_hit": 18,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.938058,
+            "metered_calls": 18,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.0665812,
             "api_equivalent_usd": 0.0665812
           }
         }
@@ -4932,8 +8114,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 30,
             "requests_with_read_hit": 30,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.890594,
+            "metered_calls": 30,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.1286884,
             "api_equivalent_usd": 0.1286884
           },
           "subsequent": {
@@ -4945,8 +8130,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 72,
             "requests_with_read_hit": 71,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.853956,
+            "metered_calls": 72,
             "cache_hit_request_fraction": 0.986111,
+            "known_api_equivalent_usd": 0.5015852,
             "api_equivalent_usd": 0.5015852
           }
         },
@@ -4960,8 +8148,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 30,
             "requests_with_read_hit": 26,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.634328,
+            "metered_calls": 30,
             "cache_hit_request_fraction": 0.866667,
+            "known_api_equivalent_usd": 0.00429832,
             "api_equivalent_usd": 0.00429832
           },
           "subsequent": {
@@ -4973,8 +8164,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 71,
             "requests_with_read_hit": 71,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.788739,
+            "metered_calls": 71,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.02197898,
             "api_equivalent_usd": 0.02197898
           }
         }
@@ -4990,8 +8184,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 30,
             "requests_with_read_hit": 30,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.917032,
+            "metered_calls": 30,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.1102644,
             "api_equivalent_usd": 0.1102644
           },
           "subsequent": {
@@ -5003,8 +8200,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 72,
             "requests_with_read_hit": 72,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.848893,
+            "metered_calls": 72,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.5129164,
             "api_equivalent_usd": 0.5129164
           }
         },
@@ -5018,8 +8218,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 30,
             "requests_with_read_hit": 29,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.739393,
+            "metered_calls": 30,
             "cache_hit_request_fraction": 0.966667,
+            "known_api_equivalent_usd": 0.0037513,
             "api_equivalent_usd": 0.0037513
           },
           "subsequent": {
@@ -5031,8 +8234,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 77,
             "requests_with_read_hit": 75,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.793898,
+            "metered_calls": 77,
             "cache_hit_request_fraction": 0.974026,
+            "known_api_equivalent_usd": 0.02741122,
             "api_equivalent_usd": 0.02741122
           }
         }
@@ -5048,8 +8254,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 30,
             "requests_with_read_hit": 30,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.95329,
+            "metered_calls": 30,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.0885872,
             "api_equivalent_usd": 0.0885872
           },
           "subsequent": {
@@ -5061,8 +8270,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 71,
             "requests_with_read_hit": 71,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.856721,
+            "metered_calls": 71,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.499396,
             "api_equivalent_usd": 0.499396
           }
         },
@@ -5076,8 +8288,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 30,
             "requests_with_read_hit": 30,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.72497,
+            "metered_calls": 30,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.0036355,
             "api_equivalent_usd": 0.0036355
           },
           "subsequent": {
@@ -5089,8 +8304,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 39,
             "requests_with_read_hit": 39,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.729354,
+            "metered_calls": 39,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.01317776,
             "api_equivalent_usd": 0.01317776
           }
         }
@@ -5106,8 +8324,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 30,
             "requests_with_read_hit": 30,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.956312,
+            "metered_calls": 30,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.0867516,
             "api_equivalent_usd": 0.0867516
           },
           "subsequent": {
@@ -5119,8 +8340,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 72,
             "requests_with_read_hit": 71,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.854745,
+            "metered_calls": 72,
             "cache_hit_request_fraction": 0.986111,
+            "known_api_equivalent_usd": 0.5119876,
             "api_equivalent_usd": 0.5119876
           }
         },
@@ -5134,8 +8358,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 30,
             "requests_with_read_hit": 0,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.0,
+            "metered_calls": 30,
             "cache_hit_request_fraction": 0.0,
+            "known_api_equivalent_usd": 0.0075547,
             "api_equivalent_usd": 0.0075547
           },
           "subsequent": {
@@ -5147,8 +8374,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 112,
             "requests_with_read_hit": 91,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.736568,
+            "metered_calls": 112,
             "cache_hit_request_fraction": 0.8125,
+            "known_api_equivalent_usd": 0.03421022,
             "api_equivalent_usd": 0.03421022
           }
         }
@@ -5164,8 +8394,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 30,
             "requests_with_read_hit": 30,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.866422,
+            "metered_calls": 30,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.1442032,
             "api_equivalent_usd": 0.1442032
           },
           "subsequent": {
@@ -5177,8 +8410,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 73,
             "requests_with_read_hit": 73,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.834153,
+            "metered_calls": 73,
             "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.5558968,
             "api_equivalent_usd": 0.5558968
           }
         },
@@ -5192,8 +8428,11 @@
             "cache_writes": 0,
             "reported_cache_writes": 30,
             "requests_with_read_hit": 0,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.0,
+            "metered_calls": 30,
             "cache_hit_request_fraction": 0.0,
+            "known_api_equivalent_usd": 0.0069248,
             "api_equivalent_usd": 0.0069248
           },
           "subsequent": {
@@ -5205,13 +8444,92 @@
             "cache_writes": 0,
             "reported_cache_writes": 40,
             "requests_with_read_hit": 24,
+            "unknown_usage_calls": 0,
             "cached_input_fraction": 0.468231,
+            "metered_calls": 40,
             "cache_hit_request_fraction": 0.6,
+            "known_api_equivalent_usd": 0.01518408,
             "api_equivalent_usd": 0.01518408
+          }
+        }
+      },
+      "F": {
+        "parent": {
+          "first": {
+            "calls": 30,
+            "input": 338902,
+            "cached": 278400,
+            "output": 2073,
+            "reasoning": 424,
+            "cache_writes": 0,
+            "reported_cache_writes": 30,
+            "requests_with_read_hit": 29,
+            "unknown_usage_calls": 0,
+            "cached_input_fraction": 0.821476,
+            "metered_calls": 30,
+            "cache_hit_request_fraction": 0.966667,
+            "known_api_equivalent_usd": 0.169574,
+            "api_equivalent_usd": 0.169574
+          },
+          "subsequent": {
+            "calls": 72,
+            "input": 975350,
+            "cached": 830976,
+            "output": 14505,
+            "reasoning": 3083,
+            "cache_writes": 0,
+            "reported_cache_writes": 72,
+            "requests_with_read_hit": 72,
+            "unknown_usage_calls": 0,
+            "cached_input_fraction": 0.851977,
+            "metered_calls": 72,
+            "cache_hit_request_fraction": 1.0,
+            "known_api_equivalent_usd": 0.5168956,
+            "api_equivalent_usd": 0.5168956
+          }
+        },
+        "worker": {
+          "first": {
+            "calls": 30,
+            "input": 62290,
+            "cached": 0,
+            "output": 2431,
+            "reasoning": 170,
+            "cache_writes": 0,
+            "reported_cache_writes": 30,
+            "requests_with_read_hit": 0,
+            "unknown_usage_calls": 0,
+            "cached_input_fraction": 0.0,
+            "metered_calls": 30,
+            "cache_hit_request_fraction": 0.0,
+            "known_api_equivalent_usd": 0.0074445,
+            "api_equivalent_usd": 0.0074445
+          },
+          "subsequent": {
+            "calls": 82,
+            "input": 306670,
+            "cached": 212736,
+            "output": 27358,
+            "reasoning": 18694,
+            "cache_writes": 0,
+            "reported_cache_writes": 81,
+            "requests_with_read_hit": 59,
+            "unknown_usage_calls": 1,
+            "cached_input_fraction": 0.693697,
+            "metered_calls": 81,
+            "cache_hit_request_fraction": 0.728395,
+            "known_api_equivalent_usd": 0.02519976,
+            "api_equivalent_usd": null
           }
         }
       }
     }
+  },
+  "base_E_to_F": {
+    "E_end_utc": "2026-12-02T00:07:13.721815Z",
+    "F_start_utc": "2026-12-02T09:53:43.756282Z",
+    "gap_seconds": 35190.034467,
+    "cache_scope": "Observed first call for each role within each Easy slot. The two arms share an upstream cache. Provider cache state between arms was not controlled."
   },
   "worker_responses_fingerprints": {
     "B": {
@@ -5223,11 +8541,12 @@
         30
       ],
       "first_cache_token_counts": {
-        "0": 1,
-        "1920": 29
+        "1920": 29,
+        "0": 1
       },
       "second_call_prior_input_prefix_and_tools_preserved": 30,
       "second_calls": 30,
+      "second_calls_without_usage": 0,
       "second_calls_with_any_provider_cache": 30,
       "subsequent_adjacent_calls": 77,
       "previous_input_prefix_and_tool_schema_preserved": 77
@@ -5245,6 +8564,7 @@
       },
       "second_call_prior_input_prefix_and_tools_preserved": 30,
       "second_calls": 30,
+      "second_calls_without_usage": 0,
       "second_calls_with_any_provider_cache": 30,
       "subsequent_adjacent_calls": 39,
       "previous_input_prefix_and_tool_schema_preserved": 39
@@ -5262,6 +8582,7 @@
       },
       "second_call_prior_input_prefix_and_tools_preserved": 30,
       "second_calls": 30,
+      "second_calls_without_usage": 0,
       "second_calls_with_any_provider_cache": 17,
       "subsequent_adjacent_calls": 112,
       "previous_input_prefix_and_tool_schema_preserved": 112
@@ -5279,9 +8600,28 @@
       },
       "second_call_prior_input_prefix_and_tools_preserved": 30,
       "second_calls": 30,
+      "second_calls_without_usage": 0,
       "second_calls_with_any_provider_cache": 17,
       "subsequent_adjacent_calls": 40,
       "previous_input_prefix_and_tool_schema_preserved": 39
+    },
+    "F": {
+      "first_calls": 30,
+      "distinct_first_responses_tool_schema_hashes": 1,
+      "distinct_first_input_item_hashes_by_position": [
+        1,
+        30,
+        30
+      ],
+      "first_cache_token_counts": {
+        "0": 30
+      },
+      "second_call_prior_input_prefix_and_tools_preserved": 29,
+      "second_calls": 29,
+      "second_calls_without_usage": 0,
+      "second_calls_with_any_provider_cache": 13,
+      "subsequent_adjacent_calls": 81,
+      "previous_input_prefix_and_tool_schema_preserved": 81
     }
   },
   "click": {
@@ -5318,6 +8658,8 @@
           "reasoning_in_output": 241,
           "cache_write_reported_calls": 8,
           "observed_cache_write_tokens": 0,
+          "known_api_usd": 0.07748,
+          "unknown_usage_calls": 0,
           "api_usd": 0.07748,
           "failed_requests": 0
         }
@@ -5342,6 +8684,8 @@
           "reasoning_in_output": 257,
           "cache_write_reported_calls": 5,
           "observed_cache_write_tokens": 0,
+          "known_api_usd": 0.0268712,
+          "unknown_usage_calls": 0,
           "api_usd": 0.0268712,
           "failed_requests": 0
         },
@@ -5354,15 +8698,26 @@
           "reasoning_in_output": 275,
           "cache_write_reported_calls": 11,
           "observed_cache_write_tokens": 0,
+          "known_api_usd": 0.00608366,
+          "unknown_usage_calls": 0,
           "api_usd": 0.00608366,
           "failed_requests": 0
         }
       }
     }
   },
+  "click_F_registration": {
+    "status": "not_triggered",
+    "new_click_calls": 0,
+    "source_commit": "5ea6886849c01919fd1a30828f8e6178a8562164",
+    "conditional_design_sha256": "ea6f26748aa1f332434cfb711ec4003984307053aca305d3c678857c7face8f3",
+    "registration_sha256": "c59faa0bf2ef826db4492bcfe4f81382bd37154465d34d070bd065af6b94f5ad",
+    "shared_solo_registration_sha256": "97c2eac6e08bdf9ecebb9c1661ff9aae5ae882cd9264c5b95b70be46a4826104"
+  },
+  "missing_usage_convention": "With unknown_usage_calls > 0, token counters and known_api_usd are sums of observed usage (lower bounds). Full api_usd and full cost per pass are null. Calls includes outbound requests separately evidenced by bridge counters and native events when there is no provider usage receipt. Token-based cache shares use measured requests only. A missing upstream receipt has no assigned price.",
   "fresh_campaign_spend": {
     "scope": "Registered TeoBench base, extension and additional tasks, plus fresh measured Click attempts. Solo controls counted once, previous Sky excluded. Includes all parent and worker provider requests of these slots. Development conversations and local QA not included.",
-    "first_attempt_slots": 203,
+    "first_attempt_slots": 237,
     "groups": {
       "teobench_solo": {
         "slots": 34,
@@ -5376,7 +8731,9 @@
             "reasoning_in_output": 9887,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 52,
-            "api_usd": 0.2500036
+            "api_usd": 0.2500036,
+            "known_api_usd": 0.2500036,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -5388,7 +8745,9 @@
           "reasoning_in_output": 9887,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 52,
-          "api_usd": 0.2500036
+          "api_usd": 0.2500036,
+          "known_api_usd": 0.2500036,
+          "unknown_usage_calls": 0
         }
       },
       "teobench_A": {
@@ -5403,7 +8762,9 @@
             "reasoning_in_output": 3942,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 115,
-            "api_usd": 0.7102988
+            "api_usd": 0.7102988,
+            "known_api_usd": 0.7102988,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 117,
@@ -5414,7 +8775,9 @@
             "reasoning_in_output": 21452,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 117,
-            "api_usd": 0.02930284
+            "api_usd": 0.02930284,
+            "known_api_usd": 0.02930284,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -5426,7 +8789,9 @@
           "reasoning_in_output": 25394,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 232,
-          "api_usd": 0.73960164
+          "api_usd": 0.73960164,
+          "known_api_usd": 0.73960164,
+          "unknown_usage_calls": 0
         }
       },
       "teobench_B": {
@@ -5441,7 +8806,9 @@
             "reasoning_in_output": 4088,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 115,
-            "api_usd": 0.7231872
+            "api_usd": 0.7231872,
+            "known_api_usd": 0.7231872,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 120,
@@ -5452,7 +8819,9 @@
             "reasoning_in_output": 30261,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 120,
-            "api_usd": 0.0342365
+            "api_usd": 0.0342365,
+            "known_api_usd": 0.0342365,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -5464,7 +8833,9 @@
           "reasoning_in_output": 34349,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 235,
-          "api_usd": 0.7574237
+          "api_usd": 0.7574237,
+          "known_api_usd": 0.7574237,
+          "unknown_usage_calls": 0
         }
       },
       "teobench_C": {
@@ -5479,7 +8850,9 @@
             "reasoning_in_output": 3442,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 104,
-            "api_usd": 0.6069584
+            "api_usd": 0.6069584,
+            "known_api_usd": 0.6069584,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 72,
@@ -5490,7 +8863,9 @@
             "reasoning_in_output": 16399,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 72,
-            "api_usd": 0.01766038
+            "api_usd": 0.01766038,
+            "known_api_usd": 0.01766038,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -5502,7 +8877,9 @@
           "reasoning_in_output": 19841,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 176,
-          "api_usd": 0.62461878
+          "api_usd": 0.62461878,
+          "known_api_usd": 0.62461878,
+          "unknown_usage_calls": 0
         }
       },
       "teobench_D": {
@@ -5517,7 +8894,9 @@
             "reasoning_in_output": 3578,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 114,
-            "api_usd": 0.7004828
+            "api_usd": 0.7004828,
+            "known_api_usd": 0.7004828,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 155,
@@ -5528,7 +8907,9 @@
             "reasoning_in_output": 32023,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 155,
-            "api_usd": 0.04514368
+            "api_usd": 0.04514368,
+            "known_api_usd": 0.04514368,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -5540,7 +8921,9 @@
           "reasoning_in_output": 35601,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 269,
-          "api_usd": 0.74562648
+          "api_usd": 0.74562648,
+          "known_api_usd": 0.74562648,
+          "unknown_usage_calls": 0
         }
       },
       "teobench_E": {
@@ -5555,7 +8938,9 @@
             "reasoning_in_output": 4259,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 116,
-            "api_usd": 0.7928408
+            "api_usd": 0.7928408,
+            "known_api_usd": 0.7928408,
+            "unknown_usage_calls": 0
           },
           "worker": {
             "calls": 82,
@@ -5566,7 +8951,9 @@
             "reasoning_in_output": 18251,
             "observed_cache_write_tokens": 0,
             "cache_write_reported_calls": 82,
-            "api_usd": 0.02631614
+            "api_usd": 0.02631614,
+            "known_api_usd": 0.02631614,
+            "unknown_usage_calls": 0
           }
         },
         "total": {
@@ -5578,7 +8965,53 @@
           "reasoning_in_output": 22510,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 198,
-          "api_usd": 0.81915694
+          "api_usd": 0.81915694,
+          "known_api_usd": 0.81915694,
+          "unknown_usage_calls": 0
+        }
+      },
+      "teobench_F": {
+        "slots": 34,
+        "roles": {
+          "parent": {
+            "calls": 114,
+            "input": 1467815,
+            "uncached": 231847,
+            "cached": 1235968,
+            "output": 18421,
+            "reasoning_in_output": 3752,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 114,
+            "api_usd": 0.7715008,
+            "known_api_usd": 0.7715008,
+            "unknown_usage_calls": 0
+          },
+          "worker": {
+            "calls": 124,
+            "input": 398212,
+            "uncached": 179332,
+            "cached": 218880,
+            "output": 32111,
+            "reasoning_in_output": 20303,
+            "observed_cache_write_tokens": 0,
+            "cache_write_reported_calls": 123,
+            "api_usd": null,
+            "known_api_usd": 0.0361775,
+            "unknown_usage_calls": 1
+          }
+        },
+        "total": {
+          "calls": 238,
+          "input": 1866027,
+          "uncached": 411179,
+          "cached": 1454848,
+          "output": 50532,
+          "reasoning_in_output": 24055,
+          "observed_cache_write_tokens": 0,
+          "cache_write_reported_calls": 237,
+          "api_usd": null,
+          "known_api_usd": 0.8076783,
+          "unknown_usage_calls": 1
         }
       },
       "click_solo": {
@@ -5593,6 +9026,8 @@
             "reasoning_in_output": 241,
             "cache_write_reported_calls": 8,
             "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.07748,
+            "unknown_usage_calls": 0,
             "api_usd": 0.07748,
             "failed_requests": 0
           }
@@ -5606,7 +9041,9 @@
           "reasoning_in_output": 241,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 8,
-          "api_usd": 0.07748
+          "api_usd": 0.07748,
+          "known_api_usd": 0.07748,
+          "unknown_usage_calls": 0
         }
       },
       "click_D": {
@@ -5621,6 +9058,8 @@
             "reasoning_in_output": 257,
             "cache_write_reported_calls": 5,
             "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.0268712,
+            "unknown_usage_calls": 0,
             "api_usd": 0.0268712,
             "failed_requests": 0
           },
@@ -5633,6 +9072,8 @@
             "reasoning_in_output": 275,
             "cache_write_reported_calls": 11,
             "observed_cache_write_tokens": 0,
+            "known_api_usd": 0.00608366,
+            "unknown_usage_calls": 0,
             "api_usd": 0.00608366,
             "failed_requests": 0
           }
@@ -5646,44 +9087,52 @@
           "reasoning_in_output": 532,
           "observed_cache_write_tokens": 0,
           "cache_write_reported_calls": 16,
-          "api_usd": 0.03295486
+          "api_usd": 0.03295486,
+          "known_api_usd": 0.03295486,
+          "unknown_usage_calls": 0
         }
       }
     },
     "roles": {
       "parent": {
-        "calls": 629,
-        "input": 8071003,
-        "uncached": 1034075,
-        "cached": 7036928,
-        "output": 111628,
-        "reasoning_in_output": 29694,
+        "calls": 743,
+        "input": 9538818,
+        "uncached": 1265922,
+        "cached": 8272896,
+        "output": 130049,
+        "reasoning_in_output": 33446,
         "observed_cache_write_tokens": 0,
-        "cache_write_reported_calls": 629,
-        "api_usd": 3.8881228
+        "cache_write_reported_calls": 743,
+        "api_usd": 4.6596236,
+        "known_api_usd": 4.6596236,
+        "unknown_usage_calls": 0
       },
       "worker": {
-        "calls": 557,
-        "input": 1897760,
-        "uncached": 583840,
-        "cached": 1313920,
-        "output": 174440,
-        "reasoning_in_output": 118661,
+        "calls": 681,
+        "input": 2295972,
+        "uncached": 763172,
+        "cached": 1532800,
+        "output": 206551,
+        "reasoning_in_output": 138964,
         "observed_cache_write_tokens": 0,
-        "cache_write_reported_calls": 557,
-        "api_usd": 0.1587432
+        "cache_write_reported_calls": 680,
+        "api_usd": null,
+        "known_api_usd": 0.1949207,
+        "unknown_usage_calls": 1
       }
     },
     "total": {
-      "calls": 1186,
-      "input": 9968763,
-      "uncached": 1617915,
-      "cached": 8350848,
-      "output": 286068,
-      "reasoning_in_output": 148355,
+      "calls": 1424,
+      "input": 11834790,
+      "uncached": 2029094,
+      "cached": 9805696,
+      "output": 336600,
+      "reasoning_in_output": 172410,
       "observed_cache_write_tokens": 0,
-      "cache_write_reported_calls": 1186,
-      "api_usd": 4.046866
+      "cache_write_reported_calls": 1423,
+      "api_usd": null,
+      "known_api_usd": 4.8545443,
+      "unknown_usage_calls": 1
     }
   }
 }

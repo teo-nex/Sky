@@ -652,6 +652,8 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
         system_instructions.push_str("\nFor tabular calculations, load code_compute and run a SQLite SELECT over the granted file (path, expr, table data). Compute grouped results in one query when possible and use the returned rows in the deliverable.");
     }
     if draft.write_scope.iter().any(|path| path.ends_with(".gltf")) {
+        system_instructions.push_str("\nFor a new glTF transform animation, use code_change action gltf_track on the current scene. ");
+        system_instructions.push_str(crate::gltf_track::FORM);
         system_instructions.push_str("\nWhen creating embedded float buffers, code_compute expr pack_f32le([numbers]) returns exact little-endian base64 and byte_length. Copy both into the data URI and buffer declaration.");
     }
     system_instructions.push_str("\nFor multi-step numerical results, verify the value with code_compute or an independent calculation before writing. A format check alone cannot verify a number. Batch the first read of existing files you will change, even empty ones, with relevant input reads.");

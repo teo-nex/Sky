@@ -366,6 +366,9 @@ pub fn run_with_tool_limit(
     );
     let mut tools_arg = tools_arg;
     crate::search_read::advertise(&mut tools_arg);
+    if tools.prepared().authority().draft.write_scope.iter().any(|p| p.ends_with(".gltf")) {
+        crate::gltf_track::advertise(&mut tools_arg);
+    }
     if crate::model_interface::duplicate_run(&tools.prepared().authority().draft, tools.prepared().policy()) {
         if let JsonValue::Array(items) = &mut tools_arg {
             items.retain(|tool| tool.get("function").and_then(|f| f.get("name")).and_then(JsonValue::as_str) != Some("code_run"));

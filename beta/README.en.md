@@ -1,6 +1,6 @@
 # Sky 0.1.0-beta.4.7 — repository beta candidate
 
-This guide covers the archived Python launcher. For **4.8.7**, download the native package for your OS and follow the `sky-rs` instructions. [4.8.7 prerelease](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.7) · [Installation and MCP](../docs/sky-rs-port.md).
+This guide covers the archived Python launcher. For **4.8.8**, download the native package for your OS and follow the `sky-rs` instructions. [4.8.8 packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.8) · [Installation and MCP](../docs/sky-rs-port.md).
 
 For guided installation with bundled Python and ChatGPT sign-in, use the [installer guide](CHATGPT-INSTALL.md). This page describes manual setup with a local gateway.
 

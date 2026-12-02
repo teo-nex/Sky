@@ -1181,7 +1181,7 @@ fn rv_ui_kind(name: &str) -> Option<crate::ui_guard::UiKind> {
         _ => None,
     }
 }
-fn rv_code(code: &str) -> bool {
+pub(crate) fn rv_code(code: &str) -> bool {
     matches!(
         code,
         "INVALID_REQUEST"

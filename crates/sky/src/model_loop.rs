@@ -565,6 +565,28 @@ fn append_projected_history(
 const SELECTIVE_INPUT_GUIDANCE: &str = "\nThe task contract inputs list readable permissions, not a required reading list. Follow the supplied task specification and choose the relevant source files, tests and referenced specifications. Batch only reads whose relevance is already established. A path being listed as readable is not by itself a reason to read it.";
 const MAX_INLINE_INPUT_BYTES: usize = 16_384;
 
+// A refused edit of a declared input can be corrected without granting a write.
+fn recover_readonly_edit(
+    draft: &crate::sealed::Draft,
+    call: &crate::stream_turn::ToolCall,
+    code: Option<&str>,
+    turn: usize,
+    recovery_turn: &mut Option<usize>,
+) -> bool {
+    if code != Some("DENIED") || !matches!(call.name.as_str(), "code_write" | "code_change") {
+        return false;
+    }
+    let Some(path) = call.arguments.get("path").and_then(JsonValue::as_str) else {
+        return false;
+    };
+    if !draft.inputs.iter().any(|entry| entry == path)
+        || draft.write_scope.iter().any(|entry| entry == path)
+    {
+        return false;
+    }
+    *recovery_turn.get_or_insert(turn) == turn
+}
+
 fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &JsonValue, duplicate_run: bool, economy: &crate::model_economy::Policy) -> JsonValue {
     let (mut input_catalog, grouped_inputs) = economy.input_catalog(&draft.inputs);
     let bounded_inputs = json::stringify(&input_catalog).len() > MAX_INLINE_INPUT_BYTES;
@@ -641,7 +663,7 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
     }
     let guidance = economy.guidance();
     #[cfg(feature = "study-atomic-edits")]
-    system_instructions.push_str("\nOnce you have the source, emit all independent edits in the same assistant response. Use one code_change action:batch_replace for multiple replacements in a file, with path and edits:[{old,new},...]. Sky verifies the current read or write receipt automatically. Each old must match uniquely; include enough surrounding code. Edits run in order and are all validated before the file is written. Use separate tool calls for distinct files. Set complete:true on the last mutation when the task is done to run the selected checks and submit for review. If a mutation or check fails, address that failure before continuing. For a truncated read, copy the continuation arguments exactly.");
+    system_instructions.push_str("\nWrite only to write_scope. On DENIED for a read-only input, leave it intact and produce the requested output in write_scope. Once you have the source, emit all independent edits in the same assistant response. Use one code_change action:batch_replace for multiple replacements in a file, with path and edits:[{old,new},...]. Sky verifies the current read or write receipt automatically. Each old must match uniquely; include enough surrounding code. Edits run in order and are all validated before the file is written. Use separate tool calls for distinct files. Set complete:true on the last mutation when the task is done to run the selected checks and submit for review. If a mutation or check fails, address that failure before continuing. For a truncated read, copy the continuation arguments exactly.");
     if !guidance.is_empty() { system_instructions.push('\n'); system_instructions.push_str(&guidance); }
     if bounded_inputs {
         system_instructions.push_str("\nThe input list below is abbreviated. For other granted files, use code_search with paths_only:true and a literal substring in query. Narrow the query or path directory if results are truncated. Exact granted paths are still directly readable.");
@@ -879,6 +901,7 @@ pub fn run_with_feedback(
         compiled
     };
     let mut turns_record = Vec::new();
+    let mut readonly_recovery_turn = None;
     #[cfg(not(feature = "study-source-prefill-core"))]
     let mut total_tool_calls_used: usize = 0;
     #[cfg(feature = "study-source-prefill-core")]
@@ -1199,13 +1222,14 @@ pub fn run_with_feedback(
                                 && matches!(code, Some("FILE_NOT_FOUND" | "STALE_READ"));
                             // Scope rejection remains enforced. Only denied reads/searches
                             // may return feedback so the model can choose an admitted input.
-                            // Writes, commands, UI actions and malformed replies stay terminal.
+                            // Undeclared writes, commands, UI actions and malformed replies stay terminal.
                             // A denied read/search returns no project bytes and cannot
                             // expand the scope. Keep the session alive so the model can
                             // correct its path instead of losing the whole turn.
                             let is_denied_read = matches!(call.name.as_str(), "code_read" | "code_search" | "code_compute")
                                 && matches!(code, Some("DENIED" | "INVALID_UTF8"));
                             (is_official && is_inv) || is_edit_precondition || is_read_precondition || is_denied_read
+                                || recover_readonly_edit(&tools.prepared().authority().draft, call, code, turns_record.len(), &mut readonly_recovery_turn)
                         } else if n == 7 {
                             if call.name.as_str() != "code_run" {
                                 false
@@ -1528,6 +1552,7 @@ pub fn run_resume(
 
     let mut committed = messages;
     let mut turns_record = Vec::new();
+    let mut readonly_recovery_turn = None;
 
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -1707,13 +1732,14 @@ pub fn run_resume(
                                 && matches!(code, Some("FILE_NOT_FOUND" | "STALE_READ"));
                             // Scope rejection remains enforced. Only denied reads/searches
                             // may return feedback so the model can choose an admitted input.
-                            // Writes, commands, UI actions and malformed replies stay terminal.
+                            // Undeclared writes, commands, UI actions and malformed replies stay terminal.
                             // A denied read/search returns no project bytes and cannot
                             // expand the scope. Keep the session alive so the model can
                             // correct its path instead of losing the whole turn.
                             let is_denied_read = matches!(call.name.as_str(), "code_read" | "code_search" | "code_compute")
                                 && matches!(code, Some("DENIED" | "INVALID_UTF8"));
                             (is_official && is_inv) || is_edit_precondition || is_read_precondition || is_denied_read
+                                || recover_readonly_edit(&session.tools().prepared().authority().draft, call, code, turns_record.len(), &mut readonly_recovery_turn)
                         } else if n == 7 {
                             if call.name.as_str() != "code_run" {
                                 false
@@ -1891,6 +1917,23 @@ mod selective_translation_regression {
             requirements: vec![Requirement { text: "Preserve café and 🙂 exactly".into(), source: "TASK.md".into(), checks: vec!["unit".into()] }],
             budgets: Budgets { model_calls: 16, tool_calls: 64, seconds: 210, context_chars: 128000 },
             raw_json: J::Null,
+        }
+    }
+
+    #[test]
+    fn only_a_declared_readonly_input_can_recover_one_refused_edit_turn() {
+        let d = draft();
+        let mut recovery = None;
+        let mut call = crate::stream_turn::ToolCall {
+            name: "code_change".into(), index: 0, id: "edit1".into(),
+            arguments: json::parse(r#"{"path":"archive/old.md"}"#).unwrap(),
+        };
+        assert!(!super::recover_readonly_edit(&d, &call, Some("INTEGRITY_ERROR"), 1, &mut recovery));
+        assert!(super::recover_readonly_edit(&d, &call, Some("DENIED"), 2, &mut recovery));
+        assert!(!super::recover_readonly_edit(&d, &call, Some("DENIED"), 3, &mut recovery));
+        for path in ["src/solution.py", "undeclared.txt"] {
+            call.arguments = J::Object(vec![("path".into(), J::String(path.into()))]);
+            assert!(!super::recover_readonly_edit(&d, &call, Some("DENIED"), 2, &mut recovery));
         }
     }
 

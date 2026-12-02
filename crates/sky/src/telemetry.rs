@@ -55,6 +55,11 @@ pub(crate) fn tool(call: &crate::stream_turn::ToolCall, result: &J) {
         ("ok", result.get("ok").and_then(J::as_bool).map(J::Bool).unwrap_or(J::Null)),
         ("result_bytes", number(json::stringify(result).len())),
     ];
+    if result.get("ok").and_then(J::as_bool) == Some(false) {
+        if let Some(code) = result.get("code").and_then(J::as_str).filter(|code| crate::model_tool_result::rv_code(code)) {
+            fields.push(("error_code", J::String(code.into())));
+        }
+    }
     if call.name == "code_read" {
         if let Some(path) = result.get("path").and_then(J::as_str) {
             // Correlate reads within the run without retaining project names.

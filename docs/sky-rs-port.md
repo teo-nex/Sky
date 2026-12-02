@@ -41,6 +41,8 @@ On Linux, select Docker or Podman, a local socket, and an immutable, volume-free
 
 ## ChatGPT cache diagnostics
 
+For a read-only input containing a NUL byte or invalid UTF-8, the worker's `code_read` displays hexadecimal bytes with their offsets. Each numbered row covers up to 16 bytes. Use `start` and `end` for a row range, or follow `next` for another page. Each binary page contains at most 1,024 display characters.
+
 With ChatGPT sign-in, read the run's `events.jsonl`. Each `responses_prefix` event reports the matching leading input items and their serialized size compared with the preceding request. Each `responses_usage` records the token counts the provider returned. Only the provider's cached-input count measures a cache hit. Compare the first and subsequent turns separately, and record the worker model and provider. In 4.8.7, `model_unchanged` in the prefix event identifies whether the model stayed the same. A change of model excludes model-specific response IDs and encrypted reasoning from local replay. Budget the first call to the new model at its uncached input rate until its receipt reports a hit. An absent count is unknown. The direct Responses adapter uses automatic cache routing by default. An operator can supply `SKY_PROMPT_CACHE_KEY` to group requests explicitly. Prefix diagnostics contain counts and flags and omit message bodies and key values.
 
 ## Task and MCP commands

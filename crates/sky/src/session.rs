@@ -9,7 +9,7 @@ use crate::file_state::State;
 use crate::json::JsonValue;
 use crate::sealed::Policy;
 use crate::tool_protocol::{error_response, error_response_with_message, ok_response, Gate};
-use crate::tool_text::{eof_message, read_page_with_limit, MAX_CHAR_CAP, ReadCursor, ReadPageError, ReadView, SearchBuilder};
+use crate::tool_text::{eof_message, read_input_page, read_page_with_limit, MAX_CHAR_CAP, ReadCursor, ReadPageError, ReadView, SearchBuilder};
 
 pub const INTEGRITY_ERROR: &str = "INTEGRITY_ERROR";
 pub const TOOL_UNAVAILABLE: &str = "TOOL_UNAVAILABLE";
@@ -342,7 +342,8 @@ impl Session {
             None => return Err(ReadFailure::UserError(FILE_NOT_FOUND)),
         };
 
-        let view = match read_page_with_limit(&snap.bytes, start, end, cursor, read_limit) {
+        let read_page = if self.state.can_write(path) { read_page_with_limit } else { read_input_page };
+        let view = match read_page(&snap.bytes, start, end, cursor, read_limit) {
             Ok(v) => v,
             Err(ReadPageError::Code("STALE_READ")) => return Err(ReadFailure::UserError("STALE_READ")),
             Err(ReadPageError::Code(crate::tool_text::ENCODING_ERROR)) => return Err(ReadFailure::UserError("INVALID_UTF8")),

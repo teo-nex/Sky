@@ -122,6 +122,19 @@ impl Fixture {
 }
 impl Drop for Fixture { fn drop(&mut self) { let _=fs::remove_dir_all(&self.root); } }
 #[test]
+fn binary_input_is_visible_to_the_worker_without_write_access() {
+    let mut fixture = Fixture::with_files(&[("long.txt", "editable"), ("sample.dat", "X\0\x01")]);
+    let (call, result) = fixture.read(json::parse(r#"{"path":"sample.dat"}"#).unwrap(), "inspect");
+    let public = model_tool_result::project(&call, &result, &["qa".into()], 128000).unwrap();
+    model_tool_result::ph_public_result(&call, &public, &["qa".into()], 128000).unwrap();
+    assert_eq!(public.get("text").and_then(J::as_str), Some("1: hex@00000000 58 00 01\n"));
+    assert_eq!(public.get("sha256").and_then(J::as_str), Some(sky::sha256::hex(b"X\0\x01").as_str()));
+    let edit = json::parse(r#"{"path":"sample.dat","content":"overwritten"}"#).unwrap();
+    let (_, denied) = fixture.call("code_write", edit, "attempt-write");
+    assert_eq!(denied.get("code").and_then(J::as_str), Some("DENIED"));
+}
+
+#[test]
 fn session_dispatch_projects_full_pages_and_preserves_scope() {
     let mut f=Fixture::new();
     let mut args=json::parse(r#"{"path":"long.txt"}"#).unwrap();

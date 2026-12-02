@@ -99,8 +99,46 @@ pub(crate) fn read_page_with_limit(
 ) -> Result<ReadView, ReadPageError> {
     if bytes.len() > MAX_INPUT_BYTES { return Err(ReadPageError::Code(INPUT_TOO_LARGE)); }
     let s = std::str::from_utf8(bytes).map_err(|_| ReadPageError::Code(ENCODING_ERROR))?;
-    let lines: Vec<_> = s.split_inclusive('\n').collect();
-    let total = lines.len() as u64;
+    read_text_lines(s, bytes, start, end, cursor, max_chars)
+}
+
+/// Read-only inputs may contain arbitrary bytes. Keep text edits on their
+/// existing UTF-8 path and bind continuation tokens to the original bytes.
+pub(crate) fn read_input_page(
+    bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Option<&str>, max_chars: usize,
+) -> Result<ReadView, ReadPageError> {
+    if bytes.len() > MAX_INPUT_BYTES { return Err(ReadPageError::Code(INPUT_TOO_LARGE)); }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        if !bytes.contains(&0) { return read_text_lines(text, bytes, start, end, cursor, max_chars); }
+    }
+
+    const ROW_BYTES: usize = 16;
+    const MAX_HEX_CHARS: usize = 1024;
+    read_lines(bytes, bytes.len().div_ceil(ROW_BYTES), start, end, cursor,
+        max_chars.min(MAX_HEX_CHARS), |index| {
+            use std::fmt::Write;
+            let offset = index * ROW_BYTES;
+            let mut row = format!("hex@{offset:08x}");
+            for byte in &bytes[offset..bytes.len().min(offset + ROW_BYTES)] {
+                write!(row, " {byte:02x}").expect("writing to a String");
+            }
+            row.push('\n');
+            std::borrow::Cow::Owned(row)
+        })
+}
+
+fn read_text_lines(
+    text: &str, bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Option<&str>, max_chars: usize,
+) -> Result<ReadView, ReadPageError> {
+    let lines: Vec<_> = text.split_inclusive('\n').collect();
+    read_lines(bytes, lines.len(), start, end, cursor, max_chars, |index| lines[index].into())
+}
+
+fn read_lines<'a>(
+    bytes: &[u8], line_count: usize, start: Option<u64>, end: Option<u64>, cursor: Option<&str>,
+    max_chars: usize, line_at: impl Fn(usize) -> std::borrow::Cow<'a, str>,
+) -> Result<ReadView, ReadPageError> {
+    let total = line_count as u64;
     let (st, column, en) = if let Some(raw) = cursor {
         if start.is_some() || end.is_some() { return Err(ReadPageError::Code(INVALID_RANGE)); }
         let c = ReadCursor::parse(raw).map_err(|_| ReadPageError::Code(INVALID_RANGE))?;
@@ -121,7 +159,7 @@ pub(crate) fn read_page_with_limit(
     let mut out = String::new();
     let mut used = 0;
     for line_num in st..=en {
-        let line = lines[(line_num-1) as usize];
+        let line = line_at((line_num-1) as usize);
         let skip = if line_num == st { column-1 } else { 0 };
         let count = line.chars().count() as u64;
         if skip > count { return Err(ReadPageError::Code(INVALID_RANGE)); }
@@ -233,6 +271,46 @@ impl SearchBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_only_binary_pages_preserve_exact_bytes_and_pin_the_cursor() {
+        let bytes: Vec<u8> = (0..=255).cycle().take(735).collect();
+        let mut displayed = String::new();
+        let mut cursor = None;
+        loop {
+            let page = read_input_page(&bytes, None, None, cursor.as_deref(), MAX_CHAR_CAP).unwrap();
+            assert!(page.text.len() <= 1024);
+            for line in page.text.split_inclusive('\n') {
+                displayed.push_str(line.split_once(": ").unwrap().1);
+            }
+            if let Some(next) = &page.next {
+                let mut changed = bytes.clone();
+                changed[0] = 1;
+                assert_eq!(read_input_page(&changed, None, None, Some(next), MAX_CHAR_CAP),
+                           Err(ReadPageError::Code("STALE_READ")));
+            }
+            cursor = page.next;
+            if cursor.is_none() { break; }
+        }
+        let mut recovered = Vec::new();
+        for row in displayed.lines() {
+            let (offset, hex) = row.split_once(' ').unwrap();
+            assert_eq!(offset, format!("hex@{:08x}", recovered.len()));
+            recovered.extend(hex.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()));
+        }
+        assert_eq!(recovered, bytes);
+        let range = read_input_page(&bytes, Some(2), Some(2), None, MAX_CHAR_CAP).unwrap();
+        assert_eq!(range.text, "2: hex@00000010 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f\n");
+        assert!(!range.truncated);
+        assert_eq!(read_input_page(&bytes, Some(100), None, None, MAX_CHAR_CAP),
+                   Err(ReadPageError::StartAfterEnd(46)));
+        for data in [b"hi\0".as_slice(), b"\xff"] {
+            assert!(read_input_page(data, None, None, None, 100).unwrap().text.contains("hex@00000000"));
+        }
+        for text in [b"plain\r\n".as_slice(), "строка".as_bytes(), b""] {
+            assert_eq!(read_input_page(text, None, None, None, 100), read_page_with_limit(text, None, None, None, 100));
+        }
+    }
 
     #[test]
     fn test_read_view_basic() {

@@ -285,6 +285,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     if project == base || project.starts_with(&base) || base.starts_with(&project) {
         return Err("Project and installation must be disjoint".into());
     }
+    let base_config = config::load(&base)?;
     let free_space = util::available_space(&base)?;
     if free_space < 5 * 1024 * 1024 * 1024 {
         return Err(format!(
@@ -293,7 +294,6 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             base.display()
         ));
     }
-    let base_config = config::load(&base)?;
     let config = match opts.one("model") {
         Some(model) => base_config.with_model(model)?,
         None => base_config,

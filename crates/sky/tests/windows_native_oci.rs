@@ -17,12 +17,21 @@ fn fixture() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     let install = exe.parent().unwrap().parent().unwrap().to_str().unwrap();
     let base = PathBuf::from(install.strip_prefix(r"\\?\").unwrap_or(install)).join("runs");
-    let path = base.join(format!(
-        "oci-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir_all(path.join("project")).unwrap();
+    fs::create_dir_all(&base).unwrap();
+    // PIDs can be reused across invocations that share the Cargo target.
+    let path = loop {
+        let candidate = base.join(format!(
+            "oci-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("cannot reserve OCI test directory: {error}"),
+        }
+    };
+    fs::create_dir(path.join("project")).unwrap();
     for (name, bytes) in [
         (
             "TASK.md",

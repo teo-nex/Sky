@@ -4,7 +4,9 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-The **latest published build** ships the standalone Rust launcher for macOS Apple Silicon, Linux x64 and Windows x64. [Download Sky](https://github.com/teo-nex/Sky/releases/latest) · [Installation and MCP](docs/sky-rs-port.md).
+**Beta 4.8.7 is available for prerelease testing** on macOS Apple Silicon, Windows x64 and Linux x64. Download the archive for your platform and verify it against the release's `SHA256SUMS`. [4.8.7 packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.7) · [Installation and MCP](docs/sky-rs-port.md) · [Current Latest release](https://github.com/teo-nex/Sky/releases/latest).
+
+The prerelease preserves same-model Responses history, isolates it when the worker model changes, and reduces parent calls when waiting for a terminal result. Worker promotion to Terra is experimental. For generated assets, include a format validator and a check of the requested behavior in your project checks. The release includes the matched Sky/solo study, with cost per accepted result and separate parent and worker usage. [Benchmark and limitations](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.7/BENCHMARK.ru.md).
 
 Install in a fresh prefix, configure an engine and sign in to ChatGPT or configure an API gateway. Run `doctor`, then register Sky once with `agent-config --codex`. For other MCP clients use the settings printed by `agent-config`. Open your existing project and ask the agent to use Sky.
 
@@ -24,7 +26,7 @@ For short questions that can be answered from the conversation, the parent can a
 2. **Execution** — the worker reads its inputs, edits in a scoped workspace and runs checks.
 3. **Delivery** — retain the result and evidence for independent review.
 
-In the current Sky/mini-SWE-agent comparison, the parent is deterministic and uses no model tokens. Both workers receive identical public files and read them independently; source preloading is disabled. This setting measures the execution systems under matched task conditions, separately from broader parent-agent studies.
+In the historical v359 Sky/mini-SWE-agent comparison, the parent is deterministic and uses no model tokens. Both workers receive identical public files and read them independently; source preloading is disabled. This setting measures the execution systems under matched task conditions, separately from broader parent-agent studies.
 
 ## Platform snapshots
 
@@ -46,7 +48,7 @@ The default branch now contains the unified beta source. Historical source and o
 
 Fourteen chapters cover tasks, matched conditions, accounting, quality, token mechanisms, historical experiments, platform failures and validity limits. Both languages use the same [accepted aggregate dataset](research/evidence.json).
 
-The current **v359** controlled engineering cohort has **24 authored Python tasks**, 192 executions and 96 pairs, comparing Sky with mini-SWE-agent using Luna and DeepSeek on Windows and Linux hosts. Both agents receive identical public files and read them independently, without source preload.
+The historical **v359** controlled engineering cohort has **24 authored Python tasks**, 192 executions and 96 pairs, comparing Sky with mini-SWE-agent using Luna and DeepSeek on Windows and Linux hosts. Both agents receive identical public files and read them independently, without source preload.
 
 | Host / model | Sky logical tokens | mini logical tokens | Sky / mini ratio [pointwise 95% CI] | Functional Sky / mini | Strict Sky / mini |
 | --- | ---: | ---: | --- | --- | --- |

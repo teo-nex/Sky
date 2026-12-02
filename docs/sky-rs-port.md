@@ -4,7 +4,7 @@
 
 ## Build and install
 
-Download the archive for your OS from the [GitHub release](https://github.com/teo-nex/Sky/releases/latest), verify it against the release SHA256SUMS, then extract it. Run `./sky-rs install --prefix "$HOME/.sky-native"` (on Windows PowerShell, `.\sky-rs.exe install --prefix "$env:USERPROFILE\.sky-native"`).
+For the 4.8.7 prerelease, open the [tagged download page](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.7). The [Latest channel](https://github.com/teo-nex/Sky/releases/latest) has a separate download page. Choose your OS, compare the archive digest with that release’s `SHA256SUMS`, then extract it. Run `./sky-rs install --prefix "$HOME/.sky-native"` (on Windows PowerShell, `.\sky-rs.exe install --prefix "$env:USERPROFILE\.sky-native"`).
 
 To build from source, use a current stable Rust toolchain:
 
@@ -41,7 +41,7 @@ On Linux, select Docker or Podman, a local socket, and an immutable, volume-free
 
 ## ChatGPT cache diagnostics
 
-With ChatGPT sign-in, read the run's `events.jsonl`. Each `responses_prefix` event reports the matching leading input items and their serialized size compared with the preceding request. Each `responses_usage` records the token counts the provider returned. Only the provider's cached-input count measures a cache hit. Compare cold and subsequent turns separately, and record the worker model and provider. An absent count is unknown. The direct Responses adapter uses automatic cache routing by default. An operator can supply `SKY_PROMPT_CACHE_KEY` to group requests explicitly. Prefix diagnostics contain counts and flags and omit message bodies and key values.
+With ChatGPT sign-in, read the run's `events.jsonl`. Each `responses_prefix` event reports the matching leading input items and their serialized size compared with the preceding request. Each `responses_usage` records the token counts the provider returned. Only the provider's cached-input count measures a cache hit. Compare the first and subsequent turns separately, and record the worker model and provider. In 4.8.7, `model_unchanged` in the prefix event identifies whether the model stayed the same. A change of model excludes model-specific response IDs and encrypted reasoning from local replay. Budget the first call to the new model at its uncached input rate until its receipt reports a hit. An absent count is unknown. The direct Responses adapter uses automatic cache routing by default. An operator can supply `SKY_PROMPT_CACHE_KEY` to group requests explicitly. Prefix diagnostics contain counts and flags and omit message bodies and key values.
 
 ## Task and MCP commands
 

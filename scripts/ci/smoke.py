@@ -40,7 +40,7 @@ local.mkdir()
 (project/'AGENTS.md').write_text('Original instructions\n',encoding='utf-8')
 requirements='docs/fixture/requirements.md'
 (project/requirements).parent.mkdir(parents=True)
-(project/requirements).write_text('Write answer.md with exactly OK',encoding='utf-8')
+(project/requirements).write_text('Write docs/fixture/answer.md with exactly OK',encoding='utf-8')
 (project/'existing.md').write_text('unchanged',encoding='utf-8')
 (local/'config.toml').chmod(0o600)
 env=dict(os.environ,CODEX_HOME=str(profile),SKY_API_KEY='fixture-only-no-provider-access')
@@ -78,7 +78,7 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if index==0:
             name='write' if 'write' in names else 'code_write'
-            args={'path':'answer.md','content':'OK'}
+            args={'path':'docs/fixture/answer.md','content':'OK'}
         else:
             name='code_verify'
             args={'complete':True}
@@ -106,7 +106,7 @@ def local_provider():
 
 with local_provider() as provider:
     system=platform.system()
-    check='python3 -I -B -c "from pathlib import Path; assert Path(\'answer.md\').read_text() == \'OK\'"'
+    check='python3 -I -B -c "from pathlib import Path; assert Path(\'docs/fixture/answer.md\').read_text() == \'OK\'"'
     if system=='Darwin':
         engines=['--native-sandbox']
     else:
@@ -133,7 +133,7 @@ with local_provider() as provider:
         assert 'verified candidates only' in bad['error'] and not (project/'a.txt').exists() and not requests
         report('windows-apply-blocked-before-model',model_calls=len(requests))
     # The fixed policy must be attachable, inspectable and removable on each target.
-    sky('agent-init','--project',project,'--codex','--scoped','--create','answer.md','--check-input',requirements,'--check',check)
+    sky('agent-init','--project',project,'--codex','--scoped','--create','docs/fixture/answer.md','--check-input',requirements,'--check',check)
     assert sky('agent-doctor','--project',project)['ok']
     if os.name!='nt':
         assert (local/'config.toml').stat().st_mode & 0o777 == 0o600
@@ -169,20 +169,20 @@ with local_provider() as provider:
             assert response(1)['protocolVersion']=='2025-06-18'
             send('tools/list',{},2)
             assert 'sky_delegate' in {x['name'] for x in response(2)['tools']}
-            args={'request_id':'verified-task','project':str(project),'task':'Create answer.md containing exactly OK',
-                  'create':['answer.md'],'check_inputs':[requirements],'checks':[check]}
+            args={'request_id':'verified-task','project':str(project),'task':'Create docs/fixture/answer.md containing exactly OK',
+                  'create':['docs/fixture/answer.md'],'check_inputs':[requirements],'checks':[check]}
             send('tools/call',{'name':'sky_delegate','arguments':args},3)
             result=tool_result(3,110)
-            assert result['state']=='SUCCEEDED' and (Path(result['candidate'])/'answer.md').read_bytes()==b'OK',result
+            assert result['state']=='SUCCEEDED' and (Path(result['candidate'])/'docs/fixture/answer.md').read_bytes()==b'OK',result
             assert (Path(result['candidate'])/requirements).read_bytes()==(project/requirements).read_bytes()
-            assert not (project/'answer.md').exists() and len(requests)==2
+            assert not (project/'docs/fixture/answer.md').exists() and len(requests)==2
             report('mcp-delegation',state=result['state'],original_intact=True,fixture_model_calls=len(requests),usage=result.get('usage'))
             args['request_id']='cancelled-task'
             send('tools/call',{'name':'sky_delegate','arguments':args},'cancel-test')
             assert inflight.wait(30), 'The fixture never received the cancellation-test request'
             send('notifications/cancelled',{'requestId':'cancel-test'})
             result=tool_result('cancel-test',30)
-            assert result['state']=='CANCELLED' and not (project/'answer.md').exists(),result
+            assert result['state']=='CANCELLED' and not (project/'docs/fixture/answer.md').exists(),result
             report('mcp-cancellation',state=result['state'],fixture_model_calls=len(requests))
         finally:
             end_fixture.set()

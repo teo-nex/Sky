@@ -42,16 +42,11 @@ fn header(path: &str, mode: u32, size: usize, dir: bool) -> Result<[u8; 512], St
 
 pub(super) fn archive(path: &Path) -> Result<Vec<u8>, String> {
     let root = Root::open(path)?;
-    let mut dirs = vec![String::new()];
+    let mut dirs = vec![(path.to_owned(), String::new())];
     let mut result = Vec::new();
     let mut count = 0;
     let mut bytes = 0;
-    while let Some(rel) = dirs.pop() {
-        let folder = if rel.is_empty() {
-            path.to_owned()
-        } else {
-            path.join(&rel)
-        };
+    while let Some((folder, rel)) = dirs.pop() {
         let held = Root::open(&folder)?;
         for item in fs::read_dir(&folder).map_err(|e| e.to_string())? {
             let item = item.map_err(|e| e.to_string())?;
@@ -74,7 +69,8 @@ pub(super) fn archive(path: &Path) -> Result<Vec<u8>, String> {
             let kind = item.file_type().map_err(|e| e.to_string())?;
             if kind.is_dir() {
                 result.extend_from_slice(&header(&name, 0o755, 0, true)?);
-                dirs.push(name);
+                // Keep the host path native; USTAR entry names use '/' on every OS.
+                dirs.push((item.path(), name));
             } else if kind.is_file() {
                 let snap = root
                     .read(&name, MAX_FILE as usize)?
@@ -99,4 +95,35 @@ pub(super) fn archive(path: &Path) -> Result<Vec<u8>, String> {
     }
     result.resize(result.len() + 1024, 0);
     Ok(result)
+}
+
+#[test]
+fn nested_directories_keep_portable_tar_names_and_file_contents() {
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    #[cfg(windows)]
+    let temp = crate::native_fs::local_drive_path(&temp).unwrap();
+    let root = temp.join(format!("sky-nested-ustar-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let nested = root.join("src").join("models");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("item.txt"), b"proof").unwrap();
+    let result = archive(&root);
+    fs::remove_dir_all(&root).unwrap();
+    let bytes = result.unwrap();
+
+    for (index, (name, kind)) in [
+        ("src", b'5'),
+        ("src/models", b'5'),
+        ("src/models/item.txt", b'0'),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let header = &bytes[index * 512..(index + 1) * 512];
+        let end = header[..100].iter().position(|&b| b == 0).unwrap();
+        assert_eq!(&header[..end], name.as_bytes());
+        assert_eq!(header[156], *kind);
+    }
+    assert_eq!(&bytes[1536..1541], b"proof");
+    assert_eq!(bytes.len(), 6 * 512);
 }

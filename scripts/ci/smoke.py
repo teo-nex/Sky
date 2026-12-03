@@ -38,7 +38,9 @@ local=project/'.codex'
 local.mkdir()
 (local/'config.toml').write_bytes(seed)
 (project/'AGENTS.md').write_text('Original instructions\n',encoding='utf-8')
-(project/'requirements.md').write_text('Write answer.md with exactly OK',encoding='utf-8')
+requirements='docs/fixture/requirements.md'
+(project/requirements).parent.mkdir(parents=True)
+(project/requirements).write_text('Write answer.md with exactly OK',encoding='utf-8')
 (project/'existing.md').write_text('unchanged',encoding='utf-8')
 (local/'config.toml').chmod(0o600)
 env=dict(os.environ,CODEX_HOME=str(profile),SKY_API_KEY='fixture-only-no-provider-access')
@@ -131,7 +133,7 @@ with local_provider() as provider:
         assert 'verified candidates only' in bad['error'] and not (project/'a.txt').exists() and not requests
         report('windows-apply-blocked-before-model',model_calls=len(requests))
     # The fixed policy must be attachable, inspectable and removable on each target.
-    sky('agent-init','--project',project,'--codex','--scoped','--create','answer.md','--check-input','requirements.md','--check',check)
+    sky('agent-init','--project',project,'--codex','--scoped','--create','answer.md','--check-input',requirements,'--check',check)
     assert sky('agent-doctor','--project',project)['ok']
     if os.name!='nt':
         assert (local/'config.toml').stat().st_mode & 0o777 == 0o600
@@ -168,10 +170,11 @@ with local_provider() as provider:
             send('tools/list',{},2)
             assert 'sky_delegate' in {x['name'] for x in response(2)['tools']}
             args={'request_id':'verified-task','project':str(project),'task':'Create answer.md containing exactly OK',
-                  'create':['answer.md'],'check_inputs':['requirements.md'],'checks':[check]}
+                  'create':['answer.md'],'check_inputs':[requirements],'checks':[check]}
             send('tools/call',{'name':'sky_delegate','arguments':args},3)
             result=tool_result(3,110)
             assert result['state']=='SUCCEEDED' and (Path(result['candidate'])/'answer.md').read_bytes()==b'OK',result
+            assert (Path(result['candidate'])/requirements).read_bytes()==(project/requirements).read_bytes()
             assert not (project/'answer.md').exists() and len(requests)==2
             report('mcp-delegation',state=result['state'],original_intact=True,fixture_model_calls=len(requests),usage=result.get('usage'))
             args['request_id']='cancelled-task'

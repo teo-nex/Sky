@@ -406,10 +406,10 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         Engine::Host => "host",
         Engine::Docker | Engine::Podman => "oci",
     };
-    eprintln!(
+    sky::live_log::eprint_line(&format!(
         "sky: using model {} (provider: {}, source: {})",
         config.model, config.provider_name, config.model_source
-    );
+    ));
     run_event(
         &trace,
         "run_start",

@@ -842,12 +842,11 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
         }
     }
     closed.store(true, Ordering::Release);
-    for ((_, ident), job) in &jobs {
-        job.cancel(ident);
-    }
-    for thread in waiters {
-        let _ = thread.join();
-    }
+    // Running delegations keep their worker: dropping the connections ends
+    // each child server, whose detached worker persists the terminal receipt
+    // for a later session (sky_result replays it). Cancelling here would
+    // destroy paid work the client may still reconnect to.
+    drop(jobs);
     Ok(0)
 }
 

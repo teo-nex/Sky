@@ -350,6 +350,9 @@ fn parse(raw: &[String]) -> Result<(String, Opts), String> {
     Ok((command, opts))
 }
 
+const RUN_ERROR_NEXT_STEP: &str =
+    "Run doctor; include run RESULT.json/stderr.log in a private bug report. Never attach keys.";
+
 const GLOBAL_HELP: &str = r#"usage: sky-rs [-h] [--version] COMMAND ...
 
 Sky closed beta — bounded repository work.
@@ -614,6 +617,31 @@ fn unique_id() -> String {
     )
 }
 
+/// Persists the MCP job receipt for a `sky-rs run` worker process.
+///
+/// Interactive runs have no status file and never write a receipt; an
+/// MCP-spawned worker records its own terminal state so the server may exit
+/// while the worker is still finishing.
+fn write_run_receipt(base: &Path, outcome: &Result<(sky::json::JsonValue, i32), String>) {
+    let Some(folder) = sky::mcp_server::worker_job_folder() else {
+        return;
+    };
+    let (result, code) = match outcome {
+        Ok((result, code)) => (result.clone(), *code),
+        Err(error) => (
+            util::obj(vec![
+                ("ok", sky::json::JsonValue::Bool(false)),
+                ("error", util::s(error)),
+                ("next_step", util::s(RUN_ERROR_NEXT_STEP)),
+            ]),
+            2,
+        ),
+    };
+    if let Some(install) = base.to_str() {
+        sky::mcp_server::write_worker_final(&folder, Some(install), &result, code);
+    }
+}
+
 fn print_json(value: &sky::json::JsonValue) {
     println!("{}", sky::json::stringify(value));
 }
@@ -787,8 +815,9 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             Ok(code)
         }
         "run" => {
-            let (_, code) = runner::run(&base, opts)?;
-            Ok(code)
+            let outcome = runner::run(&base, opts);
+            write_run_receipt(&base, &outcome);
+            outcome.map(|(_, code)| code)
         }
         other => Err(format!("unknown command '{other}'")),
     }
@@ -855,7 +884,7 @@ fn real_main() -> i32 {
             let next = if matches!(command.as_str(), "setup" | "doctor") {
                 "Resolve the reported failure and rerun the same setup step."
             } else if command == "run" {
-                "Run doctor; include run RESULT.json/stderr.log in a private bug report. Never attach keys."
+                RUN_ERROR_NEXT_STEP
             } else if command == "work" {
                 "Run sky-rs setup --help for configuration or sky-rs work --help for workspace options."
             } else {

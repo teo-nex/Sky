@@ -429,6 +429,9 @@ struct JobEntry {
     status_file: PathBuf,
     final_receipt: Option<JsonValue>,
     waiting: Option<TerminalWaiter>,
+    /// Native worker process owning its own terminal receipt, if one was
+    /// spawned. Set for detached completion; `None` keeps server ownership.
+    worker_pid: Option<u32>,
 }
 
 struct ServerState {
@@ -438,7 +441,7 @@ struct ServerState {
     policy: Policy,
     root: PathBuf,
     jobs: BTreeMap<String, JobEntry>,
-    threads: Vec<thread::JoinHandle<()>>,
+    threads: Vec<(String, thread::JoinHandle<()>)>,
     closing: bool,
     seq: u64,
 }
@@ -486,7 +489,8 @@ fn valid_task(task: &str) -> bool {
     !task.trim().is_empty() && task.chars().count() <= MAX_TASK_CHARS && !task.contains('\0')
 }
 
-fn epoch_seconds_lexeme() -> String {
+/// Seconds since the epoch as a sortable JSON number lexeme.
+pub fn epoch_seconds_lexeme() -> String {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -1566,7 +1570,8 @@ fn load_json_object(path: &Path) -> JsonValue {
         .unwrap_or(JsonValue::Object(vec![]))
 }
 
-fn redaction_secrets(key_env: &str) -> Vec<String> {
+/// Collects the secret values that must never appear in diagnostics.
+pub fn redaction_secrets(key_env: &str) -> Vec<String> {
     let mut secrets = Vec::new();
     for name in [key_env, "SKY_EPHEMERAL_KEY", "SKY_WORKER_ROUTE_TOKEN"] {
         if name.is_empty() {
@@ -1578,12 +1583,13 @@ fn redaction_secrets(key_env: &str) -> Vec<String> {
             }
         }
     }
-    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(&b)));
     secrets.dedup();
     secrets
 }
 
-fn diagnostic_text(mut text: String, key_env: &str) -> String {
+/// Bounds and redacts one diagnostic string for a parent-facing receipt.
+pub fn diagnostic_text(mut text: String, key_env: &str) -> String {
     for secret in redaction_secrets(key_env) {
         text = text.replace(&secret, "[redacted]");
     }
@@ -1746,7 +1752,8 @@ fn join_stderr_capture(handle: thread::JoinHandle<io::Result<()>>) -> Result<(),
         .map_err(|error| format!("stderr capture failed: {error}"))
 }
 
-fn installation_key_env(installation: &str) -> String {
+/// Reads the API-key environment variable name pinned by the installation.
+pub fn installation_key_env(installation: &str) -> String {
     crate::contract::read_control_file(&Path::new(installation).join("config.json"))
         .ok()
         .and_then(|text| parse_json(&text).ok())
@@ -1814,7 +1821,9 @@ fn process_return_code(status: std::process::ExitStatus) -> i32 {
     1
 }
 
-fn classify_job_state(rc: i32, parsed: &JsonValue, cancel_exists: bool) -> &'static str {
+/// Classifies the terminal job state from the worker exit code, its result
+/// payload and the presence of the cooperative cancellation marker.
+fn classify_state(rc: i32, parsed: &JsonValue, cancel_exists: bool) -> &'static str {
     let status = parsed.get("status").and_then(JsonValue::as_str);
     let cancelled = status == Some("CANCELLED") || (status.is_none() && cancel_exists);
     if rc == 0 && parsed.get("ok").and_then(JsonValue::as_bool) == Some(true) {
@@ -1856,13 +1865,94 @@ fn write_response(out: &SharedOutput, response: &JsonValue) -> Result<(), ()> {
         .map_err(|_| ())
 }
 
+/// Adopts a worker-authored receipt that landed after this server started
+/// (a detached worker completing on its own). No-op when one is already known.
+fn refresh_final_from_disk(entry: &mut JobEntry) {
+    if entry.final_receipt.is_none() {
+        if let Some(receipt) = read_final(&entry.folder) {
+            entry.final_receipt = Some(receipt);
+        }
+    }
+}
+
+/// The job folder of an MCP-spawned worker, derived from its status file.
+pub fn worker_job_folder() -> Option<PathBuf> {
+    let status = std::env::var_os("SKY_STATUS_FILE")?;
+    let status = PathBuf::from(&status);
+    if status.as_os_str().is_empty() {
+        return None;
+    }
+    status.parent().map(Path::to_path_buf)
+}
+
+/// Builds the final receipt object in the exact shape both sides persist.
+fn final_receipt_json(state: &str, exit_code: i32, result: &JsonValue) -> JsonValue {
+    JsonValue::Object(vec![
+        ("state".into(), JsonValue::String(state.into())),
+        ("exit_code".into(), JsonValue::Number(exit_code.to_string())),
+        ("result".into(), result.clone()),
+        ("finished_at".into(), JsonValue::Number(epoch_seconds_lexeme())),
+        ("retries".into(), JsonValue::Number("0".into())),
+    ])
+}
+
+/// Persists the worker-authored final receipt into its job folder.
+///
+/// Called by a `sky-rs run` worker before exiting. Best-effort and exclusive:
+/// a missing folder (interactive run) or an already-persisted receipt leaves
+/// the folder untouched. Returns true only when this call wrote the receipt.
+pub fn write_worker_final(
+    folder: &Path,
+    installation: Option<&str>,
+    result: &JsonValue,
+    exit_code: i32,
+) -> bool {
+    if !folder.is_dir() {
+        return false;
+    }
+    let key_env = installation.map(installation_key_env).unwrap_or_default();
+    let mut redacted = result.clone();
+    if let Some(error) = redacted.get("error").and_then(JsonValue::as_str).map(str::to_owned) {
+        set_object_field(
+            &mut redacted,
+            "error",
+            JsonValue::String(diagnostic_text(error, &key_env)),
+        );
+    }
+    if let Some(next) = redacted.get("next_step").and_then(JsonValue::as_str).map(str::to_owned) {
+        set_object_field(
+            &mut redacted,
+            "next_step",
+            JsonValue::String(diagnostic_text(next, &key_env)),
+        );
+    }
+    let state = classify_state(exit_code, &redacted, folder.join("CANCEL").exists());
+    let receipt = final_receipt_json(state, exit_code, &redacted);
+    crate::native_fs::Root::open(folder)
+        .and_then(|root| {
+            root.create("FINAL.json", &(stringify(&receipt) + "\n").as_bytes(), 0o600)
+        })
+        .is_ok()
+}
+
+fn read_final(folder: &Path) -> Option<JsonValue> {
+    let text = crate::contract::read_control_file(&folder.join("FINAL.json")).ok()?;
+    parse_json(&text).ok()
+}
+
 fn complete_job(
     shared: &Arc<(Mutex<ServerState>, Condvar)>,
     request_id: &str,
     folder: &Path,
     mut final_json: JsonValue,
 ) {
-    if write_new_control(folder, "FINAL.json", &(stringify(&final_json) + "\n").as_bytes()).is_err() {
+    // A native worker persists its own receipt before exiting; when one is
+    // already on disk it is authoritative and the server only adopts it.
+    if let Some(worker_receipt) = read_final(folder) {
+        final_json = worker_receipt;
+    } else if write_new_control(folder, "FINAL.json", &(stringify(&final_json) + "\n").as_bytes())
+        .is_err()
+    {
         final_json = object(vec![
             ("state", JsonValue::String("FAILED".into())),
             (
@@ -1920,7 +2010,7 @@ fn spawn_job_thread(
     request_id: String,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let (policy, cmd_result, folder, task, status_file, policy_path, policy_sha) = {
+        let (policy, cmd_result, folder, task, status_file, policy_path, policy_sha, native_worker) = {
             let guard = shared.0.lock().unwrap();
             let entry = &guard.jobs[&request_id];
             (
@@ -1931,6 +2021,7 @@ fn spawn_job_thread(
                 entry.status_file.clone(),
                 guard.policy_path.clone(),
                 guard.policy_sha.clone(),
+                matches!(guard.launcher, Launcher::Standalone(_)),
             )
         };
 
@@ -1999,6 +2090,24 @@ fn spawn_job_thread(
                 let key_env = installation_key_env(&policy.installation);
                 match cmd.spawn() {
                     Ok(mut child) => {
+                        // A native worker owns its terminal receipt: record the
+                        // process so restart recovery can tell a live detached
+                        // worker from an interrupted one.
+                        let worker_pid = child.id();
+                        if native_worker {
+                            let _ = write_new_control(
+                                &folder,
+                                "WORKER.json",
+                                (stringify(&object(vec![(
+                                    "pid",
+                                    JsonValue::Number(worker_pid.to_string()),
+                                )])) + "\n")
+                                    .as_bytes(),
+                            );
+                            if let Some(entry) = shared.0.lock().unwrap().jobs.get_mut(&request_id) {
+                                entry.worker_pid = Some(worker_pid);
+                            }
+                        }
                         let capture = child.stderr.take().map(|stderr| {
                             spawn_stderr_capture(stderr, err_f, redaction_secrets(&key_env))
                         });
@@ -2025,14 +2134,8 @@ fn spawn_job_thread(
                                 } else {
                                     let rc = process_return_code(status);
                                     let parsed = child_result(&folder, rc, &key_env);
-                                    let state = classify_job_state(rc, &parsed, folder.join("CANCEL").exists());
-                                    object(vec![
-                                        ("state", JsonValue::String(state.into())),
-                                        ("exit_code", JsonValue::Number(rc.to_string())),
-                                        ("result", parsed),
-                                        ("finished_at", JsonValue::Number(epoch_seconds_lexeme())),
-                                        ("retries", JsonValue::Number("0".into())),
-                                    ])
+                                    let state = classify_state(rc, &parsed, folder.join("CANCEL").exists());
+                                    final_receipt_json(state, rc, &parsed)
                                 }
                             }
                             Err(e) => {
@@ -2205,11 +2308,12 @@ fn submit_job(
             status_file,
             final_receipt: None,
             waiting: None,
+            worker_pid: None,
         },
     );
-    guard.threads.retain(|thread| !thread.is_finished());
+    guard.threads.retain(|(_, thread)| !thread.is_finished());
     let handle = spawn_job_thread(Arc::clone(shared), ident.into());
-    guard.threads.push(handle);
+    guard.threads.push((ident.into(), handle));
     Ok(())
 }
 
@@ -2331,12 +2435,14 @@ fn handle_tool_call(
         }
         "sky_status" => {
             let ident = request_only(args)?;
-            let entry = guard.jobs.get(ident).ok_or("Unknown request identity")?;
+            let entry = guard.jobs.get_mut(ident).ok_or("Unknown request identity")?;
+            refresh_final_from_disk(entry);
             Ok(job_status_json(entry, &install))
         }
         "sky_cancel" => {
             let ident = request_only(args)?;
-            let entry = guard.jobs.get(ident).ok_or("Unknown request identity")?;
+            let entry = guard.jobs.get_mut(ident).ok_or("Unknown request identity")?;
+            refresh_final_from_disk(entry);
             if entry.final_receipt.is_none() && !entry.folder.join("CANCEL").exists() {
                 write_new_control(&entry.folder, "CANCEL", b"1")
                     .map_err(|e| format!("Cannot request cancellation: {e}"))?;
@@ -2356,10 +2462,16 @@ fn handle_tool_call(
             }) {
                 return Err("Unknown tool or invalid arguments".into());
             }
-            let entry = guard.jobs.get(ident).ok_or("Unknown request identity")?;
+            let return_file = guard
+                .policy
+                .raw
+                .get("return_file")
+                .and_then(JsonValue::as_str)
+                .map(str::to_owned);
+            let entry = guard.jobs.get_mut(ident).ok_or("Unknown request identity")?;
+            refresh_final_from_disk(entry);
             if summary_only && entry.final_receipt.is_some() {
-                let return_file = guard.policy.raw.get("return_file").and_then(JsonValue::as_str);
-                return Ok(terminal_result(entry, &install, false, return_file));
+                return Ok(terminal_result(entry, &install, false, return_file.as_deref()));
             }
             let delivery = delivered_final(entry, &install);
             let mut status_obj = match status_fields(entry, &install, delivery.as_deref()) {
@@ -2717,31 +2829,60 @@ fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
         }
     }
 
+    drain_on_eof(&shared);
+    live_log::emit(vec![("event".into(), JsonValue::String("mcp_shutdown".into()))]);
+    0
+}
+
+/// Server shutdown after the client disconnected (stdin EOF).
+///
+/// Jobs whose native worker was spawned keep running: the worker persists its
+/// own `FINAL.json` and a later session reads it via `sky_result`, so the
+/// server neither cancels that work nor waits for it. Only server-owned jobs
+/// (never spawned a worker, or a legacy Package worker) are completed here:
+/// they are cancelled and drained exactly as before, and their threads are
+/// joined so a queued response is not cut off by process exit.
+fn drain_on_eof(shared: &Arc<(Mutex<ServerState>, Condvar)>) {
     let mut state = shared.0.lock().unwrap();
     state.closing = true;
     for job in state
         .jobs
         .values()
-        .filter(|job| job.final_receipt.is_none() && job.waiting.is_none())
+        .filter(|job| {
+            job.final_receipt.is_none()
+                && job.waiting.is_none()
+                && job.worker_pid.is_none()
+        })
     {
         let _ = write_new_control(&job.folder, "CANCEL", b"1");
     }
-    // A disconnected terminal caller is still owed the durable terminal receipt
-    // it requested; asynchronous submissions are cancelled as before. Worker
-    // deadlines bound this drain, and every completion is already atomic on disk.
-    while state.jobs.values().any(|job| job.final_receipt.is_none()) {
+    // Worker deadlines bound this drain for server-owned jobs; every
+    // completion is already atomic on disk.
+    while state
+        .jobs
+        .values()
+        .any(|job| job.final_receipt.is_none() && job.worker_pid.is_none())
+    {
         state = shared.1.wait(state).unwrap();
     }
-    // Worker completion writes any terminal response after publishing FINAL.
-    // Joining the drained workers therefore preserves the Python close/join
+    // Joining the drained server-owned workers preserves the Python close/join
     // ordering and prevents process exit from cutting off a queued response.
+    // Detached-worker threads are dropped: their process keeps running and
+    // owns its receipt.
     let handles = std::mem::take(&mut state.threads);
     drop(state);
-    for handle in handles {
-        let _ = handle.join();
+    for (request_id, handle) in handles {
+        let detached = shared
+            .0
+            .lock()
+            .unwrap()
+            .jobs
+            .get(&request_id)
+            .is_some_and(|job| job.worker_pid.is_some());
+        if !detached {
+            let _ = handle.join();
+        }
     }
-    live_log::emit(vec![("event".into(), JsonValue::String("mcp_shutdown".into()))]);
-    0
 }
 
 fn terminal_job_name(
@@ -2756,6 +2897,7 @@ fn terminal_job_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn tools_list_contains_all_expected_tools() {
@@ -2929,7 +3071,7 @@ mod tests {
             let handle = {
                 let mut guard = server.0.lock().unwrap();
                 submit_job(server, &mut guard, id, "Edit code.py").unwrap();
-                guard.threads.pop().unwrap()
+                guard.threads.pop().unwrap().1
             };
             handle.join().unwrap();
             let guard = server.0.lock().unwrap();
@@ -2982,14 +3124,154 @@ mod tests {
         assert!(validate_envelope(&parse_json(r#"[{"jsonrpc":"2.0","method":"ping","id":1}]"#).unwrap()).is_err());
     }
 
+
+
     #[test]
     fn cancellation_classification_prefers_child_status_over_late_cancel_file() {
         let timeout = parse_json(r#"{"ok":false,"status":"TIMEOUT","error":"CHECK_TIMEOUT"}"#).unwrap();
-        assert_eq!(classify_job_state(1, &timeout, true), "FAILED");
+        assert_eq!(classify_state(1, &timeout, true), "FAILED");
         let cancelled = parse_json(r#"{"ok":false,"status":"CANCELLED"}"#).unwrap();
-        assert_eq!(classify_job_state(1, &cancelled, false), "CANCELLED");
+        assert_eq!(classify_state(1, &cancelled, false), "CANCELLED");
         let no_status = parse_json(r#"{"ok":false}"#).unwrap();
-        assert_eq!(classify_job_state(1, &no_status, true), "CANCELLED");
+        assert_eq!(classify_state(1, &no_status, true), "CANCELLED");
+    }
+
+    #[test]
+    fn complete_job_adopts_the_worker_authored_receipt() {
+        let folder = temp_dir("adopt");
+        let worker_receipt = object(vec![
+            ("state", JsonValue::String("SUCCEEDED".into())),
+            ("exit_code", JsonValue::Number("0".into())),
+            ("result", object(vec![("ok", JsonValue::Bool(true))])),
+            ("finished_at", JsonValue::Number("1.0".into())),
+            ("retries", JsonValue::Number("0".into())),
+        ]);
+        write_new_control(
+            &folder,
+            "FINAL.json",
+            &(stringify(&worker_receipt) + "\n").as_bytes(),
+        )
+        .unwrap();
+        let shared = Arc::new((
+            Mutex::new(ServerState {
+                launcher: Launcher::Standalone(PathBuf::from("/definitely/missing")),
+                policy_path: folder.join("policy.json"),
+                policy_sha: "unused".into(),
+                policy: fixture_policy(&folder, &folder, JsonValue::Object(vec![])),
+                root: folder.clone(),
+                jobs: BTreeMap::new(),
+                threads: Vec::new(),
+                closing: false,
+                seq: 0,
+            }),
+            Condvar::new(),
+        ));
+        {
+            let mut guard = shared.0.lock().unwrap();
+            guard.jobs.insert(
+                "job".into(),
+                JobEntry {
+                    request_id: "job".into(),
+                    task: "task".into(),
+                    folder: folder.clone(),
+                    status_file: folder.join("status.json"),
+                    final_receipt: None,
+                    waiting: None,
+                    worker_pid: Some(std::process::id()),
+                },
+            );
+        }
+        let server_synthesis = object(vec![
+            ("state", JsonValue::String("FAILED".into())),
+            ("error", JsonValue::String("server would say this".into())),
+        ]);
+        complete_job(&shared, "job", &folder, server_synthesis);
+        let guard = shared.0.lock().unwrap();
+        let receipt = guard.jobs["job"].final_receipt.as_ref().unwrap();
+        assert_eq!(
+            receipt.get("state").and_then(JsonValue::as_str),
+            Some("SUCCEEDED"),
+            "the worker-authored receipt wins"
+        );
+        assert!(receipt.get("error").is_none());
+        drop(guard);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn eof_drain_detaches_started_workers_and_drains_owned_jobs() {
+        let root = temp_dir("drain");
+        let detached_folder = root.join("detached");
+        let owned_folder = root.join("owned");
+        fs::create_dir_all(&detached_folder).unwrap();
+        fs::create_dir_all(&owned_folder).unwrap();
+        let shared = Arc::new((
+            Mutex::new(ServerState {
+                launcher: Launcher::Standalone(PathBuf::from("/definitely/missing")),
+                policy_path: root.join("policy.json"),
+                policy_sha: "unused".into(),
+                policy: fixture_policy(&root, &root, JsonValue::Object(vec![])),
+                root: root.clone(),
+                jobs: BTreeMap::new(),
+                threads: Vec::new(),
+                closing: false,
+                seq: 0,
+            }),
+            Condvar::new(),
+        ));
+        {
+            let mut guard = shared.0.lock().unwrap();
+            for (id, folder, pid) in [
+                ("detached", detached_folder.clone(), Some(1)),
+                ("owned", owned_folder.clone(), None),
+            ] {
+                guard.jobs.insert(
+                    id.into(),
+                    JobEntry {
+                        request_id: id.into(),
+                        task: "task".into(),
+                        status_file: folder.join("status.json"),
+                        folder,
+                        final_receipt: None,
+                        waiting: None,
+                        worker_pid: pid,
+                    },
+                );
+            }
+        }
+        // The server-owned job completes shortly after the drain starts; the
+        // detached job never does, and the drain must not wait for it.
+        let completer = Arc::clone(&shared);
+        let owned_folder_clone = owned_folder.clone();
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            complete_job(
+                &completer,
+                "owned",
+                &owned_folder_clone,
+                object(vec![
+                    ("state", JsonValue::String("FAILED".into())),
+                    ("error", JsonValue::String("spawn failed".into())),
+                    ("worker_started", JsonValue::Bool(false)),
+                ]),
+            );
+        });
+        let started = Instant::now();
+        drain_on_eof(&shared);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the drain returned without waiting for the detached worker"
+        );
+        handle.join().unwrap();
+        let guard = shared.0.lock().unwrap();
+        assert!(guard.jobs["detached"].final_receipt.is_none());
+        assert!(
+            !detached_folder.join("CANCEL").exists(),
+            "detached work is not cancelled"
+        );
+        assert!(guard.jobs["owned"].final_receipt.is_some());
+        drop(guard);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3006,6 +3288,7 @@ mod tests {
             status_file: folder.join("status.json"),
             final_receipt: Some(final_receipt),
             waiting: None,
+            worker_pid: None,
         };
         let value = terminal_result(&entry, folder.parent().unwrap().to_str().unwrap(), false, None);
         assert_eq!(value.get("state").and_then(JsonValue::as_str), Some("FAILED"));
@@ -3022,7 +3305,7 @@ mod tests {
         let installation = folder.parent().unwrap().to_str().unwrap();
         let mut entry = JobEntry {
             request_id: "a".into(), task: "task".into(), status_file: folder.join("status.json"),
-            folder: folder.clone(), final_receipt: None, waiting: None,
+            folder: folder.clone(), final_receipt: None, waiting: None, worker_pid: None,
         };
         for (detail, expected) in [
             (r#"{"status":"NEEDS_CONTEXT","error":"NEEDS_CONTEXT","handoff_text":"Which price?"}"#,

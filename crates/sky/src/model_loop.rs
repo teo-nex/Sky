@@ -335,8 +335,8 @@ fn commit_validated_tool_turn(
 
 fn report_history_limit(history: &JsonValue, limit: usize) {
     if let Ok(history_bytes) = canonical_json_len(history, 0, limit) {
-        eprintln!(
-            "{{\"event\":\"context_limit\",\"stage\":\"append_tool_history\",\"limit_bytes\":{limit},\"history_bytes\":{history_bytes}}}"
+        crate::live_log::eprint_line(
+            &format!("{{\"event\":\"context_limit\",\"stage\":\"append_tool_history\",\"limit_bytes\":{limit},\"history_bytes\":{history_bytes}}}"),
         );
     }
 }

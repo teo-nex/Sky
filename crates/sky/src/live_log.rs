@@ -14,6 +14,15 @@ use crate::json::{parse as parse_json, stringify, JsonValue};
 
 static STATUS_LOCK: Mutex<()> = Mutex::new(());
 
+/// Writes one diagnostic line to stderr, ignoring write errors.
+///
+/// A detached worker outliving its MCP server has no reader on the other end
+/// of the stderr pipe; `eprintln!` would panic on the write failure and kill
+/// the run, so every worker-path diagnostic goes through here instead.
+pub fn eprint_line(line: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -25,7 +34,7 @@ pub fn now_ms() -> u64 {
 pub fn emit(mut fields: Vec<(String, JsonValue)>) {
     fields.insert(0, ("ts_ms".into(), JsonValue::Number(now_ms().to_string())));
     let line = stringify(&JsonValue::Object(fields));
-    eprintln!("{line}");
+    eprint_line(&line);
     if let Ok(path) = std::env::var("SKY_EVENT_LOG") {
         if !path.is_empty() {
             if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {

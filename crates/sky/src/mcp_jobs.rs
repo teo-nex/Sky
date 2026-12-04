@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn restart_recovers_by_worker_liveness() {
         let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-            "sky-mcp-recover-{}-{}",
+            "sky-mcp-lease-{}-{}",
             std::process::id(),
             crate::live_log::now_ms()
         ));

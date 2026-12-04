@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import time
 
 from launcher_apply_cli import Model
 
@@ -51,6 +52,35 @@ def exercise(binary, root, peer, image):
     assert (Path(result["candidate"]) / "answer.md").read_bytes() == b"OK\n"
     assert all((project / name).read_bytes() == content for name, content in before.items())
     print("OCI checks and independent review preserved 100/101/240-byte, Unicode and nested long paths", flush=True)
+
+    cancel_project = root / "cancel-project"
+    for index in range(64):
+        parent = cancel_project / f"package{index}" / "src"
+        parent.mkdir(parents=True)
+        (parent / "input.txt").write_bytes(b"proof")
+    marker = root / "CANCEL"
+    previous_runs = set((base / "runs").glob("run-*"))
+    calls_before = peer.turn
+    command = [str(binary), "run", "--base", str(base), "--project", str(cancel_project),
+               "--create", "answer.md", "--check", "python3 -c pass",
+               "--task", "Create answer.md containing OK and a newline.", "--cancel-file", str(marker)]
+    with (root / "cancel.stdout").open("wb") as stdout, (root / "cancel.stderr").open("wb") as stderr:
+        proc = subprocess.Popen(command, env=env, cwd=root, stdout=stdout, stderr=stderr)
+        deadline = time.monotonic() + 90
+        while proc.poll() is None and time.monotonic() < deadline:
+            if any((run / "state/prepared/workspace").is_dir()
+                   for run in set((base / "runs").glob("run-*")) - previous_runs):
+                marker.write_bytes(b"1")
+                break
+            time.sleep(.01)
+        assert marker.exists(), "Fixture must cancel during workspace preparation"
+        assert proc.wait(timeout=60) == 2
+    result = json.loads((root / "cancel.stdout").read_bytes())
+    assert result["status"] == result["error"] == "CANCELLED", result
+    assert not result["ok"] and not result["submitted"]
+    assert json.loads(Path(result["artifacts"], "RESULT.json").read_bytes()) == result
+    assert peer.turn == calls_before, "A cancelled startup must not spend a model call"
+    print("Cancellation during preparation retained terminal evidence and made zero provider requests", flush=True)
 
 
 if __name__ == "__main__":

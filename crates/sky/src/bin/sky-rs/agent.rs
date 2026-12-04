@@ -161,6 +161,12 @@ fn create_registration(base: &Path, opts: &Opts, attached: bool) -> Result<JsonV
         )?;
         util::set_field(&mut policy, "max_context_bytes", n(context_bytes));
     }
+    if let Some(raw) = opts.one("budget-preset") {
+        let preset = sky::sealed::BudgetPreset::parse(raw)?;
+        if preset != sky::sealed::BudgetPreset::Standard {
+            util::set_field(&mut policy, "budget_preset", s(preset.as_str()));
+        }
+    }
     if let Some(model) = opts.one("model") {
         let resolved = config.with_model(model)?;
         util::set_field(&mut policy, "model", s(resolved.model));

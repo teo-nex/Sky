@@ -13,8 +13,81 @@ pub const MAX_GOAL_CHARS: usize = 4000;
 pub const MAX_CONTEXT_SUMMARY_CHARS: usize = 12000;
 pub const MAX_REQUIREMENT_TEXT_CHARS: usize = 1000;
 pub const MAX_ARGV_CHARS: usize = 8000;
+pub const DEFAULT_TURNS_BUDGET: u64 = 32;
+pub const MAX_TURNS_BUDGET: u64 = 40;
+pub const DEFAULT_TOOL_CALLS_BUDGET: u64 = 96;
+pub const MAX_TOOL_CALLS_BUDGET: u64 = 256;
+pub const DEFAULT_SECONDS_BUDGET: u64 = 600;
+pub const MAX_SECONDS_BUDGET: u64 = 1800;
 pub const DEFAULT_CONTEXT_BUDGET: u64 = 192_000;
 pub const MAX_CONTEXT_BUDGET: u64 = 512_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BudgetPreset {
+    #[default]
+    Standard,
+    ThreeD,
+}
+
+impl BudgetPreset {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "standard" => Ok(Self::Standard),
+            "3d" => Ok(Self::ThreeD),
+            other => Err(format!(
+                "Unknown budget preset '{other}'; expected 'standard' or '3d'"
+            )),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::ThreeD => "3d",
+        }
+    }
+
+    pub fn is_elevated(&self) -> bool {
+        matches!(self, Self::ThreeD)
+    }
+
+    pub fn default_context_bytes(&self) -> u64 {
+        match self {
+            Self::Standard => DEFAULT_CONTEXT_BUDGET,
+            Self::ThreeD => 384_000,
+        }
+    }
+
+    pub fn budgets(&self, context_override: Option<u64>) -> Budgets {
+        match self {
+            Self::Standard => Budgets {
+                model_calls: DEFAULT_TURNS_BUDGET,
+                tool_calls: DEFAULT_TOOL_CALLS_BUDGET,
+                seconds: DEFAULT_SECONDS_BUDGET,
+                context_chars: context_override.unwrap_or(DEFAULT_CONTEXT_BUDGET),
+            },
+            Self::ThreeD => Budgets {
+                model_calls: MAX_TURNS_BUDGET,
+                tool_calls: 192,
+                seconds: 900,
+                context_chars: context_override.unwrap_or(384_000),
+            },
+        }
+    }
+
+    pub fn notice(&self, effective: &Budgets) -> Option<String> {
+        match self {
+            Self::Standard => None,
+            Self::ThreeD => Some(format!(
+                "Budget preset '3d' raised worker limits above standard ({} turns, {} tool calls, {} context bytes, {}s).",
+                effective.model_calls,
+                effective.tool_calls,
+                effective.context_chars,
+                effective.seconds,
+            )),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Budgets {

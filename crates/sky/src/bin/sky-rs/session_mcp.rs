@@ -21,6 +21,7 @@ const GUIDE: &str = concat!(
     "Delegate one task and wait for a candidate for review. ",
     "If the task, exact paths, and checks are known, call directly; the worker reads the source. ",
     "Inspect the project only to resolve missing scope or checks. Never apply the candidate here. ",
+    "For heavy 3D/geometry/rig/physics/shader tasks with large source files, set budget_preset='3d' and explicitly warn the user that elevated worker limits are active. ",
     "Request IDs identify a job within its canonical project. For status, result or cancel, pass project when the same ID exists in multiple projects."
 );
 const MAX_RPC: usize = 131072;
@@ -269,12 +270,31 @@ impl SessionGrants {
         {
             return Err("Model override requires an operator grant for this exact model".into());
         }
+        let preset = match args.get("budget_preset") {
+            None => sky::sealed::BudgetPreset::Standard,
+            Some(value) => {
+                let raw = value.as_str().ok_or("Invalid budget_preset")?;
+                sky::sealed::BudgetPreset::parse(raw)?
+            }
+        };
+        let effective_ceiling = if preset.is_elevated()
+            && self.context_ceiling >= sky::sealed::DEFAULT_CONTEXT_BUDGET
+        {
+            self.context_ceiling.max(preset.default_context_bytes())
+        } else {
+            self.context_ceiling
+        };
+        let default_for_preset = if preset.is_elevated() {
+            preset.default_context_bytes().min(effective_ceiling)
+        } else {
+            default_context
+        };
         let bytes = match args.get("max_context_bytes") {
             Some(value) => value.as_u64().ok_or("Invalid max_context_bytes")?,
-            None => default_context,
+            None => default_for_preset,
         };
-        if !(1..=self.context_ceiling).contains(&bytes) {
-            return Err(format!("max_context_bytes must be within the operator limit of 1..{}", self.context_ceiling));
+        if !(1..=effective_ceiling).contains(&bytes) {
+            return Err(format!("max_context_bytes must be within the operator limit of 1..{effective_ceiling}"));
         }
         Ok(())
     }
@@ -335,6 +355,12 @@ fn tools(base: &Path, grants: &SessionGrants) -> JsonValue {
                                 ("maximum", util::n(grants.context_ceiling)),
                                 ("default", util::n(grants.default_context())),
                                 ("description", util::s("Worker context limit in bytes.")),
+                            ])),
+                            ("budget_preset", util::obj(vec![
+                                ("type", util::s("string")),
+                                ("enum", util::strings(&["standard".into(), "3d".into()])),
+                                ("default", util::s("standard")),
+                                ("description", util::s("Worker budget preset ('standard': 32 turns / 96 tool calls / 192KB / 600s; '3d': 40 turns / 192 tool calls / 384KB / 900s). Use '3d' only for large 3D/geometry/rig/physics/shader tasks and explicitly warn the user that elevated limits are active.")),
                             ])),
                         ]);
                         if !grants.models.is_empty() {
@@ -475,6 +501,7 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
                     | "check_inputs"
                     | "return_file"
                     | "max_context_bytes"
+                    | "budget_preset"
                     | "model"
             )
         })
@@ -528,6 +555,14 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
             })?;
         opts.values
             .insert("max-context-bytes".into(), vec![limit.to_string()]);
+    }
+    if let Some(value) = args.get("budget_preset") {
+        let raw = value.as_str().ok_or("Invalid budget_preset")?;
+        let preset = sky::sealed::BudgetPreset::parse(raw)?;
+        if preset != sky::sealed::BudgetPreset::Standard {
+            opts.values
+                .insert("budget-preset".into(), vec![preset.as_str().into()]);
+        }
     }
     if let Some(value) = args.get("model") {
         let model = value

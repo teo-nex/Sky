@@ -114,6 +114,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "check",
                 "check-timeout",
                 "max-context-bytes",
+                "budget-preset",
                 "task",
                 "task-file",
                 "cancel-file",
@@ -180,6 +181,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "check-input",
                 "check-timeout",
                 "max-context-bytes",
+                "budget-preset",
                 "max-jobs",
                 "max-parallel",
                 "engine",
@@ -226,6 +228,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "check-input",
                 "check-timeout",
                 "max-context-bytes",
+                "budget-preset",
                 "max-jobs",
                 "max-parallel",
                 "engine",
@@ -459,6 +462,7 @@ options:
   --create PATH                permitted new file (repeatable)
   --check-timeout 1..120       per-check timeout in seconds (default: 120)
   --max-context-bytes 1..512000  worker context budget in bytes (default: 192000)
+  --budget-preset standard|3d  worker budget preset (standard: 32 turns/96 tools/192KB/600s; 3d: 40 turns/192 tools/384KB/900s)
   --apply                      apply the verified candidate to the project
   --engine ENGINE              installed engine or explicit host
   --model MODEL                pin an operator-selected model for this policy (default: config.json)
@@ -519,6 +523,7 @@ scope options:
   --max-jobs 1..64             job budget (default: 8)
   --max-parallel 1..8          parallel worker limit (default: 2)
   --max-context-bytes 1..512000  worker context budget in bytes (default: 192000)
+  --budget-preset standard|3d  worker budget preset (standard: 32 turns/96 tools/192KB/600s; 3d: 40 turns/192 tools/384KB/900s)
   --engine ENGINE              installed engine or explicit host
   --model MODEL                pin an operator-selected model for this policy (default: config.json)
 

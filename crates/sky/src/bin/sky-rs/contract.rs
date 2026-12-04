@@ -66,7 +66,30 @@ pub fn build_with_context(
     goal: &str,
     context_chars: u64,
 ) -> Result<Documents, String> {
-    if !(1..=sky::sealed::MAX_CONTEXT_BUDGET).contains(&context_chars) {
+    build_with_budget(
+        files,
+        writable,
+        commands,
+        timeout,
+        requirement,
+        requirement_source,
+        goal,
+        budgets(context_chars),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_with_budget(
+    files: &[String],
+    writable: &[String],
+    commands: &[Vec<String>],
+    timeout: u64,
+    requirement: &str,
+    requirement_source: &str,
+    goal: &str,
+    budget: Budgets,
+) -> Result<Documents, String> {
+    if !(1..=sky::sealed::MAX_CONTEXT_BUDGET).contains(&budget.context_chars) {
         return Err(format!(
             "--max-context-bytes must be in 1..{}",
             sky::sealed::MAX_CONTEXT_BUDGET
@@ -106,7 +129,6 @@ pub fn build_with_context(
         .zip(command_ids.iter())
         .map(|(row, id)| PolicyRow { id: id.clone(), ..row.clone() })
         .collect();
-    let budget = budgets(context_chars);
     let draft = Draft {
         schema_version: 2,
         task_id: "beta-project".to_string(),
@@ -159,6 +181,10 @@ pub fn request(task_text: &str) -> JsonValue {
 }
 
 pub fn request_with_context(task_text: &str, max_context_bytes: u64) -> JsonValue {
+    request_with_budget(task_text, &budgets(max_context_bytes))
+}
+
+pub fn request_with_budget(task_text: &str, budget: &Budgets) -> JsonValue {
     obj(vec![
         (
             "messages",
@@ -167,12 +193,12 @@ pub fn request_with_context(task_text: &str, max_context_bytes: u64) -> JsonValu
         (
             "limits",
             obj(vec![
-                ("max_turns", n(32)),
-                ("max_tool_calls", n(96)),
-                ("max_context_bytes", n(max_context_bytes)),
+                ("max_turns", n(budget.model_calls)),
+                ("max_tool_calls", n(budget.tool_calls)),
+                ("max_context_bytes", n(budget.context_chars)),
             ]),
         ),
-        ("timeout_ms", n(600_000)),
+        ("timeout_ms", n(budget.seconds.saturating_mul(1000))),
         ("cancelled", JsonValue::Bool(false)),
     ])
 }

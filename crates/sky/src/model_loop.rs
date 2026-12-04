@@ -1056,7 +1056,7 @@ pub fn run_with_feedback(
     let effective_deadline = deadline.min(tools.deadline());
     tools.set_request_deadline(deadline);
     if (limits.max_turns != 0 && (limits.max_turns < 1 || limits.max_turns > 40))
-        || (limits.max_tool_calls != usize::MAX && limits.max_tool_calls > 128)
+        || (limits.max_tool_calls != usize::MAX && limits.max_tool_calls > crate::sealed::MAX_TOOL_CALLS_BUDGET as usize)
         || limits.max_context_bytes < 1
         || limits.max_context_bytes > crate::sealed::MAX_CONTEXT_BUDGET as usize
     {

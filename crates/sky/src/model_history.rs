@@ -135,7 +135,7 @@ fn tool_call_bytes(call: &JsonValue) -> Result<usize, &'static str> {
 }
 
 fn tool_calls_bytes(calls: &[JsonValue]) -> Result<usize, &'static str> {
-    if calls.is_empty() || calls.len() > 128 {
+    if calls.is_empty() || calls.len() > crate::sealed::MAX_TOOL_CALLS_BUDGET as usize {
         return Err(INVALID_ARGUMENT);
     }
     let mut bytes = 2usize;
@@ -378,7 +378,7 @@ pub fn validate_resume_layout(
     messages: &JsonValue,
     max_tool_calls: usize,
 ) -> Result<(), &'static str> {
-    if max_tool_calls > 128 && max_tool_calls != usize::MAX {
+    if max_tool_calls > crate::sealed::MAX_TOOL_CALLS_BUDGET as usize && max_tool_calls != usize::MAX {
         return Err(INVALID_ARGUMENT);
     }
 
@@ -517,7 +517,7 @@ pub fn validate_resume_layout(
                         Some(a) => a,
                         None => return Err(INVALID_ARGUMENT),
                     };
-                    if tc_arr.is_empty() || tc_arr.len() > 128 {
+                    if tc_arr.is_empty() || tc_arr.len() > crate::sealed::MAX_TOOL_CALLS_BUDGET as usize {
                         return Err(INVALID_ARGUMENT);
                     }
                     tool_calls_val = Some(tc_arr);
@@ -537,7 +537,7 @@ pub fn validate_resume_layout(
 
         let group_calls_len = tool_calls.len();
         if max_tool_calls != usize::MAX
-            && (total_calls + group_calls_len > 128 || total_calls + group_calls_len > max_tool_calls)
+            && (total_calls + group_calls_len > crate::sealed::MAX_TOOL_CALLS_BUDGET as usize || total_calls + group_calls_len > max_tool_calls)
         {
             return Err(INVALID_ARGUMENT);
         }
@@ -1200,7 +1200,7 @@ pub fn validate_resume(
     if max_bytes < 1 || max_bytes > MAX_HISTORY_BYTES {
         return Err(INVALID_ARGUMENT);
     }
-    if max_tool_calls > 128 && max_tool_calls != usize::MAX {
+    if max_tool_calls > crate::sealed::MAX_TOOL_CALLS_BUDGET as usize && max_tool_calls != usize::MAX {
         return Err(INVALID_ARGUMENT);
     }
 

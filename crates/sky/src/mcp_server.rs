@@ -114,6 +114,7 @@ struct Policy {
     checks: Vec<String>,
     check_timeout: u64,
     max_context_bytes: Option<u64>,
+    budget_preset: crate::sealed::BudgetPreset,
     max_jobs: usize,
     max_parallel: usize,
 }
@@ -299,9 +300,11 @@ impl Policy {
         }
         let engine = engine.to_owned();
         if matches!(launcher, Launcher::Package)
-            && (raw.get("model").is_some() || raw.get("max_context_bytes").is_some())
+            && (raw.get("model").is_some()
+                || raw.get("max_context_bytes").is_some()
+                || raw.get("budget_preset").is_some())
         {
-            return Err("Per-policy model or context overrides require a standalone worker".into());
+            return Err("Per-policy model or budget overrides require a standalone worker".into());
         }
         let model = match raw.get("model") {
             None => None,
@@ -387,6 +390,14 @@ impl Policy {
                 Some(n)
             }
         };
+        let budget_preset = match raw.get("budget_preset") {
+            None => crate::sealed::BudgetPreset::Standard,
+            Some(value) => {
+                let name = value.as_str().ok_or("Invalid policy.budget_preset")?;
+                crate::sealed::BudgetPreset::parse(name)
+                    .map_err(|_| "Invalid policy.budget_preset")?
+            }
+        };
         let max_jobs = number("max_jobs")?;
         let max_parallel = number("max_parallel")?;
         if !(1..=64).contains(&max_jobs)
@@ -408,6 +419,7 @@ impl Policy {
             checks,
             check_timeout,
             max_context_bytes,
+            budget_preset,
             max_jobs: max_jobs as usize,
             max_parallel: max_parallel as usize,
         })
@@ -584,7 +596,7 @@ fn status_fields(entry: &JobEntry, installation: &str, delivery: Option<&JsonVal
     ];
     if let Some(f) = delivery {
         let details = f.get("result").unwrap_or(f);
-        for key in ["model", "model_source"] {
+        for key in ["model", "model_source", "budget_preset", "budget_notice"] {
             if let Some(value) = details.get(key) {
                 fields.push((key.into(), value.clone()));
             }
@@ -677,7 +689,17 @@ fn terminal_result(entry: &JobEntry, installation: &str, legacy_final: bool, ret
         append_failure_summary(&mut fields, details);
         &[]
     };
-    for key in names.iter().chain(["model", "model_source", "run_id", "worker_telemetry"].iter()) {
+    for key in names.iter().chain(
+        [
+            "model",
+            "model_source",
+            "budget_preset",
+            "budget_notice",
+            "run_id",
+            "worker_telemetry",
+        ]
+        .iter(),
+    ) {
         if let Some(value) = details.get(key) {
             fields.push(((*key).to_string(), value.clone()));
         }
@@ -1370,13 +1392,11 @@ fn parse_check_command(text: &str) -> Result<Vec<String>, String> {
     Ok(argv)
 }
 
-fn contract_budgets(context_chars: u64) -> Budgets {
-    Budgets {
-        model_calls: 32,
-        tool_calls: 96,
-        seconds: 600,
-        context_chars,
-    }
+fn contract_budgets(
+    preset: crate::sealed::BudgetPreset,
+    context_override: Option<u64>,
+) -> Budgets {
+    preset.budgets(context_override)
 }
 
 const VERIFY_CANDIDATE: &str = "When the full candidate is ready, call code_verify with complete=true. It runs all declared checks. If a check fails, use its diagnostic to repair the candidate in this session and verify again.";
@@ -1386,7 +1406,8 @@ fn contract_documents(
     writable: &[String],
     commands: &[Vec<String>],
     timeout: u64,
-    context_chars: u64,
+    preset: crate::sealed::BudgetPreset,
+    context_override: Option<u64>,
     task: &str,
 ) -> Result<(Draft, WorkerContractPolicy), String> {
     if commands.is_empty() || commands.len() > MAX_CHECKS {
@@ -1422,7 +1443,7 @@ fn contract_documents(
             ..row.clone()
         })
         .collect();
-    let budget = contract_budgets(context_chars);
+    let budget = contract_budgets(preset, context_override);
     let draft = Draft {
         schema_version: 2,
         task_id: "beta-project".to_string(),
@@ -1507,9 +1528,8 @@ fn preflight_job(policy: &Policy, task: &str) -> Result<(), String> {
         &writable,
         &commands,
         policy.check_timeout,
-        policy
-            .max_context_bytes
-            .unwrap_or(crate::sealed::DEFAULT_CONTEXT_BUDGET),
+        policy.budget_preset,
+        policy.max_context_bytes,
         task,
     )?;
     crate::envelope::seal(Path::new(&policy.project), &draft, &worker_policy)
@@ -2040,6 +2060,10 @@ fn spawn_job_thread(
         if let Some(max_context_bytes) = policy.max_context_bytes {
             cmd.arg("--max-context-bytes")
                 .arg(max_context_bytes.to_string());
+        }
+        if policy.budget_preset != crate::sealed::BudgetPreset::Standard {
+            cmd.arg("--budget-preset")
+                .arg(policy.budget_preset.as_str());
         }
         if let Some(model) = &policy.model {
             cmd.arg(format!("--model={model}"));
@@ -3011,6 +3035,7 @@ mod tests {
             checks: vec!["sky-file-check markdown code.py".into()],
             check_timeout: 10,
             max_context_bytes: None,
+            budget_preset: crate::sealed::BudgetPreset::Standard,
             max_jobs: 1,
             max_parallel: 1,
         }

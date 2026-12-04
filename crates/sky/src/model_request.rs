@@ -172,7 +172,7 @@ pub fn validate<'a>(
     let tools = if matches!(max_tool_calls_raw, crate::json::JsonValue::Null) {
         usize::MAX
     } else {
-        parse_canonical_u64(max_tool_calls_raw, 0, 128)? as usize
+        parse_canonical_u64(max_tool_calls_raw, 0, crate::sealed::MAX_TOOL_CALLS_BUDGET)? as usize
     };
     let context = parse_canonical_u64(max_context_bytes_raw, 1, crate::sealed::MAX_CONTEXT_BUDGET)? as usize;
     let timeout_ms = if matches!(timeout_ms_raw, crate::json::JsonValue::Null) {

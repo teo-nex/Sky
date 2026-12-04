@@ -80,6 +80,13 @@ fn parse_check_timeout(opts: &Opts) -> Result<u64, String> {
     Ok(timeout)
 }
 
+pub(super) fn parse_budget_preset(opts: &Opts) -> Result<sky::sealed::BudgetPreset, String> {
+    match opts.one("budget-preset") {
+        None => Ok(sky::sealed::BudgetPreset::Standard),
+        Some(raw) => sky::sealed::BudgetPreset::parse(raw),
+    }
+}
+
 pub(super) fn parse_max_context_bytes(opts: &Opts) -> Result<u64, String> {
     let max = sky::sealed::MAX_CONTEXT_BUDGET;
     let value: u64 = match opts.one("max-context-bytes") {
@@ -92,6 +99,16 @@ pub(super) fn parse_max_context_bytes(opts: &Opts) -> Result<u64, String> {
         return Err(format!("--max-context-bytes must be in 1..{max}"));
     }
     Ok(value)
+}
+
+fn parse_budget(opts: &Opts) -> Result<(sky::sealed::BudgetPreset, sky::sealed::Budgets), String> {
+    let preset = parse_budget_preset(opts)?;
+    let context_override = if opts.one("max-context-bytes").is_some() {
+        Some(parse_max_context_bytes(opts)?)
+    } else {
+        None
+    };
+    Ok((preset, preset.budgets(context_override)))
 }
 
 fn decode_task_stdin(bytes: &[u8]) -> Result<String, String> {
@@ -279,7 +296,8 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     }
     let started = Instant::now();
     let timeout = parse_check_timeout(opts)?;
-    let max_context_bytes = parse_max_context_bytes(opts)?;
+    let (budget_preset, budget) = parse_budget(opts)?;
+    let budget_notice = budget_preset.notice(&budget);
     let project = PathBuf::from(opts.one("project").ok_or("--project is required")?);
     let project =
         fs::canonicalize(&project).map_err(|e| format!("--project does not resolve: {e}"))?;
@@ -412,19 +430,23 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         "sky: using model {} (provider: {}, source: {})",
         config.model, config.provider_name, config.model_source
     ));
-    run_event(
-        &trace,
-        "run_start",
-        vec![
-            ("version", s(VERSION)),
-            ("check_backend", s(check_backend)),
-            ("apply_requested", JsonValue::Bool(opts.flag("apply"))),
-            ("checks", n(commands.len() as u64)),
-            ("model", s(&config.model)),
-            ("model_provider", s(&config.provider_name)),
-            ("model_source", s(config.model_source)),
-        ],
-    );
+    if let Some(notice) = &budget_notice {
+        sky::live_log::eprint_line(&format!("sky: WARNING: {notice}"));
+    }
+    let mut run_start_fields = vec![
+        ("version", s(VERSION)),
+        ("check_backend", s(check_backend)),
+        ("apply_requested", JsonValue::Bool(opts.flag("apply"))),
+        ("checks", n(commands.len() as u64)),
+        ("model", s(&config.model)),
+        ("model_provider", s(&config.provider_name)),
+        ("model_source", s(config.model_source)),
+        ("budget_preset", s(budget_preset.as_str())),
+    ];
+    if let Some(notice) = &budget_notice {
+        run_start_fields.push(("budget_notice", s(notice)));
+    }
+    run_event(&trace, "run_start", run_start_fields);
     let outcome = (|| -> Result<(JsonValue, i32), String> {
     let snapshot_started = Instant::now();
     run_event(
@@ -456,7 +478,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         &contract::selection_document(&project, &baseline_pairs, selection.snapshot_scope(), &commands, engine),
     )?;
 
-    let docs = contract::build_with_context(
+    let docs = contract::build_with_budget(
         &selection.names(),
         &scope.writable,
         &commands,
@@ -464,7 +486,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         task.unwrap_or(&goal),
         task_file.unwrap_or("user"),
         &goal,
-        max_context_bytes,
+        budget.clone(),
     )?;
     util::save_json_unsynced(&run.join("draft.json"), &docs.draft.to_json_value())?;
     util::save_json_unsynced(&run.join("operator.json"), &docs.policy.to_json_value())?;
@@ -478,7 +500,8 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         .one("cancel-file")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("SKY_CANCEL_FILE").map(PathBuf::from));
-    let run_deadline = started + Duration::from_secs(MAX_RUN_SECONDS);
+    let run_deadline = started
+        + Duration::from_secs(budget.seconds.saturating_add(30).max(MAX_RUN_SECONDS));
     if matches!(engine, Engine::Podman | Engine::Docker) && docs.policy.checks.iter()
         .any(|row| !sky::builtin_check::supported(&row.argv))
     {
@@ -534,7 +557,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         }
     }
 
-    let mut request = contract::request_with_context(task_text, max_context_bytes);
+    let mut request = contract::request_with_budget(task_text, &budget);
     if let Some(control) = opts.one("parent-feedback-control") {
         if !cfg!(feature = "study-parent-feedback") {
             return Err("Build sky-rs with study-parent-feedback".into());
@@ -737,6 +760,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             "model_provider",
             s(&config.provider_name),
         ),
+        ("budget_preset", s(budget_preset.as_str())),
         (
             "run_id",
             s(run.file_name().unwrap_or_default().to_string_lossy()),
@@ -747,6 +771,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         ("source_changed_without_apply", source_changed),
         ("usage", usage),
     ]);
+    if let Some(notice) = &budget_notice {
+        util::set_field(&mut result, "budget_notice", s(notice));
+    }
     if let Some((_, text)) = handoff {
         util::set_field(&mut result, "handoff_text", s(text));
     }

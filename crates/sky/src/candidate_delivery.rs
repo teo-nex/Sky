@@ -408,14 +408,12 @@ fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String>
 
 #[cfg(not(unix))]
 fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String> {
-    let workspace = root.path.clone();
-    let mut todo = vec![(String::new(), 0usize)];
+    let mut todo = vec![(root.path.clone(), String::new(), 0usize)];
     let mut file_names = Vec::new();
-    while let Some((parent, depth)) = todo.pop() {
+    while let Some((dir, parent, depth)) = todo.pop() {
         if depth > 64 {
             return Err("Candidate nesting exceeds 64 levels".into());
         }
-        let dir = if parent.is_empty() { workspace.clone() } else { workspace.join(&parent) };
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         let held = Root::open(&dir)?;
         for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
@@ -425,7 +423,7 @@ fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String>
             let kind = entry.file_type().map_err(|e| e.to_string())?;
             if kind.is_dir() {
                 state.directory(&name)?;
-                todo.push((name, depth + 1));
+                todo.push((entry.path(), name, depth + 1));
             } else if kind.is_file() {
                 state.admit_file(&name)?;
                 file_names.push(name);

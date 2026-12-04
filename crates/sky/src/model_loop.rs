@@ -187,6 +187,8 @@ fn canonical_string_len(value: &JsonValue, budget: usize) -> Result<usize, &'sta
 }
 
 pub(crate) const REPEATED_READ_PREFIX: &str = "Same file page as earlier code_read ";
+pub(crate) const COMPACTED_READ_PREFIX: &str = "Earlier code_read compacted ";
+const COMPACT_MIN_TEXT_BYTES: usize = 256;
 
 #[derive(Eq, Hash, PartialEq)]
 struct ReadPage {
@@ -204,7 +206,7 @@ impl ReadPage {
             return None;
         }
         let text = result.get("text")?.as_str()?;
-        if text.starts_with(REPEATED_READ_PREFIX) {
+        if text.starts_with(REPEATED_READ_PREFIX) || text.starts_with(COMPACTED_READ_PREFIX) {
             return None;
         }
         let mut range = ["start", "end", "cursor"].map(|key| args.get(key).map(json::stringify));
@@ -302,6 +304,158 @@ fn receipt_budget(verified: bool, history_budget: usize) -> usize {
     if verified { crate::sealed::MAX_CONTEXT_BUDGET as usize } else { history_budget }
 }
 
+// When appending the next tool turn would exceed the context budget, replace
+// the body text of the oldest committed `code_read` tool messages with short
+// stubs until the new exchange fits. Leaves system/user messages, mutations,
+// verification receipts, and any read page referenced by the current turn
+// intact. Never runs when the turn already fits, preserving prompt-cache
+// prefixes on the fast path.
+fn compact_older_read_history(
+    committed: &mut JsonValue,
+    turn: &one_turn::Outcome,
+    results: &[JsonValue],
+    budget: usize,
+) -> Option<usize> {
+    let mut protected_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for res in results {
+        if let Some(text) = res.get("text").and_then(JsonValue::as_str) {
+            if let Some(rest) = text.strip_prefix(REPEATED_READ_PREFIX) {
+                if let Some((quoted, _)) = rest.split_once(". ") {
+                    if let Ok(JsonValue::String(id)) = json::parse(quoted) {
+                        protected_ids.insert(id);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut candidate = committed.clone();
+    let msg_count = match &candidate {
+        JsonValue::Array(messages) => messages.len(),
+        _ => return None,
+    };
+
+    let mut read_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut compacted_reads: usize = 0;
+    let mut saved_bytes: usize = 0;
+
+    for idx in 0..msg_count {
+        let mut did_compact = false;
+        if let JsonValue::Array(messages) = &mut candidate {
+            let role = messages[idx]
+                .get("role")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            if role == "assistant" {
+                read_ids.clear();
+                if let Some(calls) = messages[idx].get("tool_calls").and_then(JsonValue::as_array) {
+                    for call in calls {
+                        let is_read = call
+                            .get("function")
+                            .and_then(|f| f.get("name"))
+                            .and_then(JsonValue::as_str)
+                            == Some("code_read");
+                        if is_read {
+                            if let Some(id) = call.get("id").and_then(JsonValue::as_str) {
+                                read_ids.insert(id.to_owned());
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if role != "tool" {
+                read_ids.clear();
+                continue;
+            }
+
+            let Some(call_id) = messages[idx]
+                .get("tool_call_id")
+                .and_then(JsonValue::as_str)
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            if !read_ids.remove(&call_id) || protected_ids.contains(&call_id) {
+                continue;
+            }
+
+            let Some(old_content) = messages[idx]
+                .get("content")
+                .and_then(JsonValue::as_str)
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let Ok(mut parsed) = json::parse(&old_content) else {
+                continue;
+            };
+            if parsed.get("ok").and_then(JsonValue::as_bool) != Some(true) {
+                continue;
+            }
+            let Some(orig_text) = parsed.get("text").and_then(JsonValue::as_str) else {
+                continue;
+            };
+            if orig_text.len() <= COMPACT_MIN_TEXT_BYTES
+                || orig_text.starts_with(REPEATED_READ_PREFIX)
+                || orig_text.starts_with(COMPACTED_READ_PREFIX)
+            {
+                continue;
+            }
+            let orig_bytes = orig_text.len();
+            let path_label = parsed
+                .get("path")
+                .and_then(JsonValue::as_str)
+                .map(|p| json::stringify(&JsonValue::String(p.to_owned())))
+                .unwrap_or_else(|| "\"file\"".to_owned());
+            let stub = format!(
+                "{COMPACTED_READ_PREFIX}({orig_bytes} bytes for {path_label}) to fit context budget; re-read a specific line range if needed."
+            );
+            if stub.len() >= orig_bytes {
+                continue;
+            }
+            if let JsonValue::Object(fields) = &mut parsed {
+                if let Some((_, value)) = fields.iter_mut().find(|(k, _)| k == "text") {
+                    *value = JsonValue::String(stub);
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+            let new_content = json::stringify(&parsed);
+            if new_content.len() >= old_content.len() {
+                continue;
+            }
+            let delta = old_content.len() - new_content.len();
+            if let JsonValue::Object(fields) = &mut messages[idx] {
+                if let Some((_, value)) = fields.iter_mut().find(|(k, _)| k == "content") {
+                    *value = JsonValue::String(new_content);
+                }
+            }
+            compacted_reads += 1;
+            saved_bytes += delta;
+            did_compact = true;
+        }
+
+        if did_compact {
+            if let Ok(len) = projected_pair_len(&candidate, turn, results, budget) {
+                *committed = candidate;
+                crate::telemetry::emit(
+                    "history_compacted",
+                    &[
+                        ("compacted_reads", crate::telemetry::number(compacted_reads)),
+                        ("saved_bytes", crate::telemetry::number(saved_bytes)),
+                    ],
+                );
+                return Some(len);
+            }
+        }
+    }
+
+    None
+}
+
 // Call only after validating the raw receipts, matching call IDs, and
 // checking the tool session. The raw turn is always retained for audit and
 // delivery. Only a next model request needs the projected exchange to fit.
@@ -316,7 +470,14 @@ fn commit_validated_tool_turn(
     let complete = crate::model_completion::verified(turn, checks);
     let append = project_history_results(committed, turn, checks, receipt_budget(complete, budget))
         .and_then(|results| {
-            let len = projected_pair_len(committed, turn, &results, budget)?;
+            let len = match projected_pair_len(committed, turn, &results, budget) {
+                Ok(len) => len,
+                Err(CONTEXT_LIMIT) if !complete => {
+                    compact_older_read_history(committed, turn, &results, budget)
+                        .ok_or(CONTEXT_LIMIT)?
+                }
+                Err(error) => return Err(error),
+            };
             append_projected_history(committed, turn, results, budget, len)
         });
     if cancel.load(Ordering::Acquire) {
@@ -2196,6 +2357,63 @@ mod exact_context_budget_tests {
         let results = project_history_results(&history, &repeat, &[], 192000).unwrap();
         assert!(results[0].get("text").unwrap().as_str().unwrap().starts_with(REPEATED_READ_PREFIX));
         assert_eq!(repeat.tool_results[0].get("text"), first.tool_results[0].get("text"));
+    }
+
+    #[test]
+    fn compacts_oldest_code_read_when_next_turn_exceeds_context_budget() {
+        let sha_a = "a".repeat(64);
+        let sha_b = "b".repeat(64);
+        let sha_c = "c".repeat(64);
+        let first = read_turn("read_1", 1, &sha_a);
+        let second = read_turn("read_2", 100, &sha_b);
+        let third = read_turn("read_3", 200, &sha_c);
+
+        // Fit two reads comfortably, but make three reads exceed the budget.
+        let mut history = JsonValue::Array(vec![]);
+        let budget = 3_500;
+        assert_eq!(
+            commit_validated_tool_turn(&mut history, &first, &[], budget, Deadline::Unlimited, &AtomicBool::new(false)),
+            Ok(ToolTurn::Continue),
+        );
+        assert_eq!(
+            commit_validated_tool_turn(&mut history, &second, &[], budget, Deadline::Unlimited, &AtomicBool::new(false)),
+            Ok(ToolTurn::Continue),
+        );
+        // Fast path: neither read was compacted while within budget.
+        let before_third = json::stringify(&history);
+        assert!(!before_third.contains(COMPACTED_READ_PREFIX));
+
+        // Third read triggers compaction of the oldest read and succeeds within budget.
+        assert_eq!(
+            commit_validated_tool_turn(&mut history, &third, &[], budget, Deadline::Unlimited, &AtomicBool::new(false)),
+            Ok(ToolTurn::Continue),
+        );
+        let after_third = json::stringify(&history);
+        assert!(after_third.len() <= budget);
+        assert!(after_third.contains(COMPACTED_READ_PREFIX));
+        // Re-reading the first page later must NOT point to the compacted stub.
+        let reread = read_turn("read_4", 1, &sha_a);
+        let projected = project_history_results(&history, &reread, &[], 192_000).unwrap();
+        assert_eq!(projected[0].get("text"), reread.tool_results[0].get("text"));
+    }
+
+    #[test]
+    fn compaction_leaves_history_unchanged_if_still_over_budget() {
+        let sha_a = "a".repeat(64);
+        let first = read_turn("read_1", 1, &sha_a);
+        let mut history = JsonValue::Array(vec![]);
+        assert_eq!(
+            commit_validated_tool_turn(&mut history, &first, &[], 4_000, Deadline::Unlimited, &AtomicBool::new(false)),
+            Ok(ToolTurn::Continue),
+        );
+        let snapshot = history.clone();
+        // Tiny budget cannot fit the new turn even if the older read were compacted.
+        let second = read_turn("read_2", 200, &"b".repeat(64));
+        assert_eq!(
+            commit_validated_tool_turn(&mut history, &second, &[], 500, Deadline::Unlimited, &AtomicBool::new(false)),
+            Err(CONTEXT_LIMIT),
+        );
+        assert_eq!(history, snapshot);
     }
 
     #[test]

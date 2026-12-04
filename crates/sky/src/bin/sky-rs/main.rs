@@ -34,6 +34,7 @@ mod selection;
 mod session_mcp;
 mod toml_mini;
 mod util;
+mod verify_image;
 mod work;
 mod worker;
 
@@ -88,6 +89,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "engine-endpoint",
                 "reasoning-effort",
                 "model-turn-seconds",
+                "max-output-tokens",
                 "python",
             ],
             positional_run: false,
@@ -95,6 +97,11 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
         "doctor" => CommandSpec {
             booleans: &["check-model"],
             values: &["base"],
+            positional_run: false,
+        },
+        "config" => CommandSpec {
+            booleans: &[],
+            values: &["base", "max-output-tokens"],
             positional_run: false,
         },
         "run" => CommandSpec {
@@ -266,6 +273,11 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
             values: &[],
             positional_run: false,
         },
+        "verify-image" => CommandSpec {
+            booleans: &[],
+            values: &["base", "image", "check"],
+            positional_run: false,
+        },
         "__model-worker" => CommandSpec {
             booleans: &[],
             values: &["run"],
@@ -377,8 +389,10 @@ commands:
   chatgpt-logout    clear the installation ChatGPT session
   install           install this binary into a new prefix
   verify            verify an owned installation
+  config            adjust a limit on an existing installation
   prepare-image     build a pinned offline check image
   prepare-engine    install or start a local container engine
+  verify-image      prove a check image provides the declared check tools
   uninstall         remove an owned installation
 
 Use `sky-rs COMMAND --help` for command-specific usage.
@@ -401,11 +415,26 @@ model options:
   --key-env NAME               environment variable containing the API key
   --reasoning-effort LEVEL     fixed reasoning effort (default: high)
   --model-turn-seconds 30..900 ChatGPT turn budget; requires --chatgpt
+  --max-output-tokens N        output budget per model response (default 12000,
+                               max 64000); reasoning is charged against it
 
 engine options:
   --pull-image                 pull the immutable image
   --engine-endpoint ENDPOINT   local engine socket/pipe
   --python PATH                Python used by host/native checks
+"#,
+        "config" => r#"usage: sky-rs config [-h] [--base DIR] --max-output-tokens N
+
+Change the per-response output budget on an existing installation, in place.
+
+setup runs once and refuses to run again, because an installation's model,
+engine and image are meant to be fixed. A tuning limit is different: an
+operator should be able to adjust it without rebuilding everything. This
+command exposes only that one field and leaves every other setting untouched.
+
+Accepted range is 1..64000. The value bounds a single model response, and a
+reasoning model charges its thinking against the same budget, so a low ceiling
+can cut a reply short and surface as OUTPUT_LIMIT.
 "#,
         "doctor" => r#"usage: sky-rs doctor [-h] [--base DIR] [--check-model]
 
@@ -555,6 +584,17 @@ operator-only networked/build action, never a worker action.
 
 Install or start the local container engine. This may request OS permissions
 and network access; it is an explicit operator-only action.
+"#,
+        "verify-image" => r#"usage: sky-rs verify-image [-h] [--base DIR] --image TAG|sha256:ID
+                          (--check COMMAND)...
+
+Resolve every declared acceptance command's executable inside a restricted
+container, before any worker model is called. Exits 1 with
+CHECK_EXECUTABLE_MISSING when the image does not provide one of them.
+
+This does not run the acceptance commands themselves; it proves their tools
+exist, which is what a run would otherwise discover only after spending model
+budget. Repeat --check once per command.
 "#,
         "__model-worker" => "usage: sky-rs __model-worker --run DIR\n\nInternal worker entry point; do not run directly.\n",
         _ => GLOBAL_HELP,
@@ -719,6 +759,7 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             Ok(0)
         }
         "prepare-image" => image::prepare(&base, opts),
+        "verify-image" => verify_image::verify(&base, opts),
         "benchmark" => benchmark::run(&base, opts),
         "agent-config" => {
             println!("{}", registration::configure(&base, opts)?);
@@ -821,6 +862,10 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             let outcome = runner::run(&base, opts);
             write_run_receipt(&base, &outcome);
             outcome.map(|(_, code)| code)
+        }
+        "config" => {
+            print_json(&config::set_output_tokens(&base, opts)?);
+            Ok(0)
         }
         other => Err(format!("unknown command '{other}'")),
     }

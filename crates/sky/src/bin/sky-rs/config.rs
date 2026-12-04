@@ -201,6 +201,27 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
         })
         .to_string();
     let reasoning_effort = opts.one("reasoning-effort").unwrap_or("high").to_string();
+    // The output ceiling is what a single model response may spend. A reasoning
+    // model charges its thinking against this same budget, so a low default
+    // silently starves tasks that need to emit a large file: the reply is cut at
+    // `finish_reason: length` and the run ends as OUTPUT_LIMIT even though the
+    // model was producing valid work. Keep the historical default but let an
+    // operator raise it, bounded by the same ceiling the config parser enforces.
+    let max_output_tokens = match opts.one("max-output-tokens") {
+        Some(text) => {
+            let value: u64 = text
+                .parse()
+                .map_err(|_| "max output tokens must be an integer")?;
+            if !(1..=sky::model_client::MAX_OUTPUT_TOKENS_CEILING).contains(&value) {
+                return Err(format!(
+                    "--max-output-tokens must be between 1 and {}",
+                    sky::model_client::MAX_OUTPUT_TOKENS_CEILING
+                ));
+            }
+            value
+        }
+        None => 12000,
+    };
     let turn_seconds = match opts.one("model-turn-seconds") {
         Some(_) if !opts.flag("chatgpt") => {
             return Err("--model-turn-seconds requires --chatgpt".into());
@@ -221,7 +242,7 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
         model,
         model_source: "config",
         api_key_env,
-        max_output_tokens: 12000,
+        max_output_tokens,
         reasoning_effort,
         omit_none_effort: false,
     };
@@ -695,6 +716,73 @@ pub fn doctor(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     util::ensure_dir(&run, 0o700)?;
     util::save_json(&run.join("RESULT.json"), &out)?;
     Ok((out, if ok { 0 } else { 1 }))
+}
+
+/// Changes one setting on an existing installation, in place.
+///
+/// `setup` refuses to run twice by design - an installation's model, engine and
+/// image are meant to be fixed so a run cannot silently change what it spends or
+/// where it executes. That rule is right for the identity of an installation but
+/// wrong for tuning limits, which an operator should be able to adjust without
+/// rebuilding everything.
+///
+/// So this deliberately exposes a *narrow* surface: only the per-response output
+/// budget. It re-reads the current config, changes that one field, re-validates
+/// the whole file through the normal parser, and writes it back. Everything else
+/// is carried over untouched, including fields this build does not know about.
+pub fn set_output_tokens(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
+    let text = opts
+        .one("max-output-tokens")
+        .ok_or("Supply --max-output-tokens N")?;
+    let value: u64 = text
+        .parse()
+        .map_err(|_| "--max-output-tokens must be a positive integer")?;
+    if !(1..=sky::model_client::MAX_OUTPUT_TOKENS_CEILING).contains(&value) {
+        return Err(format!(
+            "--max-output-tokens must be between 1 and {}",
+            sky::model_client::MAX_OUTPUT_TOKENS_CEILING
+        ));
+    }
+
+    let path = base.join("config.json");
+    let current = util::read_text(&path, 1_048_576)
+        .map_err(|e| format!("Sky setup is incomplete: {e}"))?;
+    let mut doc = util::parse_json(&current)?;
+    let previous = doc
+        .get("max_output_tokens")
+        .and_then(JsonValue::as_u64)
+        .unwrap_or(0);
+
+    util::set_field(&mut doc, "max_output_tokens", n(value));
+
+    // Re-parse through the real loader so an edited file cannot become one that
+    // `run` would reject later. If this fails, nothing is written.
+    let candidate = sky::json::stringify(&doc);
+    parse_text(&candidate).map_err(|e| format!("Refusing to write an invalid config: {e}"))?;
+
+    let mut bytes = candidate.into_bytes();
+    bytes.push(b'\n');
+    // config.json already exists, so write_next cannot be used: it refuses to
+    // replace. Write a sibling and rename over the original, which keeps the
+    // file either fully old or fully new if the process dies mid-write.
+    let staged = path.with_extension("json.sky-config");
+    util::write_new(&staged, &bytes, 0o600)?;
+    if let Err(e) = util::atomic_rename(&staged, &path) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(e);
+    }
+
+    Ok(obj(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("previous_max_output_tokens", n(previous)),
+        ("max_output_tokens", n(value)),
+        ("ceiling", n(sky::model_client::MAX_OUTPUT_TOKENS_CEILING)),
+        ("config", s(path.display().to_string())),
+        (
+            "note",
+            s("This bounds one model response. Reasoning is charged against it."),
+        ),
+    ]))
 }
 
 #[cfg(test)]

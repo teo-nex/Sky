@@ -39,6 +39,60 @@ On Linux, select Docker or Podman, a local socket, and an immutable, volume-free
 
 `PINNED_IMAGE` must be `repository@sha256:<digest>` to pull; an already installed `sha256:<image-id>` works without `--pull-image`. Podman and macOS container users must also pass `--engine-endpoint unix:///absolute/path/to/socket`. Windows uses the Docker Desktop Linux engine pipe. Runtime checks use a disposable container and a streamed workspace archive, not a host bind mount. Networked `prepare-image` and privileged `prepare-engine --install-engine` are separate **operator-only** actions; neither runs on behalf of the worker. `--engine host` is not a sandbox: use it explicitly only for trusted checks.
 
+## Verifying that a check image has the tools a project needs
+
+`prepare-image` knows nothing about `policy.checks`: a policy belongs to a project and is created separately. A run therefore discovers a missing tool only through its pre-flight probe, after the task has been admitted. For a large project that can mean rebuilding an image, or fixing the engine marker, per attempt.
+
+`verify-image` closes that gap as a separate operator action:
+
+```sh
+"$SKY" verify-image --image sky-project:beta2 \
+  --check "cargo test --offline" --check "npm test"
+```
+
+It resolves each declared command's `argv[0]` inside one restricted container, using the same probe a run performs, so a passing result matches what the run will observe. It does not execute the acceptance commands themselves.
+
+Exit status and the final JSON line:
+
+- `0` with `"ok":true`, `checked` and `executables` — every tool is present.
+- `1` with `"error":"CHECK_EXECUTABLE_MISSING"`, `check_id`, `executable`, `affected_checks` and `next_step` — the image lacks a tool. `affected_checks` lists every declared check that resolves to the same executable, so a multi-check policy is diagnosed in one pass.
+- `2` for usage or image-resolution errors.
+
+`--image` accepts a tag (`sky-project:beta2`) or a full `sha256:<id>`. A tag is resolved through the local engine first, so the report and the probe always refer to the same image.
+
+## Output budget and `OUTPUT_LIMIT`
+
+`max_output_tokens` is the ceiling for a **single model response**, and a reasoning model charges its thinking against that same budget. The default is 12000, which is enough for a small edit and not enough for a task that has to emit a large file.
+
+When the reply is cut at `finish_reason: length`, the run ends as `OUTPUT_LIMIT`. Read the run's telemetry before assuming the task was too hard:
+
+```sh
+sky-rs watch --follow        # then inspect events.jsonl
+```
+
+A `model_response` event carrying `output_tokens` equal to the configured ceiling together with a high `reasoning_tokens` means the budget, not the model, was the limit. Roughly half the reply budget can go to reasoning on a reasoning model, so a 12000 ceiling can leave only ~5000 tokens for the deliverable.
+
+Raise it at installation time, or change it later on the existing installation
+without rebuilding anything:
+
+```sh
+"$SKY" config --max-output-tokens 32000
+```
+
+`setup` is deliberately one-shot, so this command exists for the case where the
+installation is already in service. It changes only the output budget and
+leaves the model, engine, image and key untouched.
+
+Or at installation time:
+
+```sh
+"$SKY" setup ... --max-output-tokens 40000
+```
+
+Accepted range is 1-64000. The value is validated before the installation is written, and the ceiling is enforced in one place (`MAX_OUTPUT_TOKENS_CEILING`) so the config parser and the model catalog cannot disagree.
+
+The default deliberately stays at 12000: raising it changes what a run is allowed to spend, so it is an explicit operator decision rather than a silent change.
+
 ## Reading binary inputs
 
 For a read-only input containing a NUL byte or invalid UTF-8, the worker's `code_read` displays hexadecimal bytes with their offsets. Each numbered row covers up to 16 bytes. Use `start` and `end` for a row range, or follow `next` for another page. Each binary page contains at most 1,024 display characters.

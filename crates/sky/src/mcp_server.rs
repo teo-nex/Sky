@@ -2684,8 +2684,12 @@ fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
         .filter(|j| j.worker_owned).map(|j| (j.request_id.clone(), j.folder.clone())).collect();
     for (id, folder) in restored {
         let server = Arc::clone(&shared);
-        thread::spawn(move || loop {
-            if server.0.lock().unwrap().closing { break; }
+        let identity = id.clone();
+        let handle = thread::spawn(move || loop {
+            {
+                let state = server.0.lock().unwrap();
+                if state.closing && state.jobs.get(&id).is_none_or(|j| j.waiting.is_none()) { break; }
+            }
             if let Some(receipt) = read_final(&folder) {
                 complete_job(&server, &id, &folder, receipt);
                 break;
@@ -2703,6 +2707,7 @@ fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
             }
             thread::sleep(Duration::from_millis(100));
         });
+        shared.0.lock().unwrap().threads.push((identity, handle));
     }
 
     let stdin = io::stdin();
@@ -2894,7 +2899,7 @@ fn drain_on_eof(shared: &Arc<(Mutex<ServerState>, Condvar)>) {
     while state
         .jobs
         .values()
-        .any(|job| job.final_receipt.is_none() && !job.worker_owned)
+        .any(|job| job.final_receipt.is_none() && (!job.worker_owned || job.waiting.is_some()))
     {
         state = shared.1.wait(state).unwrap();
     }
@@ -2911,7 +2916,7 @@ fn drain_on_eof(shared: &Arc<(Mutex<ServerState>, Condvar)>) {
             .unwrap()
             .jobs
             .get(&request_id)
-            .is_some_and(|job| job.worker_owned);
+            .is_some_and(|job| job.worker_owned && job.final_receipt.is_none());
         if !detached {
             let _ = handle.join();
         }

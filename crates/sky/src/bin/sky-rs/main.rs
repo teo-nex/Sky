@@ -34,6 +34,7 @@ mod selection;
 mod session_mcp;
 mod toml_mini;
 mod util;
+mod verify_image;
 mod work;
 mod worker;
 
@@ -266,6 +267,11 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
             values: &[],
             positional_run: false,
         },
+        "verify-image" => CommandSpec {
+            booleans: &[],
+            values: &["base", "image", "check"],
+            positional_run: false,
+        },
         "__model-worker" => CommandSpec {
             booleans: &[],
             values: &["run"],
@@ -379,6 +385,7 @@ commands:
   verify            verify an owned installation
   prepare-image     build a pinned offline check image
   prepare-engine    install or start a local container engine
+  verify-image      prove a check image provides the declared check tools
   uninstall         remove an owned installation
 
 Use `sky-rs COMMAND --help` for command-specific usage.
@@ -554,6 +561,17 @@ action, never a worker action.
 Install or start the local container engine. This may request OS permissions
 and network access; it is an explicit operator-only action.
 "#,
+        "verify-image" => r#"usage: sky-rs verify-image [-h] [--base DIR] --image TAG|sha256:ID
+                          (--check COMMAND)...
+
+Resolve every declared acceptance command's executable inside a restricted
+container, before any worker model is called. Exits 1 with
+CHECK_EXECUTABLE_MISSING when the image does not provide one of them.
+
+This does not run the acceptance commands themselves; it proves their tools
+exist, which is what a run would otherwise discover only after spending model
+budget. Repeat --check once per command.
+"#,
         "__model-worker" => "usage: sky-rs __model-worker --run DIR\n\nInternal worker entry point; do not run directly.\n",
         _ => GLOBAL_HELP,
     }
@@ -717,6 +735,7 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             Ok(0)
         }
         "prepare-image" => image::prepare(&base, opts),
+        "verify-image" => verify_image::verify(&base, opts),
         "benchmark" => benchmark::run(&base, opts),
         "agent-config" => {
             println!("{}", registration::configure(&base, opts)?);

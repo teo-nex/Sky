@@ -39,6 +39,27 @@ On Linux, select Docker or Podman, a local socket, and an immutable, volume-free
 
 `PINNED_IMAGE` must be `repository@sha256:<digest>` to pull; an already installed `sha256:<image-id>` works without `--pull-image`. Podman and macOS container users must also pass `--engine-endpoint unix:///absolute/path/to/socket`. Windows uses the Docker Desktop Linux engine pipe. Runtime checks use a disposable container and a streamed workspace archive, not a host bind mount. Networked `prepare-image` and privileged `prepare-engine --install-engine` are separate **operator-only** actions; neither runs on behalf of the worker. `--engine host` is not a sandbox: use it explicitly only for trusted checks.
 
+## Verifying that a check image has the tools a project needs
+
+`prepare-image` knows nothing about `policy.checks`: a policy belongs to a project and is created separately. A run therefore discovers a missing tool only through its pre-flight probe, after the task has been admitted. For a large project that can mean rebuilding an image, or fixing the engine marker, per attempt.
+
+`verify-image` closes that gap as a separate operator action:
+
+```sh
+"$SKY" verify-image --image sky-project:beta2 \
+  --check "cargo test --offline" --check "npm test"
+```
+
+It resolves each declared command's `argv[0]` inside one restricted container, using the same probe a run performs, so a passing result matches what the run will observe. It does not execute the acceptance commands themselves.
+
+Exit status and the final JSON line:
+
+- `0` with `"ok":true`, `checked` and `executables` — every tool is present.
+- `1` with `"error":"CHECK_EXECUTABLE_MISSING"`, `check_id`, `executable`, `affected_checks` and `next_step` — the image lacks a tool. `affected_checks` lists every declared check that resolves to the same executable, so a multi-check policy is diagnosed in one pass.
+- `2` for usage or image-resolution errors.
+
+`--image` accepts a tag (`sky-project:beta2`) or a full `sha256:<id>`. A tag is resolved through the local engine first, so the report and the probe always refer to the same image.
+
 ## Reading binary inputs
 
 For a read-only input containing a NUL byte or invalid UTF-8, the worker's `code_read` displays hexadecimal bytes with their offsets. Each numbered row covers up to 16 bytes. Use `start` and `end` for a row range, or follow `next` for another page. Each binary page contains at most 1,024 display characters.

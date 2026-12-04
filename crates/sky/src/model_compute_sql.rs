@@ -39,7 +39,7 @@ fn label(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-pub(super) fn valid_rows(v: &J) -> bool {
+pub(super) fn valid_rows(v: &J, scalar: bool) -> bool {
     let Some(rows) = v.as_array() else {
         return false;
     };
@@ -56,7 +56,9 @@ pub(super) fn valid_rows(v: &J) -> bool {
                 && *width.get_or_insert(row.len()) == row.len()
                 && count <= MAX_RESULT_ITEMS
                 && row.iter().all(|v| {
-                    v.as_str().is_some_and(label)
+                    (scalar
+                        && matches!(v, J::Number(n) if n.parse::<f64>().is_ok_and(f64::is_finite)))
+                        || v.as_str().is_some_and(label)
                         || v.as_integer_lexeme()
                             .is_some_and(|s| s.parse::<i64>().is_ok_and(|n| n.to_string() == s))
                 })
@@ -81,6 +83,18 @@ fn authorize(ctx: AuthContext<'_>) -> Authorization {
         AuthAction::Function { function_name } => matches!(
             function_name,
             "abs"
+                | "sin"
+                | "cos"
+                | "tan"
+                | "asin"
+                | "acos"
+                | "atan"
+                | "atan2"
+                | "sqrt"
+                | "radians"
+                | "degrees"
+                | "pi"
+                | "pow"
                 | "avg"
                 | "count"
                 | "sum"
@@ -174,21 +188,52 @@ fn load(db: &mut Connection, table: &input::Table) -> R<()> {
     tx.commit().map_err(sql_error)
 }
 
-pub(super) fn query(expr: &str, path: &str, bytes: &[u8], budget: &mut Budget) -> R<J> {
-    if bytes.len() > SOURCE_BYTES {
-        return Err(SOURCE_SIZE);
+fn register_math(db: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DETERMINISTIC
+        | FunctionFlags::SQLITE_INNOCUOUS;
+    let unary: &[(&str, fn(f64) -> f64)] = &[
+        ("sqrt", f64::sqrt),
+        ("sin", f64::sin),
+        ("cos", f64::cos),
+        ("tan", f64::tan),
+        ("asin", f64::asin),
+        ("acos", f64::acos),
+        ("atan", f64::atan),
+        ("radians", f64::to_radians),
+        ("degrees", f64::to_degrees),
+    ];
+    for &(name, op) in unary {
+        db.create_scalar_function(name, 1, flags, move |ctx| Ok(op(ctx.get(0)?)))?;
     }
-    let sep = match path.rsplit('.').next() {
-        Some("csv") => ',',
-        Some("tsv") => '\t',
-        _ => return Err(FORM),
-    };
-    let text = std::str::from_utf8(bytes).map_err(|_| INPUT)?;
-    let table = input::table(text.trim_start_matches('\u{feff}'), sep, budget)?;
+    db.create_scalar_function("atan2", 2, flags, |ctx| {
+        Ok(f64::atan2(ctx.get(0)?, ctx.get(1)?))
+    })?;
+    db.create_scalar_function("pow", 2, flags, |ctx| {
+        Ok(f64::powf(ctx.get(0)?, ctx.get(1)?))
+    })?;
+    db.create_scalar_function("pi", 0, flags, |_| Ok(std::f64::consts::PI))
+}
+
+pub(super) fn query(expr: &str, source: Option<(&str, &[u8])>, budget: &mut Budget) -> R<J> {
     let mut db = Connection::open_in_memory().map_err(sql_error)?;
     db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF;")
         .map_err(sql_error)?;
-    load(&mut db, &table)?;
+    register_math(&db).map_err(sql_error)?;
+    if let Some((path, bytes)) = source {
+        if bytes.len() > SOURCE_BYTES {
+            return Err(SOURCE_SIZE);
+        }
+        let sep = match path.rsplit('.').next() {
+            Some("csv") => ',',
+            Some("tsv") => '\t',
+            _ => return Err(FORM),
+        };
+        let text = std::str::from_utf8(bytes).map_err(|_| INPUT)?;
+        let table = input::table(text.trim_start_matches('\u{feff}'), sep, budget)?;
+        load(&mut db, &table)?;
+    }
     db.execute_batch("PRAGMA query_only=ON;")
         .map_err(sql_error)?;
     use Limit::*;
@@ -230,6 +275,7 @@ pub(super) fn query(expr: &str, path: &str, bytes: &[u8], budget: &mut Budget) -
         for col in 0..width {
             let cell = match row.get_ref(col).map_err(sql_error)? {
                 ValueRef::Integer(n) => J::Number(n.to_string()),
+                ValueRef::Real(n) if source.is_none() && n.is_finite() => J::Number(n.to_string()),
                 ValueRef::Text(s) => {
                     let value = std::str::from_utf8(s).map_err(|_| CELLS)?;
                     if !label(value) {
@@ -257,8 +303,7 @@ mod tests {
     fn run(expr: &str) -> R<J> {
         query(
             expr,
-            "metrics.csv",
-            b"key,stamp,n\n007,3,7\n007,1,1\nb,2,2\n",
+            Some(("metrics.csv", b"key,stamp,n\n007,3,7\n007,1,1\nb,2,2\n")),
             &mut Budget::new(),
         )
     }
@@ -266,18 +311,41 @@ mod tests {
     fn windows_and_labels_preserve_group_identity() {
         let r=run("WITH s AS (SELECT key,n,lag(n) OVER (PARTITION BY key ORDER BY stamp) AS prev FROM data) SELECT key,sum(n-coalesce(prev,0)) FROM s GROUP BY key ORDER BY key").unwrap();
         assert_eq!(json::stringify(&r), r#"[["007",7],["b",2]]"#);
-        assert!(valid_rows(&r));
+        assert!(valid_rows(&r, false));
         assert_eq!(
             json::stringify(&run("SELECT count(*) FROM data WHERE n>10").unwrap()),
             "[[0]]"
         );
     }
     #[test]
+    fn scalar_math_is_bounded_and_has_no_snapshot() {
+        let run = |expr| query(expr, None, &mut Budget::new());
+        let rows = run("WITH x AS (SELECT radians(30) AS a) SELECT round(sin(a),8), sqrt(2.25), degrees(atan2(1,0)) FROM x").unwrap();
+        assert_eq!(json::stringify(&rows), "[[0.5,1.5,90]]");
+        assert!(valid_rows(&rows, true));
+        assert!(!valid_rows(&rows, false));
+        for expr in [
+            "SELECT * FROM data",
+            "SELECT sqlite_version()",
+            "SELECT 1e999",
+            "SELECT sqrt(-1)",
+            "SELECT 1; SELECT 2",
+        ] {
+            assert!(run(expr).is_err(), "{expr}");
+        }
+    }
+
+    #[test]
     fn query_is_bounded_and_snapshot_only() {
         assert!(run("SELECT key FROM data; SELECT key FROM data").is_err());
         assert!(run("SELECT name FROM sqlite_schema").is_err());
         assert!(run("WITH s AS (SELECT n FROM data) DELETE FROM data").is_err());
         assert!(run("SELECT 1.5 FROM data").is_err());
-        assert!(query("SELECT * FROM data", "x.json", b"[]", &mut Budget::new()).is_err());
+        assert!(query(
+            "SELECT * FROM data",
+            Some(("x.json", b"[]")),
+            &mut Budget::new()
+        )
+        .is_err());
     }
 }

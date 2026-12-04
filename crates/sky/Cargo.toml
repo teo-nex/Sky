@@ -8,7 +8,7 @@ license = "MPL-2.0"
 base64 = "0.22.1"
 flate2 = "1.1.10"
 ring = "0.17"
-rusqlite = { version = "0.37", features = ["bundled", "hooks", "limits", "extra_check"] }
+rusqlite = { version = "0.37", features = ["bundled", "hooks", "limits", "extra_check", "functions"] }
 toml_edit = "0.22.27"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "tls12", "std"] }
 webpki-roots = "1.0.12"

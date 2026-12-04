@@ -656,7 +656,7 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
         system_instructions.push_str(crate::gltf_track::FORM);
         system_instructions.push_str("\nWhen creating embedded float buffers, code_compute expr pack_f32le([numbers]) returns exact little-endian base64 and byte_length. Copy both into the data URI and buffer declaration.");
     }
-    system_instructions.push_str("\nFor multi-step numerical results, verify the value with code_compute or an independent calculation before writing. A format check alone cannot verify a number. Batch the first read of existing files you will change, even empty ones, with relevant input reads.");
+    system_instructions.push_str("\nFor multi-step numerical results, verify the value with code_compute or an independent calculation before writing. For fractional or trigonometric math use a SQLite SELECT without a path. Test the requested property from the proposed values, independently of the formula used to generate them. Batch the first read of existing files you will change, even empty ones, with relevant input reads.");
     #[cfg(feature = "study-post-write-receipt")]
     {
         system_instructions = system_instructions.replace(

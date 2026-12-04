@@ -4,7 +4,7 @@
 Keeps real API keys out of the sky-core worker process environment while
 streaming Chat Completions SSE and emitting structured live_log JSONL events.
 """
-from chatgpt_provider import ProviderError
+from provider_error import ProviderError
 from contextlib import contextmanager
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

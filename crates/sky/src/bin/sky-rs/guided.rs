@@ -910,6 +910,14 @@ pub(super) fn check() -> String {
     )
 }
 
+fn demo_contract(engine: engine::Engine) -> (String, &'static str) {
+    match engine {
+        engine::Engine::Host if cfg!(windows) => (check(), TASK),
+        engine::Engine::Host => (HOST_ACCEPTANCE_CHECK.to_owned(), DEMO_TASK),
+        _ => (FILE_ACCEPTANCE_CHECK.to_owned(), DEMO_TASK),
+    }
+}
+
 fn require_run_space(base: &Path) -> Result<(), String> {
     let free = util::available_space(base)?;
     if free < MIN_RUN_DISK_BYTES {
@@ -1051,7 +1059,7 @@ fn accepted(project: &Path, candidate: &Path) -> bool {
     ) {
         return false;
     }
-    python_single_assignment(&target)
+    bytes == b"VALUE = 7\n" || python_single_assignment(&target)
 }
 
 fn sky_candidate_accepted(project: &Path, result: &JsonValue) -> Result<bool, String> {
@@ -1082,11 +1090,7 @@ pub fn demo(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let base = base.canonicalize().map_err(|e| e.to_string())?;
     require_run_space(&base)?;
     let selected_engine = engine::resolve(opts.one("engine"), engine::installed(&base).as_deref())?;
-    let acceptance_check = if selected_engine == engine::Engine::Host && !cfg!(windows) {
-        HOST_ACCEPTANCE_CHECK
-    } else {
-        FILE_ACCEPTANCE_CHECK
-    };
+    let (acceptance_check, task) = demo_contract(selected_engine);
     let root = base
         .parent()
         .ok_or("Installation has no parent")?
@@ -1106,7 +1110,7 @@ pub fn demo(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
             project.to_str().ok_or("Non-Unicode project path")?,
         ),
         ("write", "sample.py"),
-        ("check", acceptance_check),
+        ("check", acceptance_check.as_str()),
         ("check-input", "acceptance.py"),
         ("check-timeout", "30"),
         ("max-jobs", "1"),
@@ -1124,7 +1128,7 @@ pub fn demo(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let reply = client.call_tool(
         "sky_run",
         TERMINAL_TOOL_TIMEOUT_SECONDS,
-        obj(vec![("request_id", s("guided-demo")), ("task", s(DEMO_TASK))]),
+        obj(vec![("request_id", s("guided-demo")), ("task", s(task))]),
     )?;
     let result = terminal_result(&reply)?;
     let ok = sky_candidate_accepted(&project, &result)?;
@@ -1224,12 +1228,19 @@ mod tests {
     }
 
     #[test]
-    fn host_demo_acceptance_is_a_supported_python_literal() {
-        let argv = crate::selection::parse_command(HOST_ACCEPTANCE_CHECK).unwrap();
-        assert_eq!(crate::runner::host_check_supported(&argv).is_ok(), !cfg!(windows));
-        assert_eq!(argv[..4], ["python3", "-I", "-B", "-c"]);
-        assert!(argv[4].contains("Path(\"sample.py\")"));
-        assert!(argv[4].contains("VALUE = 7"));
+    fn host_demo_submits_a_supported_check_for_its_task() {
+        let (command, task) = demo_contract(engine::Engine::Host);
+        let argv = crate::selection::parse_command(&command).unwrap();
+        crate::runner::host_check_supported(&argv).unwrap();
+        if cfg!(windows) {
+            assert!(sky::builtin_check::supported(&argv));
+            assert_eq!(command, check());
+            assert_eq!(task, TASK);
+        } else {
+            assert_eq!(argv[..4], ["python3", "-I", "-B", "-c"]);
+            assert!(argv[4].contains("Path(\"sample.py\")"));
+            assert!(argv[4].contains("VALUE = 7"));
+        }
     }
 
     #[test]

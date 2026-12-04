@@ -1231,7 +1231,7 @@ mod tests {
     fn host_demo_submits_a_supported_check_for_its_task() {
         let (command, task) = demo_contract(engine::Engine::Host);
         let argv = crate::selection::parse_command(&command).unwrap();
-        crate::runner::host_check_supported(&argv).unwrap();
+        sky::command::host_check_supported(&argv).unwrap();
         if cfg!(windows) {
             assert!(sky::builtin_check::supported(&argv));
             assert_eq!(command, check());

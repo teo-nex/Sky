@@ -51,7 +51,7 @@ fn create_registration(base: &Path, opts: &Opts, attached: bool) -> Result<JsonV
     for check in &checks {
         let argv = selection::parse_command(check)?;
         if engine == engine::Engine::Host {
-            super::runner::host_check_supported(&argv)?;
+            sky::command::host_check_supported(&argv)?;
         }
     }
     let writes = opts.all("write");

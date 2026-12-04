@@ -1370,37 +1370,6 @@ fn parse_check_command(text: &str) -> Result<Vec<String>, String> {
     Ok(argv)
 }
 
-fn host_check_supported(argv: &[String]) -> Result<(), String> {
-    if crate::builtin_check::supported(argv) {
-        return Ok(());
-    }
-    if argv.first().map(String::as_str) != Some("python3") {
-        return Err(
-            "Host checks currently support python3 -I [-B] -c ...; use --engine native on macOS for arbitrary tools."
-                .into(),
-        );
-    }
-    let mut index = 1;
-    let mut saw_c = false;
-    while index < argv.len() {
-        match argv[index].as_str() {
-            "-B" | "-I" => index += 1,
-            "-c" if !saw_c => {
-                saw_c = true;
-                index += 1;
-                break;
-            }
-            _ => break,
-        }
-    }
-    if !saw_c || index + 1 != argv.len() {
-        return Err(
-            "Host checks currently support python3 -I [-B] -c <literal> with no extra arguments.".into(),
-        );
-    }
-    Ok(())
-}
-
 fn contract_budgets(context_chars: u64) -> Budgets {
     Budgets {
         model_calls: 32,
@@ -1519,7 +1488,7 @@ fn preflight_job(policy: &Policy, task: &str) -> Result<(), String> {
         .collect::<Result<_, _>>()?;
     if policy.engine == "host" {
         for argv in &commands {
-            host_check_supported(argv)?;
+            crate::command::host_check_supported(argv)?;
         }
     }
     if let Some(pins) = policy.raw.get("check_inputs") {
@@ -3039,12 +3008,24 @@ mod tests {
             model: None,
             write: vec!["code.py".into()],
             create: vec![],
-            checks: vec![r#"python3 -I -B -c "print(1)""#.into()],
+            checks: vec!["sky-file-check markdown code.py".into()],
             check_timeout: 10,
             max_context_bytes: None,
             max_jobs: 1,
             max_parallel: 1,
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn legacy_windows_host_policy_fails_before_job_registration() {
+        let root = temp_dir("host-check");
+        fs::write(root.join("code.py"), "pass").unwrap();
+        let mut policy = fixture_policy(&root, &root, JsonValue::Object(vec![]));
+        policy.checks = vec![r#"python3 -I -c "print(1)""#.into()];
+        let error = preflight_job(&policy, "Update code.py").unwrap_err();
+        assert!(error.contains("External Windows checks require"), "{error}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

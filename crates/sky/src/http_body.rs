@@ -42,6 +42,7 @@ pub struct Decoder {
     framing: Option<Framing>,
     allow_gzip: bool,
     gzip_encoded: bool,
+    turn_state: Option<String>,
     header_buf: Vec<u8>,
     headers_bytes_parsed: usize,
     body_bytes_read: usize,
@@ -64,6 +65,7 @@ impl Decoder {
             framing: None,
             allow_gzip: false,
             gzip_encoded: false,
+            turn_state: None,
             header_buf: Vec::new(),
             headers_bytes_parsed: 0,
             body_bytes_read: 0,
@@ -78,6 +80,11 @@ impl Decoder {
     /// Expose a gzip content coding only to callers that decode it before use.
     pub fn with_gzip_limit(limit: usize) -> Self {
         Self { allow_gzip: true, ..Self::with_limit(limit) }
+    }
+
+    /// Only a single bounded, visible-ASCII value from the final 200 response.
+    pub fn codex_turn_state(&self) -> Option<&str> {
+        self.turn_state.as_deref()
     }
 
     pub fn gzip_encoded(&self) -> bool {
@@ -367,6 +374,7 @@ impl Decoder {
         }
 
         let status_code = self.parse_status_line(status_line)?;
+        let mut saw_turn_state = false;
         let mut content_encoding = None;
 
         let mut seen_cl = false;
@@ -404,7 +412,14 @@ impl Decoder {
 
             let trimmed_val = trim_sp_ht(value);
 
-            if key.eq_ignore_ascii_case(b"content-encoding") && status_code == 200 {
+            if key.eq_ignore_ascii_case(b"x-codex-turn-state") && status_code == 200 {
+                self.turn_state = if !saw_turn_state && (1..=4096).contains(&trimmed_val.len())
+                    && trimmed_val.iter().all(u8::is_ascii_graphic)
+                {
+                    std::str::from_utf8(trimmed_val).ok().map(str::to_owned)
+                } else { None };
+                saw_turn_state = true;
+            } else if key.eq_ignore_ascii_case(b"content-encoding") && status_code == 200 {
                 if content_encoding.replace(trimmed_val).is_some() {
                     return self.fail(HTTP_MALFORMED);
                 }
@@ -761,5 +776,25 @@ mod tests {
         d.push(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nHello").unwrap();
         let err = d.finish().unwrap_err();
         assert_eq!(err, HTTP_TRUNCATED);
+    }
+}
+
+#[cfg(test)]
+mod routing_header_tests {
+    use super::*;
+    #[test]
+    fn ignores_interim_duplicate_oversized_or_invalid_routing_values() {
+        let cases = [
+            ("HTTP/1.1 103 Early Hints\r\nX-Codex-Turn-State: wrong\r\n\r\n".to_string(), "".to_string()),
+            (String::new(), "X-Codex-Turn-State: A\r\nX-Codex-Turn-State: B\r\n".into()),
+            (String::new(), "X-Codex-Turn-State: A B\r\n".into()),
+            (String::new(), "X-Codex-Turn-State: ".to_string() + &"x".repeat(4097) + "\r\n"),
+        ];
+        for (interim, field) in cases {
+            let mut d = Decoder::new();
+            let wire = format!("{interim}HTTP/1.1 200 OK\r\n{field}Content-Length: 0\r\n\r\n");
+            let _ = d.push(wire.as_bytes());
+            assert!(d.codex_turn_state().is_none());
+        }
     }
 }

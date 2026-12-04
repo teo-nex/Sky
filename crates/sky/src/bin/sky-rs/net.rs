@@ -462,6 +462,10 @@ pub struct Response {
 }
 
 impl Response {
+    pub fn codex_turn_state(&self) -> Option<&str> {
+        self.decoder.codex_turn_state()
+    }
+
     /// Feeds the decoder until the status line is known or the stream fails.
     fn await_headers(&mut self) -> Result<(), String> {
         let mut buf = [0u8; 8192];

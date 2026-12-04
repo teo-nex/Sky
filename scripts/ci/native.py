@@ -104,7 +104,7 @@ def build(args, result):
         if not key.upper().startswith(("SKY_", "OPENAI_", "ANTHROPIC_", "CODEX_", "GH_"))
         and not key.upper().endswith(("_TOKEN", "_API_KEY"))
     }
-    env.update(CARGO_TARGET_DIR=str(target), CARGO_INCREMENTAL="0", TMPDIR=str(temp),
+    env.update(CARGO_TARGET_DIR=str(target), CARGO_INCREMENTAL="0", SKY_BUILD_COMMIT=result["commit"], TMPDIR=str(temp),
                TMP=str(temp), TEMP=str(temp), CARGO_TERM_COLOR="never")
     env["PATH"] = str(cargo.parent) + os.pathsep + env["PATH"]
     if result["platform"] == "windows-x86_64":
@@ -113,6 +113,13 @@ def build(args, result):
              "--features", "standalone-client", "-j", "2"]
     result["phase"] = "toolchain"
     run_logged([str(cargo), "--version"], source, env, job / "toolchain.log", timeout=30)
+    # Git archives preserve commit mtimes. A shared target can otherwise reuse
+    # a newer build of older source. Keep dependency artifacts but rebuild Sky.
+    result["phase"] = "clean-project"
+    for profile in ("dev", "release"):
+        run_logged([str(cargo), "clean", "--locked", "--offline", "--package", "sky",
+                    "--profile", profile, "--manifest-path", "crates/sky/Cargo.toml"],
+                   source, env, job / f"clean-{profile}.log", timeout=180)
     result["phase"] = "test"
     runtime = (windows_test_runtime(source, target, args.image, env)
                if result["platform"] == "windows-x86_64" else nullcontext(env))
@@ -125,7 +132,10 @@ def build(args, result):
     executable = "sky-rs.exe" if result["platform"] == "windows-x86_64" else "sky-rs"
     binary = target / "release" / executable
     result["phase"] = "package"
-    version = json.loads(subprocess.check_output([str(binary), "--version"], env=env, timeout=20))["version"]
+    identity = json.loads(subprocess.check_output([str(binary), "--version"], env=env, timeout=20))
+    if identity.get("source_commit") != result["commit"]:
+        raise ValueError("Compiled binary does not match the scheduled source commit")
+    version = identity["version"]
     if not re.fullmatch(r"[0-9A-Za-z.+-]+", version):
         raise ValueError(f"Unexpected version {version!r}")
     digest = sha256(binary)

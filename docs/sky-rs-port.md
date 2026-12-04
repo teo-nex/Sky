@@ -72,7 +72,18 @@ sky-rs watch --follow        # then inspect events.jsonl
 
 A `model_response` event carrying `output_tokens` equal to the configured ceiling together with a high `reasoning_tokens` means the budget, not the model, was the limit. Roughly half the reply budget can go to reasoning on a reasoning model, so a 12000 ceiling can leave only ~5000 tokens for the deliverable.
 
-Raise it at installation time:
+Raise it at installation time, or change it later on the existing installation
+without rebuilding anything:
+
+```sh
+"$SKY" config --max-output-tokens 32000
+```
+
+`setup` is deliberately one-shot, so this command exists for the case where the
+installation is already in service. It changes only the output budget and
+leaves the model, engine, image and key untouched.
+
+Or at installation time:
 
 ```sh
 "$SKY" setup ... --max-output-tokens 40000

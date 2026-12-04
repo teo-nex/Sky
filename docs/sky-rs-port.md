@@ -1,5 +1,7 @@
 # Standalone Rust client
 
+For a first installation of Beta 4.8.9, the Russian quick start includes archive verification, ChatGPT sign-in, a check engine for each supported OS and MCP registration. [Пошаговая установка](QUICKSTART.ru.md) · [Platform support](PLATFORMS.md)
+
 `sky-rs` is the user-facing binary in the standalone Sky beta. Install it into a **new** prefix. It contains the launcher, worker, provider adapters, checks and MCP server. No bundled Python, `sky.py`, or separate Sky core executable is required. Python is a project dependency only when a selected check uses it. Do not install this binary over a packaged beta installation or point its uninstaller at one.
 
 ## Build and install
@@ -16,6 +18,8 @@ SKY="$HOME/.sky-native/bin/sky-rs"
 ```
 
 For a downloaded binary, compare its SHA-256 with an independently trusted digest **before executing it**. `install --sha256 DIGEST` also checks the running binary before creating the prefix. `verify` detects changes relative to the local installation receipt; it is not a publisher signature. On Windows the executable name ends in `.exe`.
+
+When upgrading, use a fresh prefix and run `setup` there. If `agent-config --codex` reports `Existing Sky registration differs; merge manually`, run `agent-config` from the new installation. Update the existing `[mcp_servers.sky]` entry using the returned `codex_toml`, then repeat registration and open a fresh client session. Both `command` and the `--base` argument should point to the new installation.
 
 ## Configure a check engine and model
 
@@ -38,6 +42,8 @@ On Linux, select Docker or Podman, a local socket, and an immutable, volume-free
 ```
 
 `PINNED_IMAGE` must be `repository@sha256:<digest>` to pull; an already installed `sha256:<image-id>` works without `--pull-image`. Podman and macOS container users must also pass `--engine-endpoint unix:///absolute/path/to/socket`. Windows uses the Docker Desktop Linux engine pipe. Runtime checks use a disposable container and a streamed workspace archive, not a host bind mount. Networked `prepare-image` and privileged `prepare-engine --install-engine` are separate **operator-only** actions; neither runs on behalf of the worker. `--engine host` is not a sandbox: use it explicitly only for trusted checks.
+
+On Windows, pull the pinned image in a PowerShell session that has access to Docker Desktop. Once `docker image inspect` finds it, pass the same image reference to `setup --engine docker --image … --chatgpt`. This also works for remote sessions where Docker's credential helper cannot open the interactive user's registry credentials.
 
 ## Verifying that a check image has the tools a project needs
 

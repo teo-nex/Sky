@@ -1,12 +1,36 @@
 <h1 align="center"><img src="site/assets/sky-logo.svg" width="280" alt="Sky"></h1>
 <p align="center"><strong>Beyond the limits.</strong><br>Scoped workers. Explicit checks. Verifiable delivery.</p>
-<p align="center"><a href="docs/PLATFORMS.md">Platforms</a> · <a href="docs/RESEARCH.md">Research</a> · <a href="docs/DEVELOPMENT.ru.md">Development</a> · <a href="site/">Website source</a></p>
+<p align="center"><a href="docs/QUICKSTART.ru.md">Установка на русском</a> · <a href="docs/sky-rs-port.md">CLI and MCP</a> · <a href="docs/PLATFORMS.md">Platforms</a> · <a href="docs/RESEARCH.md">Research</a> · <a href="docs/DEVELOPMENT.ru.md">Development</a> · <a href="site/">Website source</a></p>
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Download Sky Beta 4.8.9** for macOS Apple Silicon, Windows x64 or Linux x64. Verify the archive against the published `SHA256SUMS`, then follow the native installation and MCP instructions. [Release packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.9) · [Installation and MCP](docs/sky-rs-port.md).
+## Install Sky Beta 4.8.9
+
+1. Download the native archive for **macOS Apple Silicon**, **Windows x64** or **Linux x64** and the accompanying `SHA256SUMS`. Verify the archive, extract it and install `sky-rs` into a new directory. [Release downloads](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.9) · [Пошаговая установка](docs/QUICKSTART.ru.md)
+2. Choose the check engine and sign in to ChatGPT with `setup --chatgpt`. macOS can run checks in its native sandbox. Windows and Linux can use a running Docker engine with a pinned Linux toolchain image. An API gateway is also supported. [Setup options](docs/sky-rs-port.md#configure-a-check-engine-and-model)
+3. Run `doctor` and look for `"ok": true`. For Codex, run `agent-config --codex` once, then open a fresh session in your existing project. For another stdio MCP client, use the `mcp` settings printed by `agent-config`. Look for `sky_delegate` in the client's tool list.
+
+Ask your agent to use Sky for a real task. Give it the files it may change and a command that should pass. Sky returns a candidate and the check results. Review the changes before applying them. Windows delivers the candidate for manual application.
 
 Beta 4.8.9 recovers reported usage after an interrupted worker and records whether the ChatGPT route can be reused after repeated cache misses. Long-running workers receive budget reminders. Repeated searches reuse earlier results while they remain in context. The native CLI can verify that the tools required by a project are installed in its container image.
+
+## Skybench results for 4.8.9
+
+The four configurations ran the same 19 tasks on Linux, with 49 attempts each. Costs use fixed API rates and include unsuccessful attempts. Both Sky rows include the Sol 6.2 parent (`xhigh`) and Luna 6 worker (`high`). Both Codex profiles ran Sol 6.2 at `xhigh`.
+
+| Configuration | Passed public and hidden checks | Total API-equivalent cost | Median time including waits |
+| --- | ---: | ---: | ---: |
+| Sky 4.8.9 | 45/49 | $0.79945–$0.80342 | 44.3 s |
+| Sky 4.8.8 | 38/49 | $1.09038–$1.10600 | 56.1 s |
+| Codex, clean profile | 44/49 | $1.80947 | 55.3 s |
+| Codex, personal profile (Bloated) | 45/49 | $4.50621 | 54.1 s |
+
+4.8.9 passed every case 4.8.8 passed and seven more. On this set it cost 26.3–27.7% less than 4.8.8 and 55.6–55.8% less than clean Codex. All four misses were in document research. The price ranges reflect missing cache-read counts in some Luna responses. The release includes the full report and per-request data. [Report (RU)](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/BENCHMARK.ru.md) · [Data (JSON)](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/BENCHMARK.json)
+
+Native package qualification covers clean installation, `doctor`, MCP registration, delegation and cancellation on all three platforms. Those checks use a local model fixture. On Windows, Docker checks can still reject projects with long file names or many subdirectories. [Platform details](docs/PLATFORMS.md) · [Qualification (JSON)](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/QUALIFICATION.json)
+
+<details>
+<summary>Earlier beta releases and studies</summary>
 
 In 4.8.8, the worker can inspect read-only binary inputs in small pages of hex bytes with offsets. This lets it identify a file format from the data in the project. A run started before setup now reports the missing setup even when disk space is low.
 
@@ -14,11 +38,9 @@ Sky 4.8.7 introduced checked glTF animation-track edits. It preserves Responses 
 
 On the four Linux Skybench practical tasks, Sky 4.8.7 and solo Codex both passed all four independent checks. Recorded usage priced at standard API rates totaled $0.10268 for Sky and $0.19386 for solo. Two overloaded parent requests returned no provider usage. Both waits are included in the observed timings. [Benchmark and limitations](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.7%2Brelease.1/BENCHMARK.ru.md).
 
-Install in a fresh prefix, configure an engine and sign in to ChatGPT or configure an API gateway. Run `doctor`, then register Sky once with `agent-config --codex`. For other MCP clients use the settings printed by `agent-config`. Open your existing project and ask the agent to use Sky.
-
-macOS uses the native sandbox by default. Linux and Windows run checks in a local container backed by a pinned Linux image. Sky returns a verified candidate for review. Windows supports candidate delivery and manual application.
-
 The [4.6 release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.6) retains the Python-based distribution. Historical savings in [RC2 Study 2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.3-rc.2%2Bstudy.2) apply to that version and its study tasks.
+
+</details>
 
 ## Agent First · headless
 
@@ -34,7 +56,7 @@ For short questions that can be answered from the conversation, the parent can a
 
 In the historical v359 Sky/mini-SWE-agent comparison, the parent is deterministic and uses no model tokens. Both workers receive identical public files and read them independently; source preloading is disabled. This setting measures the execution systems under matched task conditions, separately from broader parent-agent studies.
 
-## Platform snapshots
+## Historical platform snapshots
 
 | Platform | Agent | Research executor | Source branch |
 | --- | --- | --- | --- |
@@ -42,7 +64,7 @@ In the historical v359 Sky/mini-SWE-agent comparison, the parent is deterministi
 | Linux | Native ELF, project-capable v359 | Linux OCI | [`research/sky-linux-project-v359`](https://github.com/teo-nex/Sky/tree/23da18aef0b19d7c444bbf147b4e982979832e54) |
 | Windows | Native PE and Python 3.13, project-capable v359 | Linux OCI through Docker Desktop | [`research/sky-windows-project-v359`](https://github.com/teo-nex/Sky/tree/21557e58f9f58cee3f14259c5be3a1c636eb292e) |
 
-These historical snapshots remain unchanged. The current beta combines their platform implementations in `crates/sky` with a relocatable runtime in `beta/`. The Windows agent runs natively; its executor is **Linux OCI**, not native Windows isolation. See [platform details](docs/PLATFORMS.md).
+The 4.8.9 packages ship the native Rust client from `crates/sky`. The `beta/` directory contains the earlier Python distribution. On Windows the current client runs natively and executes container checks in Linux. [Current platform details](docs/PLATFORMS.md)
 
 The default branch now contains the unified beta source. Historical source and outcomes remain on their named research branches. The separately qualified [Windows cleanup update](docs/WINDOWS-CLEANUP-v355.md) is published on [`research/sky-windows-cleanup-v355`](https://github.com/teo-nex/Sky/tree/82728aa08fd0f338f7798f438d804c32e9a6f5ca), with exact source and runtime helper hashes. Historical branches remain unchanged.
 

@@ -1,0 +1,106 @@
+# Как подключить Sky 4.8.9 к своему агенту
+
+Sky устанавливается один раз. Вы открываете привычную папку проекта в агенте и поручаете Sky конкретную задачу. Воркер готовит изменения в отдельной копии и возвращает результат проверок. Перенос изменений в проект подтверждаете вы.
+
+## 1. Скачать и установить
+
+Войдите на GitHub под аккаунтом с доступом к репозиторию. Скачайте архив для своей системы и отдельный файл `SHA256SUMS` со страницы того же релиза. Сохраните оба в пустой папке и откройте в ней терминал. В архиве находится готовый клиент. Для установки понадобится новая папка в домашнем каталоге, для запуска задач — не менее 5 ГиБ свободного места на диске установки. [Скачать Sky 4.8.9](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.9)
+
+Выберите блок для своей ОС. Он сверяет архив с опубликованной контрольной суммой, распаковывает его и проверяет установленный бинарник. Команды следующих разделов выполняйте в том же терминале.
+
+### macOS на Apple Silicon
+
+```sh
+ARCHIVE=sky-native-0.1.0-beta.4.8.9-macos-arm64.tar.gz
+SKY="$HOME/.sky-native-4.8.9/bin/sky-rs"
+awk -v f="$ARCHIVE" '$2 == f {print}' SHA256SUMS | shasum -a 256 -c - &&
+  mkdir -p sky-package && tar -xzf "$ARCHIVE" -C sky-package &&
+  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-4.8.9" &&
+  "$SKY" verify
+```
+
+### Windows x64, PowerShell
+
+```powershell
+$archive = 'sky-native-0.1.0-beta.4.8.9-windows-x86_64.tar.gz'
+$sum = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+if ((Get-Content .\SHA256SUMS) -cnotcontains "$sum  $archive") { throw 'SHA-256 архива не совпал' }
+New-Item -ItemType Directory -Force .\sky-package -ErrorAction Stop | Out-Null
+tar -xzf $archive -C .\sky-package
+if ($LASTEXITCODE -ne 0) { throw 'Не удалось распаковать архив' }
+$prefix = Join-Path $env:USERPROFILE '.sky-native-4.8.9'
+$sky = Join-Path $prefix 'bin\sky-rs.exe'
+.\sky-package\sky-rs.exe install --prefix $prefix
+if ($LASTEXITCODE -eq 0) { & $sky verify }
+```
+
+### Linux x64
+
+```sh
+ARCHIVE=sky-native-0.1.0-beta.4.8.9-linux-x86_64.tar.gz
+SKY="$HOME/.sky-native-4.8.9/bin/sky-rs"
+awk -v f="$ARCHIVE" '$2 == f {print}' SHA256SUMS | sha256sum -c - &&
+  mkdir -p sky-package && tar -xzf "$ARCHIVE" -C sky-package &&
+  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-4.8.9" &&
+  "$SKY" verify
+```
+
+Продолжайте после `"ok": true` от `verify`. Если вы обновляетесь с другой беты, используйте отдельную папку установки. Когда в профиле уже зарегистрирована старая версия Sky, порядок переключения описан ниже.
+
+## 2. Войти в ChatGPT и проверить готовность
+
+`setup --chatgpt` откроет вход в браузере, если у этой установки ещё нет сессии. Подтвердите вход в своём аккаунте и вернитесь в терминал. Sky выбирает для воркера Luna, если она доступна аккаунту, затем пробует Terra. Выбранная модель указана в поле `model`. Подключение через API или свой шлюз описано в справочнике. [Настройка провайдера](sky-rs-port.md#configure-a-check-engine-and-model)
+
+**macOS.** Проверки выполняет встроенная песочница macOS.
+
+```sh
+"$SKY" setup --native-sandbox --chatgpt && "$SKY" doctor
+```
+
+**Windows и Linux.** Запустите Docker с локальным Linux-движком. Команда `docker info` должна показать сведения о сервере. Если движка ещё нет, у Sky есть отдельная команда `prepare-engine --install-engine`. На Windows она может запросить установку WSL 2 и перезагрузку. На Debian и Ubuntu установка Docker может запросить `sudo`. После установки дождитесь готовности движка. Для существующего Podman укажите его локальный сокет по инструкции. [Параметры движка](sky-rs-port.md#configure-a-check-engine-and-model)
+
+Пример ниже загружает закреплённый Linux-образ Python 3.13 для x64. Он подходит для проверок на стандартной библиотеке Python. Если проекту нужны Node, Rust, сторонние библиотеки или другие инструменты, при первом `setup` укажите образ проекта с этими зависимостями. Уже загруженный образ можно передать как `sha256:…` без `--pull-image`.
+
+На Windows в PowerShell выполните
+
+```powershell
+$image = 'docker.io/library/python@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d'
+docker image inspect $image *> $null
+if ($LASTEXITCODE -ne 0) {
+    docker pull $image
+    if ($LASTEXITCODE -ne 0) { throw 'Сначала загрузите образ из сеанса Windows с доступом к Docker Desktop' }
+}
+& $sky setup --engine docker --image $image --chatgpt
+if ($LASTEXITCODE -eq 0) { & $sky doctor }
+```
+
+При удалённом запуске Windows команда `docker pull` может вернуть `A specified logon session does not exist`. Откройте PowerShell в сеансе пользователя Docker Desktop, выполните `docker pull` для того же образа и повторите блок. Для уже загруженного образа Sky использует локальную копию.
+
+На Linux выполните
+
+```sh
+IMAGE='docker.io/library/python@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d'
+"$SKY" setup --engine docker --image "$IMAGE" --pull-image --chatgpt && "$SKY" doctor
+```
+
+При входе через ChatGPT успешный `doctor` возвращает `"ok": true` и `"model_route": "catalog_verified"`. Он проверяет доступность модели в каталоге, свободное место и работу изоляции. Для этой проверки не расходуются токены генерации.
+
+## 3. Подключить MCP и открыть свой проект
+
+Для Codex выполните одну команду в терминале вашей системы.
+
+| macOS или Linux | Windows PowerShell |
+| --- | --- |
+| `"$SKY" agent-config --codex` | `& $sky agent-config --codex` |
+
+Откройте новую сессию Codex в папке проекта. В списке MCP-инструментов должен появиться `sky_delegate`. Для другого клиента с поддержкой MCP по stdio запустите `agent-config` без `--codex` и перенесите поля `mcp.command` и `mcp.args` в настройки сервера `sky`. Если клиент поддерживает передачу переменных среды и тайм-ауты, перенесите также соответствующие поля из `mcp`.
+
+При обновлении можно получить `Existing Sky registration differs; merge manually`. Выполните `agent-config` из новой установки. Обновите только таблицу `[mcp_servers.sky]` в профиле Codex по полю `codex_toml` из ответа, затем повторите `agent-config --codex`. Проверьте путь к новому бинарнику в `command` и папку после `--base`. Новая сессия загрузит обновлённую запись.
+
+Сформулируйте свою первую задачу, например так, подставив реальные пути и проверку проекта.
+
+> Используй Sky в текущем проекте. Исправь обработку пустого фильтра в `src/search.py`. Можно менять этот файл и читать `tests/test_search.py`. Для проверки запусти `python3 -m unittest tests.test_search`. Покажи результат проверки и предложенные изменения перед переносом в проект.
+
+На Windows просмотрите и перенесите изменения из проверенного кандидата вручную. У 4.8.9 есть известное ограничение Windows для длинных имён файлов и проектов с большим числом вложенных каталогов. [Платформы и ограничения](PLATFORMS.md)
+
+Если установка остановилась, для отчёта достаточно версии Sky, ОС, команды, кода выхода и текста ошибки. Из вывода удалите ключи, данные входа и приватные пути. [Сообщить об ошибке](https://github.com/teo-nex/Sky/issues/new?template=beta-bug.md)

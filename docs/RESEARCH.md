@@ -1,4 +1,10 @@
-# Sky research edition
+# Sky research and benchmarks
+
+## Skybench for Beta 4.8.9
+
+On 19 tasks with 49 attempts per configuration, Sky 4.8.9 passed 45 strict checks, Sky 4.8.8 passed 38, clean Codex passed 44 and the personal Codex profile passed 45. Independent regrading of the delivered files agreed on all 196 outcomes. The report gives input, cached input, output, time, API-equivalent cost and failures for each configuration. The release includes the report and data for readers with access to Sky. [Report (RU)](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/BENCHMARK.ru.md) · [Machine-readable results](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/BENCHMARK.json)
+
+## Historical research edition
 
 The complete report is available in **[English](research/REPORT.en.md)** and **[Russian](research/REPORT.ru.md)**. The static research website starts at [English](../site/research/en/index.html) or [Русский](../site/research/ru/index.html).
 
@@ -20,7 +26,7 @@ Run `python3 research/build.py` from the repository root. It uses only the stand
 
 The analysis and raw audit were performed before this presentation build. Regenerating pages does not rerun agents or graders. Aggregate data: [evidence.json](../research/evidence.json); result table: [CSV](../site/research/downloads/results.csv).
 
-The v359 measurements stay tied to their historical platform snapshots. The default branch now contains unified beta.2 source and native Windows/Linux packages with a separate repository-integration acceptance record. The later Agent First adapter does not inherit v359 performance estimates. No universal savings claim is made.
+The v359 measurements belong to their historical platform snapshots. Beta.2 subsequently unified the sources and recorded its own repository-integration results. The 4.8.9 comparison above measures the current native client.
 
 Ratios are `Sky logical tokens / mini logical tokens`: 0.690× means approximately 31% fewer tokens, not a release version. Host-specific estimates do not establish an operating-system effect. Experiment IDs, source snapshot IDs and semantic release tags are distinct.
 

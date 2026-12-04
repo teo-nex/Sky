@@ -450,6 +450,16 @@ fn session_delegation_returns_summary_and_keeps_full_result_available() {
     peer.send(4, "tools/call", &delegation);
     // Receiving this reply proves the peer admitted its replay while the first job was running.
     assert_eq!(peer.rpc(5, "ping", "{}").as_object().unwrap().len(), 0);
+    let mut cancelled_peer = SessionClient::open(&base);
+    cancelled_peer.send(11, "tools/call", &delegation);
+    assert_eq!(cancelled_peer.rpc(12, "ping", "{}").as_object().unwrap().len(), 0);
+    writeln!(cancelled_peer.input.as_mut().unwrap(),
+        r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":11}}}}"#).unwrap();
+    let (cancelled_id, error) = cancelled_peer.receive();
+    assert_eq!(cancelled_id, 11);
+    assert_eq!(error.get("isError").and_then(JsonValue::as_bool), Some(true));
+    assert!(json::stringify(&error).contains("waiter cancelled"));
+    cancelled_peer.close();
     release_tx.send(()).unwrap();
     let (first_id, first) = client.receive();
     let (other_id, other) = client.receive();

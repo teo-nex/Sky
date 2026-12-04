@@ -511,7 +511,6 @@ fn probe_boundary_valid(rows: &[(String, String)]) -> bool {
         && lookup("Seccomp") == Some("2")
 }
 
-// days-from-civil (Howard Hinnant) for RFC3339 timestamp arithmetic.
 // The trusted shell escapes natural exits that overlap GNU/BusyBox timeout
 // statuses. Only the timeout utility itself can return a reserved status.
 fn decode_exit(code: i32, stderr: &mut Vec<u8>) -> Result<(i32, bool), String> {
@@ -527,8 +526,6 @@ fn decode_exit(code: i32, stderr: &mut Vec<u8>) -> Result<(i32, bool), String> {
     }
     Ok((code, matches!(code, 124 | 137 | 143)))
 }
-
-
 
 fn exact_env_matches(
     actual: Option<&crate::json::JsonValue>,
@@ -671,7 +668,13 @@ fn create_argv(
         &format!("{inner_seconds}"),
         "/bin/sh",
         "-c",
-        &format!("{BOUNDARY_PROBE}\ntrap 'exit 143' TERM\nif (set -e\n{script}\n); then exit 0; else rc=$?; fi\ncase $rc in 124|125|137|143) printf '\\nSKY-NATURAL-EXIT=%s\\n' \"$rc\" >&2; exit 125;; esac\nexit \"$rc\""),
+        r#"trap 'exit 143' TERM
+/bin/sh -ec "$@"
+rc=$?
+case $rc in 124|125|137|143) printf '\nSKY-NATURAL-EXIT=%s\n' "$rc" >&2; exit 125;; esac
+exit "$rc""#,
+        "sky-timer",
+        &format!("{BOUNDARY_PROBE}\n{script}"),
         "sky-check",
     ]);
     command.extend(row_argv.iter().cloned());

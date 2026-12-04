@@ -616,7 +616,7 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
     let mut jobs = BTreeMap::<(String,String), Job>::new();
     let catalog = Catalog::default();
     let mut waiters = Vec::new();
-    let mut replays: Vec<(JsonValue, Arc<AtomicBool>)> = Vec::new();
+    let mut replays: Vec<(JsonValue, Arc<Mutex<bool>>)> = Vec::new();
     let closed = Arc::new(AtomicBool::new(false));
     loop {
         let frame = match read_frame(&mut reader) {
@@ -639,7 +639,9 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
             if request.method == "notifications/cancelled" {
                 if let Some(rpc_id) = request.params.get("requestId") {
                     for (id, cancelled) in &replays {
-                        if id == rpc_id { cancelled.store(true, Ordering::Release); }
+                        if id == rpc_id {
+                            *cancelled.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                        }
                     }
                     for ((_, request_id), job) in &jobs {
                         if &job.rpc_id == rpc_id {
@@ -725,12 +727,12 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                         // only reads the durable receipt and can never submit work.
                         let (args, id, ident, closed) = (args.clone(), id.clone(), ident.to_owned(), closed.clone());
                         replays.retain(|(_, flag)| Arc::strong_count(flag) > 1);
-                        let cancelled = Arc::new(AtomicBool::new(false));
+                        let cancelled = Arc::new(Mutex::new(false));
                         replays.push((id.clone(), Arc::clone(&cancelled)));
                         waiters.push(thread::spawn(move || {
                             let result = (|| {
                                 while !request.try_lock()? {
-                                    if cancelled.load(Ordering::Acquire) {
+                                    if *cancelled.lock().unwrap_or_else(|e| e.into_inner()) {
                                         return Err("Delegation waiter cancelled".into());
                                     }
                                     if closed.load(Ordering::Acquire) {
@@ -741,7 +743,9 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                                 let reg = request.lookup(Some(&args))?.ok_or("No saved job for reserved request")?;
                                 saved_tool(&reg, "sky_delegate", &args, &ident)
                             })();
-                            let result = if cancelled.load(Ordering::Acquire) { Err("Delegation waiter cancelled".into()) } else { result };
+                            // Serialize cancellation with delivery, including the final write.
+                            let guard = cancelled.lock().unwrap_or_else(|e| e.into_inner());
+                            let result = if *guard { Err("Delegation waiter cancelled".into()) } else { result };
                             send(&id, content(result));
                         }));
                         return Ok(None);

@@ -186,7 +186,7 @@ fn canonical_string_len(value: &JsonValue, budget: usize) -> Result<usize, &'sta
     escaped_str_len(&serialized, budget)
 }
 
-const REPEATED_READ_PREFIX: &str = "Same file page as earlier code_read ";
+pub(crate) const REPEATED_READ_PREFIX: &str = "Same file page as earlier code_read ";
 
 #[derive(Eq, Hash, PartialEq)]
 struct ReadPage {
@@ -1926,6 +1926,19 @@ mod selective_translation_regression {
     }
 
     #[test]
+    fn initial_message_count() {
+        let msg = json::parse(r#"{"role":"user","content":"x"}"#).unwrap();
+        let mut observed = vec![];
+        for n in [62,63,64] {
+            let input = J::Array(vec![msg.clone();n]);
+            assert_eq!(crate::model_history::validate_initial(&input,192000),Ok(()));
+            let compiled=compile_briefing_messages(&draft(),&input,false,&Default::default());
+            observed.push((n, crate::model_history::validate_compiled(&compiled,192000)));
+        }
+        assert_eq!(observed, [(62, Ok(())), (63, Ok(())), (64, Ok(()))]);
+    }
+
+    #[test]
     fn only_a_declared_readonly_input_can_recover_one_refused_edit_turn() {
         let d = draft();
         let mut recovery = None;
@@ -2125,6 +2138,24 @@ mod exact_context_budget_tests {
             tool_calls: vec![crate::stream_turn::ToolCall { index: 0, id: id.into(), name: "code_read".into(), arguments }],
             tool_results: vec![result],
         }
+    }
+
+    #[test]
+    fn repeated_document_literal() {
+        let hash = "a".repeat(64);
+        let policy = crate::model_economy::Policy::parse(&json::parse(
+            &r#"{"documents":[{"path":"src.txt","sha256":"HASH","compressed":"advisory summary"}]}"#.replace("HASH",&hash)).unwrap()).unwrap();
+        let mut history = JsonValue::Array(vec![]);
+        for id in ["first", "second"] {
+            let mut turn = read_turn(id, 1, &hash);
+            turn.tool_calls[0].arguments = json::parse(r#"{"path":"src.txt"}"#).unwrap();
+            assert!(matches!(commit_validated_tool_turn(&mut history,&turn,&[],192000,Deadline::Unlimited,&AtomicBool::new(false)),Ok(ToolTurn::Continue)));
+        }
+        let mut wire = policy.project(&history,&[]);
+        crate::model_wire::render_in_place(&mut wire);
+        let raw = json::stringify(&wire);
+        assert!(raw.contains("Use that result for the page text."));
+        assert!(raw.contains(&"x".repeat(1000)), "second successful read never exposed the literal");
     }
 
     #[test]

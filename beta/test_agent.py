@@ -154,6 +154,21 @@ print(json.dumps({'ok':True,'applied':False,'candidate':str(candidate),'artifact
   (self.project/'AGENTS.md').write_bytes(b'Original\r\n');(self.project/'.codex').mkdir();(self.project/'.codex/config.toml').write_bytes(b'model = "example"\n')
   self.install();agent.doctor(self.stub,self.args);agent.remove(self.stub,self.args)
   self.assertEqual((self.project/'AGENTS.md').read_bytes(),b'Original\r\n');self.assertEqual((self.project/'.codex/config.toml').read_bytes(),b'model = "example"\n')
+ def test_remove_resumes_after_restoring_only_instructions(self):
+  original=b'instructions';config=b'model="old"'
+  (self.project/'AGENTS.md').write_bytes(original)
+  (self.project/'.codex').mkdir()
+  target=self.project/'.codex/config.toml';target.write_bytes(config)
+  self.install()
+  replace=os.replace
+  def fail_second(stage,target_path):
+   if target_path==target:raise OSError('injected')
+   return replace(stage,target_path)
+  with patch.object(agent.os,'replace',side_effect=fail_second),self.assertRaisesRegex(OSError,'injected'):
+   agent.remove(self.stub,self.args)
+  self.assertEqual((self.project/'AGENTS.md').read_bytes(),original)
+  agent.remove(self.stub,self.args)
+  self.assertEqual(target.read_bytes(),config)
  def test_new_files_removed(self):
   self.install();agent.remove(self.stub,self.args);self.assertFalse((self.project/'AGENTS.md').exists());self.assertFalse((self.project/'.codex').exists())
  def test_init_rolls_back_after_receipt_failure_and_retries(self):

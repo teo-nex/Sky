@@ -464,7 +464,7 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
             // The standalone launcher has no bundled runtime. Never expand the
             // Seatbelt read policy to accommodate its configured interpreter.
             let chosen = crate::command::checked_python(Path::new(&path))?;
-            if chosen.parent().and_then(Path::parent).is_some_and(|p| p.join("pyvenv.cfg").is_file()) {
+            if crate::command::is_virtualenv_python(chosen) {
                 return Err("The native sandbox cannot access the configured virtual environment".into());
             }
             let python = chosen.canonicalize().map_err(|e| format!("{}: {e}", chosen.display()))?;

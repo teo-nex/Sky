@@ -53,6 +53,24 @@ def main(config):
 
 
 class TransportTest(unittest.TestCase):
+    def test_lost_or_changed_evidence_invalidates_success(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as temp:
+            job = Path(temp)
+            lane = job / "local"
+            lane.mkdir()
+            evidence = lane / "evidence.tar.gz"
+            data = b"original evidence"
+            receipt = dict(commit="a" * 40, platform="local", passed=True,
+                           evidence_size=len(data), evidence_sha256=hashlib.sha256(data).hexdigest())
+            (lane / "receipt.json").write_text(json.dumps(receipt))
+            check = lambda: coordinator.cached_receipt(job, "local", receipt["commit"])
+            self.assertIsNone(check())
+            evidence.write_bytes(data)
+            self.assertEqual(check(), receipt)
+            evidence.write_bytes(b"x" * len(data))
+            self.assertIsNone(check())
+
     def test_competing_process_exits_without_dispatch(self):
         with tempfile.TemporaryDirectory() as temp:
             state = Path(temp)

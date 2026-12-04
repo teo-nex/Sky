@@ -640,6 +640,30 @@ mod audit_request_tests {
     }
 
     #[test]
+    fn responses_sse_formats() {
+        use std::{io::Write, net::TcpListener, thread};
+        let messages=vec![parse(r#"{"role":"user","content":"hello"}"#)];
+        let mut observed = vec![];
+        for (sep,bom) in [("\n",""),("\r\n",""),("\r",""),("\n","\u{feff}")] {
+            let body=format!("{bom}data: {{\"type\":\"response.completed\",\"response\":{{\"status\":\"completed\",\"output\":[]}}}}{sep}{sep}");
+            let wire=format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",body.len());
+            let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+            let url=super::super::net::parse_url(&format!("http://{}/",listener.local_addr().unwrap())).unwrap();
+            let peer=thread::spawn(move || {
+                let (mut stream,_)=listener.accept().unwrap();
+                super::super::net::read_request_head(&mut stream,8192).unwrap();
+                stream.write_all(wire.as_bytes()).unwrap();
+            });
+            let mut c=Conversation::default();
+            let (request,h)=c.request(&worker(messages.clone())).unwrap(); let bytes=json::stringify(&request);
+            let result=c.send(&url,"fixture-secret",(&request,bytes.as_bytes()),h, Instant::now()+Duration::from_secs(3),None);
+            peer.join().unwrap();
+            observed.push(result.map(|(code,_)|code).unwrap_or_else(|e|e));
+        }
+        assert_eq!(observed, [200,200,200,200]);
+    }
+
+    #[test]
     fn every_dispatched_failure_is_terminal_and_usage_is_private() {
         use std::{io::Write, net::TcpListener, sync::mpsc, thread};
         let incomplete = "data: {\"type\":\"response.created\"}\n\n";

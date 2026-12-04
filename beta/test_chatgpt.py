@@ -144,7 +144,8 @@ class ChatGPTTests(unittest.TestCase):
         self.assertEqual(request.call_args[0][0], auth.API + "/responses")
         self.assertEqual(request.call_args.kwargs["timeout"], provider.DEFAULT_TURN_SECONDS - 10)
         outgoing = json.loads(request.call_args.kwargs["body"])
-        self.assertNotIn("max_output_tokens", outgoing)
+        self.assertEqual(outgoing["max_output_tokens"], 12000)
+        self.assertEqual(provider.make_request(payload | {"max_tokens": 100}, "test", {})["max_output_tokens"], 100)
         self.assertEqual(outgoing["input"], [{"role": "developer", "content": "Scope"}])
         self.assertEqual(outgoing["tools"][0]["name"], "sky")
         frames = [json.loads(line[6:]) for line in returns.splitlines() if line.startswith(b"data: {")]

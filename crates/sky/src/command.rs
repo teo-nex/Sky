@@ -22,6 +22,42 @@ pub const OUTPUT_LIMIT: &str = "OUTPUT_LIMIT";
 pub const COMMAND_FAILED: &str = "COMMAND_FAILED";
 pub const UNSUPPORTED_PLATFORM: &str = "UNSUPPORTED_PLATFORM";
 
+pub fn host_check_supported(argv: &[String]) -> Result<(), String> {
+    if crate::builtin_check::supported(argv) {
+        return Ok(());
+    }
+    if cfg!(windows) {
+        return Err("External Windows checks require --engine docker or podman; host supports sky-file-check only".into());
+    }
+    if argv.first().map(String::as_str) != Some("python3") {
+        return Err(
+            "Host checks currently support python3 -I [-B] -c ...; use --engine native on macOS \
+             for arbitrary tools."
+                .into(),
+        );
+    }
+    let mut index = 1;
+    let mut saw_c = false;
+    while index < argv.len() {
+        match argv[index].as_str() {
+            "-B" | "-I" => index += 1,
+            "-c" if !saw_c => {
+                saw_c = true;
+                index += 1;
+                break;
+            }
+            _ => break,
+        }
+    }
+    if !saw_c || index + 1 != argv.len() {
+        return Err(
+            "Host checks currently support python3 -I [-B] -c <literal> with no extra arguments."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 pub fn uses_macos_sandbox() -> bool {
     cfg!(target_os = "macos") && std::env::var_os("SKY_NATIVE_SANDBOX").as_deref()
         == Some(std::ffi::OsStr::new("1"))

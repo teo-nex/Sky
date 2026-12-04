@@ -57,9 +57,16 @@ def sky(*args, **kwargs):
 
 command([binary,'install','--prefix',prefix,'--sha256',expected])
 assert sky('verify')['ok']
-report('clean-install',commit=commit,version=json.loads(command([installed,'--version']).stdout)['version'])
+identity=json.loads(command([installed,'--version']).stdout)
+assert identity.get('source_commit') == commit, identity
+report('clean-install',commit=commit,version=identity['version'])
 
 requests=[]
+demo_turns=[
+    ("read", {"path":"sample.py"}),
+    ("write", {"path":"sample.py","content":"VALUE = 7\n","complete":True}),
+]
+demo_requests=[]
 inflight=threading.Event()
 end_fixture=threading.Event()
 class Fixture(BaseHTTPRequestHandler):
@@ -68,20 +75,26 @@ class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         request=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         model=request.get('model')
-        assert model=='fixture'
         names=[t.get('function',{}).get('name') for t in request.get('tools',[])]
-        index=len(requests)
-        requests.append(index)
-        if index==2:
-            inflight.set()
-            end_fixture.wait(20)
-            return
-        if index==0:
-            name='write' if 'write' in names else 'code_write'
-            args={'path':'docs/fixture/answer.md','content':'OK'}
+        if model == 'fixture-demo':
+            index=len(demo_requests)
+            action,args=demo_turns[index]
+            name=next(n for n in names if n in (action,'code_'+action))
+            demo_requests.append(name)
         else:
-            name='code_verify'
-            args={'complete':True}
+            assert model=='fixture'
+            index=len(requests)
+            requests.append(index)
+            if index==2:
+                inflight.set()
+                end_fixture.wait(20)
+                return
+            if index==0:
+                name='write' if 'write' in names else 'code_write'
+                args={'path':'docs/fixture/answer.md','content':'OK'}
+            else:
+                name='code_verify'
+                args={'complete':True}
         frame=dict(choices=[dict(index=0,delta=dict(role='assistant',tool_calls=[dict(index=0,id=f't{index}',type='function',function=dict(name=name,arguments=json.dumps(args)))]),finish_reason='tool_calls')])
         usage=dict(choices=[],usage=dict(prompt_tokens=40,completion_tokens=12))
         data=('data: '+json.dumps(frame)+'\n\ndata: '+json.dumps(usage)+'\n\ndata: [DONE]\n\n').encode()
@@ -192,4 +205,15 @@ with local_provider() as provider:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+    if system == 'Windows':
+        host=root/'host-install'
+        command([binary,'install','--prefix',host,'--sha256',expected])
+        exe=host/'bin'/name
+        command([exe,'setup','--base',host,'--engine','host','--base-url',
+                 f'http://127.0.0.1:{provider.server_port}/v1','--model','fixture-demo'])
+        demo=json.loads(command([exe,'demo','--base',host,'--engine','host','--allow-model-calls']).stdout)
+        assert demo['ok'] and demo['independent_acceptance'] and demo['result']['state']=='SUCCEEDED',demo
+        assert (Path(demo['result']['candidate'])/'sample.py').read_bytes() == b'VALUE = 7\n'
+        assert len(demo_requests)==2
+        report('windows-host-demo',candidate_verified=True,fixture_model_calls=len(demo_requests))
 report('pass', commit=commit)

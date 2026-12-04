@@ -872,11 +872,15 @@ fn real_main() -> i32 {
         return 0;
     }
     if command == "--version" || opts.flag("version") {
-        print_json(&util::obj(vec![
+        let mut fields = vec![
             ("ok", sky::json::JsonValue::Bool(true)),
             ("version", util::s(VERSION)),
             ("name", util::s("sky-rs")),
-        ]));
+        ];
+        if let Some(commit) = option_env!("SKY_BUILD_COMMIT") {
+            fields.push(("source_commit", util::s(commit)));
+        }
+        print_json(&util::obj(fields));
         return 0;
     }
     match dispatch(&command, &opts) {

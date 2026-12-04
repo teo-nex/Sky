@@ -5,6 +5,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -29,6 +30,35 @@ class CustomProviderTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             custom_provider.validate_upstream_url("http://example.com/v1")
+
+    def test_rate_limit_has_a_result_receipt_code(self):
+        class RateLimited(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.send_error(429, "synthetic limit")
+
+        with HTTPServer(("127.0.0.1", 0), RateLimited) as server:
+            upstream = threading.Thread(target=server.serve_forever)
+            upstream.start()
+            try:
+                bridge = custom_provider.Bridge(
+                    f"http://127.0.0.1:{server.server_port}/v1", "fixture", "fixture")
+                with bridge.listen() as base:
+                    request = Request(base + "/chat/completions",
+                                      data=b'{"model":"fixture","messages":[],"stream":true}',
+                                      headers={"Authorization": "Bearer " + bridge.token,
+                                               "Content-Type": "application/json"})
+                    with self.assertRaises(HTTPError) as response:
+                        urlopen(request, timeout=5)
+                    self.assertEqual(response.exception.code, 429)
+                    response.exception.close()
+                self.assertEqual(bridge.failure.status, 429)
+                self.assertEqual(bridge.failure.code, "PROVIDER_RATE_LIMIT")
+            finally:
+                server.shutdown()
+                upstream.join()
 
     def test_bridge_forwards_sse_and_logs(self):
         seen = {}

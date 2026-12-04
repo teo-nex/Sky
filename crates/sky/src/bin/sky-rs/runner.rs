@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ring::rand::{SecureRandom, SystemRandom};
+use sky::command::host_check_supported;
 use sky::json::JsonValue;
 
 use super::config;
@@ -983,40 +984,6 @@ fn scoped_names(
     names.sort();
     names.dedup();
     Ok(Some(names))
-}
-
-pub(super) fn host_check_supported(argv: &[String]) -> Result<(), String> {
-    if sky::builtin_check::supported(argv) {
-        return Ok(());
-    }
-    if cfg!(windows) { return Err("External Windows checks require --engine docker or podman; host supports sky-file-check only".into()); }
-    if argv.first().map(String::as_str) != Some("python3") {
-        return Err(
-            "Host checks currently support python3 -I [-B] -c ...; use --engine native on macOS \
-             for arbitrary tools."
-                .into(),
-        );
-    }
-    let mut index = 1;
-    let mut saw_c = false;
-    while index < argv.len() {
-        match argv[index].as_str() {
-            "-B" | "-I" => index += 1,
-            "-c" if !saw_c => {
-                saw_c = true;
-                index += 1;
-                break;
-            }
-            _ => break,
-        }
-    }
-    if !saw_c || index + 1 != argv.len() {
-        return Err(
-            "Host checks currently support python3 -I [-B] -c <literal> with no extra arguments."
-                .into(),
-        );
-    }
-    Ok(())
 }
 
 fn snapshot_files(

@@ -1,4 +1,5 @@
 """Per-run adapter between Sky's tool loop and the public OpenAI Responses API."""
+from provider_error import ProviderError
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
@@ -27,23 +28,6 @@ HTTP_ERRORS = {
     403: "This ChatGPT plan does not allow the selected operation.",
     429: "ChatGPT plan usage limit reached. See chatgpt.com/settings/usage.",
 }
-
-FAILURE_CODES = {
-    400: "PROVIDER_REQUEST_REJECTED",
-    401: "PROVIDER_AUTH_REQUIRED",
-    403: "PROVIDER_ACCESS_DENIED",
-    429: "PROVIDER_RATE_LIMIT",
-    503: "PROVIDER_UNAVAILABLE",
-    504: "PROVIDER_TIMEOUT",
-}
-
-
-class ProviderError(ValueError):
-    def __init__(self, status, message, code=None):
-        super().__init__(message)
-        self.status = status
-        self.code = code or FAILURE_CODES.get(status, "PROVIDER_REQUEST_FAILED")
-
 
 def validate_turn_seconds(turn_seconds):
     if type(turn_seconds) is not int or not 30 <= turn_seconds <= MAX_TURN_SECONDS:

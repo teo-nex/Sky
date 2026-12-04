@@ -93,6 +93,23 @@ def bench_mcp(install_dir: Path, policy_path: Path, policy_sha: str, runs: int =
     }
 
 
+def check_wall_times(artifacts: Path) -> list[float]:
+    times = []
+    with (artifacts / "stderr.log").open(encoding="utf-8") as log:
+        for line in log:
+            if not line.lstrip().startswith("{"):
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict) and event.get("event") == "check_done":
+                times.append(float(event["wall_ms"]))
+    if not times:
+        raise ValueError(f"No check completion time recorded in {artifacts}")
+    return times
+
+
 def bench_e2e_native_run(install_dir: Path, proj_dir: Path, port: int, runs: int = 5) -> dict:
     total_times = []
     check_times = []
@@ -116,11 +133,7 @@ def bench_e2e_native_run(install_dir: Path, proj_dir: Path, port: int, runs: int
         total_times.append((time.perf_counter() - t0) * 1000.0)
         res = json.loads(r.stdout)
         assert res["ok"] is True
-        log_text = (install_dir / "runs/latest.log").read_text(encoding="utf-8")
-        for line in log_text.splitlines():
-            ev = json.loads(line)
-            if ev.get("event") == "check_done":
-                check_times.append(float(ev["wall_ms"]))
+        check_times.extend(check_wall_times(Path(res["artifacts"])))
     return {
         "e2e_2turn_wall": stats_ms(total_times),
         "sandbox_check_wall": stats_ms(check_times),

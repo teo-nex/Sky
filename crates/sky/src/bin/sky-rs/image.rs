@@ -84,6 +84,74 @@ impl Drop for Cleanup<'_> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ManifestPlan {
+    node: bool,
+    rust: bool,
+    rust_locked: bool,
+    go: bool,
+    python_file: Option<&'static str>,
+}
+
+fn plan_manifests(
+    has_file: impl Fn(&str) -> bool,
+    unlocked: bool,
+) -> Result<ManifestPlan, String> {
+    let node = has_file("package.json");
+    let rust = has_file("Cargo.toml");
+    let rust_locked = has_file("Cargo.lock");
+    let go = has_file("go.mod");
+    let python_lock = has_file("requirements.lock");
+    let python_req = has_file("requirements.txt");
+    let python_file = if python_lock {
+        Some("requirements.lock")
+    } else if python_req {
+        Some("requirements.txt")
+    } else {
+        None
+    };
+    if !(node || rust || go || python_file.is_some()) {
+        return Err("Missing supported root dependency manifest".into());
+    }
+    if !unlocked
+        && (node && !has_file("package-lock.json")
+            || rust && !rust_locked
+            || python_file == Some("requirements.txt"))
+    {
+        return Err("Missing dependency lockfile. Supply --allow-unlocked explicitly".into());
+    }
+    Ok(ManifestPlan {
+        node,
+        rust,
+        rust_locked,
+        go,
+        python_file,
+    })
+}
+
+fn append_runtime_layers(dockerfile: &mut String, plan: &ManifestPlan, with_3d_tools: bool) {
+    if plan.rust {
+        dockerfile.push_str(if plan.rust_locked {
+            "RUN CARGO_HOME=/opt/sky/cargo cargo fetch --locked\n"
+        } else {
+            "RUN CARGO_HOME=/opt/sky/cargo cargo fetch\n"
+        });
+    }
+    if plan.go {
+        dockerfile.push_str("RUN GOMODCACHE=/opt/sky/go-mod go mod download\n");
+    }
+    if let Some(req_file) = plan.python_file {
+        dockerfile.push_str(&format!(
+            "RUN python3 -m venv /opt/sky/python-venv && /opt/sky/python-venv/bin/pip install --no-cache-dir -r {req_file}\nENV PATH=\"/opt/sky/python-venv/bin:${{PATH}}\"\n"
+        ));
+    }
+    if with_3d_tools {
+        dockerfile.push_str(
+            "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libgl1 libgl1-mesa-dri libegl1 mesa-utils libxrender1 libxi6 libxxf86vm1 libxfixes3 libsm6 libxkbcommon0 && rm -rf /var/lib/apt/lists/*\nENV LIBGL_ALWAYS_SOFTWARE=1\n",
+        );
+    }
+}
+
 pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
     let text = sky::contract::read_control_file(&base.join("runtime/engine.json"))?;
     let cfg: JsonValue =
@@ -136,18 +204,9 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
     let selected = selection::select(&project, None)?;
     let files = &selected.files;
     let unlocked = opts.flag("allow-unlocked");
-    let node = files.contains_key("package.json");
-    let rust = files.contains_key("Cargo.toml");
-    let go = files.contains_key("go.mod");
-    if !(node || rust || go) {
-        return Err("Missing supported root dependency manifest".into());
-    }
-    if !unlocked
-        && (node && !files.contains_key("package-lock.json")
-            || rust && !files.contains_key("Cargo.lock"))
-    {
-        return Err("Missing dependency lockfile. Supply --allow-unlocked explicitly".into());
-    }
+    let with_3d_tools = opts.flag("with-3d-tools");
+    let plan = plan_manifests(|name| files.contains_key(name), unlocked)?;
+    let node = plan.node;
     fs::create_dir(&out).map_err(|e| e.to_string())?;
     util::set_mode(&out, 0o700)?;
     // create_dir is exclusive, so everything under `out` belongs to this run
@@ -221,16 +280,7 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         };
         dockerfile.push_str(&format!("RUN {install}{peers} --ignore-scripts --no-audit --no-fund\nCOPY project.sha256 /opt/sky/node-deps/project.sha256\nWORKDIR /opt/sky/dependency-source\n"));
     }
-    if rust {
-        dockerfile.push_str(if files.contains_key("Cargo.lock") {
-            "RUN CARGO_HOME=/opt/sky/cargo cargo fetch --locked\n"
-        } else {
-            "RUN CARGO_HOME=/opt/sky/cargo cargo fetch\n"
-        });
-    }
-    if go {
-        dockerfile.push_str("RUN GOMODCACHE=/opt/sky/go-mod go mod download\n");
-    }
+    append_runtime_layers(&mut dockerfile, &plan, with_3d_tools);
     dockerfile.push_str("WORKDIR /\n");
     util::write_new(&out.join("Dockerfile"), dockerfile.as_bytes(), 0o600)?;
     let project_files = JsonValue::Object(
@@ -244,6 +294,8 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         ("project_files", project_files),
         ("base_id", util::s(image_id)),
         ("allow_unlocked", JsonValue::Bool(unlocked)),
+        ("python", JsonValue::Bool(plan.python_file.is_some())),
+        ("with_3d_tools", JsonValue::Bool(with_3d_tools)),
     ]);
     util::write_new(
         &out.join("INPUTS.json"),
@@ -315,4 +367,42 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         ])
     );
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_manifest_requires_lock_unless_unlocked() {
+        assert!(plan_manifests(|f| f == "requirements.txt", false).is_err());
+        let unlocked = plan_manifests(|f| f == "requirements.txt", true).unwrap();
+        assert_eq!(unlocked.python_file, Some("requirements.txt"));
+        let locked = plan_manifests(|f| f == "requirements.lock", false).unwrap();
+        assert_eq!(locked.python_file, Some("requirements.lock"));
+    }
+
+    #[test]
+    fn hybrid_rust_python_and_3d_tools_layers_are_rendered() {
+        let plan = plan_manifests(
+            |f| matches!(f, "Cargo.toml" | "Cargo.lock" | "requirements.lock"),
+            false,
+        )
+        .unwrap();
+        let mut dockerfile = String::new();
+        append_runtime_layers(&mut dockerfile, &plan, true);
+        assert!(dockerfile.contains("cargo fetch --locked"));
+        assert!(dockerfile.contains("python3 -m venv /opt/sky/python-venv"));
+        assert!(dockerfile.contains("-r requirements.lock"));
+        assert!(dockerfile.contains("libgl1-mesa-dri"));
+        assert!(dockerfile.contains("ENV LIBGL_ALWAYS_SOFTWARE=1"));
+    }
+
+    #[test]
+    fn rejects_projects_without_supported_manifest() {
+        assert_eq!(
+            plan_manifests(|_| false, true).unwrap_err(),
+            "Missing supported root dependency manifest"
+        );
+    }
 }

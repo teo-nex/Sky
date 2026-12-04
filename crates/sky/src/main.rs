@@ -343,7 +343,7 @@ fn main() {
         println!("Normal model mode edits a prepared workspace.");
         println!("Native delivery requires separately configured admitted runtime.");
         println!();
-        println!("See docs/QUICKSTART.md and docs/RELEASE-CHECKLIST.md");
+        println!("See README.md and docs/PLATFORMS.md");
         std::process::exit(0);
     }
     if args.first().map(|s| s.as_str()) == Some("ui-host") {

@@ -407,7 +407,9 @@ pub fn run_check_until_with(prepared: &Prepared, id: &str,
         extra_read: Vec::new(),
     };
 
-    let backend = if command::uses_macos_sandbox() {
+    let backend = if crate::builtin_check::supported(&execution_row.argv) {
+        "single-process"
+    } else if command::uses_macos_sandbox() {
         "native_macos_sandbox"
     } else if std::env::var_os("SKY_HOST_CHECKS").as_deref() == Some(std::ffi::OsStr::new("1")) {
         "host"

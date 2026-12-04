@@ -542,6 +542,12 @@ impl Root {
             return Err("target identity changed since read".to_string());
         }
 
+        #[cfg(target_os = "macos")]
+        let bsd_flags = std::os::macos::fs::MetadataExt::st_flags(&orig_meta_raw);
+        #[cfg(target_os = "macos")]
+        if bsd_flags & !0x8000 != 0 {
+            return Err("Cannot safely preserve special BSD file flags".into());
+        }
         let xattrs = crate::file_xattrs::FileXattrs::read(&orig_file)?;
         let orig_meta = CapturedMeta::from_file_meta(&orig_meta_raw);
         let stage_mode = expected_mode.unwrap_or(orig_meta.mode & 0o777);
@@ -603,6 +609,14 @@ impl Root {
                 .write_all(bytes)
                 .map_err(|e| format!("failed to write bytes to temp file: {}", e))?;
             xattrs.copy_to_stage(&temp_file)?;
+            #[cfg(target_os = "macos")]
+            if bsd_flags != 0 {
+                unsafe extern "C" { fn fchflags(fd: c_int, flags: u32) -> c_int; }
+                if unsafe { fchflags(temp_file.as_raw_fd(), bsd_flags) } != 0
+                    || std::os::macos::fs::MetadataExt::st_flags(&temp_file.metadata().map_err(|e| e.to_string())?) != bsd_flags {
+                    return Err("Could not preserve BSD file flags".into());
+                }
+            }
             temp_file
                 .sync_all()
                 .map_err(|e| format!("failed to sync temp file: {}", e))?;
@@ -1012,6 +1026,10 @@ impl Root {
             return Err("target identity changed since read".to_string());
         }
 
+        #[cfg(target_os = "macos")]
+        if std::os::macos::fs::MetadataExt::st_flags(&orig_meta_raw) != 0 {
+            return Err("Cannot restore BSD file flags after deletion".into());
+        }
         let orig_meta = CapturedMeta::from_file_meta(&orig_meta_raw);
 
         // Verify root and rewalk parent before capture

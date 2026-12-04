@@ -93,8 +93,9 @@ pub fn execute_until(
 ) -> Result<CommandReceipt, String> {
     if crate::builtin_check::supported(&row.argv) {
         check(cancel,deadline)?;
-        return crate::builtin_check::run(&row.argv,paths);
+        return crate::builtin_check::run(&row.argv, &row.cwd, paths);
     }
+    if std::env::var_os("SKY_HOST_CHECKS").as_deref() == Some(std::ffi::OsStr::new("1")) { return Err("External Windows checks require a configured container engine".into()); }
     if std::env::var_os("SKY_STANDALONE_OCI").is_some() {
         return crate::container_engine::execute(row, paths, cancel, deadline);
     }

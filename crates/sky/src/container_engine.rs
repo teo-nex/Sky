@@ -24,12 +24,6 @@ const PROBE_END: &str = "SKY-PROBE-v1-END";
 // Slack beyond the in-container timeout for the outer capture backstop,
 // mirroring the Python transport's `seconds + 10` exec budget.
 const OUTER_SLACK: Duration = Duration::from_secs(10);
-// Duration margin for the timestamp-based timeout classification. The inner
-// timeout fires exactly at `inner` seconds after container start, so a run
-// lasting at least `inner - margin` was cut off by it; a check exiting 124 on
-// its own before that point is not a timeout.
-const TIMEOUT_MARGIN: f64 = 0.05;
-
 const BOUNDARY_PROBE: &str = r#"set -eu
 umask 077
 printf '%s\n' 'SKY-PROBE-v1-BEGIN'
@@ -43,7 +37,15 @@ for cache in registry git; do
     if test -d "/opt/sky/cargo/$cache"; then cp -R "/opt/sky/cargo/$cache" /work/cargo/ || exit 1; fi
 done
 if test -f /opt/sky/node-deps/project.sha256 && sha256sum -c /opt/sky/node-deps/project.sha256 >/dev/null 2>&1; then
-    ln -s /opt/sky/node-deps/project/node_modules node_modules
+    if test -f /opt/sky/node-deps/workspaces; then
+        (cd /opt/sky/node-deps/project && find . -type d -name node_modules -prune -exec sh -ec '
+            for d do
+                parent=/work/project/${d%/*}
+                test ! -d "$parent" || cp -a "$d" "$parent/"
+            done' sky-deps {} +)
+    else
+        ln -s /opt/sky/node-deps/project/node_modules node_modules
+    fi
 fi
 exec "$@" </dev/null"#;
 
@@ -509,90 +511,20 @@ fn probe_boundary_valid(rows: &[(String, String)]) -> bool {
         && lookup("Seccomp") == Some("2")
 }
 
-// days-from-civil (Howard Hinnant) for RFC3339 timestamp arithmetic.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
-fn parse_rfc3339_seconds(text: &str) -> Option<f64> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 20 {
-        return None;
-    }
-    let digits = |start: usize, len: usize| -> Option<i64> {
-        let slice = bytes.get(start..start + len)?;
-        if slice.iter().all(|b| b.is_ascii_digit()) {
-            std::str::from_utf8(slice).ok()?.parse().ok()
-        } else {
-            None
-        }
-    };
-    let year = digits(0, 4)?;
-    if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') || bytes.get(10) != Some(&b'T')
-    {
-        return None;
-    }
-    let month = digits(5, 2)?;
-    let day = digits(8, 2)?;
-    let hour = digits(11, 2)?;
-    if bytes.get(13) != Some(&b':') || bytes.get(16) != Some(&b':') {
-        return None;
-    }
-    let minute = digits(14, 2)?;
-    let second = digits(17, 2)?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
-        return None;
-    }
-    let mut pos = 19;
-    let mut nanos: f64 = 0.0;
-    if bytes.get(pos) == Some(&b'.') {
-        pos += 1;
-        let start = pos;
-        let mut scale = 0.1f64;
-        while let Some(b) = bytes.get(pos) {
-            if !b.is_ascii_digit() {
-                break;
-            }
-            if pos - start < 9 {
-                nanos += f64::from(b - b'0') * scale;
-                scale /= 10.0;
-            }
-            pos += 1;
-        }
-        if pos == start {
-            return None;
-        }
-    }
-    let offset = match bytes.get(pos) {
-        Some(b'Z') => 0i64,
-        Some(sign @ (b'+' | b'-')) => {
-            let oh = digits(pos + 1, 2)?;
-            if bytes.get(pos + 3) != Some(&b':') {
-                return None;
-            }
-            let om = digits(pos + 4, 2)?;
-            let total = oh * 3600 + om * 60;
-            if *sign == b'+' {
-                total
-            } else {
-                -total
+// The trusted shell escapes natural exits that overlap GNU/BusyBox timeout
+// statuses. Only the timeout utility itself can return a reserved status.
+fn decode_exit(code: i32, stderr: &mut Vec<u8>) -> Result<(i32, bool), String> {
+    if code == 125 {
+        for original in [124, 125, 137, 143] {
+            let trailer = format!("\nSKY-NATURAL-EXIT={original}\n");
+            if stderr.ends_with(trailer.as_bytes()) {
+                stderr.truncate(stderr.len() - trailer.len());
+                return Ok((original, false));
             }
         }
-        _ => return None,
-    };
-    let days = days_from_civil(year, month, day);
-    Some((days * 86400 + hour * 3600 + minute * 60 + second - offset) as f64 + nanos)
+        return Err("Missing OCI command exit receipt".into());
+    }
+    Ok((code, matches!(code, 124 | 137 | 143)))
 }
 
 fn exact_env_matches(
@@ -736,6 +668,12 @@ fn create_argv(
         &format!("{inner_seconds}"),
         "/bin/sh",
         "-c",
+        r#"trap 'exit 143' TERM
+/bin/sh -ec "$@"
+rc=$?
+case $rc in 124|125|137|143) printf '\nSKY-NATURAL-EXIT=%s\n' "$rc" >&2; exit 125;; esac
+exit "$rc""#,
+        "sky-timer",
         &format!("{BOUNDARY_PROBE}\n{script}"),
         "sky-check",
     ]);
@@ -1244,8 +1182,8 @@ fn execute_profile_mode(
         // of silently overrunning the budget. This matches the Python helper,
         // which treats setup exhaustion as a timeout.
         let attach_started = Instant::now();
-        let raw_outer_end = attach_started + Duration::from_secs_f64(inner) + OUTER_SLACK;
-        let outer_end = bounded(raw_outer_end.min(row_end + OUTER_SLACK));
+        let raw_outer_end = (attach_started + Duration::from_secs_f64(inner) + OUTER_SLACK).min(row_end + OUTER_SLACK);
+        let outer_end = bounded(raw_outer_end);
         let io = capture(
             cli_command(&engine, cli_home),
             &args(&["start", "-a", "-i", &cid]),
@@ -1292,23 +1230,11 @@ fn execute_profile_mode(
         if !io.status.success() && code == 0 {
             return Err("Container attachment failed".into());
         }
-        // Classify the timeout by container runtime evidence, not by exit code
-        // numerology: a check exiting 124 on its own is not a timeout, and a
-        // command still running when its budget elapsed is one regardless of
-        // the exact terminating exit status.
-        let started_at = field(status, "StartedAt")
-            .and_then(|v| v.as_str())
-            .and_then(parse_rfc3339_seconds);
-        let finished_at = field(status, "FinishedAt")
-            .and_then(|v| v.as_str())
-            .and_then(parse_rfc3339_seconds);
-        let (Some(begin), Some(end)) = (started_at, finished_at) else {
-            return Err("Missing OCI runtime timestamps".into());
-        };
-        let timed_out = end - begin >= inner - TIMEOUT_MARGIN;
+        let mut stderr = io.err;
+        let (code, timed_out) = decode_exit(code, &mut stderr)?;
         Ok(Outcome::Done {
             out: io.out,
-            err: io.err,
+            err: stderr,
             exit_code: code,
             timed_out,
         })
@@ -1485,19 +1411,15 @@ tar -cf - Cargo.toml Cargo.lock src | /bin/sh -eu -c "$SKY_CHECK_SCRIPT" sky-che
     }
 
     #[test]
-    fn test_rfc3339_seconds_parser() {
-        let a = parse_rfc3339_seconds("2026-11-28T22:25:31.019888643Z").unwrap();
-        let b = parse_rfc3339_seconds("2026-11-28T22:25:34.042111128Z").unwrap();
-        let delta = b - a;
-        assert!((delta - 3.022222485).abs() < 0.001, "delta={delta}");
-        // Timezone offsets must cancel correctly.
-        let c = parse_rfc3339_seconds("2026-11-28T23:25:31.019888643+01:00").unwrap();
-        assert!((c - a).abs() < 0.0001);
-        // Same instant, integer seconds and no fraction.
-        assert!(parse_rfc3339_seconds("2026-11-28T22:25:31Z").is_some());
-        assert!(parse_rfc3339_seconds("not-a-time").is_none());
-        assert!(parse_rfc3339_seconds("2026-11-28T22:25:31").is_none());
-        assert!(parse_rfc3339_seconds("2026-13-28T22:25:31Z").is_none());
+    fn natural_exits_remain_distinct_from_the_container_timer() {
+        assert_eq!(decode_exit(0, &mut vec![]).unwrap(), (0, false));
+        for rc in [124, 137, 143] {
+            assert_eq!(decode_exit(rc, &mut vec![]).unwrap(), (rc, true));
+            let mut err = format!("err\nSKY-NATURAL-EXIT={rc}\n").into_bytes();
+            assert_eq!(decode_exit(125, &mut err).unwrap(), (rc, false));
+            assert_eq!(err, b"err");
+        }
+
     }
 
     #[test]
@@ -1681,15 +1603,11 @@ mod live_tests {
     #[test]
     #[ignore = "requires a local docker daemon with debian:bookworm-slim"]
     fn live_docker_end_to_end() {
-        let Some(id) = docker_image_id() else {
-            return;
-        };
+        let id = docker_image_id().expect("requires local Docker, its socket and debian:bookworm-slim");
         let cancel = AtomicBool::new(false);
 
         // Ordinary completion: exit code, probe-stripped exact output.
-        let Some((_root, paths, profile)) = fixture(&id) else {
-            return;
-        };
+        let (_root, paths, profile) = fixture(&id).expect("could not create Docker test fixture");
         let receipt = execute_profile(
             &row(&["cat", "input"], 30),
             &paths,

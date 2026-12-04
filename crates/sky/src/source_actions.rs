@@ -68,6 +68,8 @@ after: FileSnapshot,
 Deleted {
 path: String,
 before: FileSnapshot,
+#[cfg(unix)]
+attrs: crate::file_xattrs::FileXattrs,
 },
 }
 impl AppliedAction {
@@ -110,6 +112,14 @@ for row in rows {
 if let Err(e) = plan.verify_current(producer) {
 return compensate_and_fail(producer, plan, &revision, successful_actions, None, e);
 }
+#[cfg(unix)]
+let delete_attrs = match (row.before(), row.after()) {
+    (Some(before), None) => match producer.state.source.read_xattrs(row.path(), before) {
+        Ok(attrs) => Some(attrs),
+        Err(error) => return compensate_and_fail(producer, plan, &revision, successful_actions, None, error),
+    },
+    _ => None,
+};
 producer.ready = false;
 let action_result = apply_row(&producer.state.source, &row);
 let own_snap = match action_result {
@@ -136,6 +146,8 @@ before: before.clone(),
 after: after.clone(),
 },
 (Some(before), None) => AppliedAction::Deleted {
+#[cfg(unix)]
+attrs: delete_attrs.expect("captured deletion attributes"),
 path: row.path().to_string(),
 before: before.clone(),
 },
@@ -278,14 +290,16 @@ continue;
 compensated_paths.push(path.clone());
 restored_expectations.push((path, Some(restored_snap)));
 }
-AppliedAction::Deleted { path, before } => {
+AppliedAction::Deleted { path, before, #[cfg(unix)] attrs } => {
 if pre_undo_snap.is_some() {
 indeterminate_paths.push(path);
 has_failure = true;
 continue;
 }
-let create_res =
-source.create(&path, &before.bytes, before.mode & 0o7777);
+#[cfg(unix)]
+let create_res = source.create_preserving_xattrs(&path, &before.bytes, before.mode & 0o7777, Some(&attrs));
+#[cfg(not(unix))]
+let create_res = source.create(&path, &before.bytes, before.mode & 0o7777);
 let restored_snap = match create_res {
 Ok(s) => s,
 Err(_) => {
@@ -294,6 +308,12 @@ has_failure = true;
 continue;
 }
 };
+#[cfg(unix)]
+if source.read_xattrs(&path, &restored_snap).as_ref() != Ok(&attrs) {
+    indeterminate_paths.push(path);
+    has_failure = true;
+    continue;
+}
 if restored_snap.bytes != before.bytes
 || restored_snap.sha256 != before.sha256
 || (restored_snap.mode & 0o7777) != (before.mode & 0o7777)

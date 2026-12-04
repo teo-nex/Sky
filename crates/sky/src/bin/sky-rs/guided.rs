@@ -846,6 +846,9 @@ fn connect_direct_scope(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
 
 fn connect_impl(base: &Path, opts: &Opts, console: &mut Console<'_>) -> Result<JsonValue, FlowError> {
     if opts.one("policy").is_some() {
+        if opts.one("project").is_some() || explicit_scope(opts) || !opts.all("read").is_empty() || !opts.all("check-input").is_empty() {
+            return Err(FlowError::Failed("Choose either --policy or a project scope".into()));
+        }
         return connect_policy(base, opts).map_err(FlowError::Failed);
     }
     if explicit_scope(opts) {
@@ -1079,7 +1082,7 @@ pub fn demo(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let base = base.canonicalize().map_err(|e| e.to_string())?;
     require_run_space(&base)?;
     let selected_engine = engine::resolve(opts.one("engine"), engine::installed(&base).as_deref())?;
-    let acceptance_check = if selected_engine == engine::Engine::Host {
+    let acceptance_check = if selected_engine == engine::Engine::Host && !cfg!(windows) {
         HOST_ACCEPTANCE_CHECK
     } else {
         FILE_ACCEPTANCE_CHECK
@@ -1223,7 +1226,7 @@ mod tests {
     #[test]
     fn host_demo_acceptance_is_a_supported_python_literal() {
         let argv = crate::selection::parse_command(HOST_ACCEPTANCE_CHECK).unwrap();
-        crate::runner::host_check_supported(&argv).unwrap();
+        assert_eq!(crate::runner::host_check_supported(&argv).is_ok(), !cfg!(windows));
         assert_eq!(argv[..4], ["python3", "-I", "-B", "-c"]);
         assert!(argv[4].contains("Path(\"sample.py\")"));
         assert!(argv[4].contains("VALUE = 7"));

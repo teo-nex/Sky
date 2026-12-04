@@ -4,6 +4,7 @@
 Keeps real API keys out of the sky-core worker process environment while
 streaming Chat Completions SSE and emitting structured live_log JSONL events.
 """
+from chatgpt_provider import ProviderError
 from contextlib import contextmanager
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -124,7 +125,7 @@ class Bridge:
                             payload.pop("reasoning_effort", None)
                         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                     except (ValueError, KeyError, TypeError) as exc:
-                        bridge.failure = str(exc)
+                        bridge.failure = ProviderError(400, str(exc))
                         self._respond_error(400, b"")
                         return
 
@@ -200,12 +201,12 @@ class Bridge:
                             elapsed_ms=elapsed_ms,
                             body=err_body[:300],
                         )
-                        bridge.failure = f"Provider HTTP {exc.code}: {err_body[:200] or exc.reason}"
+                        bridge.failure = ProviderError(exc.code, f"Provider HTTP {exc.code}: {exc.reason}")
                         self._respond_error(exc.code if exc.code in (400, 401, 403, 429) else 502, b"")
                     except TimeoutError as exc:
                         elapsed_ms = int((time.monotonic() - started) * 1000)
                         _log_event(bridge.log_path, "provider_timeout", turn=turn_num, elapsed_ms=elapsed_ms)
-                        bridge.failure = str(exc)
+                        bridge.failure = ProviderError(504, str(exc))
                         self._respond_error(504, b"")
                     except (HTTPException, URLError, OSError) as exc:
                         elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -216,7 +217,7 @@ class Bridge:
                             elapsed_ms=elapsed_ms,
                             error=str(exc)[:300],
                         )
-                        bridge.failure = f"Provider connection error: {exc}"
+                        bridge.failure = ProviderError(503, f"Provider connection error: {exc}")
                         self._respond_error(503, b"")
 
             def _respond_error(self, status, content):

@@ -55,6 +55,10 @@ exit 0"#.into()],
     Ok(())
 }
 
+pub fn is_virtualenv_python(path: &std::path::Path) -> bool {
+    path.parent().and_then(std::path::Path::parent).is_some_and(|p| p.join("pyvenv.cfg").is_file())
+}
+
 /// Validate an explicit interpreter without changing its spelling: resolving
 /// a venv's executable symlink can select the global Python environment.
 pub fn checked_python(path: &std::path::Path) -> Result<&std::path::Path, String> {
@@ -417,7 +421,7 @@ mod study_impl {
     ) -> Result<CommandReceipt, String> {
         if crate::builtin_check::supported(&row.argv) {
             check_execution(cancel,deadline)?;
-            return crate::builtin_check::run(&row.argv,paths);
+            return crate::builtin_check::run(&row.argv, &row.cwd, paths);
         }
         if std::env::var_os("SKY_STANDALONE_OCI").is_some() {
             return crate::container_engine::execute(row, paths, cancel, deadline);

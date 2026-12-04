@@ -8,6 +8,18 @@ def load(name,path):
     spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 sky=load('beta_sky',HERE/'sky.py');installer=load('beta_installer',HERE/'install.py')
 class BetaTests(unittest.TestCase):
+    def test_nested_runs_is_not_an_owned_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sky, 'BASE', Path(tmp).resolve()):
+            root = sky.BASE
+            (root/'INSTALL.json').write_text(json.dumps({'prefix':str(root)}))
+            (root/'runs').mkdir()
+            nested = root/'notes/runs/notes.txt'
+            nested.parent.mkdir(parents=True)
+            nested.write_text('personal')
+            with patch.object(sky, 'verify', return_value={'files':[]}), self.assertRaisesRegex(ValueError,'Unrecognized files'):
+                sky.uninstall(SimpleNamespace(yes=True,purge=True))
+            self.assertEqual(nested.read_text(), 'personal')
+
     def test_watch_reads_latest_and_explicit_run_without_inference(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(sky, 'BASE', Path(tmp).resolve()):
             root = sky.BASE / 'runs'

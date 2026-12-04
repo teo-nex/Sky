@@ -99,6 +99,11 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
             values: &["base"],
             positional_run: false,
         },
+        "config" => CommandSpec {
+            booleans: &[],
+            values: &["base", "max-output-tokens"],
+            positional_run: false,
+        },
         "run" => CommandSpec {
             booleans: &["apply", "stdio", "task-stdin", "scoped", "exclude-media"],
             values: &[
@@ -384,6 +389,7 @@ commands:
   chatgpt-logout    clear the installation ChatGPT session
   install           install this binary into a new prefix
   verify            verify an owned installation
+  config            adjust a limit on an existing installation
   prepare-image     build a pinned offline check image
   prepare-engine    install or start a local container engine
   verify-image      prove a check image provides the declared check tools
@@ -416,6 +422,19 @@ engine options:
   --pull-image                 pull the immutable image
   --engine-endpoint ENDPOINT   local engine socket/pipe
   --python PATH                Python used by host/native checks
+"#,
+        "config" => r#"usage: sky-rs config [-h] [--base DIR] --max-output-tokens N
+
+Change the per-response output budget on an existing installation, in place.
+
+setup runs once and refuses to run again, because an installation's model,
+engine and image are meant to be fixed. A tuning limit is different: an
+operator should be able to adjust it without rebuilding everything. This
+command exposes only that one field and leaves every other setting untouched.
+
+Accepted range is 1..64000. The value bounds a single model response, and a
+reasoning model charges its thinking against the same budget, so a low ceiling
+can cut a reply short and surface as OUTPUT_LIMIT.
 "#,
         "doctor" => r#"usage: sky-rs doctor [-h] [--base DIR] [--check-model]
 
@@ -841,6 +860,10 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             let outcome = runner::run(&base, opts);
             write_run_receipt(&base, &outcome);
             outcome.map(|(_, code)| code)
+        }
+        "config" => {
+            print_json(&config::set_output_tokens(&base, opts)?);
+            Ok(0)
         }
         other => Err(format!("unknown command '{other}'")),
     }

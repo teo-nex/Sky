@@ -5,10 +5,21 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from native_rust_bench import stats_ms
+from native_rust_bench import check_wall_times, stats_ms
 
 
 class HistoricalBenchmarkTests(unittest.TestCase):
+    def test_check_timing_uses_run_specific_events_in_mixed_stderr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "stderr.log"
+            log.write_text('diagnostic\n{"event":"check_start"}\n')
+            with self.assertRaisesRegex(ValueError, "No check completion time"):
+                check_wall_times(root)
+            with log.open("a") as out:
+                out.write('{"event":"check_done","wall_ms":41}\n')
+            self.assertEqual(check_wall_times(root), [41.0])
+
     def test_p95_uses_nearest_rank(self):
         for size, rank in [(1, 1), (19, 19), (20, 19), (21, 20), (40, 38)]:
             with self.subTest(size=size):

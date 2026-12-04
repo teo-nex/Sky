@@ -706,9 +706,9 @@ pub fn codex_terminal_call(description: &str) -> String {
     format!(
         "{description} In Codex Code Mode, start functions.exec with this exact first line:\n\
          // @exec: {{\"yield_time_ms\": {yield_ms}}}\n\
-         Await the MCP call. If the caller requests a separate artifact read, chain it in this same cell: \
-         check isError first, parse content[0].text, and only on state SUCCEEDED await the requested read and return its result. \
-         On failure return the receipt. If the cell yields, resume it with functions.wait and yield_time_ms={yield_ms}."
+         Chain the requested follow-up operations in this same cell. Await Sky; check isError, parse content[0].text, \
+         and require state SUCCEEDED. Then await each explicitly requested delivery, read or check in order, stopping on error. \
+         Return the final result or first failure; without follow-ups return the Sky receipt. If the cell yields, resume it with functions.wait and yield_time_ms={yield_ms}."
     )
 }
 
@@ -800,7 +800,7 @@ pub fn tools_list_json() -> JsonValue {
             ),
             tool_schema(
                 "sky_run",
-                &codex_terminal_call("Submit one coding worker and wait for its terminal status and candidate. If the task fits the configured scope and checks, call directly; the worker reads the source. request_id is idempotent. The candidate is never applied automatically."),
+                &codex_terminal_call("Submit one coding worker and wait for its terminal status and candidate. If the caller identified a brief in the project, reference it and add only instructions missing from that brief. The worker reads the files. request_id is idempotent. The candidate is never applied automatically."),
                 vec![("request_id".into(), id_prop()), ("task".into(), task_prop()), ("summary_only".into(), summary_prop())],
                 &["request_id", "task"],
             ),

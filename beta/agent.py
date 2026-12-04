@@ -31,9 +31,9 @@ SKY_RUN_TIMEOUT_SECONDS = 720
 CODEX_TERMINAL_CALL = (
     'In Codex Code Mode, start functions.exec with this exact first line:\n'
     f'// @exec: {{"yield_time_ms": {SKY_RUN_TIMEOUT_SECONDS * 1000}}}\n'
-    'Await the MCP call. If the caller requests a separate artifact read, chain it in this same cell: '
-    'check isError first, parse content[0].text, and only on state SUCCEEDED await the requested read '
-    'and return its result. On failure return the receipt. If the cell yields, resume it '
+    'Chain the requested follow-up operations in this same cell. Await Sky; check isError, parse content[0].text, '
+    'and require state SUCCEEDED. Then await each explicitly requested delivery, read or check in order, stopping on error. '
+    'Return the final result or first failure; without follow-ups return the Sky receipt. If the cell yields, resume it '
     f'with functions.wait and yield_time_ms={SKY_RUN_TIMEOUT_SECONDS * 1000}.'
 )
 SKY_RUN_INSTRUCTION = (

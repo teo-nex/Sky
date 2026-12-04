@@ -15,6 +15,8 @@ use crate::tool_protocol::{error_response, error_response_with_message, ok_respo
 mod input;
 #[path = "model_compute_pack.rs"]
 mod packed;
+#[path = "model_compute_rotation.rs"]
+mod rotation;
 #[path = "model_compute_sql.rs"]
 mod sql;
 
@@ -77,7 +79,7 @@ const MESSAGES: &[&str] = &[
     NUMBERS,
     EMPTY_INDEX,
     BINDING,
-    packed::FORM, sql::QUERY, sql::FORM, sql::CELLS, sql::WORK, sql::COLUMNS,
+    packed::FORM, rotation::FORM, sql::QUERY, sql::FORM, sql::CELLS, sql::WORK, sql::COLUMNS,
 ];
 
 pub(crate) fn trusted_hint(message: Option<&str>) -> Option<&str> {
@@ -124,6 +126,13 @@ pub(crate) fn dispatch(session: &mut Session, id: &str, args: &J) -> J {
         Err(e) => return invalid(e),
     };
     let mut budget = Budget::new();
+    if rotation::requested(expr) {
+        if path.is_some() { return invalid(rotation::FORM); }
+        return match rotation::evaluate(expr) {
+            Ok(value) => ok_response(id, vec![("value".into(), value)]),
+            Err(hint) => invalid(hint),
+        };
+    }
     if packed::requested(expr) {
         if path.is_some() {
             return invalid(packed::FORM);
@@ -136,8 +145,7 @@ pub(crate) fn dispatch(session: &mut Session, id: &str, args: &J) -> J {
     let mut receipt = Vec::new();
     let mut vars = BTreeMap::new();
     let query = sql::is_query(expr);
-    if query && path.is_none() { return invalid(sql::FORM); }
-    let mut tabular = None;
+    let mut tabular = (query && path.is_none()).then(|| sql::query(expr, None, &mut budget));
     if let Some(path) = path {
         if !session.state.selected().iter().any(|grant| grant == path) {
             return error_response(Some(id), "DENIED");
@@ -151,7 +159,7 @@ pub(crate) fn dispatch(session: &mut Session, id: &str, args: &J) -> J {
             }
         };
         if query {
-            tabular = Some(sql::query(expr, path, &snapshot.bytes, &mut budget));
+            tabular = Some(sql::query(expr, Some((path, &snapshot.bytes)), &mut budget));
         } else {
             match input::load(path, &snapshot.bytes, &mut budget) {
                 Ok(data) => { vars.insert("data".into(), data); }
@@ -772,10 +780,12 @@ pub(crate) fn validate_success(call: &crate::stream_turn::ToolCall, result: &J) 
     }
     let value = result.get("value").ok_or(bad)?;
     let mut remaining = MAX_RESULT_ITEMS;
-    let valid = if packed::requested(expr) {
+    let valid = if rotation::requested(expr) {
+        path.is_none() && rotation::evaluate(expr).as_ref() == Ok(value)
+    } else if packed::requested(expr) {
         path.is_none() && packed::pack(expr).as_ref() == Ok(value)
     } else if sql::is_query(expr) {
-        path.is_some() && sql::valid_rows(value)
+        sql::valid_rows(value, path.is_none())
     } else {
         valid_output(value, &mut remaining, 0)
     };

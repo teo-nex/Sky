@@ -1,4 +1,5 @@
-//! USTAR writer for ordinary, root-checked files. Never mount a host directory.
+//! USTAR writer with PAX long paths for ordinary, root-checked files.
+//! Never mount a host directory.
 use std::{fs, path::Path};
 
 use crate::candidate_delivery::{MAX_FILE, MAX_FILES, MAX_TOTAL};
@@ -13,17 +14,20 @@ fn octal(field: &mut [u8], value: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn header(path: &str, mode: u32, size: usize, dir: bool) -> Result<[u8; 512], String> {
-    let mut h = [0; 512];
-    let (prefix, leaf) = if path.len() <= 100 {
-        ("", path)
+fn ustar_name(path: &str) -> Option<(&str, &str)> {
+    if path.len() <= 100 {
+        Some(("", path))
     } else {
         path.match_indices('/')
             .filter(|(i, _)| *i <= 155 && path.len() - i - 1 <= 100)
             .next_back()
             .map(|(i, _)| (&path[..i], &path[i + 1..]))
-            .ok_or("Path exceeds USTAR format")?
-    };
+    }
+}
+
+fn header(path: &str, mode: u32, size: usize, kind: u8) -> Result<[u8; 512], String> {
+    let mut h = [0; 512];
+    let (prefix, leaf) = ustar_name(path).ok_or("Path exceeds USTAR format")?;
     h[..leaf.len()].copy_from_slice(leaf.as_bytes());
     h[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
     octal(&mut h[100..108], mode as u64)?;
@@ -32,12 +36,34 @@ fn header(path: &str, mode: u32, size: usize, dir: bool) -> Result<[u8; 512], St
     octal(&mut h[124..136], size as u64)?;
     octal(&mut h[136..148], 0)?;
     h[148..156].fill(b' ');
-    h[156] = if dir { b'5' } else { b'0' };
+    h[156] = kind;
     h[257..263].copy_from_slice(b"ustar\0");
     h[263..265].copy_from_slice(b"00");
     let checksum = h.iter().map(|&b| u64::from(b)).sum();
     octal(&mut h[148..155], checksum)?;
     Ok(h)
+}
+
+fn append_header(out: &mut Vec<u8>, path: &str, mode: u32, size: usize, kind: u8) -> Result<(), String> {
+    let name = if ustar_name(path).is_some() {
+        path
+    } else {
+        // POSIX PAX record length includes its own decimal digits, in UTF-8 bytes.
+        let body = format!(" path={path}\n");
+        let mut length = body.len() + 1;
+        loop {
+            let next = length.to_string().len() + body.len();
+            if next == length { break; }
+            length = next;
+        }
+        let record = format!("{length}{body}");
+        out.extend_from_slice(&header("PaxHeader", 0o644, record.len(), b'x')?);
+        out.extend_from_slice(record.as_bytes());
+        out.resize(out.len().next_multiple_of(512), 0);
+        "PaxEntry"
+    };
+    out.extend_from_slice(&header(name, mode, size, kind)?);
+    Ok(())
 }
 
 pub(super) fn archive(path: &Path) -> Result<Vec<u8>, String> {
@@ -68,7 +94,7 @@ pub(super) fn archive(path: &Path) -> Result<Vec<u8>, String> {
             };
             let kind = item.file_type().map_err(|e| e.to_string())?;
             if kind.is_dir() {
-                result.extend_from_slice(&header(&name, 0o755, 0, true)?);
+                append_header(&mut result, &name, 0o755, 0, b'5')?;
                 // Keep the host path native; USTAR entry names use '/' on every OS.
                 dirs.push((item.path(), name));
             } else if kind.is_file() {
@@ -79,12 +105,13 @@ pub(super) fn archive(path: &Path) -> Result<Vec<u8>, String> {
                 if bytes > MAX_TOTAL {
                     return Err("OCI input byte limit".into());
                 }
-                result.extend_from_slice(&header(
+                append_header(
+                    &mut result,
                     &name,
                     0o644 | (snap.mode & 0o111),
                     snap.bytes.len(),
-                    false,
-                )?);
+                    b'0',
+                )?;
                 result.extend_from_slice(&snap.bytes);
                 result.resize(result.len().next_multiple_of(512), 0);
             } else {
@@ -126,4 +153,54 @@ fn nested_directories_keep_portable_tar_names_and_file_contents() {
     }
     assert_eq!(&bytes[1536..1541], b"proof");
     assert_eq!(bytes.len(), 6 * 512);
+}
+
+#[test]
+fn admitted_long_leaf_names_can_be_archived() {
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    #[cfg(windows)]
+    let temp = crate::native_fs::local_drive_path(&temp).unwrap();
+    let root = temp.join(format!("sky-long-archive-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let directory = "д".repeat(52);
+    fs::create_dir(root.join(&directory)).unwrap();
+    for name in [
+        format!("{}.txt", "a".repeat(97)),
+        format!("{}.txt", "b".repeat(236)),
+        format!("{}.txt", "я".repeat(60)),
+        format!("{directory}/{}.txt", "в".repeat(52)),
+    ] {
+        crate::contract::validate_path_syntax(&name, false).unwrap();
+        fs::write(root.join(&name), b"long-name-proof").unwrap();
+        let admitted = Root::open(&root).unwrap().read(&name, MAX_FILE as usize).unwrap().unwrap();
+        assert_eq!(admitted.bytes, b"long-name-proof");
+    }
+    let result = archive(&root);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(result.is_ok(), "admitted paths must reach OCI checks: {result:?}");
+}
+
+#[test]
+fn long_path_headers_use_byte_counted_pax_records_without_changing_ustar_entries() {
+    for path in ["a".repeat(100), format!("{}/b", "d".repeat(120))] {
+        let mut bytes = Vec::new();
+        append_header(&mut bytes, &path, 0o755, 17, b'0').unwrap();
+        assert_eq!(bytes.as_slice(), header(&path, 0o755, 17, b'0').unwrap());
+    }
+    for path in ["a".repeat(101), "b".repeat(240), "я".repeat(60)] {
+        for kind in [b'0', b'5'] {
+            let mut bytes = Vec::new();
+            append_header(&mut bytes, &path, 0o755, 17, kind).unwrap();
+            assert_eq!(bytes.len(), 1536);
+            assert_eq!(bytes[156], b'x');
+            let size = std::str::from_utf8(&bytes[124..135]).unwrap();
+            let size = usize::from_str_radix(size, 8).unwrap();
+            let record = std::str::from_utf8(&bytes[512..512 + size]).unwrap();
+            let (length, field) = record.split_once(' ').unwrap();
+            assert_eq!(length.parse::<usize>().unwrap(), record.len());
+            assert_eq!(field, format!("path={path}\n"));
+            assert!(bytes[512 + size..1024].iter().all(|&byte| byte == 0));
+            assert_eq!(&bytes[1024..], &header("PaxEntry", 0o755, 17, kind).unwrap());
+        }
+    }
 }

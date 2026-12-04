@@ -257,7 +257,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
             positional_run: false,
         },
         "prepare-image" => CommandSpec {
-            booleans: &["allow-unlocked", "legacy-peer-deps"],
+            booleans: &["allow-unlocked", "legacy-peer-deps", "with-3d-tools"],
             values: &["base", "project", "output", "tag"],
             positional_run: false,
         },
@@ -544,10 +544,12 @@ checks the running binary before installation.
 Verify the owned installation receipt and installed executable digest.
 "#,
         "prepare-image" => r#"usage: sky-rs prepare-image [-h] [--base DIR] --project DIR --output FILE --tag TAG
-                          [--allow-unlocked] [--legacy-peer-deps]
+                          [--allow-unlocked] [--legacy-peer-deps] [--with-3d-tools]
 
-Build a pinned offline check image. This is an operator-only networked/build
-action, never a worker action.
+Build a pinned offline check image. Supports Node, Rust, Go, and Python
+(requirements.lock / requirements.txt) manifests, plus opt-in headless 3D
+software OpenGL/EGL check libraries (--with-3d-tools). This is an
+operator-only networked/build action, never a worker action.
 "#,
         "prepare-engine" => r#"usage: sky-rs prepare-engine [-h] --install-engine
 

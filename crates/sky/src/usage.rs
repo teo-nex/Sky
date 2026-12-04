@@ -8,6 +8,9 @@ pub struct Counts {
     pub output: Option<u64>,
     pub cached: Option<u64>,
     pub uncached: Option<u64>,
+    pub writes: Option<u64>,
+    pub writes_30m: Option<u64>,
+    pub writes_12h: Option<u64>,
     pub reasoning: Option<u64>,
     origin: &'static str,
 }
@@ -37,8 +40,14 @@ impl Counts {
         )
         .or_else(|| count("prompt_cache_hit_tokens"))
         .or_else(|| count("cached_input_tokens"));
+        let writes_by_ttl = |key| ["input_tokens_details", "prompt_tokens_details"].iter()
+            .find_map(|name| raw.get(name)?.get("cache_write_tokens_details")?.get(key)?.as_u64());
         Self {
             input,
+            writes: detail("input_tokens_details", "prompt_tokens_details", "cache_write_tokens")
+                .or_else(|| count("cache_write_tokens")),
+            writes_30m: writes_by_ttl("ttl_30m_tokens").or_else(|| count("cache_write_30m_tokens")),
+            writes_12h: writes_by_ttl("ttl_12h_tokens").or_else(|| count("cache_write_12h_tokens")),
             cached,
             output: count("completion_tokens").or_else(|| count("output_tokens")),
             uncached: count("prompt_cache_miss_tokens")
@@ -63,6 +72,7 @@ impl Counts {
             self.output,
             self.cached,
             self.uncached,
+            self.writes, self.writes_30m, self.writes_12h,
             self.reasoning,
         ]
         .iter()

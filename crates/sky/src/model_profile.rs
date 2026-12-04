@@ -88,7 +88,7 @@ pub fn parse(text: &str) -> Result<crate::model_client::Config, &'static str> {
     if api_key_env.is_empty() || api_key_env.len() > 64 {
         return Err(INVALID_PROFILE);
     }
-    if !(1..=12000).contains(&max_output_tokens) {
+    if !(1..=crate::model_client::MAX_OUTPUT_TOKENS_CEILING).contains(&u64::from(max_output_tokens)) {
         return Err(INVALID_PROFILE);
     }
 
@@ -134,4 +134,15 @@ pub fn parse(text: &str) -> Result<crate::model_client::Config, &'static str> {
     ]));
 
     crate::model_client::Config::parse(&config_json).map_err(|_| INVALID_PROFILE)
+}
+
+#[cfg(test)]
+mod profile_ceiling_tests {
+    #[test]
+    fn catalog_and_worker_accept_the_same_output_budget() {
+        for (limit, expected) in [(0, false), (12001, true), (64000, true), (64001, false)] {
+            let profile = format!(r#"{{"id":"example","base_url":"http://127.0.0.1:6789/v1","api_key_env":"TEST_KEY","max_output_tokens":{limit},"allowed_reasoning":["high"],"default_reasoning":"high"}}"#);
+            assert_eq!(super::parse(&profile).is_ok(), expected, "limit {limit}");
+        }
+    }
 }

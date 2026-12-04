@@ -195,6 +195,7 @@ pub(crate) fn render(messages: &J) -> J {
 pub(crate) fn render_in_place(view: &mut J) {
     let copies = contract_copies(view);
     let mut first_read = HashMap::new();
+    let mut first_search = HashMap::new();
     #[cfg(feature = "study-task-dedup")]
     deduplicate_task(view);
     let J::Array(items) = view else {
@@ -256,6 +257,14 @@ pub(crate) fn render_in_place(view: &mut J) {
                         text.to_string()
                     };
                     format!("{}\n{body}", json::stringify(&J::Object(header)))
+                } else if name == "code_search" {
+                    // The whole visible result (including continuation and paths)
+                    // must match. A retained window always contains its own anchor.
+                    let full = json::stringify(&J::Object(fields));
+                    let digest = crate::sha256::digest(full.as_bytes());
+                    let first = first_search.entry(digest).or_insert_with(|| id.to_owned());
+                    let reference = format!("[Same result as earlier code_search {first:?}.]");
+                    if first != id && reference.len() < full.len() { reference } else { full }
                 } else {
                     json::stringify(&J::Object(fields))
                 };
@@ -537,6 +546,24 @@ mod tests {
         assert!(content(7).ends_with(&later_page));
         assert!(content(9).ends_with(&page));
         assert!(original.as_array().unwrap()[3].get("content").unwrap().as_str().unwrap().contains("a line"));
+    }
+
+    #[test]
+    fn repeated_search_keeps_the_first_answer_and_any_changed_page() {
+        let mut history = Vec::new();
+        for (i, cursor) in ["page-2", "page-2", "page-3"].iter().enumerate() {
+            let result = J::Object(vec![("ok".into(), J::Bool(true)),
+                ("hits".into(), J::String("distinctive evidence".repeat(12))), ("next".into(), J::String(cursor.to_string()))]);
+            for item in messages("code_search", result).as_array().unwrap().iter().skip(1) {
+                history.push(json::parse(&json::stringify(item).replace("read-1", &format!("search-{i}"))).unwrap());
+            }
+        }
+        let full = render(&J::Array(history.clone()));
+        let rows = full.as_array().unwrap();
+        assert!(rows[1].get("content").unwrap().as_str().unwrap().contains("distinctive"));
+        assert!(rows[3].get("content").unwrap().as_str().unwrap().contains("earlier code_search"));
+        assert!(rows[5].get("content").unwrap().as_str().unwrap().contains("page-3"));
+        assert_eq!(&rows[..4], render(&J::Array(history[..4].to_vec())).as_array().unwrap());
     }
 
     #[test]

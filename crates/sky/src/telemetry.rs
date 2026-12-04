@@ -39,6 +39,9 @@ pub(crate) fn usage(raw: Option<&J>) -> J {
     J::Object(vec![
         ("input_tokens".into(), value(counts.input)),
         ("cached_input_tokens".into(), value(counts.cached)),
+        ("cache_write_tokens".into(), value(counts.writes)),
+        ("cache_write_30m_tokens".into(), value(counts.writes_30m)),
+        ("cache_write_12h_tokens".into(), value(counts.writes_12h)),
         ("uncached_input_tokens".into(), value(counts.uncached)),
         ("output_tokens".into(), value(counts.output)),
         ("reasoning_tokens".into(), value(counts.reasoning)),

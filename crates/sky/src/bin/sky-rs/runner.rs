@@ -989,6 +989,7 @@ pub(super) fn host_check_supported(argv: &[String]) -> Result<(), String> {
     if sky::builtin_check::supported(argv) {
         return Ok(());
     }
+    if cfg!(windows) { return Err("External Windows checks require --engine docker or podman; host supports sky-file-check only".into()); }
     if argv.first().map(String::as_str) != Some("python3") {
         return Err(
             "Host checks currently support python3 -I [-B] -c ...; use --engine native on macOS \
@@ -1877,7 +1878,7 @@ mod tests {
             "-c".into(),
             "print(1)".into(),
         ];
-        assert!(host_check_supported(&ok).is_ok());
+        assert_eq!(host_check_supported(&ok).is_ok(), !cfg!(windows));
         let bad = vec!["cargo".into(), "test".into()];
         assert!(host_check_supported(&bad).is_err());
         let extra = vec![

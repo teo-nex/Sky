@@ -22,6 +22,8 @@ enum BomState {
 }
 
 pub struct Decoder {
+    line_limit: usize,
+    data_limit: usize,
     line_buf: Vec<u8>,
     pending_cr: bool,
     has_data: bool,
@@ -41,7 +43,13 @@ impl Default for Decoder {
 
 impl Decoder {
     pub fn new() -> Decoder {
+        Self::with_limits(MAX_LINE_BYTES, MAX_DATA_BYTES)
+    }
+
+    pub fn with_limits(line_limit: usize, data_limit: usize) -> Decoder {
         Decoder {
+            line_limit,
+            data_limit,
             line_buf: Vec::new(),
             pending_cr: false,
             has_data: false,
@@ -106,7 +114,7 @@ impl Decoder {
             }
             let window = &bytes[idx..];
             let end = window.iter().position(|&b| b == b'\n' || b == b'\r').unwrap_or(window.len());
-            if end > MAX_LINE_BYTES - self.line_buf.len() {
+            if end > self.line_limit - self.line_buf.len() {
                 self.poisoned = true;
                 return Err("LINE_LIMIT_EXCEEDED".into());
             }
@@ -173,13 +181,13 @@ impl Decoder {
                     if !self.has_data {
                         self.has_data = true;
                         self.current_data.clear();
-                        if value.len() > MAX_DATA_BYTES {
+                        if value.len() > self.data_limit {
                             return Err("DATA_LIMIT_EXCEEDED".to_string());
                         }
                         self.current_data.push_str(value);
                     } else {
                         let new_len = self.current_data.len() + 1 + value.len();
-                        if new_len > MAX_DATA_BYTES {
+                        if new_len > self.data_limit {
                             return Err("DATA_LIMIT_EXCEEDED".to_string());
                         }
                         self.current_data.push('\n');

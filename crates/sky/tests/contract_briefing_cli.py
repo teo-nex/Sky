@@ -88,6 +88,9 @@ for name in ['capture','selected_policy','context','cancel','bad_arguments','unk
     assert result.get('error') is None and len(received)==2,result
     assert result['turns'][0]['error']=='INVALID_TURN' and result['tools_used']==0,result
     assert not result['turns'][0]['tool_results'],result
+   elif name=='foreign_read' and len(received)==2:
+    denied=result['turns'][0]['tool_results'][0]
+    assert denied['code']=='DENIED' and not denied.get('ok') and result.get('error') is None,result
    else:
     assert result.get('error')=='TOOL_FAILED' and len(received)==1,result
    assert not (d/'source/foreign.py').exists() and not (d/'state/prepared/workspace/foreign.py').exists()

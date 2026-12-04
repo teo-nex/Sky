@@ -896,7 +896,7 @@ pub fn run_with_feedback(
             client.economy(),
         );
         if feedback_state.is_some() { parent_completion_briefing(&mut compiled); }
-        if let Err(e) = model_history::validate_initial(&compiled, limits.max_context_bytes) {
+        if let Err(e) = model_history::validate_compiled(&compiled, limits.max_context_bytes) {
             return Outcome {
                 messages: JsonValue::Array(Vec::new()),
                 turns: Vec::new(),

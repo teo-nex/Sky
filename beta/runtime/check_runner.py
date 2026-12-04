@@ -35,7 +35,15 @@ if manifest.is_file():
  for row in json.loads(manifest.read_text()):
   f=p/row['lockfile']
   if f.is_file() and hashlib.sha256(f.read_bytes()).hexdigest()==row['sha256']:
-   (p/'node_modules').symlink_to('/opt/sky/node-deps/'+row['directory']+'/node_modules',target_is_directory=True)
+   deps=manifest.parent/row['directory']
+   if not all((p/n).is_file() and hashlib.sha256((p/n).read_bytes()).hexdigest()==v for n,v in row.get('manifests',{}).items()):continue
+   if row.get('workspaces'):
+    for base,dirs,_ in os.walk(deps):
+     if 'node_modules' in dirs:
+      dest=p/pathlib.Path(base).relative_to(deps)
+      if dest.is_dir():shutil.copytree(pathlib.Path(base)/'node_modules',dest/'node_modules',symlinks=True)
+      dirs.remove('node_modules')
+   else:(p/'node_modules').symlink_to(deps/'node_modules',target_is_directory=True)
    break
 r=subprocess.run(ARGV,cwd=p,stdin=subprocess.DEVNULL,shell=False)
 raise SystemExit(r.returncode)

@@ -417,7 +417,7 @@ mod study_impl {
     ) -> Result<CommandReceipt, String> {
         if crate::builtin_check::supported(&row.argv) {
             check_execution(cancel,deadline)?;
-            return crate::builtin_check::run(&row.argv,paths);
+            return crate::builtin_check::run(&row.argv, &row.cwd, paths);
         }
         if std::env::var_os("SKY_STANDALONE_OCI").is_some() {
             return crate::container_engine::execute(row, paths, cancel, deadline);

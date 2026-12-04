@@ -472,15 +472,22 @@ def init(sky, args):
                      'Restart/reload the trusted project in the client, then call sky_policy. Client loading is not yet verified.')}
 
 
-def doctor(sky, args):
+def doctor(sky, args, *, removing=False):
     project = Path(args.project).resolve(strict=True)
     owned = project / '.sky-agent'
     receipt = sky.read(ordinary(owned / 'INSTALL.json'))
     policy = sky.read(ordinary(owned / 'policy.json'))
-    if receipt['project'] != str(project) or receipt['policy_sha256'] != sha(owned / 'policy.json') or receipt['agents_sha256'] != sha(ordinary(project / 'AGENTS.md')):
+    if receipt['project'] != str(project) or receipt['policy_sha256'] != sha(owned / 'policy.json'):
         raise ValueError('Project policy or instructions changed')
-    if receipt['codex_config_sha256'] is not None and sha(ordinary(project / '.codex/config.toml')) != receipt['codex_config_sha256']:
-        raise ValueError('Client configuration changed')
+    for target, installed, original, error in [
+        (project/'AGENTS.md', receipt['agents_sha256'], receipt['agents_original_sha256'], 'Project policy or instructions changed'),
+        (project/'.codex/config.toml', receipt['codex_config_sha256'], receipt['config_original_sha256'], 'Client configuration changed'),
+    ]:
+        if installed is None:
+            continue
+        actual = sha(ordinary(target)) if os.path.lexists(target) else None
+        if actual != installed and not (removing and actual == original):
+            raise ValueError(error)
     for name, field in [('AGENTS.original','agents_original_sha256'),('config.original','config_original_sha256')]:
         if receipt[field] is not None and sha(ordinary(owned / name)) != receipt[field]:
             raise ValueError('Original-file backup changed; refusing restoration')
@@ -491,7 +498,7 @@ def doctor(sky, args):
 
 
 def remove(sky, args):
-    doctor(sky, args)
+    doctor(sky, args, removing=True)
     project = Path(args.project).resolve(strict=True)
     owned = project / '.sky-agent'
     r = sky.read(owned / 'INSTALL.json')
@@ -504,9 +511,15 @@ def remove(sky, args):
         if target.name == 'config.toml' and r['codex_config_sha256'] is None:
             continue
         if existed:
-            target.write_bytes(ordinary(owned / backup).read_bytes())
+            data = ordinary(owned / backup).read_bytes()
+            if ordinary(target).read_bytes() != data:
+                tmp = stage(target, data, target.stat().st_mode & 0o777)
+                try:
+                    os.replace(tmp, target)
+                finally:
+                    tmp.unlink(missing_ok=True)
         else:
-            target.unlink()
+            target.unlink(missing_ok=True)
     if r['created_codex_directory'] and (project / '.codex').is_dir() and not any((project / '.codex').iterdir()):
         (project / '.codex').rmdir()
     for x in owned.iterdir():

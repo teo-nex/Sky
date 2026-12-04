@@ -389,7 +389,7 @@ fn help_text(command: &str) -> &'static str {
         "setup" => r#"usage: sky-rs setup [-h] [--base DIR] [--engine ENGINE] [model options]
 
 Configure a fresh installation. On Linux and Windows choose --engine docker or
---engine podman with --image REPOSITORY@sha256:DIGEST; --engine host is an
+--engine podman for external Windows checks (host supports only sky-file-check). Use --image REPOSITORY@sha256:DIGEST; --engine host is an
 explicit unsandboxed opt-in for trusted checks only. On macOS the native sandbox
 is the default, or use --native-sandbox.
 

@@ -194,12 +194,21 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         } else {
             "package.json"
         };
-        util::write_new(
-            &out.join("project.sha256"),
-            format!("{}  {lock}\n", files[lock].sha256).as_bytes(),
-            0o600,
-        )?;
-        dockerfile.push_str("RUN mkdir -p /opt/sky/node-deps/project && cp package*.json /opt/sky/node-deps/project/\nWORKDIR /opt/sky/node-deps/project\n");
+        let manifest_dir = out.join("node-manifests");
+        util::ensure_dir(&manifest_dir, 0o700)?;
+        let mut digests = String::new();
+        for (name, snap) in files {
+            if name != lock && name != "package.json" && !name.ends_with("/package.json") { continue; }
+            let destination = manifest_dir.join(name);
+            util::ensure_dir(destination.parent().ok_or("Invalid manifest location")?, 0o700)?;
+            util::write_new(&destination, &snap.bytes, 0o644)?;
+            digests.push_str(&format!("{}  {name}\n", snap.sha256));
+        }
+        let manifest = std::str::from_utf8(&files["package.json"].bytes).map_err(|_| "Invalid package.json")?;
+        let workspaces = sky::json::parse(manifest).map_err(|_| "Invalid package.json")?.get("workspaces").is_some();
+        util::write_new(&out.join("project.sha256"), digests.as_bytes(), 0o600)?;
+        dockerfile.push_str("COPY node-manifests /opt/sky/node-deps/project\nWORKDIR /opt/sky/node-deps/project\n");
+        if workspaces { dockerfile.push_str("RUN touch /opt/sky/node-deps/workspaces\n"); }
         let install = if lock == "package.json" {
             "npm install --package-lock=true"
         } else {

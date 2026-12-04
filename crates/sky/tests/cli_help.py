@@ -9,6 +9,11 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--binary', required=True, type=Path)
 parser.add_argument('--output', required=True, type=Path)
 args = parser.parse_args()
+import tomllib
+crate = Path(__file__).resolve().parents[1]
+version = tomllib.loads((crate / 'Cargo.toml').read_text())['package']['version']
+for doc in ['README.md', 'docs/PLATFORMS.md']:
+    assert (crate.parents[1] / doc).is_file()
 binary = args.binary.resolve(strict=True)
 assert not args.output.exists()
 rows = []
@@ -33,13 +38,13 @@ with tempfile.TemporaryDirectory(prefix='sky-help-') as directory:
         help_outputs.append(result.stdout)
         for required in ['Sky by NEXCORE', 'Created by Teo', '0.1.0', 'Usage',
                          'contract', 'model', 'tools', 'plan', '--native-profile',
-                         '--deliver-native', 'docs/QUICKSTART.md']:
+                         '--deliver-native', 'README.md', 'docs/PLATFORMS.md']:
             assert required in result.stdout, required
     assert len(set(help_outputs)) == 1
     for flag in ['--version', '-V']:
         result = call([flag])
         assert result.returncode == 0
-        assert result.stdout == 'Sky by NEXCORE · Created by Teo 0.1.0-rc.1\n'
+        assert result.stdout == f'Sky by NEXCORE · Created by Teo {version}\n'
     for argv in [[], ['--help','extra'], ['-h','extra'], ['help','extra'],
                  ['unknown'], ['contract','--help'], ['tools','--help']]:
         result = call(argv)

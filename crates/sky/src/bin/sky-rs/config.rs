@@ -395,6 +395,9 @@ fn setup_with_catalog(
                 return Err("Python path must fit on one line".into());
             }
             let path = std::path::absolute(value).map_err(|e| format!("Invalid Python path {value}: {e}"))?;
+            if native && path.parent().and_then(Path::parent).is_some_and(|p| p.join("pyvenv.cfg").is_file()) {
+                return Err("The native sandbox cannot access a virtual environment. Select a system interpreter or a pinned container image.".into());
+            }
             Some(sky::command::checked_python(&path)?.to_owned())
         }
         None => engine::find_executable("python3")

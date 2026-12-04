@@ -16,6 +16,7 @@ def main():
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--feature-disabled', action='store_true')
+    parser.add_argument('--advertised-sha', action='store_true', help='Profile exposes the compatibility SHA field in the schema')
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     assert not args.output.exists()
@@ -86,7 +87,7 @@ def main():
                         changes = [t['function'] for t in tools if t['function']['name'] in ['edit', 'code_change']]
                         assert len(changes) == 1, tools
                         advertised = 'sha256' in changes[0]['parameters']['properties']
-                        assert advertised == (not args.feature_disabled), changes[0]
+                        assert advertised == args.advertised_sha, changes[0]
                     else:
                         previous_tool, _, expected_code, expected_bytes = steps[step - 1]
                         replies = [m['content'] for m in body['messages']

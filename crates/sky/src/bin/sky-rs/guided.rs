@@ -846,6 +846,9 @@ fn connect_direct_scope(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
 
 fn connect_impl(base: &Path, opts: &Opts, console: &mut Console<'_>) -> Result<JsonValue, FlowError> {
     if opts.one("policy").is_some() {
+        if opts.one("project").is_some() || explicit_scope(opts) || !opts.all("read").is_empty() || !opts.all("check-input").is_empty() {
+            return Err(FlowError::Failed("Choose either --policy or a project scope".into()));
+        }
         return connect_policy(base, opts).map_err(FlowError::Failed);
     }
     if explicit_scope(opts) {

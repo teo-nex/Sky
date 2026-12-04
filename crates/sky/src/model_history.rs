@@ -250,6 +250,14 @@ fn tool_message_bytes(item: &JsonValue) -> Result<usize, &'static str> {
 }
 
 pub fn validate_initial(messages: &JsonValue, max_bytes: usize) -> Result<(), &'static str> {
+    validate_prefix(messages, max_bytes, 64)
+}
+
+pub(crate) fn validate_compiled(messages: &JsonValue, max_bytes: usize) -> Result<(), &'static str> {
+    validate_prefix(messages, max_bytes, 66)
+}
+
+fn validate_prefix(messages: &JsonValue, max_bytes: usize, max_messages: usize) -> Result<(), &'static str> {
     if max_bytes < 1 || max_bytes > MAX_HISTORY_BYTES {
         return Err(INVALID_ARGUMENT);
     }
@@ -259,7 +267,7 @@ pub fn validate_initial(messages: &JsonValue, max_bytes: usize) -> Result<(), &'
         None => return Err(INVALID_ARGUMENT),
     };
 
-    if arr.is_empty() || arr.len() > 64 {
+    if arr.is_empty() || arr.len() > max_messages {
         return Err(INVALID_ARGUMENT);
     }
 
@@ -433,7 +441,7 @@ pub fn validate_resume_layout(
             }
 
             idx += 1;
-            if idx > 64 {
+            if idx > 66 {
                 return Err(INVALID_ARGUMENT);
             }
         } else {
@@ -442,7 +450,7 @@ pub fn validate_resume_layout(
     }
 
     let prefix_len = idx;
-    if prefix_len < 1 || prefix_len > 64 {
+    if prefix_len < 1 || prefix_len > 66 {
         return Err(INVALID_ARGUMENT);
     }
 

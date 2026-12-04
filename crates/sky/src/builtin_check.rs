@@ -14,13 +14,14 @@ pub fn supported(argv: &[String]) -> bool {
     }
 }
 
-pub(crate) fn run(argv: &[String], paths: &CommandPaths) -> Result<CommandReceipt, String> {
+pub(crate) fn run(argv: &[String], cwd: &str, paths: &CommandPaths) -> Result<CommandReceipt, String> {
     let start = Instant::now();
     if !supported(argv) {
         return Err("Invalid built-in file check".into());
     }
+    let relative = if cwd == "." { argv[2].clone() } else { format!("{cwd}/{}", argv[2]) };
     let snap = Root::open(&paths.workspace)?
-        .read(&argv[2], crate::candidate_delivery::MAX_FILE as usize)?;
+        .read(&relative, crate::candidate_delivery::MAX_FILE as usize)?;
     let ok = snap.is_some_and(|file| {
         if argv[1] == "markdown" {
             std::str::from_utf8(&file.bytes)
@@ -85,8 +86,15 @@ mod tests {
                 "answer.md".into(),
                 hash,
             ];
-            assert_eq!(run(&argv, &paths).unwrap().exit_code, Some(exit));
+            assert_eq!(run(&argv, ".", &paths).unwrap().exit_code, Some(exit));
         }
+        let argv = ["sky-file-check", "markdown", "answer.md"].map(str::to_owned);
+        fs::create_dir(root.join("nested")).unwrap();
+        fs::write(root.join("nested/answer.md"), b"").unwrap();
+        assert_eq!(run(&argv, "nested", &paths).unwrap().exit_code, Some(1));
+        fs::remove_file(root.join("answer.md")).unwrap();
+        fs::write(root.join("nested/answer.md"), b"nested").unwrap();
+        assert_eq!(run(&argv, "nested", &paths).unwrap().exit_code, Some(0));
         fs::remove_dir_all(root).unwrap();
     }
 }

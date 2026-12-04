@@ -278,6 +278,25 @@ pub fn apply(
         &plan_document(project, creates, selection, writable, receipt),
     )?;
 
+    // Publish the recovery directory entries before the first source mutation.
+    #[cfg(unix)]
+    {
+        let mut dirs = std::collections::BTreeSet::new();
+        for name in original_xattrs.keys() {
+            for subdir in ["original-xattrs", "originals"] {
+                let file = run.join(subdir).join(name);
+                if file.exists() {
+                    dirs.extend(file.ancestors().skip(1).take_while(|p| p.starts_with(run)).map(Path::to_owned));
+                }
+            }
+        }
+        dirs.insert(run.to_owned());
+        if let Some(parent) = run.parent() { dirs.insert(parent.to_owned()); }
+        for dir in dirs.iter().rev() {
+            fs::File::open(dir).and_then(|f| f.sync_all()).map_err(|e| format!("Cannot sync recovery directory {}: {e}",dir.display()))?;
+        }
+    }
+
     // Match beta/sky.py: immediately before publication, repeat a complete
     // content+mode comparison of the original selection. A later post-write
     // pass below closes the remaining multi-file publication window.

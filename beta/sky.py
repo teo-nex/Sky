@@ -203,6 +203,8 @@ def setup(a):
             raise ValueError('--native-sandbox cannot be combined with container image settings')
         with tempfile.TemporaryDirectory(prefix='native-probe-', dir=BASE) as probe:
             probe_native_sandbox(Path(probe).resolve())
+        if not (BASE/'python/bin/python3').is_file() and not os.access('/usr/bin/python3', os.X_OK):
+            raise ValueError('Native Python checks require the bundled runtime or /usr/bin/python3')
         config['check_backend'] = 'macos-seatbelt'
         timing = {'engine_probe': 0, 'image_download': None,
                   'account': configure_chatgpt(a, config) if chatgpt else None,
@@ -992,6 +994,8 @@ def run_task(a, journal):
     if native:
         ephemeral['SKY_NATIVE_SANDBOX'] = '1'
         ephemeral['SKY_NATIVE_PYTHON'] = str(Path(sys.executable).resolve())
+        if not (BASE/'python/bin/python3').is_file():
+            ephemeral['SKY_STANDALONE_PYTHON'] = '/usr/bin/python3'
     if (chatgpt or custom_remote) and a.stdio:
         raise ValueError('This provider installation uses its own local model transport.')
     if native:
@@ -1175,7 +1179,7 @@ def uninstall(a):
     manifest=verify();install=read(BASE/'INSTALL.json')
     if install['prefix']!=str(BASE) or BASE==Path.home() or len(BASE.parts)<3:raise ValueError('Invalid installation ownership marker')
     allowed=set(manifest['files'])|{'MANIFEST.json','INSTALL.json','config.json','runtime/profile.json','runtime/python.path','runtime/engine.json','runtime/docker.path','.setup-guard','auth/chatgpt.json','auth/host-id','auth/session.lock'}
-    unexpected=[p.relative_to(BASE).as_posix() for p in BASE.rglob('*') if p.is_file() and p.relative_to(BASE).as_posix() not in allowed and 'runs' not in p.relative_to(BASE).parts]
+    unexpected=[p.relative_to(BASE).as_posix() for p in BASE.rglob('*') if (p.is_file() or p.is_symlink()) and p.relative_to(BASE).as_posix() not in allowed and p.relative_to(BASE).parts[0] != 'runs']
     if unexpected:raise ValueError('Unrecognized files prevent uninstall: '+repr(unexpected[:5]))
     runs=BASE/'runs'
     if runs.exists() and any(runs.iterdir()) and not a.purge:raise ValueError('Run artifacts exist. Archive them, then use uninstall --yes --purge.')

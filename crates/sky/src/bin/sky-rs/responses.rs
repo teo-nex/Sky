@@ -443,89 +443,61 @@ impl Conversation {
         if response.status != 200 {
             return Err(response.status);
         }
-        let mut total = 0usize;
-        let mut line = Vec::new();
-        let mut event = Vec::new();
+        let mut decoder = sky::sse::Decoder::with_limits(MAX_WIRE, MAX_WIRE);
         while let Some(chunk) = response.read_chunk().map_err(|e| super::net::classify(&e).status())? {
-            total += chunk.len();
-            if total > MAX_WIRE {
-                return Err(502);
-            }
-            let mut offset = 0usize;
-            loop {
-                let newline = chunk[offset..].iter().position(|b| *b == b'\n');
-                let Some(pos) = newline else {
-                    line.extend_from_slice(&chunk[offset..]);
-                    break;
-                };
-                line.extend_from_slice(&chunk[offset..offset + pos]);
-                offset += pos + 1;
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-                if let Some(data) = line.strip_prefix(b"data:") {
-                    event.extend_from_slice(data);
-                    event.push(b'\n');
-                } else if line.is_empty() && !event.is_empty() {
-                    let msg: JsonValue = json::parse_control(
-                        std::str::from_utf8(&event).map_err(|_| 502u16)?,
-                    )
-                    .map_err(|_| 502u16)?;
-                    event.clear();
-                    let result = msg.get("response").cloned().unwrap_or(JsonValue::Null);
-                    let kind = msg.get("type").and_then(JsonValue::as_str);
-                    if matches!(kind, Some("response.completed" | "response.failed" | "response.incomplete" | "response.cancelled" | "error")) {
-                        if let Some(raw) = result.get("usage") {
-                            *usage = sky::usage::Counts::from_provider(raw);
-                        }
+            for event in decoder.push(&chunk).map_err(|_| 502u16)? {
+                let msg = json::parse_control(&event.data).map_err(|_| 502u16)?;
+                let result = msg.get("response").cloned().unwrap_or(JsonValue::Null);
+                let kind = msg.get("type").and_then(JsonValue::as_str);
+                if matches!(kind, Some("response.completed" | "response.failed" | "response.incomplete" | "response.cancelled" | "error")) {
+                    if let Some(raw) = result.get("usage") {
+                        *usage = sky::usage::Counts::from_provider(raw);
                     }
-                    let length = match kind {
-                        Some("response.completed")
-                            if result.get("status").and_then(JsonValue::as_str) == Some("completed") =>
-                        {
-                            false
-                        }
-                        Some("response.incomplete")
-                            if result
-                                .get("incomplete_details")
-                                .and_then(|v| v.get("reason"))
-                                .and_then(JsonValue::as_str)
-                                == Some("max_output_tokens") =>
-                        {
-                            true
-                        }
-                        Some(
-                            "error"
-                            | "response.failed"
-                            | "response.cancelled"
-                            | "response.incomplete"
-                            | "response.completed",
-                        ) => {
-                            let code = result
-                                .get("error")
-                                .and_then(|v| v.get("code"))
-                                .and_then(JsonValue::as_str)
-                                .or_else(|| {
-                                    msg.get("error")
-                                        .and_then(|v| v.get("code"))
-                                        .and_then(JsonValue::as_str)
-                                })
-                                .or_else(|| msg.get("code").and_then(JsonValue::as_str));
-                            return Err(match code {
-                                Some("subscription_sharing_usage_limit_exceeded") => 429,
-                                Some("subscription_sharing_usage_unavailable") => 403,
-                                _ => 502,
-                            });
-                        }
-                        _ => {
-                            line.clear();
-                            continue;
-                        }
-                    };
-                    let out = self.completion(&result, length, history, key)?;
-                    return Ok((200, out));
                 }
-                line.clear();
+                let length = match kind {
+                    Some("response.completed")
+                        if result.get("status").and_then(JsonValue::as_str) == Some("completed") =>
+                    {
+                        false
+                    }
+                    Some("response.incomplete")
+                        if result
+                            .get("incomplete_details")
+                            .and_then(|v| v.get("reason"))
+                            .and_then(JsonValue::as_str)
+                            == Some("max_output_tokens") =>
+                    {
+                        true
+                    }
+                    Some(
+                        "error"
+                        | "response.failed"
+                        | "response.cancelled"
+                        | "response.incomplete"
+                        | "response.completed",
+                    ) => {
+                        let code = result
+                            .get("error")
+                            .and_then(|v| v.get("code"))
+                            .and_then(JsonValue::as_str)
+                            .or_else(|| {
+                                msg.get("error")
+                                    .and_then(|v| v.get("code"))
+                                    .and_then(JsonValue::as_str)
+                            })
+                            .or_else(|| msg.get("code").and_then(JsonValue::as_str));
+                        return Err(match code {
+                            Some("subscription_sharing_usage_limit_exceeded") => 429,
+                            Some("subscription_sharing_usage_unavailable") => 403,
+                            _ => 502,
+                        });
+                    }
+                    _ => {
+                        continue;
+                    }
+                };
+                let out = self.completion(&result, length, history, key)?;
+                return Ok((200, out));
             }
         }
         Err(502)

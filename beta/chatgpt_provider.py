@@ -78,6 +78,8 @@ def make_request(payload, model, reasoning):
         tools.append({"type": "function", **tool["function"], "strict": False})
     body = {"model": model, "input": inputs, "stream": True, "store": False,
             "include": ["reasoning.encrypted_content"]}
+    if "max_tokens" in payload:
+        body["max_output_tokens"] = payload["max_tokens"]
     if tools:
         body["tools"] = [{"type": "namespace", "name": NAMESPACE,
                           "description": "Tools governed by the Sky task contract.", "tools": tools}]

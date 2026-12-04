@@ -2387,7 +2387,7 @@ fn handle_tool_call(
     args: &JsonValue,
 ) -> Result<JsonValue, String> {
     let mut guard = shared.0.lock().unwrap();
-    ensure_call_policy(&mut guard, matches!(name, "sky_run" | "sky_run_plan"))?;
+    ensure_call_policy(&mut guard, matches!(name, "sky_run" | "sky_run_plan" | "sky_submit"))?;
     let install = guard.policy.installation.clone();
     let handoff = guard.policy.raw.get("handoff_only").and_then(JsonValue::as_bool) == Some(true);
     let feedback = guard.policy.raw.get("parent_feedback").and_then(JsonValue::as_bool) == Some(true);

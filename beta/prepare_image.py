@@ -38,8 +38,14 @@ def main(a):
     if 'package.json' in files:
         lock='package-lock.json' if 'package-lock.json' in files else 'package.json'
         if lock=='package.json' and not a.allow_unlocked:raise ValueError('npm requires package-lock.json, or explicit --allow-unlocked (generated lock remains in image)')
-        rows=[{'lockfile':lock,'sha256':inputs[lock],'directory':'project'}]
-        lines+=['RUN mkdir -p /opt/sky/node-deps/project && cp package*.json /opt/sky/node-deps/project/','WORKDIR /opt/sky/node-deps/project']
+        manifests = {n: inputs[n] for n in files if n in (lock, 'package.json') or n.endswith('/package.json')}
+        workspace = 'workspaces' in json.loads((src/'package.json').read_bytes())
+        for name in manifests:
+            target = out/'node-manifests'/name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src/name, target)
+        rows=[{'lockfile':lock,'sha256':inputs[lock],'directory':'project','manifests':manifests,'workspaces':workspace}]
+        lines+=['COPY node-manifests /opt/sky/node-deps/project','WORKDIR /opt/sky/node-deps/project']
         install='npm ci' if lock=='package-lock.json' else 'npm install --package-lock=true'
         if a.legacy_peer_deps:install+=' --legacy-peer-deps'
         lines+=['RUN '+install+' --ignore-scripts --no-audit --no-fund','COPY node-manifest.json /opt/sky/node-deps/MANIFEST.json','WORKDIR /opt/sky/dependency-source']

@@ -109,15 +109,27 @@ class TransportReader(io.RawIOBase):
         super().close()
 
 
+def cached_receipt(job, name, commit):
+    marker = job / name / "receipt.json"
+    evidence = marker.with_name("evidence.tar.gz")
+    try:
+        receipt = json.loads(marker.read_text(encoding="utf-8"))
+        if (receipt["commit"] == commit and receipt["platform"] == name
+                and evidence.stat().st_size == receipt["evidence_size"]
+                and sha256(evidence) == receipt["evidence_sha256"]):
+            return receipt
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def dispatch(name, lane, archive, commit, job):
     output = job / name
     output.mkdir(exist_ok=True)
     marker = output / "receipt.json"
-    if marker.is_file():
-        result = json.loads(marker.read_text(encoding="utf-8"))
-        if result["commit"] != commit or result["platform"] != name:
-            raise RuntimeError("Cached receipt does not match the lane")
-        return result
+    cached = cached_receipt(job, name, commit)
+    if cached is not None:
+        return cached
     args = {k: lane[k] for k in ("root", "cargo", "target", "image") if k in lane}
     args.update(platform=name, commit=commit, source_size=archive.stat().st_size,
                 source_sha256=sha256(archive))
@@ -192,13 +204,14 @@ def run(config, state, args):
     job = state / "jobs" / commit
     job.mkdir(parents=True, exist_ok=True)
     if (job / "complete.json").is_file() and not args.retry:
-        return json.loads((job / "complete.json").read_text(encoding="utf-8"))["passed"]
-    if args.retry:
-        # Keep prior evidence and only restart failed or interrupted lanes.
+        cached = [cached_receipt(job, name, commit) for name in PLATFORMS]
+        if all(r is not None for r in cached):
+            return all(r["passed"] for r in cached)
+    if args.retry or (job / "complete.json").exists():
         for name in PLATFORMS:
             lane = job / name
-            receipt = lane / "receipt.json"
-            if lane.is_dir() and (not receipt.exists() or not json.loads(receipt.read_text())["passed"]):
+            receipt = cached_receipt(job, name, commit)
+            if lane.is_dir() and (receipt is None or (args.retry and not receipt["passed"])):
                 lane.rename(job / f"{name}-attempt-{time.time_ns()}")
         (job / "complete.json").unlink(missing_ok=True)
     emit(f"Sky CI {commit}")

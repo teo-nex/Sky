@@ -218,6 +218,7 @@ impl Policy {
         let mut turn = 0;
         let mut current_reads = BTreeMap::<String, (String, usize)>::new();
         let mut last_mutation = BTreeMap::<String, usize>::new();
+        let mut compressed = BTreeMap::<String, usize>::new();
         let mut read_counts = BTreeMap::<String, usize>::new();
         for (index, message) in original.iter().enumerate() {
             if message.get("role").and_then(J::as_str) == Some("assistant") {
@@ -270,6 +271,9 @@ impl Policy {
             if name == "code_read" {
                 let reads = read_counts.entry(path.into()).or_default();
                 *reads += 1;
+                // Deduplication may have already substituted a pointer for the second
+                // read. Restore the original literal in the model-facing view.
+                if let Some(index) = compressed.remove(path) { projected[index] = original[index].clone(); }
                 if let Some(hash) = result.get("sha256").and_then(J::as_str) {
                     current_reads.insert(path.into(), (hash.into(), index));
                 }
@@ -289,6 +293,7 @@ impl Policy {
                             doc.path, doc.sha256, doc.compressed
                         );
                         if text.len() < raw.len() {
+                            compressed.insert(path.into(), index);
                             set_content(&mut projected[index], text);
                         }
                     }

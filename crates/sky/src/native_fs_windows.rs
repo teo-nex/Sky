@@ -602,6 +602,15 @@ impl Root {
         }
         Ok(())
     }
+    pub(crate) fn contains_directory_identity(&self, other: &Root) -> Result<bool, String> {
+        // Root::open already pins the entire non-reparse chain without share-delete.
+        for directory in std::iter::once(&self.fd).chain(self._ancestors.iter()) {
+            if identity(&info(directory)?) == (other.dev, other.inode) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     fn parent(&self, parts: &[&str]) -> Result<Option<(File, Vec<File>)>, String> {
         let mut current = self.fd.try_clone().map_err(|e| e.to_string())?;
         let mut pins = Vec::new();

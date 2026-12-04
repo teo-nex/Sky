@@ -162,6 +162,14 @@ def build(args, result):
                  "--binary", str(installed)],
                 source, env, job / (suite + ".log"), timeout=180,
             )
+    if result["platform"] == "windows-x86_64":
+        result["phase"] = "installed-oci-long-paths"
+        installed = job / "acceptance" / "install" / "bin" / executable
+        run_logged(
+            [sys.executable, "-E", "-s", "-B", str(source / "crates/sky/tests/container_long_paths_cli.py"),
+             "--binary", str(installed), "--image", args.image],
+            source, env, job / "container_long_paths_cli.log", timeout=180,
+        )
     result.update(version=version, archive=archive.name, archive_sha256=sha256(archive),
                   binary_sha256=digest, phase="passed")
 

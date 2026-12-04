@@ -97,13 +97,26 @@ fn next_cancel_poll_interval(current: Duration) -> Duration {
     std::cmp::min(current * 2, CANCEL_POLL_MAX)
 }
 
+fn cancel_requested(root: &Root, pinned_dev: u64, pinned_inode: u64) -> bool {
+    match root.read("cancel", 2) {
+        Ok(Some(snap)) => snap.dev != pinned_dev
+            || snap.inode != pinned_inode
+            || snap.mode & 0o777 != 0o600
+            || snap.bytes != b"0",
+        _ => true,
+    }
+}
+
 fn spawn_cancel_observer(
     watcher_root: Root,
     pinned_dev: u64,
     pinned_inode: u64,
     deadline: Option<crate::model_client::Deadline>,
 ) -> std::io::Result<(Arc<AtomicBool>, CancelObserverGuard)> {
-    let cancelled_flag = Arc::new(AtomicBool::new(false));
+    let cancelled_flag = Arc::new(AtomicBool::new(
+        deadline.is_some_and(|deadline| Instant::now() >= deadline)
+            || cancel_requested(&watcher_root, pinned_dev, pinned_inode),
+    ));
     let done_flag = Arc::new(AtomicBool::new(false));
 
     let watcher_cancel = Arc::clone(&cancelled_flag);
@@ -111,7 +124,7 @@ fn spawn_cancel_observer(
 
     let join_handle = thread::Builder::new().spawn(move || {
         let mut poll_interval = CANCEL_POLL_INITIAL;
-        while !watcher_done.load(Ordering::Acquire) {
+        while !watcher_done.load(Ordering::Acquire) && !watcher_cancel.load(Ordering::Acquire) {
             thread::park_timeout(poll_interval);
             if watcher_done.load(Ordering::Acquire) {
                 break;
@@ -120,25 +133,9 @@ fn spawn_cancel_observer(
                 watcher_cancel.store(true, Ordering::Release);
                 break;
             }
-            match watcher_root.read("cancel", 2) {
-                Ok(Some(snap)) => {
-                    if snap.dev != pinned_dev
-                        || snap.inode != pinned_inode
-                        || snap.mode & 0o777 != 0o600
-                        || snap.bytes.len() != 1
-                    {
-                        watcher_cancel.store(true, Ordering::Release);
-                        break;
-                    }
-                    if snap.bytes[0] != b'0' {
-                        watcher_cancel.store(true, Ordering::Release);
-                        break;
-                    }
-                }
-                _ => {
-                    watcher_cancel.store(true, Ordering::Release);
-                    break;
-                }
+            if cancel_requested(&watcher_root, pinned_dev, pinned_inode) {
+                watcher_cancel.store(true, Ordering::Release);
+                break;
             }
             poll_interval = next_cancel_poll_interval(poll_interval);
         }
@@ -163,6 +160,24 @@ mod cancel_observer_tests {
             interval = next_cancel_poll_interval(interval);
         }
         assert_eq!(observed, vec![10, 20, 40, 80, 160, 320, 500, 500]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancellation_recorded_during_startup_is_visible_before_observer_returns() {
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let raw = temp.to_str().unwrap().strip_prefix(r"\\?\").unwrap_or(temp.to_str().unwrap());
+        let path = std::path::PathBuf::from(raw).join(format!("sky-startup-cancel-{}-{}",
+            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&path).unwrap();
+        let root = Root::open(&path).unwrap();
+        let marker = root.create("cancel", b"0", 0o600).unwrap();
+        std::fs::write(path.join("cancel"), b"1").unwrap();
+        let (flag, guard) = spawn_cancel_observer(root, marker.dev, marker.inode, None).unwrap();
+        let observed = flag.load(Ordering::Acquire);
+        drop(guard);
+        std::fs::remove_dir_all(path).unwrap();
+        assert!(observed, "startup cancellation must gate the first model call synchronously");
     }
 }
 
@@ -213,6 +228,14 @@ pub fn run(
     let session_private = private_state::create(&root, state)
         .map_err(|e| report_startup_failure("create_private_state", &e))?;
 
+    // Publish cancellation before potentially expensive workspace preparation.
+    let cancel_initial = session_private
+        .create("cancel", &[b'0'], 0o600)
+        .map_err(|e| report_startup_failure("create_cancel_file", &e))?;
+
+    let pinned_dev = cancel_initial.dev;
+    let pinned_inode = cancel_initial.inode;
+
     let prepared_path = state.join("prepared");
     let session_path = state.join("session");
 
@@ -220,14 +243,6 @@ pub fn run(
         .map_err(|e| report_startup_failure("prepare_workspace", &e))?;
     let mut tools = Tools::open(prepared, &session_path)
         .map_err(|e| report_startup_failure("open_worker_tools", &e))?;
-
-    // 4. Cancel file setup via Root::create
-    let cancel_initial = session_private
-        .create("cancel", &[b'0'], 0o600)
-        .map_err(|e| report_startup_failure("create_cancel_file", &e))?;
-
-    let pinned_dev = cancel_initial.dev;
-    let pinned_inode = cancel_initial.inode;
 
     let (cancelled_flag, _guard) = spawn_cancel_observer(
         session_private,
@@ -934,6 +949,11 @@ fn run_native_inner(
     let project_root = Root::open(project).map_err(|_| INVALID_INPUT)?;
     let session_private = private_state::create(&project_root, state).map_err(|_| INVALID_INPUT)?;
 
+    // Publish cancellation before potentially expensive workspace preparation.
+    let cancel_initial = session_private.create("cancel", b"0", 0o600).map_err(|_| INVALID_INPUT)?;
+    let pinned_dev = cancel_initial.dev;
+    let pinned_inode = cancel_initial.inode;
+
     let prepared_path = state.join("prepared");
     let session_path = state.join("session");
 
@@ -998,13 +1018,6 @@ fn run_native_inner(
             crate::live_log::eprint_line(&format!("sky tools_open_ms {}", tools_phase.elapsed().as_millis()));
 
             // Cancel file matches default: exclusive0600 initial0, exact pinned dev/inode, backoff watcher, invalid/replaced file sets AtomicBool, CancelObserverGuard stops/joins.
-            let cancel_initial = session_private
-                .create("cancel", &[b'0'], 0o600)
-                .map_err(|_| INVALID_INPUT)?;
-
-            let pinned_dev = cancel_initial.dev;
-            let pinned_inode = cancel_initial.inode;
-
             let (cancelled_flag, _guard) = spawn_cancel_observer(
                 session_private,
                 pinned_dev,
@@ -1268,6 +1281,11 @@ pub(crate) fn run_native_prepared(
     let project_root = Root::open(project).map_err(|_| INVALID_INPUT)?;
     let session_private = private_state::create(&project_root, state).map_err(|_| INVALID_INPUT)?;
 
+    // Publish cancellation before potentially expensive workspace preparation.
+    let cancel_initial = session_private.create("cancel", b"0", 0o600).map_err(|_| INVALID_INPUT)?;
+    let pinned_dev = cancel_initial.dev;
+    let pinned_inode = cancel_initial.inode;
+
     let prepared_path = state.join("prepared");
     let session_path = state.join("session");
 
@@ -1318,13 +1336,6 @@ pub(crate) fn run_native_prepared(
                 owner.supervisor,
                 profile,
             ).map_err(|_| INVALID_INPUT)?;
-
-            let cancel_initial = session_private
-                .create("cancel", &[b'0'], 0o600)
-                .map_err(|_| INVALID_INPUT)?;
-
-            let pinned_dev = cancel_initial.dev;
-            let pinned_inode = cancel_initial.inode;
 
             let (cancelled_flag, _guard) = spawn_cancel_observer(
                 session_private,
@@ -1541,6 +1552,11 @@ fn run_native_delivery_inner(
     let project_root = Root::open(project).map_err(|_| INVALID_INPUT)?;
     let session_private = private_state::create(&project_root, state).map_err(|_| INVALID_INPUT)?;
 
+    // Publish cancellation before potentially expensive workspace preparation.
+    let cancel_initial = session_private.create("cancel", b"0", 0o600).map_err(|_| INVALID_INPUT)?;
+    let pinned_dev = cancel_initial.dev;
+    let pinned_inode = cancel_initial.inode;
+
     let prepared_path = state.join("prepared");
     let session_path = state.join("session");
 
@@ -1600,13 +1616,6 @@ fn run_native_delivery_inner(
                 owner.supervisor,
                 profile,
             ).map_err(|_| INVALID_INPUT)?;
-
-            let cancel_initial = session_private
-                .create("cancel", &[b'0'], 0o600)
-                .map_err(|_| INVALID_INPUT)?;
-
-            let pinned_dev = cancel_initial.dev;
-            let pinned_inode = cancel_initial.inode;
 
             let requested_deadline = crate::model_client::Deadline::after_millis(request.timeout_ms)
                 .ok_or(INVALID_INPUT)?;

@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "platform": "windows-x86_64",
+  "build_profile": "debug",
+  "base_commit": "3efc3e43222f6f7ca8f2ce62f865c14d95cde648",
+  "rust_changes_through": "3fc4c79",
+  "provider": "synthetic local fixture; no live provider calls",
+  "engine": "Docker",
+  "pinned_image": "sha256:47f36929d95852c8aa959380eeeea761ba7411ebe793d090da4cd518ac3af237",
+  "tests": {
+    "library_passed": 387,
+    "windows_filesystem_passed": 8,
+    "cli_passed": 126,
+    "excluded_test": "responses_sse_formats: intermittent loopback 502 also reproduced on unchanged base"
+  },
+  "large_tree": {
+    "package_files": 1366,
+    "additional_fixture_inputs": 2,
+    "parent_directories": 2732,
+    "status": "DONE",
+    "seconds": 530.003,
+    "model_requests": 4,
+    "receipt_verified": true,
+    "source_unchanged": true
+  },
+  "startup_cancellation": {
+    "before": {
+      "status": "CANCELLED",
+      "seconds": 40.817,
+      "model_requests": 1,
+      "receipt_verified": false,
+      "source_unchanged": true
+    },
+    "after": {
+      "status": "CANCELLED",
+      "seconds": 35.803,
+      "model_requests": 0,
+      "receipt_verified": false,
+      "source_unchanged": true
+    }
+  },
+  "directory_allocation_probe": {
+    "children": 128,
+    "parent_depth": 12,
+    "before_ms": 1605,
+    "after_ms": 496,
+    "scope": "Operation-only observation; not an overall product speedup"
+  },
+  "repetitions": {
+    "package_files": 128,
+    "parent_directories": 256,
+    "order": "before/after, after/before, before/after; sequential",
+    "samples": [
+      {
+        "round": 1,
+        "variant": "before",
+        "seconds": 50.188,
+        "startup_seconds": 15.055,
+        "receipt_sha256": "0c778dc1a4b1d55010e61ab6049e941f9538c404a96088e078f74345cda48bc6"
+      },
+      {
+        "round": 1,
+        "variant": "after",
+        "seconds": 50.906,
+        "startup_seconds": 15.651,
+        "receipt_sha256": "0c778dc1a4b1d55010e61ab6049e941f9538c404a96088e078f74345cda48bc6"
+      },
+      {
+        "round": 2,
+        "variant": "after",
+        "seconds": 49.173,
+        "startup_seconds": 15.46,
+        "receipt_sha256": "0c778dc1a4b1d55010e61ab6049e941f9538c404a96088e078f74345cda48bc6"
+      },
+      {
+        "round": 2,
+        "variant": "before",
+        "seconds": 51.477,
+        "startup_seconds": 15.633,
+        "receipt_sha256": "0c778dc1a4b1d55010e61ab6049e941f9538c404a96088e078f74345cda48bc6"
+      },
+      {
+        "round": 3,
+        "variant": "before",
+        "seconds": 53.786,
+        "startup_seconds": 17.793,
+        "receipt_sha256": "0c778dc1a4b1d55010e61ab6049e941f9538c404a96088e078f74345cda48bc6"
+      },
+      {
+        "round": 3,
+        "variant": "after",
+        "seconds": 52.964,
+        "startup_seconds": 14.352,
+        "receipt_sha256": "0c778dc1a4b1d55010e61ab6049e941f9538c404a96088e078f74345cda48bc6"
+      }
+    ],
+    "medians": {
+      "before": {
+        "seconds": 51.477,
+        "startup_seconds": 15.633
+      },
+      "after": {
+        "seconds": 50.906,
+        "startup_seconds": 15.46
+      }
+    },
+    "interpretation": "No reliable material end-to-end speedup established by these three samples per build. Timing is from debug builds, not release binaries."
+  },
+  "limits": [
+    "Windows local qualification only; Linux and macOS not run",
+    "Repeated debug timing does not establish a material overall speedup",
+    "Synthetic fixture and one separate live-model smoke are distinct evidence",
+    "No globally first-ever discovery claim",
+    "Cancellation gates model access but does not promise immediate interruption of preparation"
+  ],
+  "release_qualification": {
+    "build_profile": "release",
+    "source_commit": "3fc4c795a2bf2d3881eceedf5877612254592948",
+    "binary_sha256": "b15ca586e57b1a2689d70b02f3ea451eb009f8a48005ec63ad0c5580e8a443c8",
+    "installed_docker_regressions": "passed: long paths and cancellation during preparation",
+    "provider": "live local OpenAI-compatible gateway",
+    "model": "cxa/gpt-6-luna",
+    "status": "DONE",
+    "seconds": 143.082,
+    "model_requests": 5,
+    "input_tokens": 16258,
+    "output_tokens": 236,
+    "receipt_verified": true,
+    "source_unchanged": true
+  }
+}

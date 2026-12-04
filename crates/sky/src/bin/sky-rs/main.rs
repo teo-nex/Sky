@@ -89,6 +89,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "engine-endpoint",
                 "reasoning-effort",
                 "model-turn-seconds",
+                "max-output-tokens",
                 "python",
             ],
             positional_run: false,
@@ -408,6 +409,8 @@ model options:
   --key-env NAME               environment variable containing the API key
   --reasoning-effort LEVEL     fixed reasoning effort (default: high)
   --model-turn-seconds 30..900 ChatGPT turn budget; requires --chatgpt
+  --max-output-tokens N        output budget per model response (default 12000,
+                               max 64000); reasoning is charged against it
 
 engine options:
   --pull-image                 pull the immutable image

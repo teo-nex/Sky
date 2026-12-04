@@ -201,6 +201,27 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
         })
         .to_string();
     let reasoning_effort = opts.one("reasoning-effort").unwrap_or("high").to_string();
+    // The output ceiling is what a single model response may spend. A reasoning
+    // model charges its thinking against this same budget, so a low default
+    // silently starves tasks that need to emit a large file: the reply is cut at
+    // `finish_reason: length` and the run ends as OUTPUT_LIMIT even though the
+    // model was producing valid work. Keep the historical default but let an
+    // operator raise it, bounded by the same ceiling the config parser enforces.
+    let max_output_tokens = match opts.one("max-output-tokens") {
+        Some(text) => {
+            let value: u64 = text
+                .parse()
+                .map_err(|_| "max output tokens must be an integer")?;
+            if !(1..=sky::model_client::MAX_OUTPUT_TOKENS_CEILING).contains(&value) {
+                return Err(format!(
+                    "--max-output-tokens must be between 1 and {}",
+                    sky::model_client::MAX_OUTPUT_TOKENS_CEILING
+                ));
+            }
+            value
+        }
+        None => 12000,
+    };
     let turn_seconds = match opts.one("model-turn-seconds") {
         Some(_) if !opts.flag("chatgpt") => {
             return Err("--model-turn-seconds requires --chatgpt".into());
@@ -221,7 +242,7 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
         model,
         model_source: "config",
         api_key_env,
-        max_output_tokens: 12000,
+        max_output_tokens,
         reasoning_effort,
         omit_none_effort: false,
     };

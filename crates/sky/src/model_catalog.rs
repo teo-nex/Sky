@@ -152,7 +152,7 @@ pub fn parse(text: &str) -> Result<Catalog, &'static str> {
             Ok(n) => n,
             Err(_) => return Err(INVALID_CATALOG),
         };
-        if !(1..=12000).contains(&max_tokens_num) {
+        if !(1..=crate::model_client::MAX_OUTPUT_TOKENS_CEILING as i64).contains(&max_tokens_num) {
             return Err(INVALID_CATALOG);
         }
 

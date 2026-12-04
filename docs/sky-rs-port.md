@@ -4,7 +4,7 @@
 
 ## Build and install
 
-Get the [Beta 4.8.8 packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.8) or open the [Latest release](https://github.com/teo-nex/Sky/releases/latest). Choose your OS, compare the archive digest with that release’s `SHA256SUMS`, then extract it. Run `./sky-rs install --prefix "$HOME/.sky-native"` (on Windows PowerShell, `.\sky-rs.exe install --prefix "$env:USERPROFILE\.sky-native"`).
+Get the [Beta 4.8.9 packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.9) or open the [Latest release](https://github.com/teo-nex/Sky/releases/latest). Choose your OS, compare the archive digest with that release’s `SHA256SUMS`, then extract it. Run `./sky-rs install --prefix "$HOME/.sky-native"` (on Windows PowerShell, `.\sky-rs.exe install --prefix "$env:USERPROFILE\.sky-native"`).
 
 To build from source, use a current stable Rust toolchain:
 

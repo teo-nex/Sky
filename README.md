@@ -4,7 +4,9 @@
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
 
-**Download Sky Beta 4.8.8** for macOS Apple Silicon, Windows x64 or Linux x64. Verify the archive against the published `SHA256SUMS`, then follow the native installation and MCP instructions. [Release packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.8) · [Installation and MCP](docs/sky-rs-port.md).
+**Download Sky Beta 4.8.9** for macOS Apple Silicon, Windows x64 or Linux x64. Verify the archive against the published `SHA256SUMS`, then follow the native installation and MCP instructions. [Release packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.9) · [Installation and MCP](docs/sky-rs-port.md).
+
+Beta 4.8.9 recovers reported usage after an interrupted worker and records whether the ChatGPT route can be reused after repeated cache misses. Long-running workers receive budget reminders. Repeated searches reuse earlier results while they remain in context. The native CLI can verify that the tools required by a project are installed in its container image.
 
 In 4.8.8, the worker can inspect read-only binary inputs in small pages of hex bytes with offsets. This lets it identify a file format from the data in the project. A run started before setup now reports the missing setup even when disk space is low.
 

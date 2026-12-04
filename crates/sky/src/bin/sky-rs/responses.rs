@@ -28,17 +28,27 @@ pub struct Conversation {
     previous: Option<RequestPrefix>,
     retained: usize,
     cache_key: Option<String>,
+    session_id: Option<String>,
 }
 
 impl Default for Conversation {
     fn default() -> Self {
+        // The subscription transport has one conversation per worker. Do not
+        // transmit checkout paths, task text, account IDs or the bridge secret.
+        let mut bytes = [0u8; 16];
+        let session_id = sky::secutil::fill_random(&mut bytes).ok().map(|_| {
+            bytes[6] = (bytes[6] & 15) | 0x40;
+            bytes[8] = (bytes[8] & 63) | 0x80;
+            let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+            format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+        });
         Self {
             outputs: BTreeMap::new(),
             previous: None,
             retained: 0,
-            // Modern models route automatically. An operator can explicitly
-            // group requests for separate accounting or for legacy routing.
-            cache_key: std::env::var("SKY_PROMPT_CACHE_KEY").ok().filter(|s| !s.is_empty()),
+            cache_key: std::env::var("SKY_PROMPT_CACHE_KEY").ok()
+                .filter(|s| !s.is_empty()).or_else(|| session_id.clone()),
+            session_id,
         }
     }
 }
@@ -372,6 +382,9 @@ impl Conversation {
             ("model_unchanged", previous.map_or(JsonValue::Null, |p| JsonValue::Bool(p.model == model))),
             ("tools_unchanged", previous.map_or(JsonValue::Null, |p| JsonValue::Bool(p.tools == tools))),
             ("reasoning_unchanged", previous.map_or(JsonValue::Null, |p| JsonValue::Bool(p.reasoning == reasoning))),
+            ("session_id_present", JsonValue::Bool(self.session_id.is_some())),
+            ("previous_input_is_prefix", previous.map_or(JsonValue::Null, |p| JsonValue::Bool(
+                p.items.len() == matching && p.model == model && p.tools == tools && p.reasoning == reasoning))),
             ("cache_key_present", JsonValue::Bool(request.get("prompt_cache_key").is_some())),
         ]);
         self.previous = Some(RequestPrefix { ordinal, model, items, tools, reasoning });
@@ -415,6 +428,9 @@ impl Conversation {
             super::runner::run_event(path, "responses_usage", vec![
                 ("request", n(ordinal)), ("status", n(status.into())),
                 ("input_tokens", number(usage.input)), ("cached_input_tokens", number(usage.cached)),
+                ("cache_write_tokens", number(usage.writes)),
+                ("cache_write_30m_tokens", number(usage.writes_30m)),
+                ("cache_write_12h_tokens", number(usage.writes_12h)),
                 ("output_tokens", number(usage.output)), ("reasoning_tokens", number(usage.reasoning)),
                 ("usage_evidence", JsonValue::String(usage.evidence().into())),
             ]);
@@ -432,11 +448,14 @@ impl Conversation {
         deadline: Instant,
         usage: &mut sky::usage::Counts,
     ) -> Result<(u16, Vec<u8>), u16> {
-        let headers = vec![
+        let mut headers = vec![
             ("authorization".to_string(), format!("Bearer {key}")),
             ("content-type".to_string(), "application/json".to_string()),
             ("accept".to_string(), "text/event-stream".to_string()),
         ];
+        if let Some(id) = &self.session_id {
+            headers.push(("session_id".into(), id.clone()));
+        }
         let mut response = super::net::exchange_connected(
             transport, "POST", url, &headers, data, deadline, MAX_WIRE,
         ).map_err(|e| e.status())?;
@@ -531,6 +550,21 @@ mod audit_request_tests {
             ("tools", parse(r#"[{"type":"function","function":{"name":"read","parameters":{"properties":{"b":{},"a":{}},"type":"object"}}}]"#)),
             ("messages", JsonValue::Array(messages)),
         ])
+    }
+
+    #[test]
+    fn subscription_session_is_stable_across_turns_and_separate_across_workers() {
+        let first = Conversation::default();
+        let second = Conversation::default();
+        let id = first.session_id.as_ref().unwrap();
+        assert_ne!(first.session_id, second.session_id);
+        assert_eq!(id.len(), 36);
+        for task in ["first", "next"] {
+            let (request, _) = first.request(&worker(vec![object(vec![
+                ("role", JsonValue::String("user".into())), ("content", JsonValue::String(task.into()))
+            ])])).unwrap();
+            assert_eq!(request.get("prompt_cache_key").and_then(JsonValue::as_str), first.cache_key.as_deref());
+        }
     }
 
     #[test]
@@ -693,6 +727,7 @@ mod audit_request_tests {
                             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                             let head = super::super::net::read_request_head(&mut stream, 8192).unwrap();
                             assert_eq!(head.method, "POST");
+                            assert!(head.headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("session_id") && value.len() == 36));
                             count += 1;
                             stream.write_all(wire.as_bytes()).unwrap();
                         }

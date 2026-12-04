@@ -1017,6 +1017,30 @@ mod rejected_json_history_tests {
     }
 }
 
+// Two append-only reminders for long jobs. A reminder is optional: it cannot
+// displace task evidence, change the contract, or prevent a legal tool call.
+fn budget_stage(used: usize, limit: usize, minimum: usize) -> u8 {
+    if limit < minimum || limit == usize::MAX { return 0; }
+    if used >= limit - limit / 5 { 2 } else if used >= limit.div_ceil(2) { 1 } else { 0 }
+}
+
+fn append_budget_notice(history: &mut JsonValue, limits: &Limits, turns: usize, calls: usize, previous: &mut u8) {
+    let stage = budget_stage(turns, limits.max_turns, 12).max(budget_stage(calls, limits.max_tool_calls, 24));
+    if stage <= *previous { return; }
+    *previous = stage;
+    let mut remaining = Vec::new();
+    if limits.max_turns > 0 { remaining.push(format!("{} model turns", limits.max_turns.saturating_sub(turns))); }
+    if limits.max_tool_calls != usize::MAX { remaining.push(format!("{} tool calls", limits.max_tool_calls.saturating_sub(calls))); }
+    let note = JsonValue::Object(vec![
+        ("role".into(), JsonValue::String("user".into())),
+        ("content".into(), JsonValue::String(format!("Sky budget remaining: {}. Use evidence already collected. Narrow any further reads to missing facts and reserve calls to deliver and verify the requested result.", remaining.join(", ")))),
+    ]);
+    if let JsonValue::Array(items) = history { items.push(note); }
+    if canonical_json_len(history, 0, limits.max_context_bytes).is_err() {
+        if let JsonValue::Array(items) = history { items.pop(); }
+    }
+}
+
 pub fn run_with_feedback(
     client: &Client,
     messages: &JsonValue,
@@ -1027,6 +1051,7 @@ pub fn run_with_feedback(
     feedback_state: Option<&std::path::Path>,
 ) -> Outcome {
     let mut review_round = 0u64;
+    let mut budget_notice = 0;
     let deadline: Deadline = deadline.into();
     let effective_deadline = deadline.min(tools.deadline());
     tools.set_request_deadline(deadline);
@@ -1132,6 +1157,9 @@ pub fn run_with_feedback(
             ("turn".into(), JsonValue::Number((turn_idx + 1).to_string())),
             ("messages".into(), JsonValue::Number(msg_count.to_string())),
         ]);
+        if feedback_state.is_some() && remaining_tool_calls == 0 {
+            return Outcome { messages: committed, turns: turns_record, error: Some("TOOL_BUDGET_EXCEEDED".into()) };
+        }
         let turn_outcome = one_turn::run_with_tool_limit(
             client,
             &committed,
@@ -1604,6 +1632,7 @@ pub fn run_with_feedback(
                 error: Some(TURN_BUDGET_EXCEEDED.to_string()),
             };
         }
+        append_budget_notice(&mut committed, &limits, turn_idx, total_tool_calls_used, &mut budget_notice);
     }
 
     Outcome {
@@ -2890,5 +2919,30 @@ mod history_append_accounting_tests {
             Err(PROTOCOL_ERROR),
         );
         assert_eq!(restored, committed_with_items);
+    }
+}
+
+#[cfg(test)]
+mod budget_notice_tests {
+    use super::*;
+    #[test]
+    fn bounded_reminders_are_append_only_and_leave_short_runs_untouched() {
+        let mut history = json::parse(r#"[{"role":"user","content":"task"}]"#).unwrap();
+        let mut stage = 0;
+        let mut limits = Limits { max_turns: 32, max_tool_calls: 96, max_context_bytes: 4096 };
+        let original = history.clone();
+        append_budget_notice(&mut history, &limits, 5, 23, &mut stage);
+        assert_eq!(history, original);
+        append_budget_notice(&mut history, &limits, 6, 48, &mut stage);
+        let first = history.clone();
+        assert_eq!(first.as_array().unwrap().len(), 2);
+        append_budget_notice(&mut history, &limits, 9, 60, &mut stage);
+        assert_eq!(history, first);
+        append_budget_notice(&mut history, &limits, 26, 70, &mut stage);
+        assert_eq!(&history.as_array().unwrap()[..2], first.as_array().unwrap());
+        limits.max_context_bytes = 16;
+        let mut limited = original.clone();
+        append_budget_notice(&mut limited, &limits, 29, 90, &mut 0);
+        assert_eq!(limited, original);
     }
 }

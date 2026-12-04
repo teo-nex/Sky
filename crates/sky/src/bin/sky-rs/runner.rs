@@ -133,7 +133,7 @@ fn terminal_failure_result(
 ) -> JsonValue {
     let (attempts, worker_telemetry) =
         worker_observations(&run.join("stderr.log"), Some(error), |_| {});
-    let usage = worker_usage(&JsonValue::Null, attempts);
+    let usage = run_usage(run, &JsonValue::Null, attempts);
     let seconds = started.elapsed().as_secs_f64();
     let mut result = obj(vec![
         ("ok", JsonValue::Bool(false)),
@@ -197,6 +197,7 @@ fn persist_terminal_failure(run: &Path, trace: &Path, result: &JsonValue) -> Res
         "run_done",
         vec![
             ("status", result.get("status").cloned().unwrap_or_else(|| s("FAILED"))),
+            ("error_code", result.get("error_code").cloned().unwrap_or(JsonValue::Null)),
             ("submitted", JsonValue::Bool(false)),
             ("applied", JsonValue::Bool(false)),
             ("ok", JsonValue::Bool(false)),
@@ -415,6 +416,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         &trace,
         "run_start",
         vec![
+            ("version", s(VERSION)),
             ("check_backend", s(check_backend)),
             ("apply_requested", JsonValue::Bool(opts.flag("apply"))),
             ("checks", n(commands.len() as u64)),
@@ -699,7 +701,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
                 failed_checks.observe_live(event);
             }
         });
-    let usage = worker_usage(&response, attempts);
+    let usage = run_usage(&run, &response, attempts);
     let source_changed = if applied {
         JsonValue::Bool(false)
     } else {
@@ -769,7 +771,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         let directory = if applied { &project } else { &candidate };
         util::set_field(&mut result, "report", s(directory.join(report).display().to_string()));
     }
-    if let Some(code) = error_code {
+    if let Some(code) = error_code.or_else(|| apply_error.as_deref().or(error.as_deref()).and_then(|message| terminal_error_code(message.split(':').next()?))) {
         util::set_field(&mut result, "error_code", s(code));
         if code == "CHECK_BACKEND_FAILED" {
             util::set_field(
@@ -845,6 +847,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         "run_done",
         vec![
             ("status", s(status)),
+            ("error_code", result.get("error_code").cloned().unwrap_or(JsonValue::Null)),
             ("submitted", JsonValue::Bool(ok)),
             ("applied", JsonValue::Bool(applied)),
             ("ok", JsonValue::Bool(result_ok)),
@@ -1732,10 +1735,65 @@ fn worker_observations(
     (attempts, JsonValue::Object(telemetry))
 }
 
+/// Recover paid attempts when the worker terminates before delivering its
+/// final JSON. Transport and model events describe the same calls: never add
+/// the two series. A missing receipt is an unknown counter, including on 5xx.
+fn run_usage(run: &Path, response: &JsonValue, attempts: u64) -> JsonValue {
+    let primary = worker_usage(response, attempts);
+    if primary.get("state").and_then(JsonValue::as_str) == Some("complete") {
+        return primary;
+    }
+    let Ok(file) = fs::File::open(run.join("events.jsonl")) else { return primary };
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut responses = BTreeMap::new();
+    let mut worker = Vec::new();
+    let mut dispatches = 0;
+    loop {
+        line.clear();
+        // Ignore oversized, truncated and unrelated diagnostic rows.
+        use std::io::Read;
+        match reader.by_ref().take(8193).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) if !line.ends_with(b"\n") => {
+                if reader.skip_until(b'\n').is_err() { break; }
+                continue;
+            }
+            Ok(_) => {}
+        }
+        let Some(row) = std::str::from_utf8(&line).ok().and_then(|v| util::parse_json(v).ok()) else { continue };
+        match row.get("event").and_then(JsonValue::as_str) {
+            Some("model_response") => worker.push(obj(vec![("usage", row.get("usage").cloned().unwrap_or(JsonValue::Null))])),
+            Some("responses_prefix" | "responses_usage") => {
+                let Some(id) = row.get("request").and_then(JsonValue::as_u64).filter(|id| *id > 0) else { continue };
+                dispatches = dispatches.max(id);
+                if row.get("event").and_then(JsonValue::as_str) == Some("responses_usage") {
+                    responses.insert(id, obj(vec![("usage", row)]));
+                }
+            }
+            _ => {}
+        }
+    }
+    let observed = attempts.max(dispatches).max(worker.len() as u64)
+        .max(response.get("turns").and_then(JsonValue::as_array).map_or(0, |v| v.len() as u64));
+    let aggregate = |turns| worker_usage(&obj(vec![("turns", JsonValue::Array(turns))]), observed);
+    let mut best = worker_usage(response, observed);
+    // Compare independent receipts as whole series. This cannot double count
+    // attempts or combine incompatible ordinals after a transport failure.
+    let coverage = |v: &JsonValue| {
+        let count = |k| v.get("usage_counts").and_then(|c| c.get(k)).and_then(JsonValue::as_u64).unwrap_or(0);
+        (count("input_tokens").min(count("output_tokens")), count("input_tokens"), count("cached_input_tokens"))
+    };
+    for fallback in [aggregate(worker), aggregate(responses.into_values().collect())] {
+        if coverage(&fallback) > coverage(&best) { best = fallback; }
+    }
+    best
+}
+
 fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
     let turns = response.get("turns").and_then(JsonValue::as_array);
-    let mut known = [0u128; 3];
-    let mut counts = [0u64; 3];
+    let mut known = [0u128; 7];
+    let mut counts = [0u64; 7];
     let mut estimated = 0u64;
     let mut reported = 0u64;
     if let Some(turns) = turns {
@@ -1749,7 +1807,7 @@ fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
                 "reported" => reported += 1,
                 _ => (),
             }
-            let values = [normalized.input, normalized.output, normalized.cached];
+            let values = [normalized.input, normalized.output, normalized.cached, normalized.writes, normalized.writes_30m, normalized.writes_12h, normalized.reasoning];
             for (index, value) in values.into_iter().enumerate() {
                 if let Some(value) = value {
                     known[index] += u128::from(value);
@@ -1769,14 +1827,14 @@ fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
     } else {
         "unknown"
     };
-    let names = ["input_tokens", "output_tokens", "cached_input_tokens"];
+    let names = ["input_tokens", "output_tokens", "cached_input_tokens", "cache_write_tokens", "cache_write_30m_tokens", "cache_write_12h_tokens", "reasoning_tokens"];
     let mut known_rows = Vec::new();
-    for index in 0..3 {
+    for index in 0..names.len() {
         if let Some(sum) = known[index].filter(|_| counts[index] > 0) {
             known_rows.push((names[index].to_string(), n(sum)));
         }
     }
-    obj(vec![
+    let mut result = obj(vec![
         ("state", s(state)),
         ("usage_evidence", s(match (estimated > 0, reported > 0) {
             (true, true) => "mixed",
@@ -1788,24 +1846,44 @@ fn worker_usage(response: &JsonValue, observed_attempts: u64) -> JsonValue {
         ("reported_attempts", n(reported)),
         ("unknown_usage_attempts", n(attempts - estimated - reported)),
         ("observed_attempts", n(attempts)),
-        ("input_tokens", total(0).map(n).unwrap_or(JsonValue::Null)),
-        ("output_tokens", total(1).map(n).unwrap_or(JsonValue::Null)),
-        ("cached_input_tokens", total(2).map(n).unwrap_or(JsonValue::Null)),
         ("known_tokens", JsonValue::Object(known_rows)),
         (
             "usage_counts",
-            obj(vec![
-                ("input_tokens", n(counts[0])),
-                ("output_tokens", n(counts[1])),
-                ("cached_input_tokens", n(counts[2])),
-            ]),
+            JsonValue::Object(names.iter().zip(counts)
+                .map(|(key, value)| (key.to_string(), n(value))).collect()),
         ),
-    ])
+    ]);
+    for (index, key) in names.iter().enumerate() {
+        util::set_field(&mut result, key, total(index).map(n).unwrap_or(JsonValue::Null));
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_final_json_recovers_receipts_once_and_keeps_unfinished_usage_unknown() {
+        let temp = util::TempDir::new().unwrap();
+        let log = temp.path().join("events.jsonl");
+        let usage = r#"{"event":"responses_usage","request":1,"input_tokens":1200,"output_tokens":10,"cached_input_tokens":512,"cache_write_tokens":256,"cache_write_30m_tokens":256,"cache_write_12h_tokens":0,"reasoning_tokens":8,"usage_evidence":"reported"}"#;
+        fs::write(&log, format!("{usage}\n{usage}\n{{\"event\":\"responses_prefix\",\"request\":2}}\n")).unwrap();
+        let got = run_usage(temp.path(), &JsonValue::Null, 0);
+        let known = got.get("known_tokens").unwrap();
+        assert_eq!(got.get("observed_attempts"), Some(&n(2)));
+        assert_eq!(got.get("input_tokens"), Some(&JsonValue::Null));
+        assert_eq!(known.get("input_tokens"), Some(&n(1200)));
+        assert_eq!(known.get("cache_write_30m_tokens"), Some(&n(256)));
+        assert_eq!(known.get("cache_write_12h_tokens"), Some(&n(0)));
+        assert_eq!(known.get("reasoning_tokens"), Some(&n(8)));
+        assert_eq!(got.get("unknown_usage_attempts"), Some(&n(1)));
+        let direct = util::parse_json(r#"{"turns":[{"usage":{"input_tokens":1234,"output_tokens":10}}]}"#).unwrap();
+        fs::write(&log, format!("{usage}\n")).unwrap();
+        assert_eq!(run_usage(temp.path(), &direct, 1).get("input_tokens"), Some(&n(1234)));
+        fs::write(&log, "{\"event\":\"model_response\",\"usage\":{\"input_tokens\":20,\"output_tokens\":5}}\n").unwrap();
+        assert_eq!(run_usage(temp.path(), &JsonValue::Null, 2).get("known_tokens").unwrap().get("input_tokens"), Some(&n(20)));
+    }
 
     #[test]
     fn handoff_requires_an_acknowledged_matching_terminal_call() {

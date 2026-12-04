@@ -815,6 +815,7 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             Ok(code)
         }
         "run" => {
+            let _lease = sky::mcp_server::acquire_worker_lease()?;
             let outcome = runner::run(&base, opts);
             write_run_receipt(&base, &outcome);
             outcome.map(|(_, code)| code)

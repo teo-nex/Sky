@@ -431,7 +431,7 @@ struct JobEntry {
     waiting: Option<TerminalWaiter>,
     /// Native worker process owning its own terminal receipt, if one was
     /// spawned. Set for detached completion; `None` keeps server ownership.
-    worker_pid: Option<u32>,
+    worker_owned: bool,
 }
 
 struct ServerState {
@@ -1885,6 +1885,15 @@ pub fn worker_job_folder() -> Option<PathBuf> {
     status.parent().map(Path::to_path_buf)
 }
 
+/// Hold the job-specific lease through result publication, including after MCP EOF.
+pub fn acquire_worker_lease() -> Result<Option<fs::File>, String> {
+    let Some(folder) = worker_job_folder() else { return Ok(None); };
+    let lease = jobs::try_guard(&folder, "WORKER.guard")?.ok_or("Job already owned")?;
+    if folder.join("FINAL.json").exists() { return Err("Job already completed".into()); }
+    write_new_control(&folder, "WORKER.ready", b"1")?;
+    Ok(Some(lease))
+}
+
 /// Builds the final receipt object in the exact shape both sides persist.
 fn final_receipt_json(state: &str, exit_code: i32, result: &JsonValue) -> JsonValue {
     JsonValue::Object(vec![
@@ -2090,24 +2099,6 @@ fn spawn_job_thread(
                 let key_env = installation_key_env(&policy.installation);
                 match cmd.spawn() {
                     Ok(mut child) => {
-                        // A native worker owns its terminal receipt: record the
-                        // process so restart recovery can tell a live detached
-                        // worker from an interrupted one.
-                        let worker_pid = child.id();
-                        if native_worker {
-                            let _ = write_new_control(
-                                &folder,
-                                "WORKER.json",
-                                (stringify(&object(vec![(
-                                    "pid",
-                                    JsonValue::Number(worker_pid.to_string()),
-                                )])) + "\n")
-                                    .as_bytes(),
-                            );
-                            if let Some(entry) = shared.0.lock().unwrap().jobs.get_mut(&request_id) {
-                                entry.worker_pid = Some(worker_pid);
-                            }
-                        }
                         let capture = child.stderr.take().map(|stderr| {
                             spawn_stderr_capture(stderr, err_f, redaction_secrets(&key_env))
                         });
@@ -2116,6 +2107,18 @@ fn spawn_job_thread(
                             // child rejected input already; wait below still collects its receipt.
                             let _ = stdin.write_all(task.as_bytes());
                             let _ = stdin.flush();
+                        }
+                        if native_worker {
+                            while !folder.join("WORKER.ready").is_file() {
+                                if !matches!(child.try_wait(), Ok(None)) { break; }
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                            if folder.join("WORKER.ready").is_file() {
+                                if let Some(entry) = shared.0.lock().unwrap().jobs.get_mut(&request_id) {
+                                    entry.worker_owned = true;
+                                }
+                                shared.1.notify_all();
+                            }
                         }
                         let waited = child.wait();
                         let capture_error = match capture {
@@ -2248,6 +2251,9 @@ fn submit_job(
             "Task must contain 1–{MAX_TASK_CHARS} Unicode characters of nonblank text, without NUL"
         ));
     }
+    for job in guard.jobs.values_mut().filter(|j| j.worker_owned) {
+        refresh_final_from_disk(job);
+    }
     if let Some(existing) = guard.jobs.get(ident) {
         if existing.task != task {
             return Err("Request identity reused for a different task".into());
@@ -2308,7 +2314,7 @@ fn submit_job(
             status_file,
             final_receipt: None,
             waiting: None,
-            worker_pid: None,
+            worker_owned: false,
         },
     );
     guard.threads.retain(|(_, thread)| !thread.is_finished());
@@ -2672,6 +2678,33 @@ fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
         Condvar::new(),
     ));
 
+    // Restored jobs have no local wait thread. Deliver their terminal receipt to
+    // synchronous subscribers too, including when a detached worker dies.
+    let restored: Vec<_> = shared.0.lock().unwrap().jobs.values()
+        .filter(|j| j.worker_owned).map(|j| (j.request_id.clone(), j.folder.clone())).collect();
+    for (id, folder) in restored {
+        let server = Arc::clone(&shared);
+        thread::spawn(move || loop {
+            if server.0.lock().unwrap().closing { break; }
+            if let Some(receipt) = read_final(&folder) {
+                complete_job(&server, &id, &folder, receipt);
+                break;
+            }
+            if let Ok(Some(_lease)) = jobs::try_guard(&folder, "WORKER.guard") {
+                let receipt = read_final(&folder).unwrap_or_else(|| object(vec![
+                    ("state", JsonValue::String("INTERRUPTED".into())),
+                    ("error", JsonValue::String("Worker exited before saving a result".into())),
+                    ("finished_at", JsonValue::Number(epoch_seconds_lexeme())),
+                    ("usage", object(vec![("state", JsonValue::String("unknown".into()))])),
+                    ("retries", JsonValue::Number("0".into())),
+                ]));
+                complete_job(&server, &id, &folder, receipt);
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        });
+    }
+
     let stdin = io::stdin();
     let stdout: SharedOutput = Arc::new(Mutex::new(io::stdout()));
     let mut reader = io::BufReader::new(stdin.lock());
@@ -2851,7 +2884,7 @@ fn drain_on_eof(shared: &Arc<(Mutex<ServerState>, Condvar)>) {
         .filter(|job| {
             job.final_receipt.is_none()
                 && job.waiting.is_none()
-                && job.worker_pid.is_none()
+                && !job.worker_owned
         })
     {
         let _ = write_new_control(&job.folder, "CANCEL", b"1");
@@ -2861,7 +2894,7 @@ fn drain_on_eof(shared: &Arc<(Mutex<ServerState>, Condvar)>) {
     while state
         .jobs
         .values()
-        .any(|job| job.final_receipt.is_none() && job.worker_pid.is_none())
+        .any(|job| job.final_receipt.is_none() && !job.worker_owned)
     {
         state = shared.1.wait(state).unwrap();
     }
@@ -2878,7 +2911,7 @@ fn drain_on_eof(shared: &Arc<(Mutex<ServerState>, Condvar)>) {
             .unwrap()
             .jobs
             .get(&request_id)
-            .is_some_and(|job| job.worker_pid.is_some());
+            .is_some_and(|job| job.worker_owned);
         if !detached {
             let _ = handle.join();
         }
@@ -3177,7 +3210,7 @@ mod tests {
                     status_file: folder.join("status.json"),
                     final_receipt: None,
                     waiting: None,
-                    worker_pid: Some(std::process::id()),
+                    worker_owned: true,
                 },
             );
         }
@@ -3234,7 +3267,7 @@ mod tests {
                         folder,
                         final_receipt: None,
                         waiting: None,
-                        worker_pid: pid,
+                        worker_owned: pid.is_some(),
                     },
                 );
             }
@@ -3288,7 +3321,7 @@ mod tests {
             status_file: folder.join("status.json"),
             final_receipt: Some(final_receipt),
             waiting: None,
-            worker_pid: None,
+            worker_owned: false,
         };
         let value = terminal_result(&entry, folder.parent().unwrap().to_str().unwrap(), false, None);
         assert_eq!(value.get("state").and_then(JsonValue::as_str), Some("FAILED"));
@@ -3305,7 +3338,7 @@ mod tests {
         let installation = folder.parent().unwrap().to_str().unwrap();
         let mut entry = JobEntry {
             request_id: "a".into(), task: "task".into(), status_file: folder.join("status.json"),
-            folder: folder.clone(), final_receipt: None, waiting: None, worker_pid: None,
+            folder: folder.clone(), final_receipt: None, waiting: None, worker_owned: false,
         };
         for (detail, expected) in [
             (r#"{"status":"NEEDS_CONTEXT","error":"NEEDS_CONTEXT","handoff_text":"Which price?"}"#,

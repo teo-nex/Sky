@@ -12,31 +12,8 @@ fn read_record(path: &Path) -> Result<JsonValue, String> {
     parse_control(&read_control_file(path)?)
 }
 
-/// Reads the recorded native worker process of a job folder and reports its
-/// pid while that process is still alive.
 #[cfg(unix)]
-fn live_worker_pid(folder: &Path) -> Option<u32> {
-    let record = read_record(&folder.join("WORKER.json")).ok()?;
-    let pid_field = record.get("pid")?;
-    let raw = pid_field
-        .as_str()
-        .or_else(|| pid_field.as_integer_lexeme())?;
-    let raw = raw.parse::<i32>().ok()?;
-    // getpriority(PRIO_PROCESS, pid) succeeds for any live process of this
-    // user and fails with ESRCH once it is gone: a liveness probe that
-    // delivers no signal.
-    let pid = rustix::process::Pid::from_raw(raw)?;
-    rustix::process::getpriority_process(Some(pid)).ok()?;
-    Some(raw as u32)
-}
-
-#[cfg(not(unix))]
-fn live_worker_pid(_folder: &Path) -> Option<u32> {
-    None
-}
-
-#[cfg(unix)]
-fn open_guard(root: &Path) -> Result<File, String> {
+fn guard_file(root: &Path, name: &str) -> Result<File, String> {
     // Pin the already verified directory and open only the leaf with O_NOFOLLOW.
     // This matches file_updates.exclusive_lock instead of following a swapped guard.
     let held = crate::native_fs::Root::open(root)?;
@@ -46,38 +23,44 @@ fn open_guard(root: &Path) -> Result<File, String> {
         | rustix::fs::OFlags::CLOEXEC;
     let fd = rustix::fs::openat(
         &held.fd,
-        "SERVER.guard",
+        name,
         flags,
         rustix::fs::Mode::from_raw_mode(0o600),
     )
     .map_err(|err| format!("Cannot open policy guard: {err}"))?;
-    let guard = File::from(fd);
-    guard
-        .try_lock()
-        .map_err(|err| format!("Cannot lock policy: {err}"))?;
+    Ok(File::from(fd))
+}
+
+#[cfg(windows)]
+fn guard_file(root: &Path, name: &str) -> Result<File, String> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let _root = crate::native_fs::Root::open(root)?;
+    let guard = fs::OpenOptions::new().read(true).write(true).create(true)
+        .truncate(false).custom_flags(0x00200000) // FILE_FLAG_OPEN_REPARSE_POINT
+        .open(root.join(name)).map_err(|e| e.to_string())?;
+    let meta = guard.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
+        return Err("Invalid guard file".into());
+    }
     Ok(guard)
 }
 
-#[cfg(not(unix))]
-fn open_guard(root: &Path) -> Result<File, String> {
-    let guard = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join("SERVER.guard"))
-        .map_err(|err| format!("Cannot open policy guard: {err}"))?;
-    guard
-        .try_lock()
-        .map_err(|err| format!("Cannot lock policy: {err}"))?;
-    Ok(guard)
+// None means another process holds this exact job's lease. A recycled OS PID
+// can never claim ownership, and process termination releases the lock on all hosts.
+pub(super) fn try_guard(root: &Path, name: &str) -> Result<Option<File>, String> {
+    let file = guard_file(root, name)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(err)) => Err(err.to_string()),
+    }
 }
 
 pub(super) fn open(
     root: &Path,
     policy_sha: &str,
 ) -> Result<(File, BTreeMap<String, JobEntry>), String> {
-    let guard = open_guard(root)?;
+    let guard = try_guard(root, "SERVER.guard")?.ok_or("Cannot lock policy: already in use")?;
 
     let mut jobs = BTreeMap::new();
     for entry in fs::read_dir(root).map_err(|err| err.to_string())? {
@@ -106,9 +89,10 @@ pub(super) fn open(
             .and_then(JsonValue::as_str)
             .ok_or("Missing saved task")?;
         let final_path = folder.join("FINAL.json");
+        let lease = try_guard(&folder, "WORKER.guard")?;
         let receipt = if final_path.try_exists().map_err(|err| err.to_string())? {
             read_record(&final_path)?
-        } else if let Some(pid) = live_worker_pid(&folder) {
+        } else if lease.is_none() {
             // A detached native worker is still running and will persist its
             // own FINAL.json. Leave the folder untouched and expose the job as
             // running; sky_status/sky_result adopt the receipt from disk when
@@ -122,7 +106,7 @@ pub(super) fn open(
                     folder,
                     final_receipt: None,
                     waiting: None,
-                    worker_pid: Some(pid),
+                    worker_owned: true,
                 },
             );
             continue;
@@ -167,7 +151,7 @@ pub(super) fn open(
                 folder,
                 final_receipt: Some(receipt),
                 waiting: None,
-                worker_pid: None,
+                worker_owned: false,
             },
         );
     }
@@ -219,21 +203,7 @@ mod tests {
             std::process::id(),
             crate::live_log::now_ms()
         ));
-        for (name, pid) in [
-            // This test process is definitely alive.
-            ("live", std::process::id()),
-            // A child that already exited and was reaped: its pid is gone.
-            ("dead", {
-                let mut child = std::process::Command::new("/bin/sh")
-                    .arg("-c")
-                    .arg("exit 0")
-                    .spawn()
-                    .unwrap();
-                let pid = child.id();
-                child.wait().unwrap();
-                pid
-            }),
-        ] {
+        for name in ["live", "dead"] {
             let folder = root.join(format!("job-{name}"));
             fs::create_dir_all(&folder).unwrap();
             fs::write(
@@ -241,12 +211,12 @@ mod tests {
                 format!(r#"{{"request_id":"{name}","task":"test","policy_sha256":"f00"}}"#),
             )
             .unwrap();
-            fs::write(folder.join("WORKER.json"), format!("{{\"pid\":{pid}}}\n")).unwrap();
         }
+        let lease = try_guard(&root.join("job-live"), "WORKER.guard").unwrap().unwrap();
         let (guard, jobs) = open(&root, "f00").unwrap();
         let live = &jobs["live"];
         assert!(
-            live.final_receipt.is_none() && live.worker_pid.is_some(),
+            live.final_receipt.is_none() && live.worker_owned,
             "a live detached worker owns its receipt"
         );
         drop(guard);
@@ -260,6 +230,7 @@ mod tests {
         let live_folder = root.join("job-live");
         assert!(!live_folder.join("FINAL.json").exists());
         assert!(!live_folder.join("CANCEL").exists());
+        drop(lease);
         fs::remove_dir_all(root).unwrap();
     }
 

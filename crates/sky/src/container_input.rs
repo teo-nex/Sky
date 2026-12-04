@@ -5,6 +5,10 @@ use std::{fs, path::Path};
 use crate::candidate_delivery::{MAX_FILE, MAX_FILES, MAX_TOTAL};
 use crate::native_fs::Root;
 
+const MAX_DEPTH: usize = 64;
+// Each admitted file may have its own full chain of parent directories.
+const MAX_ENTRIES: usize = MAX_FILES * (MAX_DEPTH + 1);
+
 fn octal(field: &mut [u8], value: u64) -> Result<(), String> {
     let text = format!("{value:0width$o}", width = field.len() - 1);
     if text.len() != field.len() - 1 {
@@ -68,16 +72,17 @@ fn append_header(out: &mut Vec<u8>, path: &str, mode: u32, size: usize, kind: u8
 
 pub(super) fn archive(path: &Path) -> Result<Vec<u8>, String> {
     let root = Root::open(path)?;
-    let mut dirs = vec![(path.to_owned(), String::new())];
+    let mut dirs = vec![(path.to_owned(), String::new(), 0usize)];
     let mut result = Vec::new();
     let mut count = 0;
+    let mut files = 0;
     let mut bytes = 0;
-    while let Some((folder, rel)) = dirs.pop() {
+    while let Some((folder, rel, depth)) = dirs.pop() {
         let held = Root::open(&folder)?;
         for item in fs::read_dir(&folder).map_err(|e| e.to_string())? {
             let item = item.map_err(|e| e.to_string())?;
             count += 1;
-            if count > MAX_FILES * 2 {
+            if count > MAX_ENTRIES {
                 return Err("OCI snapshot entry limit".into());
             }
             let leaf = item
@@ -94,10 +99,17 @@ pub(super) fn archive(path: &Path) -> Result<Vec<u8>, String> {
             };
             let kind = item.file_type().map_err(|e| e.to_string())?;
             if kind.is_dir() {
+                if depth >= MAX_DEPTH {
+                    return Err("OCI snapshot directory nesting exceeds 64 levels".into());
+                }
                 append_header(&mut result, &name, 0o755, 0, b'5')?;
                 // Keep the host path native; USTAR entry names use '/' on every OS.
-                dirs.push((item.path(), name));
+                dirs.push((item.path(), name, depth + 1));
             } else if kind.is_file() {
+                files += 1;
+                if files > MAX_FILES {
+                    return Err("OCI snapshot file-count limit".into());
+                }
                 let snap = root
                     .read(&name, MAX_FILE as usize)?
                     .ok_or("OCI input disappeared")?;
@@ -203,4 +215,54 @@ fn long_path_headers_use_byte_counted_pax_records_without_changing_ustar_entries
             assert_eq!(&bytes[1024..], &header("PaxEntry", 0o755, 17, kind).unwrap());
         }
     }
+}
+
+#[test]
+fn admitted_files_with_distinct_parent_directories_fit_archive_limits() {
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    #[cfg(windows)]
+    let temp = crate::native_fs::local_drive_path(&temp).unwrap();
+    let root = temp.join(format!("sky-archive-parents-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for index in 0..1366 {
+        let parent = root.join(format!("package{index}")).join("src");
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(parent.join("input.txt"), b"proof").unwrap();
+    }
+    let result = archive(&root);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(result.is_ok(), "1366 files are below the 2048-file limit: {result:?}");
+}
+
+#[test]
+fn archive_still_rejects_excessive_files_and_directory_depth() {
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    #[cfg(windows)]
+    let temp = crate::native_fs::local_drive_path(&temp).unwrap();
+    let root = temp.join(format!("sky-archive-limits-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let files = root.join("files");
+    fs::create_dir(&files).unwrap();
+    for index in 0..MAX_FILES {
+        fs::write(files.join(format!("f{index}")), b"").unwrap();
+    }
+    let at_file_limit = archive(&files);
+    fs::write(files.join("extra"), b"").unwrap();
+    let too_many = archive(&files);
+    let deep = root.join("deep");
+    fs::create_dir(&deep).unwrap();
+    let mut parent = deep.clone();
+    for _ in 0..MAX_DEPTH {
+        parent = parent.join("d");
+        fs::create_dir(&parent).unwrap();
+    }
+    fs::write(parent.join("input.txt"), b"proof").unwrap();
+    let at_depth_limit = archive(&deep);
+    fs::create_dir(parent.join("extra")).unwrap();
+    let too_deep = archive(&deep);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(at_file_limit.is_ok());
+    assert!(at_depth_limit.is_ok());
+    assert_eq!(too_many.unwrap_err(), "OCI snapshot file-count limit");
+    assert_eq!(too_deep.unwrap_err(), "OCI snapshot directory nesting exceeds 64 levels");
 }

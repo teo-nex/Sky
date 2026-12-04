@@ -940,7 +940,7 @@ fn run_native_inner(
     let startup_phase = Instant::now();
     let prepared = Prepared::open(project, sealed, policy, &prepared_path).map_err(|_| INVALID_INPUT)?;
     prepared.verify().map_err(|_| INVALID_INPUT)?;
-    eprintln!("sky prepare_total_ms {}", startup_phase.elapsed().as_millis());
+    crate::live_log::eprint_line(&format!("sky prepare_total_ms {}", startup_phase.elapsed().as_millis()));
 
     // Pin native source Root from actual Prepared.workspace(), never input project.
     let source_root = Root::open(prepared.workspace()).map_err(|_| INVALID_INPUT)?;
@@ -995,7 +995,7 @@ fn run_native_inner(
                 owner.supervisor,
                 profile,
             ).map_err(|_| INVALID_INPUT)?;
-            eprintln!("sky tools_open_ms {}", tools_phase.elapsed().as_millis());
+            crate::live_log::eprint_line(&format!("sky tools_open_ms {}", tools_phase.elapsed().as_millis()));
 
             // Cancel file matches default: exclusive0600 initial0, exact pinned dev/inode, backoff watcher, invalid/replaced file sets AtomicBool, CancelObserverGuard stops/joins.
             let cancel_initial = session_private

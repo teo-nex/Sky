@@ -66,15 +66,24 @@ def exercise(binary, root, peer, image):
                "--task", "Create answer.md containing OK and a newline.", "--cancel-file", str(marker)]
     with (root / "cancel.stdout").open("wb") as stdout, (root / "cancel.stderr").open("wb") as stderr:
         proc = subprocess.Popen(command, env=env, cwd=root, stdout=stdout, stderr=stderr)
-        deadline = time.monotonic() + 90
-        while proc.poll() is None and time.monotonic() < deadline:
-            if any((run / "state/prepared/workspace").is_dir()
-                   for run in set((base / "runs").glob("run-*")) - previous_runs):
+        try:
+            deadline = time.monotonic() + 90
+            while proc.poll() is None and time.monotonic() < deadline:
+                if any((run / "state/prepared/workspace").is_dir()
+                       for run in set((base / "runs").glob("run-*")) - previous_runs):
+                    marker.write_bytes(b"1")
+                    break
+                time.sleep(.01)
+            assert marker.exists(), "Fixture must cancel during workspace preparation"
+            assert proc.wait(timeout=60) == 2
+        finally:
+            if proc.poll() is None:
                 marker.write_bytes(b"1")
-                break
-            time.sleep(.01)
-        assert marker.exists(), "Fixture must cancel during workspace preparation"
-        assert proc.wait(timeout=60) == 2
+                try:
+                    proc.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
     result = json.loads((root / "cancel.stdout").read_bytes())
     assert result["status"] == result["error"] == "CANCELLED", result
     assert not result["ok"] and not result["submitted"]

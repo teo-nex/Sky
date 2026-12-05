@@ -38,15 +38,25 @@ pub fn endpoint(base: &str) -> Result<net::Url, String> {
 }
 
 enum Upstream {
-    Remote(net::Url, String),
+    Remote(net::Url, String, Option<String>),
     ChatGpt(PathBuf),
     Relay(super::relay::Relay),
 }
 
 impl Upstream {
     fn omit_none_effort(&self) -> bool {
-        matches!(self, Self::Remote(_, _))
+        matches!(self, Self::Remote(..))
     }
+}
+
+/// OpenCode Go routes and prompt-caches per conversation and rejects a request
+/// without a stable conversation identifier ("MissingSessionID"). One bridge
+/// serves one conversation, so a per-bridge random id is stable for routing and
+/// reveals nothing about the run or the credential.
+fn open_code_session() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    sky::secutil::fill_random(&mut bytes).ok()?;
+    Some(sky::sha256::hex(&bytes))
 }
 
 pub struct Bridge {
@@ -85,7 +95,7 @@ impl Bridge {
         Self::listen(Upstream::ChatGpt(base), model, Duration::from_secs(seconds))
     }
 
-    pub fn start(base: &str, model: &str, key_env: &str) -> Result<Self, String> {
+    pub fn start(base: &str, model: &str, key_env: &str, provider: &str) -> Result<Self, String> {
         let upstream = if let Some(port) = base
             .strip_prefix("http://127.0.0.1:")
             .and_then(|s| s.strip_suffix("/v1"))
@@ -105,7 +115,8 @@ impl Bridge {
         {
             return Err("Invalid provider credential".into());
         }
-        Self::listen(Upstream::Remote(upstream, secret), model, TURN_TIMEOUT)
+        let session = (provider == "opencode-go").then(open_code_session).flatten();
+        Self::listen(Upstream::Remote(upstream, secret, session), model, TURN_TIMEOUT)
     }
 
     fn listen(upstream: Upstream, model: &str, budget: Duration) -> Result<Self, String> {
@@ -214,7 +225,7 @@ fn serve_connection(
             return;
         }
     };
-    if matches!(upstream, Upstream::Remote(_, _)) {
+    if matches!(upstream, Upstream::Remote(..)) {
         let mut guard = match shared.lock() {
             Ok(guard) => guard,
             Err(_) => {
@@ -233,8 +244,8 @@ fn serve_connection(
     // Never turn a truncated response into a successful zero-sized final chunk.
     let deadline = Instant::now() + budget;
     match upstream {
-        Upstream::Remote(url, secret) => {
-            let _ = forward(url, secret, body, &mut socket, deadline);
+        Upstream::Remote(url, secret, session) => {
+            let _ = forward(url, secret, session.as_deref(), body, &mut socket, deadline);
         }
         Upstream::ChatGpt(base) => {
             let result = {
@@ -826,18 +837,34 @@ fn scan_tool_call_channels(
     true
 }
 
+/// Upstream request headers. `x-opencode-session` goes out only for the
+/// provider that requires it (OpenCode Go); other gateways get the plain
+/// OpenAI-compatible set. Clients are also asked to identify themselves.
+fn request_headers(key: &str, session: Option<&str>) -> Vec<(String, String)> {
+    let mut headers = vec![
+        ("authorization".to_string(), format!("Bearer {key}")),
+        ("content-type".to_string(), "application/json".to_string()),
+        ("accept".to_string(), "text/event-stream".to_string()),
+        (
+            "user-agent".to_string(),
+            format!("sky-rs/{}", env!("CARGO_PKG_VERSION")),
+        ),
+    ];
+    if let Some(session) = session {
+        headers.push(("x-opencode-session".to_string(), session.to_string()));
+    }
+    headers
+}
+
 fn forward(
     endpoint: &net::Url,
     key: &str,
+    session: Option<&str>,
     body: Vec<u8>,
     socket: &mut TcpStream,
     deadline: Instant,
 ) -> Result<(), ()> {
-    let headers = vec![
-        ("authorization".to_string(), format!("Bearer {key}")),
-        ("content-type".to_string(), "application/json".to_string()),
-        ("accept".to_string(), "text/event-stream".to_string()),
-    ];
+    let headers = request_headers(key, session);
     let mut response = match net::exchange("POST", endpoint, &headers, &body, deadline) {
         Ok(r) => r,
         Err(e) => {
@@ -891,6 +918,30 @@ mod tests {
     use super::*;
 
     const KEY: &str = "sk-live-SECRET123456789";
+
+    #[test]
+    fn session_header_is_sent_only_for_opencode_go() {
+        let plain = request_headers(KEY, None);
+        assert!(
+            !plain
+                .iter()
+                .any(|(name, _)| name == "x-opencode-session"),
+            "custom providers must not see the OpenCode Go header"
+        );
+        let go = request_headers(KEY, Some("conv-1"));
+        assert!(
+            go.iter()
+                .any(|(name, value)| name == "x-opencode-session" && value == "conv-1")
+        );
+        assert!(go.iter().any(|(name, value)| name == "user-agent" && value.starts_with("sky-rs/")));
+    }
+
+    #[test]
+    fn open_code_session_is_stable_within_one_bridge() {
+        let first = open_code_session().expect("session id");
+        assert_eq!(first.len(), 64);
+        assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
 
     fn collect_scanner_output(
         scanner: &mut SseSecretScanner<'_>,

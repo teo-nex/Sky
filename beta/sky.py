@@ -3,7 +3,7 @@
 SPDX-License-Identifier: MPL-2.0
 """
 from __future__ import annotations
-import argparse, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, tempfile, time, uuid
+import argparse, hashlib, json, os, re, secrets, shlex, shutil, stat, subprocess, sys, tempfile, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from itertools import chain
@@ -1028,7 +1028,13 @@ def run_task(a, journal):
             if not api_key:
                 raise ValueError('Missing '+config['api_key_env']+' in environment; provider credentials are never saved by Sky')
             from custom_provider import Bridge as CustomBridge
-            provider = CustomBridge(upstream_url, api_key, config['model'], log_path=run/'stderr.log')
+            provider = CustomBridge(
+                upstream_url,
+                api_key,
+                config['model'],
+                log_path=run / 'stderr.log',
+                session_id=secrets.token_hex(16) if config.get('provider') == 'opencode-go' else None,
+            )
             config['base_url'] = cleanup.enter_context(provider.listen())
             config['api_key_env'] = 'SKY_EPHEMERAL_KEY'
             ephemeral[config['api_key_env']] = provider.token

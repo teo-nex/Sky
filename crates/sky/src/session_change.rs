@@ -256,6 +256,21 @@ fn mutate(session: &mut Session, id: &str, args: &JsonValue, whole_write: bool, 
             };
             CheckedMutation::Create(bytes)
         }
+        "zip" | "sha256sums" if old_opt.is_none() => {
+            if let Some(snapshot) = &current_snap_opt {
+                if session.fresh_reads.get(&path) != Some(&snapshot.sha256) {
+                    return error_response(Some(id), STALE_READ);
+                }
+            }
+            let bytes = match crate::archive_edit::build(session, &action, &path, &new_val) {
+                Ok(bytes) => bytes,
+                Err(code) => return error_response(Some(id), code),
+            };
+            match current_snap_opt {
+                Some(snapshot) => CheckedMutation::Replace(bytes, snapshot.sha256),
+                None => CheckedMutation::Create(bytes),
+            }
+        }
         "gltf_track" if path.ends_with(".gltf") && old_opt.is_none() => {
             let Some(snap) = current_snap_opt else { return error_response(Some(id), FILE_NOT_FOUND) };
             if session.fresh_reads.get(&path) != Some(&snap.sha256) {

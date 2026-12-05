@@ -7,27 +7,6 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 
 pub(crate) const FORM: &str = "gltf_track expects new as a JSON string containing node (index), property (translation, scale or rotation), mode (absolute, or offset from rest for translation), times (increasing seconds), values (one vector per time), and optional interpolation (LINEAR or STEP). Read the current .gltf first. Matrix nodes are unsupported.";
 
-fn member<'a>(item: &'a mut J, key: &str) -> Option<&'a mut J> {
-    let J::Object(fields) = item else { return None };
-    fields.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
-}
-
-pub(crate) fn advertise(schema: &mut J) {
-    let J::Array(tools) = schema else { return };
-    for tool in tools {
-        let Some(f) = member(tool, "function") else { continue };
-        if f.get("name").and_then(J::as_str) != Some("code_change") { continue; }
-        let Some(p) = member(f, "parameters") else { continue };
-        if let Some(J::Array(keys)) = member(p, "required") {
-            keys.retain(|key| key.as_str() != Some("old"));
-        }
-        if let Some(J::Array(values)) = member(p, "properties")
-            .and_then(|v| member(v, "action")).and_then(|v| member(v, "enum")) {
-            values.push(J::String("gltf_track".into()));
-        }
-    }
-}
-
 fn object(entries: &[(&str, J)]) -> J {
     J::Object(entries.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
 }

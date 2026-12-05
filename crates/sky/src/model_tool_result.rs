@@ -1660,7 +1660,7 @@ pub fn validate(
                 }
                 let sha_val = pr_field(root_kvs, "sha256")?;
                 match act {
-                    action if matches!(action, "create" | "replace" | "write" | "gltf_track")
+                    action if matches!(action, "create" | "replace" | "write" | "gltf_track" | "zip" | "sha256sums")
                         || (cfg!(feature = "study-atomic-edits") && action == "batch_replace") => {
                         let digest = pr_hex(sha_val, max_bytes)?;
                         if tool == RvTool::CodeWrite {

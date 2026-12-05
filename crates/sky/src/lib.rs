@@ -33,6 +33,7 @@ pub mod json;
 pub mod live_log;
 pub mod mcp_server;
 pub mod model_client;
+mod archive_edit;
 mod gltf_track;
 mod model_compute;
 pub mod native_cli;

@@ -475,3 +475,37 @@ fn write_receipts_bind_path_action_and_public_history() {
     ]);
     assert!(sky::model_tool_result::validate_public_history(&history, &checks, 128000).is_ok());
 }
+
+#[test]
+fn scoped_archive_edits_preserve_bytes_and_reject_invalid_members_before_writing() {
+    use std::io::{Cursor, Read};
+
+    let mut f = Fixture::new();
+    let mut package = |action, members| {
+        f.call("code_change", args(&[("path", "new.txt"), ("action", action), ("new", members)]))
+    };
+    for (members, code) in [
+        (r#"["a.txt","missing.txt"]"#, "DENIED"),
+        (r#"["a.txt","a.txt"]"#, "INVALID_ARGUMENTS"),
+        (r#"["new.txt"]"#, "INVALID_ARGUMENTS"),
+    ] {
+        assert_eq!(package("zip", members).get("code").and_then(J::as_str), Some(code));
+    }
+    assert_eq!(package("zip", r#"["a.txt","empty.txt"]"#).get("ok"), Some(&J::Bool(true)));
+    let bytes = fs::read(f.source.join("new.txt")).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    assert_eq!(archive.len(), 2);
+    let mut first = Vec::new();
+    archive.by_name("a.txt").unwrap().read_to_end(&mut first).unwrap();
+    assert_eq!(first, b"OLD\n");
+    assert_eq!(archive.by_name("empty.txt").unwrap().size(), 0);
+
+    // Hash the produced binary as well as a text member without round-tripping either through the model.
+    assert_eq!(f.read("empty.txt").get("ok"), Some(&J::Bool(true)));
+    let sums = f.call("code_change", args(&[
+        ("path", "empty.txt"), ("action", "sha256sums"), ("new", r#"["new.txt","a.txt"]"#),
+    ]));
+    assert_eq!(sums.get("ok"), Some(&J::Bool(true)));
+    assert_eq!(fs::read_to_string(f.source.join("empty.txt")).unwrap(),
+        format!("{}  new.txt\n{}  a.txt\n", sky::sha256::hex(&bytes), sky::sha256::hex(b"OLD\n")));
+}

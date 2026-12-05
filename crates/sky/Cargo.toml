@@ -12,6 +12,7 @@ rusqlite = { version = "0.37", features = ["bundled", "hooks", "limits", "extra_
 toml_edit = "0.22.27"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "tls12", "std"] }
 webpki-roots = "1.0.12"
+zip = { version = "4", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process", "fs"] }

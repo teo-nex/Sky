@@ -1,6 +1,8 @@
 # Репозиторная закрытая бета 0.1.0-beta.2
 
-[English acceptance](CLOSED-BETA.md) · [Установка и работа](../beta/README.ru.md) · [Приватный релиз](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2)
+> Архив результатов приёмки. Для новой установки используйте [инструкцию по актуальному нативному клиенту](QUICKSTART.ru.md).
+
+[English acceptance](CLOSED-BETA.md) · [Установка и работа](https://github.com/teo-nex/Sky/blob/v0.1.0-beta.2/beta/README.ru.md) · [Релиз этой версии](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2)
 
 В едином исходном дереве и пакетах Windows/Linux доступны проверки репозиториев
 через команды, заданные оператором. Sky сам читает выбранные файлы, меняет только

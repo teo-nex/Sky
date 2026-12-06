@@ -1,6 +1,8 @@
 # Repository closed beta 0.1.0-beta.2
 
-[English installation](../beta/README.en.md) · [Установка на русском](../beta/README.ru.md) · [Полная русская приёмка](CLOSED-BETA.ru.md) · [Private prerelease](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2)
+> Historical acceptance record. For a new installation, use the [current native client guide](sky-rs-port.md).
+
+[English installation](https://github.com/teo-nex/Sky/blob/v0.1.0-beta.2/beta/README.en.md) · [Установка на русском](https://github.com/teo-nex/Sky/blob/v0.1.0-beta.2/beta/README.ru.md) · [Полная русская приёмка](CLOSED-BETA.ru.md) · [Historical release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.2)
 
 The unified source and native Windows/Linux packages support operator-defined
 repository checks. The agent reads selected files itself, changes only explicitly

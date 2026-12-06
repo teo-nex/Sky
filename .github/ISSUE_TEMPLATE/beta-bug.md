@@ -1,14 +1,18 @@
 ---
-name: Closed beta bug
-about: Reproducible beta installation or task failure
+name: Sky beta bug
+about: Report an installation, MCP or task failure
 ---
-Version / package SHA-256:
-OS / architecture:
-Python / Docker versions:
-Command (redact credentials):
-Expected behavior:
-Actual behavior / exit code:
-Reproduction using a shareable small project:
 
-Attach only reviewed RESULT.json and redacted stderr.log. Do not attach keys,
-environment dumps, private projects or raw model traces without reviewing them.
+## Environment
+
+- Sky version (`sky-rs --version`), or release tag and archive name if installation failed
+- OS and architecture
+- MCP client and version, if the failure involved an agent
+- Check engine, if used (macOS native sandbox, Docker, Podman or host)
+- Provider mode (ChatGPT or API) and configured worker model, if relevant
+
+## Reproduction
+
+Give the command or MCP tool name, a small shareable example, what you expected and what actually happened. Include the exact error, exit code or terminal `state`. For a task failure, mention whether a candidate was returned and which check failed. For an installation failure, say which step last succeeded.
+
+This issue is public. Review snippets from `doctor`, the receipt or the log before posting. Remove credentials, private paths, prompts and project contents.

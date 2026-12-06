@@ -89,7 +89,11 @@ class Fixture(BaseHTTPRequestHandler):
                 inflight.set()
                 end_fixture.wait(20)
                 return
-            if index >= 3:
+            if index==8:
+                name='edit' if 'edit' in names else 'code_change'
+                args={'action':'replace','path':'flag.json','old':'{\n  "enabled": true',
+                      'new':'{\n  "enabled": false','complete':True}
+            elif index >= 3:
                 name='read' if 'read' in names else 'code_read'
                 args={'path':'flag.json'}
             elif index==0:
@@ -114,6 +118,15 @@ def local_provider():
         thread.start()
         try:
             yield provider
+            original=b'{\r\n  "enabled": true\r\n}\r\n'
+            (project/'flag.json').write_bytes(original)
+            args['request_id']='crlf-edit'
+            send('tools/call',{'name':'sky_delegate','arguments':args},'crlf')
+            result=tool_result('crlf',45)
+            assert result['state']=='SUCCEEDED' and len(requests)==9,result
+            assert (Path(result['candidate'])/'flag.json').read_bytes()==original.replace(b'true',b'false')
+            assert (project/'flag.json').read_bytes()==original
+            report('crlf-json-edit',fixture_model_calls=2,state=result['state'],crlf_preserved=True)
         finally:
             end_fixture.set()
             provider.shutdown()

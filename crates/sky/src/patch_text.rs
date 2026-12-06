@@ -17,10 +17,28 @@ pub(crate) const REPLACE_EMPTY: &str = "Replace rejected: old is empty. Use a no
 pub(crate) const REPLACE_NOT_FOUND: &str = "Replace rejected: old was not found (zero matches). No bytes changed; the read is still fresh. Copy old exactly, including whitespace and quotes, or use the whole-file write tool.";
 pub(crate) const REPLACE_AMBIGUOUS: &str = "Replace rejected: old matched more than once, including overlapping matches. No bytes changed; the read is still fresh. Include enough surrounding source to identify exactly one occurrence.";
 
+/// Preserve exact edits. Only retry an unmatched LF snippet in a uniformly CRLF file.
+fn crlf_needle(text: &str, old: &str) -> Option<String> {
+    if !old.contains('\n') || old.contains('\r') || old.len() > text.len() {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if !text.contains("\r\n") || bytes.iter().enumerate().any(|(i, b)| match *b {
+        b'\n' => i == 0 || bytes[i - 1] != b'\r',
+        b'\r' => bytes.get(i + 1) != Some(&b'\n'),
+        _ => false,
+    }) {
+        return None;
+    }
+    Some(old.replace('\n', "\r\n"))
+}
+
 pub(crate) fn replace_failure_message(bytes: &[u8], old: &str) -> &'static str {
     if old.is_empty() {
         REPLACE_EMPTY
-    } else if std::str::from_utf8(bytes).ok().is_some_and(|text| !text.contains(old)) {
+    } else if std::str::from_utf8(bytes).ok().is_some_and(|text| {
+        !text.contains(old) && crlf_needle(text, old).is_none_or(|needle| !text.contains(&needle))
+    }) {
         REPLACE_NOT_FOUND
     } else {
         REPLACE_AMBIGUOUS
@@ -46,6 +64,15 @@ pub fn replace(bytes: &[u8], old: &str, new: &str) -> Result<Vec<u8>, String> {
     }
 
     let first = text.find(old);
+    let needle;
+    let replacement;
+    let (old, new, first) = if first.is_none() && let Some(adapted) = crlf_needle(text, old) {
+        needle = adapted;
+        replacement = new.replace("\r\n", "\n").replace('\n', "\r\n");
+        (needle.as_str(), replacement.as_str(), text.find(&needle))
+    } else {
+        (old, new, first)
+    };
     let last = text.rfind(old);
 
     match (first, last) {
@@ -112,6 +139,26 @@ mod tests {
         let original = b"hello world\r\nline2\n";
         let res = replace(original, "world", "rust").unwrap();
         assert_eq!(res, b"hello rust\r\nline2\n");
+    }
+
+    #[test]
+    fn lf_snippet_in_crlf_json_preserves_bytes_outside_the_edit() {
+        let input = b"{\r\n  \"enabled\": true,\r\n  \"other\": 3\r\n}\r\n";
+        let old = "{\n  \"enabled\": true,";
+        for new in ["{\n  \"enabled\": false,", "{\r\n  \"enabled\": false,"] {
+            assert_eq!(replace(input, old, new).unwrap(),
+                b"{\r\n  \"enabled\": false,\r\n  \"other\": 3\r\n}\r\n");
+        }
+        assert!(replace(input, r#"{\n  "enabled": true,"#, "x").is_err());
+    }
+
+    #[test]
+    fn crlf_fallback_rejects_ambiguous_mixed_and_oversized_edits() {
+        let twice = b"a\r\nb\r\na\r\nb";
+        assert_eq!(replace(twice, "a\nb", "x").unwrap_err(), ERR_PATCH_NOT_UNIQUE);
+        assert_eq!(replace_failure_message(twice, "a\nb"), REPLACE_AMBIGUOUS);
+        assert!(replace(b"a\r\nb\nc", "a\nb", "x").is_err());
+        assert_eq!(replace(b"a\r\nb", "a\nb", &"\n".repeat(MAX_BYTES / 2 + 1)).unwrap_err(), ERR_SIZE_LIMIT);
     }
 
     #[test]

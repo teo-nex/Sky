@@ -1,6 +1,6 @@
 # Worker progress and cancellation pilot
 
-The production report covered 40 Windows delegations with a DeepSeek Flash worker. Seven ended around 180 seconds. The shared aggregates omit the tool-by-tool trace and the caller’s cancellation reason. The experiments below isolate three observable mechanisms.
+The production report covered 40 Windows delegations with a DeepSeek Flash worker. Seven ended around 180 seconds. Subsequent client and worker logs identify the cause of one cancellation (run-40). An LF replacement failed against CRLF JSON. Further edits, searches and computation continued until the calling client cancelled at its three-minute deadline. The run lasted 180.313 seconds. The other six cancellations remain unattributed. The experiments below isolate three observable mechanisms.
 
 ## Controlled MCP replay
 
@@ -28,3 +28,5 @@ Each binary ran the same two synthetic tasks per OS through OmniRoute with Luna 
 Costs use the release study's fixed USD rates per million tokens: 0.10 for uncached input, 0.01 for cached input and 0.50 for output. Input includes cached reads. The provider did not report cache writes. These are comparison estimates; they do not measure subscription charges. See the [4.8.9 pricing method](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/BENCHMARK.ru.md).
 
 All eight delivered candidates passed. The patched worker used an extra model call on Linux and one fewer on Windows. The live sample does not establish a general cost or timing improvement or reproduce the tester’s seven cancellations. The replay verifies bounded spending only for the specific repeated-read pattern.
+
+The tester subsequently traced all 21 successful candidates to the working projects. Seventeen were copied directly and four were incorporated with parent edits. None were discarded.

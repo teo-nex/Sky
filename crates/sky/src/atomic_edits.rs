@@ -99,9 +99,11 @@ pub fn apply_detailed(bytes: &[u8], batch: &Batch<'_>) -> Result<Vec<u8>, ApplyF
             Ok(changed) => result = changed,
             Err(code) => {
                 let message = if code == patch_text::ERR_PATCH_NOT_UNIQUE {
-                    let reason = if old.is_empty() { EMPTY }
-                        else if std::str::from_utf8(&result).ok().is_some_and(|text| !text.contains(old)) { NOT_FOUND }
-                        else { AMBIGUOUS };
+                    let reason = match patch_text::replace_failure_message(&result, old) {
+                        patch_text::REPLACE_EMPTY => EMPTY,
+                        patch_text::REPLACE_AMBIGUOUS => AMBIGUOUS,
+                        _ => NOT_FOUND,
+                    };
                     Some(failure_message(index + 1, reason))
                 } else { None };
                 return Err(ApplyFailure {code, message});

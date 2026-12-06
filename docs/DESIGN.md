@@ -21,4 +21,4 @@ Inter is the interface typeface; JetBrains Mono is used for technical labels and
 
 The terminal is labeled illustrative. Promotional numbers, price claims, waitlist forms and fabricated usage counters are omitted until independently supported. Platform statuses describe the actual isolation backend.
 
-Preview the website from the repository root, not from `site/`, so documentation links resolve. Publishing or changing repository visibility is a separate action.
+From the repository root, run `python3 -m http.server 8080 --bind 127.0.0.1 --directory site` and open `http://127.0.0.1:8080/`. The product page links to the public repository for documentation and to the release for downloads.

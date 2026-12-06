@@ -6,7 +6,29 @@ For a first installation of Beta 4.8.9, the Russian quick start includes archive
 
 ## Build and install
 
-Get the [Beta 4.8.9 packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.9) or open the [Latest release](https://github.com/teo-nex/Sky/releases/latest). Choose your OS, compare the archive digest with that release’s `SHA256SUMS`, then extract it. Run `./sky-rs install --prefix "$HOME/.sky-native"` (on Windows PowerShell, `.\sky-rs.exe install --prefix "$env:USERPROFILE\.sky-native"`).
+Download the archive for your OS and the separate `SHA256SUMS` from the public release. The table gives the checksum command for each archive. Match its SHA-256 to the line with the exact archive name before extracting it. Run the install commands below from the extracted directory. Allow at least 5 GiB of free space on the installation volume for runs. [Beta 4.8.9 downloads](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.9) · [Latest release](https://github.com/teo-nex/Sky/releases/latest)
+
+| Platform | Check the downloaded archive |
+| --- | --- |
+| macOS Apple Silicon | `shasum -a 256 sky-native-0.1.0-beta.4.8.9-macos-arm64.tar.gz` |
+| Windows x64, PowerShell | `Get-FileHash -Algorithm SHA256 .\sky-native-0.1.0-beta.4.8.9-windows-x86_64.tar.gz` |
+| Linux x64 | `sha256sum sky-native-0.1.0-beta.4.8.9-linux-x86_64.tar.gz` |
+
+On macOS or Linux, install and check the receipt in the same shell.
+
+```sh
+SKY="$HOME/.sky-native-4.8.9/bin/sky-rs"
+./sky-rs install --prefix "$HOME/.sky-native-4.8.9" && "$SKY" verify
+```
+
+In Windows PowerShell, keep this session open for setup.
+
+```powershell
+$prefix = Join-Path $env:USERPROFILE '.sky-native-4.8.9'
+$sky = Join-Path $prefix 'bin\sky-rs.exe'
+.\sky-rs.exe install --prefix $prefix
+if ($LASTEXITCODE -eq 0) { & $sky verify }
+```
 
 To build from source, use a current stable Rust toolchain:
 
@@ -17,7 +39,7 @@ SKY="$HOME/.sky-native/bin/sky-rs"
 "$SKY" verify
 ```
 
-For a downloaded binary, compare its SHA-256 with an independently trusted digest **before executing it**. `install --sha256 DIGEST` also checks the running binary before creating the prefix. `verify` detects changes relative to the local installation receipt; it is not a publisher signature. On Windows the executable name ends in `.exe`.
+The separate release `SHA256SUMS` covers the download archive. Inside the extracted archive a second `SHA256SUMS` covers the executable. If you also pass `install --sha256 DIGEST`, use the executable's digest. After installation, `verify` checks the files against the local installation receipt.
 
 When upgrading, use a fresh prefix and run `setup` there. If `agent-config --codex` reports `Existing Sky registration differs; merge manually`, run `agent-config` from the new installation. Update the existing `[mcp_servers.sky]` entry using the returned `codex_toml`, then repeat registration and open a fresh client session. Both `command` and the `--base` argument should point to the new installation.
 
@@ -33,7 +55,27 @@ On macOS, for example:
 
 New ChatGPT installations select `gpt-6-luna` when listed, then `gpt-6.1-terra`. To select Sol or another listed model, pass its exact name with `--model`. Existing installations keep their configured model. ChatGPT setup opens the browser if no session exists and checks the requested model against the account's catalog. `chatgpt-login`, `chatgpt-models` and `chatgpt-logout` manage the same installation-local session. Doctor checks catalog membership without generating a completion. For an API-key installation, `doctor --check-model` does send one completion and can consume quota. The worker receives a per-run token, not the gateway key or OAuth access token.
 
-On Linux, select Docker or Podman, a local socket, and an immutable, volume-free Linux toolchain image. The image must include `/usr/bin/timeout`, `/bin/sh`, `tar`, and the tools needed by the checks. For example, with an existing local Docker daemon:
+On Linux or Windows, start a local Linux container engine and confirm that `docker info` shows the server. With Docker, the following ChatGPT examples use a pinned Python 3.13 image for standard-library checks. Choose an image with your project's dependencies if its checks use other tools.
+
+```sh
+# Linux
+IMAGE='docker.io/library/python@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d'
+"$SKY" setup --engine docker --image "$IMAGE" --pull-image --chatgpt && "$SKY" doctor
+```
+
+```powershell
+# Windows, in the user's Docker Desktop session
+$image = 'docker.io/library/python@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d'
+docker image inspect $image *> $null
+if ($LASTEXITCODE -ne 0) {
+    docker pull $image
+    if ($LASTEXITCODE -ne 0) { throw 'Image pull failed. Check Docker Desktop and retry.' }
+}
+& $sky setup --engine docker --image $image --chatgpt
+if ($LASTEXITCODE -eq 0) { & $sky doctor }
+```
+
+On Linux you can also use Podman, or connect the worker to an API provider. Supply a local socket when the engine requires it and an immutable Linux toolchain image without declared volumes. Include `/usr/bin/timeout`, `/bin/sh`, `tar` and the tools needed by the checks. For an API provider with Docker, set the three variables below to the image, provider URL and model, and export your key as `SKY_API_KEY` in the environment that will launch Sky.
 
 ```sh
 "$SKY" setup --engine docker --image "$PINNED_IMAGE" --pull-image \
@@ -70,13 +112,13 @@ Exit status and the final JSON line:
 
 `max_output_tokens` is the ceiling for a **single model response**, and a reasoning model charges its thinking against that same budget. The default is 12000, which is enough for a small edit and not enough for a task that has to emit a large file.
 
-When the reply is cut at `finish_reason: length`, the run ends as `OUTPUT_LIMIT`. Read the run's telemetry before assuming the task was too hard:
+When a provider returns `finish_reason: length` and the worker ran no tools on that turn, Sky can ask it to continue with a shorter tool call. This shares a pool of up to two corrections with invalid tool-call turns and counts toward the turn and context budgets. Read the terminal receipt to learn whether the whole run failed. Inspect the event stream for the truncated response.
 
 ```sh
-sky-rs watch --follow        # then inspect events.jsonl
+"$SKY" watch --follow
 ```
 
-A `model_response` event carrying `output_tokens` equal to the configured ceiling together with a high `reasoning_tokens` means the budget, not the model, was the limit. Roughly half the reply budget can go to reasoning on a reasoning model, so a 12000 ceiling can leave only ~5000 tokens for the deliverable.
+In `events.jsonl`, compare the response's reported output with the configured ceiling. Reasoning tokens count toward that ceiling. Their share varies by response. A missing provider counter is unknown.
 
 Raise it at installation time, or change it later on the existing installation
 without rebuilding anything:
@@ -109,9 +151,42 @@ With ChatGPT sign-in, read the run's `events.jsonl`. Each `responses_prefix` eve
 
 For a ChatGPT worker with a stable prefix and at least 1,024 previously reported input tokens, two consecutive reported zero reads trigger a bounded recovery attempt if the server provided a turn-routing token. Sky echoes that token on the next ordinary tool round trips. Two further consecutive misses suppress the attempt for the rest of that user turn. A new task, model or credential resets routing state. No additional inference requests are made. `turn_state_sent` and `turn_state_available` are booleans. Use `previous_input_is_prefix` to distinguish a changed request from a provider miss on a reusable prefix.
 
-Per-run receipts include reported cache writes and their 30-minute and 12-hour breakdown when available. `known_tokens` can recover paid work from the event stream after an interrupted worker. A missing counter stays unknown. Input includes cached tokens. Cache writes and reads are distinct subsets of input.
+Per-run receipts include reported cache writes and their 30-minute and 12-hour breakdown when available. `known_tokens` can recover usage from the event stream after an interrupted worker. A missing counter stays unknown. Input includes cached tokens. For the cost of a delegated task, add the parent client's usage at its own model rates. [Разбор квитанции и стоимости](RUN-DIAGNOSTICS.ru.md)
 
 ## Task and MCP commands
+
+### Delegate a task through MCP
+
+After `doctor` succeeds, run `agent-config --codex` and open your project in a new Codex session. For another stdio MCP client, run `agent-config` and copy the returned `mcp.command`, `mcp.args` and applicable environment and timeout settings. This shared registration serves the project named in each request.
+
+The following example shows the **arguments** for the `sky_delegate` tool. Replace the project path with an absolute path on the machine running Sky. The example assumes both named Python files already exist at the project root and the check engine provides Python 3.
+
+```json
+{
+  "project": "/absolute/path/to/project",
+  "request_id": "empty-search-1",
+  "task": "Fix the handling of an empty filter in search.py.",
+  "write": ["search.py"],
+  "check_inputs": ["test_search.py"],
+  "checks": ["python3 -B -m unittest test_search"]
+}
+```
+
+| Argument | What the worker receives |
+| --- | --- |
+| `project`, `request_id`, `task` | Absolute project directory, an ID of 1–64 ASCII letters, digits, underscores or hyphens, and a nonblank task of up to 1,000 Unicode characters. Put longer instructions in a selected input file. |
+| `read`, `check_inputs` | Exact project-relative paths to existing read-only files. Include imports and fixtures the check needs. Use `check_inputs` for files the checks depend on. |
+| `write`, `create` | Existing files the worker may edit and new files it may create. Declare 1–64 writable paths in total. For a new file in a subdirectory, select an existing input in that directory or one of its descendants. |
+| `checks` | One to sixteen commands to run in the configured check environment. |
+| `return_file` | Optional path from `write` or `create`. A successful receipt can include up to 4,096 bytes of verified UTF-8 content inline. |
+
+Session delegation snapshots only selected files. Its working set is bounded at 2,048 files, 4 MiB per file and 32 MiB total. The worker context has a separate default ceiling of 192,000 bytes. For a CLI job that should also snapshot just the declared files, pass `run --scoped`. [Worker context and model grants](#other-native-commands)
+
+Wait for the `sky_delegate` reply. With `state: SUCCEEDED`, inspect the files in the directory named by `candidate` and review the check results. MCP leaves the source project untouched. Windows requires manual transfer after review.
+
+If the client disconnects after the native worker started, reconnect to the same installation. Call `sky_result` with the original project and ID, for example `{"project":"/absolute/path/to/project","request_id":"empty-search-1"}`. The worker can finish and save its receipt after disconnection. The full `sky_result` reply exposes the current `state` and a `final` record when available. After `SUCCEEDED`, read `final.result.candidate` and `final.result.checks`. `sky_status` reports state and `sky_cancel` requests cancellation. Use a new ID when changing the task, scope or checks. Starting another delegation with a new ID can spend a second worker budget.
+
+### Other native commands
 
 For a short text deliverable, set `--return-file PATH` on `agent-init` or pass `return_file` to `sky_delegate`. The path must be in the job's exact write or create scope. After successful verification the terminal reply includes `verified_artifact` with the path, byte count, SHA-256 and UTF-8 `untrusted_content`. Clients can display it without a second read. Binary files, missing files and content over 4096 bytes use the standard candidate receipt. Treat artifact text as project data.
 

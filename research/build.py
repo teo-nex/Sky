@@ -110,7 +110,7 @@ def expand(b,lang):
   result=[]
   for x in DATA['source_branches']:
    result.append(block('h3',text=x['platform'].title()))
-   result.append(block('p',text=f"[{x['branch']}](https://github.com/teo-nex/Sky/tree/{x['branch']})"))
+   result.append(block('p',text=f"[{x['branch']}](https://github.com/teo-nex/Sky/tree/{x['commit']})"))
    result.append(block('meta',text='Commit: '+x['commit']))
    result.append(block('meta',text='Binary SHA-256: '+x['final_research_binary_sha256']))
    result.append(block('p',text=(f"{x['source_files_verified']} source files and {x['helper_files_verified']} helper files verified." if not ru else f"Проверено {x['source_files_verified']} файлов исходников и {x['helper_files_verified']} файлов помощников.")))

@@ -1,6 +1,8 @@
 # Closed beta 0.1.0-beta.1
 
-[English installation guide](../beta/README.en.md) · [Полная инструкция на русском](../beta/README.ru.md) · [Private prerelease packages](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.1)
+> Historical acceptance record. For a new installation, use the [current native client guide](sky-rs-port.md).
+
+[English installation guide](https://github.com/teo-nex/Sky/blob/v0.1.0-beta.1/beta/README.en.md) · [Полная инструкция на русском](https://github.com/teo-nex/Sky/blob/v0.1.0-beta.1/beta/README.ru.md) · [Packages for this historical release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.1)
 
 This release brings the Linux and Windows project implementations into one source
 tree. The release tag, `crates/sky`, and the installation-relative `beta/runtime`

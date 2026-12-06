@@ -1,5 +1,7 @@
 # Sky Agent First 0.1.0-beta.4.7 — headless integration
 
+> **Historical Python distribution.** For the native public release, follow the current installation and MCP guide. [Install Sky](../docs/sky-rs-port.md)
+
 On macOS Apple Silicon the native core uses an existing local Linux arm64 OCI VM. On Windows x86-64, checks run through Docker Desktop. On Linux x86-64, they use Docker.
 
 Each platform package includes the native core and the project-local MCP adapter. Python 3.11+ and an operator-pinned toolchain image are required.

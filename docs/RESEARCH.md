@@ -2,13 +2,13 @@
 
 ## Skybench for Beta 4.8.9
 
-On 19 tasks with 49 attempts per configuration, Sky 4.8.9 passed 45 strict checks, Sky 4.8.8 passed 38, clean Codex passed 44 and the personal Codex profile passed 45. Independent regrading of the delivered files agreed on all 196 outcomes. The report gives input, cached input, output, time, API-equivalent cost and failures for each configuration. The release includes the report and data for readers with access to Sky. [Report (RU)](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/BENCHMARK.ru.md) · [Machine-readable results](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/BENCHMARK.json)
+The four configurations each ran 49 attempts on the same 19 Linux tasks. Sky 4.8.9 passed 45 strict checks, Sky 4.8.8 passed 38, clean Codex passed 44 and the personal Codex profile passed 45. Independent regrading of delivered files agreed on all 196 outcomes. The release report includes failed attempts in its API-equivalent costs. It breaks down parent and worker usage, cached input, output and elapsed time. The report and data are public release downloads. [Report (RU)](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/BENCHMARK.ru.md) · [Machine-readable results](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/BENCHMARK.json)
 
 ## Historical research edition
 
 The complete report is available in **[English](research/REPORT.en.md)** and **[Russian](research/REPORT.ru.md)**. The static research website starts at [English](../site/research/en/index.html) or [Русский](../site/research/ru/index.html).
 
-This edition presents accepted aggregate results and methods. It does not publish raw traces, private graders, full task payloads, reference repairs or credentials. The repository stays private; no public hosting deployment is implied.
+The November research edition was prepared before Sky opened its repository. It publishes the accepted aggregates and methods. The underlying raw traces, private graders, full task payloads and reference repairs remain outside the edition.
 
 ## Cohorts stay separate
 

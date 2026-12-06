@@ -256,7 +256,23 @@ fn cancellable_preflight<T>(
 }
 
 const MISSING_TOOL_HINT: &str =
-    "Choose a check executable installed in the pinned image, or configure an image containing this tool.";
+    "Put prose acceptance criteria in task. Each checks item must start with an executable available in the check environment. If the command is correct, configure an image containing that tool.";
+
+fn record_cancel_source(result: &mut JsonValue, marker: Option<&Path>) {
+    if result.get("status").and_then(JsonValue::as_str) != Some("CANCELLED") {
+        return;
+    }
+    let source = marker.and_then(|path| {
+        let root = sky::native_fs::Root::open(path.parent()?).ok()?;
+        let data = root.read(path.file_name()?.to_str()?, 32).ok()??;
+        match data.bytes.as_slice() {
+            b"mcp_client" => Some("mcp_client"),
+            b"server_shutdown" => Some("server_shutdown"),
+            _ => None,
+        }
+    }).unwrap_or("unknown");
+    util::set_field(result, "cancel_source", s(source));
+}
 
 fn before_worker_usage() -> JsonValue {
     // At admission the worker has not been started. Zero use is known even
@@ -527,6 +543,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         };
         if let Some((mut result, exit)) = failure {
             util::set_field(&mut result, "usage", before_worker_usage());
+            record_cancel_source(&mut result, cancel_path.as_deref());
             let written = persist_terminal_failure(&run, &trace, &result);
             print_result(&result, opts.flag("stdio"));
             written?;
@@ -841,6 +858,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     {
         util::set_field(&mut result, "work_reuse_key_v1", s(key));
     }
+    record_cancel_source(&mut result, cancel_path.as_deref());
     save_json(&run.join("RESULT.json"), &result)?;
     run_event(
         &trace,

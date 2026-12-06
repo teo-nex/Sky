@@ -89,7 +89,10 @@ class Fixture(BaseHTTPRequestHandler):
                 inflight.set()
                 end_fixture.wait(20)
                 return
-            if index==0:
+            if index >= 3:
+                name='read' if 'read' in names else 'code_read'
+                args={'path':'flag.json'}
+            elif index==0:
                 name='write' if 'write' in names else 'code_write'
                 args={'path':'docs/fixture/answer.md','content':'OK'}
             else:
@@ -181,7 +184,9 @@ with local_provider() as provider:
             send('initialize',{'protocolVersion':'2025-06-18'},1)
             assert response(1)['protocolVersion']=='2025-06-18'
             send('tools/list',{},2)
-            assert 'sky_delegate' in {x['name'] for x in response(2)['tools']}
+            delegate=next(tool for tool in response(2)['tools'] if tool['name']=='sky_delegate')
+            checks_schema=delegate['inputSchema']['properties']['checks']
+            assert 'executable' in checks_schema['description'].lower() and checks_schema['maxItems']==16
             args={'request_id':'verified-task','project':str(project),'task':'Create docs/fixture/answer.md containing exactly OK',
                   'create':['docs/fixture/answer.md'],'check_inputs':[requirements],'checks':[check]}
             send('tools/call',{'name':'sky_delegate','arguments':args},3)
@@ -196,7 +201,23 @@ with local_provider() as provider:
             send('notifications/cancelled',{'requestId':'cancel-test'})
             result=tool_result('cancel-test',30)
             assert result['state']=='CANCELLED' and not (project/'docs/fixture/answer.md').exists(),result
-            report('mcp-cancellation',state=result['state'],fixture_model_calls=len(requests))
+            assert result['cancel_source']=='mcp_client',result
+            report('mcp-cancellation',state=result['state'],source=result['cancel_source'],fixture_model_calls=len(requests))
+            (project/'flag.json').write_text('{"enabled":true}',encoding='utf-8')
+            args={'request_id':'loop-test','project':str(project),'task':'Set enabled to false.',
+                  'write':['flag.json'],'checks':['python3 -m json.tool flag.json']}
+            if system in ('Windows','Linux'):
+                invalid=dict(args,request_id='invalid-check',checks=['Confirm the flag is disabled'])
+                send('tools/call',{'name':'sky_delegate','arguments':invalid},'prose')
+                result=tool_result('prose')
+                assert result['error_code']=='CHECK_EXECUTABLE_MISSING' and result['executable']=='Confirm',result
+                assert len(requests)==3
+                report('prose-check',fixture_model_calls=0)
+            send('tools/call',{'name':'sky_delegate','arguments':args},'stalled')
+            result=tool_result('stalled',45)
+            assert result.get('error_code')=='NO_READ_PROGRESS' and len(requests)==7,result
+            assert json.loads((project/'flag.json').read_text())=={'enabled':True}
+            report('stalled-read',fixture_model_calls=4,state=result['state'],code=result['error_code'])
         finally:
             end_fixture.set()
             proc.stdin.close()

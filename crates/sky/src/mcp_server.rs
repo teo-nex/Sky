@@ -598,7 +598,7 @@ fn status_fields(entry: &JobEntry, installation: &str, delivery: Option<&JsonVal
 
 /// Project only terminal diagnostics needed by the parent and guided client.
 pub fn append_failure_summary(fields: &mut Vec<(String, JsonValue)>, details: &JsonValue) {
-    for key in ["status", "error", "error_code", "next_step", "timed_out_checks"] {
+    for key in ["status", "error", "error_code", "next_step", "timed_out_checks", "cancel_source"] {
         if let Some(value) = details.get(key) {
             fields.push((key.into(), value.clone()));
         }
@@ -2419,7 +2419,7 @@ fn handle_tool_call(
             let entry = guard.jobs.get_mut(ident).ok_or("Unknown request identity")?;
             refresh_final_from_disk(entry);
             if entry.final_receipt.is_none() && !entry.folder.join("CANCEL").exists() {
-                write_new_control(&entry.folder, "CANCEL", b"1")
+                write_new_control(&entry.folder, "CANCEL", b"mcp_client")
                     .map_err(|e| format!("Cannot request cancellation: {e}"))?;
             }
             Ok(job_status_json(entry, &install))
@@ -2570,7 +2570,7 @@ fn cancel_notification(
     let guard = shared.0.lock().unwrap();
     if let Some(job) = guard.jobs.get(job_id) {
         if job.final_receipt.is_none() && !job.folder.join("CANCEL").exists() {
-            let _ = write_new_control(&job.folder, "CANCEL", b"1");
+            let _ = write_new_control(&job.folder, "CANCEL", b"mcp_client");
         }
     }
 }
@@ -2861,7 +2861,7 @@ fn drain_on_eof(shared: &Arc<(Mutex<ServerState>, Condvar)>) {
                 && !job.worker_owned
         })
     {
-        let _ = write_new_control(&job.folder, "CANCEL", b"1");
+        let _ = write_new_control(&job.folder, "CANCEL", b"server_shutdown");
     }
     // Worker deadlines bound this drain for server-owned jobs; every
     // completion is already atomic on disk.

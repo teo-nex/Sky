@@ -363,11 +363,11 @@ fn parse(raw: &[String]) -> Result<(String, Opts), String> {
 }
 
 const RUN_ERROR_NEXT_STEP: &str =
-    "Run doctor. To report this publicly, share the error code and relevant redacted lines from RESULT.json or stderr.log. Remove credentials, private paths and project content.";
+    "Run doctor; include run RESULT.json/stderr.log in a private bug report. Never attach keys.";
 
 const GLOBAL_HELP: &str = r#"usage: sky-rs [-h] [--version] COMMAND ...
 
-Sky — delegate bounded tasks and review verified candidates.
+Sky closed beta — bounded repository work.
 
 commands:
   setup             configure a fresh installation

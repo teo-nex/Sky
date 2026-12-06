@@ -4,9 +4,19 @@
 
 The four configurations each ran 49 attempts on the same 19 Linux tasks. Sky 4.8.9 passed 45 strict checks, Sky 4.8.8 passed 38, clean Codex passed 44 and the personal Codex profile passed 45. Independent regrading of delivered files agreed on all 196 outcomes. The release report includes failed attempts in its API-equivalent costs. It breaks down parent and worker usage, cached input, output and elapsed time. The report and data are public release downloads. [Report (RU)](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/BENCHMARK.ru.md) · [Machine-readable results](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/BENCHMARK.json)
 
+### Tokens and cost
+
+| Configuration | Input tokens (including cached reads) | Output tokens | Input + output |
+| --- | ---: | ---: | ---: |
+| Sky 4.8.9, parent and worker | 2,669,582 | 60,167 | 2,729,749 |
+| Codex, clean | 3,866,060 | 81,739 | 3,947,799 |
+| Codex, personal profile | 12,598,502 | 112,935 | 12,711,437 |
+
+Across all attempts, Sky used 30.9% fewer tokens than clean Codex and 78.5% fewer than the personal profile. Against clean Codex the corresponding API-equivalent cost reduction was 55.6–55.8%. Model rates and the cached share of input affect that figure. The project targets 50–99% token savings on suitable tasks. This comparison measures aggregate usage across the 19 tasks and does not establish a 99% reduction.
+
 ## Historical research edition
 
-The complete report is available in **[English](research/REPORT.en.md)** and **[Russian](research/REPORT.ru.md)**. The static research website starts at [English](../site/research/en/index.html) or [Русский](../site/research/ru/index.html).
+The complete report is available in **[English](research/REPORT.en.md)** and **[Russian](research/REPORT.ru.md)**. The local HTML editions are available in [English](../site/research/en/index.html) or [Русский](../site/research/ru/index.html).
 
 The November research edition was prepared before Sky opened its repository. It publishes the accepted aggregates and methods. The underlying raw traces, private graders, full task payloads and reference repairs remain outside the edition.
 
@@ -22,7 +32,7 @@ The November research edition was prepared before Sky opened its repository. It 
 
 ## Rebuild the presentation
 
-Run `python3 research/build.py` from the repository root. It uses only the standard library and builds both languages from shared aggregates and authored bilingual text. To rebuild PDF editions, use `python3 research/render_pdf.py` in an environment with ReportLab. The HTML/CSS site needs no JavaScript or build service.
+Run `python3 research/build.py` from the repository root. It uses only the standard library and builds both languages from shared aggregates and authored bilingual text. To rebuild PDF editions, use `python3 research/render_pdf.py` in an environment with ReportLab. The local HTML edition needs no JavaScript or build service.
 
 The analysis and raw audit were performed before this presentation build. Regenerating pages does not rerun agents or graders. Aggregate data: [evidence.json](../research/evidence.json); result table: [CSV](../site/research/downloads/results.csv).
 

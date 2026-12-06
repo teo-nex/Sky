@@ -1,8 +1,10 @@
 <h1 align="center"><img src="site/assets/sky-logo.svg" width="280" alt="Sky"></h1>
 <p align="center"><strong>Beyond the limits.</strong><br>Scoped workers. Explicit checks. Verifiable delivery.</p>
-<p align="center"><a href="docs/QUICKSTART.ru.md">Установка на русском</a> · <a href="docs/sky-rs-port.md">CLI and MCP</a> · <a href="docs/PLATFORMS.md">Platforms</a> · <a href="docs/RUN-DIAGNOSTICS.ru.md">Диагностика и токены</a> · <a href="docs/RESEARCH.md">Research</a> · <a href="docs/DEVELOPMENT.ru.md">Development</a> · <a href="site/">Website source</a></p>
+<p align="center"><a href="docs/QUICKSTART.ru.md">Установка на русском</a> · <a href="docs/sky-rs-port.md">CLI and MCP</a> · <a href="docs/PLATFORMS.md">Platforms</a> · <a href="docs/RUN-DIAGNOSTICS.ru.md">Диагностика и токены</a> · <a href="docs/RESEARCH.md">Research</a> · <a href="docs/DEVELOPMENT.ru.md">Development</a> · <a href="https://github.com/teo-nex/Sky/releases/latest">Latest release</a></p>
 
 Sky is an experimental execution layer for AI coding agents. A parent delegates a bounded task to a worker with a dedicated context and workspace, then receives the artifact and verification evidence.
+
+Sky targets **50–99% fewer tokens** on tasks where a worker can complete a bounded change with a small context. In the 4.8.9 Linux study, Sky used **30.9% fewer input and output tokens than clean Codex** and **78.5% fewer than the personal Codex profile**. The upper target of 99% remains unverified in this study.
 
 ## Install Sky Beta 4.8.9
 
@@ -72,7 +74,7 @@ The table links to the original commits. The repository also contains source man
 
 **[Read the full report](docs/research/REPORT.en.md)** · **[Полная русская версия](docs/research/REPORT.ru.md)**
 
-[Research website source](site/research/en/index.html) · [Сайт на русском](site/research/ru/index.html) · [English PDF](site/research/downloads/sky-research.en.pdf) · [PDF на русском](site/research/downloads/sky-research.ru.pdf)
+[Archived HTML in English](site/research/en/index.html) · [Архивный HTML на русском](site/research/ru/index.html) · [English PDF](site/research/downloads/sky-research.en.pdf) · [PDF на русском](site/research/downloads/sky-research.ru.pdf)
 
 Fourteen chapters cover tasks, matched conditions, accounting, quality, token mechanisms, historical experiments, platform failures and validity limits. Both languages use the same [accepted aggregate dataset](research/evidence.json).
 
@@ -101,4 +103,4 @@ Raw model traces, credentials, private graders, complete task banks and referenc
 
 Start with the [development notes](docs/DEVELOPMENT.ru.md), [native build provenance](docs/RESEARCH-NATIVE-v351.ru.md) and [original snapshot notes](docs/RESEARCH-BUILD-v348.ru.md). For the current beta, follow the [native installation guide](docs/sky-rs-port.md). Historical instructions still apply only to their named snapshots.
 
-To preview the static site, run `python3 -m http.server 8080 --bind 127.0.0.1 --directory site` from the repository root and open `http://127.0.0.1:8080/`. [Site source](site/) · [Design tokens and assets](docs/DESIGN.md)
+GitHub hosts the documentation and release downloads. To view the local HTML prototype, run `python3 -m http.server 8080 --bind 127.0.0.1 --directory site` from the repository root and open `http://127.0.0.1:8080/`. [Prototype files](site/) · [Design tokens and assets](docs/DESIGN.md)

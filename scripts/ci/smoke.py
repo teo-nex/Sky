@@ -118,15 +118,6 @@ def local_provider():
         thread.start()
         try:
             yield provider
-            original=b'{\r\n  "enabled": true\r\n}\r\n'
-            (project/'flag.json').write_bytes(original)
-            args['request_id']='crlf-edit'
-            send('tools/call',{'name':'sky_delegate','arguments':args},'crlf')
-            result=tool_result('crlf',45)
-            assert result['state']=='SUCCEEDED' and len(requests)==9,result
-            assert (Path(result['candidate'])/'flag.json').read_bytes()==original.replace(b'true',b'false')
-            assert (project/'flag.json').read_bytes()==original
-            report('crlf-json-edit',fixture_model_calls=2,state=result['state'],crlf_preserved=True)
         finally:
             end_fixture.set()
             provider.shutdown()
@@ -231,6 +222,15 @@ with local_provider() as provider:
             assert result.get('error_code')=='NO_READ_PROGRESS' and len(requests)==7,result
             assert json.loads((project/'flag.json').read_text())=={'enabled':True}
             report('stalled-read',fixture_model_calls=4,state=result['state'],code=result['error_code'])
+            original=b'{\r\n  "enabled": true\r\n}\r\n'
+            (project/'flag.json').write_bytes(original)
+            args['request_id']='crlf-edit'
+            send('tools/call',{'name':'sky_delegate','arguments':args},'crlf')
+            result=tool_result('crlf',45)
+            assert result['state']=='SUCCEEDED' and len(requests)==9,result
+            assert (Path(result['candidate'])/'flag.json').read_bytes()==original.replace(b'true',b'false')
+            assert (project/'flag.json').read_bytes()==original
+            report('crlf-json-edit',fixture_model_calls=2,state=result['state'],crlf_preserved=True)
         finally:
             end_fixture.set()
             proc.stdin.close()

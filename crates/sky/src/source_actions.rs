@@ -309,7 +309,7 @@ continue;
 }
 };
 #[cfg(unix)]
-if source.read_xattrs(&path, &restored_snap).as_ref() != Ok(&attrs) {
+if !source.read_xattrs(&path, &restored_snap).is_ok_and(|restored| attrs.matches_stage(&restored)) {
     indeterminate_paths.push(path);
     has_failure = true;
     continue;

@@ -396,7 +396,7 @@ pub fn apply(
                 return Err(format!("Applied file mode mismatch: {name}"));
             }
             if let Some(attrs) = original_xattrs.get(name) {
-                if source_xattrs(&root, name, &current)? != *attrs {
+                if !attrs.matches_stage(&source_xattrs(&root, name, &current)?) {
                     return Err(format!("Applied file extended attributes mismatch: {name}"));
                 }
             }
@@ -476,7 +476,8 @@ pub fn apply(
                     .ok()
                     .flatten()
                     .is_some_and(|snap| snap.sha256 == original.sha256 && snap.mode == original.mode
-                        && source_xattrs(&root, name, &snap).ok().as_ref() == original_xattrs.get(name));
+                        && source_xattrs(&root, name, &snap).ok().zip(original_xattrs.get(name))
+                            .is_some_and(|(restored, original)| original.matches_stage(&restored)));
                 if !reversed {
                     let mut conflict = format!(
                         "{name}: original content, mode or extended attributes not restored; recover original from persistent backup '{}'",

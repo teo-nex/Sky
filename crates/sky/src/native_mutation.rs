@@ -762,7 +762,7 @@ impl Root {
             }
 
             if crate::file_xattrs::FileXattrs::read(&final_backup_file)? != *xattrs
-                || self.read_xattrs(path, &post_snap)? != *xattrs
+                || !xattrs.matches_stage(&self.read_xattrs(path, &post_snap)?)
             {
                 return Err("File extended attributes changed during swap".into());
             }

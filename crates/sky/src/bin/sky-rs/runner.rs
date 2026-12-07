@@ -535,6 +535,9 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     }
 
     let mut request = contract::request_with_context(task_text, max_context_bytes);
+    if opts.one("workspace-report").is_some() {
+        util::set_field(&mut request, "require_report", JsonValue::Bool(true));
+    }
     if let Some(control) = opts.one("parent-feedback-control") {
         if !cfg!(feature = "study-parent-feedback") {
             return Err("Build sky-rs with study-parent-feedback".into());

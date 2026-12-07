@@ -523,7 +523,7 @@ impl<'a> SseSecretScanner<'a> {
             raw_matcher: sky::secutil::SecretMatcher::new(key.as_bytes()),
             logical,
             argument_decoders: BTreeMap::new(),
-            decoder: sky::sse::Decoder::new(),
+            decoder: sky::sse::Decoder::model_stream(),
             pending: VecDeque::new(),
             current: Vec::new(),
             blank_line: true,
@@ -564,7 +564,7 @@ impl<'a> SseSecretScanner<'a> {
                     continue;
                 }
                 for _ in 0..self.bom_matched {
-                    if self.line_bytes >= sky::sse::MAX_LINE_BYTES {
+                    if self.line_bytes >= sky::sse::MAX_MODEL_LINE_BYTES {
                         return Err(());
                     }
                     self.line_bytes += 1;
@@ -587,7 +587,7 @@ impl<'a> SseSecretScanner<'a> {
                 self.blank_line = true;
                 self.line_bytes = 0;
             } else {
-                if self.line_bytes >= sky::sse::MAX_LINE_BYTES {
+                if self.line_bytes >= sky::sse::MAX_MODEL_LINE_BYTES {
                     return Err(());
                 }
                 self.line_bytes += 1;
@@ -637,7 +637,7 @@ impl<'a> SseSecretScanner<'a> {
         if let Some(event) = events.first() {
             if event.data != "[DONE]" {
                 let error_frame = event.event.as_deref() == Some("error");
-                let document = json::parse(&event.data);
+                let document = json::parse_model_event(&event.data);
                 // The worker treats a named SSE error frame as terminal control
                 // plane and never JSON-assembles its payload. Preserve that
                 // behavior for opaque payloads, but still scan a payload that
@@ -1043,6 +1043,29 @@ mod tests {
     }
 
     #[test]
+    fn large_encrypted_reasoning_preserves_the_following_tool_call() {
+        let metadata = format!(
+            r#"{{"choices":[{{"index":0,"delta":{{"reasoning_details":[{{"type":"reasoning.encrypted","data":"{}"}}]}}}}]}}"#,
+            "a".repeat(466_290),
+        );
+        let call = r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#;
+        let wire = format!("data: {metadata}\n\ndata: {call}\n\ndata: [DONE]\n\n");
+        let forwarded = collect_scanner_output(&mut SseSecretScanner::new(KEY), wire.as_bytes(), 8192).unwrap();
+        assert_eq!(forwarded.len(), wire.len());
+        assert!(forwarded == wire.as_bytes());
+        let mut decoder = sky::sse::Decoder::model_stream();
+        let mut assembler = sky::stream_turn::Assembler::new();
+        for event in decoder.push(&forwarded).unwrap() {
+            assembler.accept(event).unwrap();
+        }
+        decoder.finish().unwrap();
+        let turn = assembler.finish().unwrap();
+        assert_eq!(turn.tool_calls.len(), 1);
+        assert_eq!(turn.tool_calls[0].name, "read");
+        assert!(turn.reasoning_content.is_none());
+    }
+
+    #[test]
     fn truncated_and_oversized_events_fail_closed() {
         let truncated = br#"data: {"x":"ok"}"#;
         let mut scanner = SseSecretScanner::new(KEY);
@@ -1057,7 +1080,7 @@ mod tests {
         let mut scanner = SseSecretScanner::new(KEY);
         assert!(scanner.push(&oversized).is_err());
 
-        let unterminated_line = vec![b'x'; sky::sse::MAX_LINE_BYTES + 1];
+        let unterminated_line = vec![b'x'; sky::sse::MAX_MODEL_LINE_BYTES + 1];
         let mut scanner = SseSecretScanner::new(KEY);
         assert!(scanner.push(&unterminated_line).is_err());
     }

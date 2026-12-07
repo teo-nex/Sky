@@ -568,6 +568,38 @@ pub fn parse(input: &str) -> Result<JsonValue, String> {
     Parser::new(input)?.parse()
 }
 
+/// Only opaque provider metadata may use the extra space in a chat event.
+pub fn parse_model_event(input: &str) -> Result<JsonValue, String> {
+    if input.len() <= MAX_JSON_BYTES {
+        return parse(input);
+    }
+    let event = Parser::bounded(input, crate::sse::MAX_MODEL_EVENT_BYTES)?.parse()?;
+    let mut ordinary_bytes = input.len();
+    if let Some(choices) = event.get("choices").and_then(JsonValue::as_array) {
+        for choice in choices {
+            let Some(details) = choice
+                .get("delta")
+                .and_then(|delta| delta.get("reasoning_details"))
+                .and_then(JsonValue::as_array)
+            else {
+                continue;
+            };
+            for detail in details {
+                if detail.get("type").and_then(JsonValue::as_str) == Some("reasoning.encrypted")
+                    && let Some(data) = detail.get("data").and_then(JsonValue::as_str)
+                {
+                    // A decoded JSON string occupies at most its original wire bytes.
+                    ordinary_bytes -= data.len();
+                }
+            }
+        }
+    }
+    if ordinary_bytes > MAX_JSON_BYTES {
+        return Err("model event exceeds the ordinary JSON size limit".into());
+    }
+    Ok(event)
+}
+
 /// Larger operator-authored contracts and sealed envelopes only. Model output
 /// and tool arguments must continue to use `parse` and its smaller limit.
 pub fn parse_control(input: &str) -> Result<JsonValue, String> {
@@ -598,6 +630,23 @@ pub fn parse_worker_output(input: &str) -> Result<JsonValue, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encrypted_event_allowance_is_bounded_and_excludes_ordinary_fields() {
+        let event = |opaque: &str, content: &str| format!(
+            r#"{{"choices":[{{"delta":{{"content":"{content}","reasoning_details":[{{"type":"reasoning.encrypted","data":"{opaque}"}}]}}}}]}}"#
+        );
+        let overhead = event("", "").len();
+        let opaque = "a".repeat(crate::sse::MAX_MODEL_EVENT_BYTES - overhead);
+        let at_limit = event(&opaque, "");
+        assert!(parse_model_event(&at_limit).is_ok());
+        assert!(parse(&at_limit).is_err());
+        assert!(parse_model_event(&event(&opaque, "x")).is_err());
+        let ordinary = "b".repeat(MAX_JSON_BYTES - overhead);
+        assert!(parse_model_event(&event("abc", &ordinary)).is_ok());
+        assert!(parse_model_event(&event("abc", &(ordinary + "x"))).is_err());
+        assert!(parse_model_event(&at_limit.replace("reasoning.encrypted", "reasoning.plaintext")).is_err());
+    }
 
     #[test]
     fn control_capacity_does_not_expand_model_json_budget() {

@@ -82,6 +82,13 @@ def exercise(binary, root, provider):
     provider.script = [progress, progress]
     exhausted = cli(*work, expected=1)
     assert exhausted["error_code"] == "INCOMPLETE_SUBMISSION" and not provider.script
+    (ws / "Inputs" / "sample.txt").write_text("Example input.")
+    pending = [("report", {"content": report}), verify]
+    provider.script = [progress, ("read", {"path": "TASK.md"}),
+                       ("read", {"path": "Inputs/sample.txt"}), *pending]
+    exhausted = cli(*work, expected=1)
+    assert exhausted["error_code"] == "INCOMPLETE_SUBMISSION" and provider.script == pending
+    assert exhausted["worker_telemetry"]["measured_requests"] == 3
     provider.script = [progress, verify]
     plain = cli(*run, "--task", "Check answer.md", "--write", "answer.md",
                 "--check", "sky-file-check markdown answer.md", expected=1)

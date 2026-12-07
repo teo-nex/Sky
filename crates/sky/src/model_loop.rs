@@ -920,7 +920,7 @@ fn parent_completion_briefing(messages: &mut JsonValue) {
 }
 
 const PARENT_REMINDER: &str = "Your ordinary final response did not submit a candidate for parent review. Continue in this same session and workspace. Fix any remaining failures, then call code_verify with complete:true. A previous successful check without complete:true does not submit. No restart or budget reset.";
-const REPORT_REMINDER: &str = "The workspace report has not been submitted. Continue in this workspace, write the requested report and submit it with code_verify complete:true.";
+const REPORT_REMINDER: &str = "The workspace report has not been submitted. Use the next two requests to write the report and submit it with code_verify complete:true.";
 
 fn incomplete_completion(messages: &JsonValue, turn: &one_turn::Outcome,
                          max_bytes: usize, reminder: &str) -> Result<JsonValue, &'static str> {
@@ -1146,6 +1146,7 @@ pub(crate) fn run_with_submission(
     let mut json_corrections: usize = 0;
     let mut invalid_turn_corrections: usize = 0;
     let mut incomplete_completion_corrections: usize = 0;
+    let mut report_recovery_requests: Option<u8> = None;
     let mut turn_idx: usize = 0;
 
     loop {
@@ -1196,6 +1197,12 @@ pub(crate) fn run_with_submission(
         ]);
         if max_reminders > 0 && remaining_tool_calls == 0 {
             return Outcome { messages: committed, turns: turns_record, error: Some("TOOL_BUDGET_EXCEEDED".into()) };
+        }
+        if let Some(remaining) = &mut report_recovery_requests {
+            if *remaining == 0 {
+                return Outcome { messages: committed, turns: turns_record, error: Some("INCOMPLETE_SUBMISSION".into()) };
+            }
+            *remaining -= 1;
         }
         let turn_outcome = one_turn::run_with_tool_limit(
             client,
@@ -1548,6 +1555,10 @@ pub(crate) fn run_with_submission(
                     Err(error) => return Outcome { messages: committed, turns: turns_record,
                                                   error: Some(error.into()) },
                 };
+                if feedback_state.is_none() {
+                    // One request to write the report and one to verify it.
+                    report_recovery_requests = Some(2);
+                }
                 incomplete_completion_corrections += 1;
                 turn_idx += 1;
                 continue;

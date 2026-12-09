@@ -317,6 +317,24 @@ fn receipt_budget(verified: bool, history_budget: usize) -> usize {
     if verified { crate::sealed::MAX_CONTEXT_BUDGET as usize } else { history_budget }
 }
 
+// A deduplicated page is useful only while the original text remains available.
+fn invalidate_read_references(messages: &mut [JsonValue], id: &str) {
+    let quoted = json::stringify(&JsonValue::String(id.to_owned()));
+    let reference = format!("{REPEATED_READ_PREFIX}{quoted}. Use that result for the page text.");
+    for message in messages {
+        if message.get("role").and_then(JsonValue::as_str) != Some("tool") { continue; }
+        let JsonValue::Object(fields) = message else { continue };
+        let Some((_, JsonValue::String(content))) = fields.iter_mut().find(|(k, _)| k == "content") else { continue };
+        if !content.contains(REPEATED_READ_PREFIX) { continue; }
+        let Ok(JsonValue::Object(mut result)) = json::parse(content) else { continue };
+        let Some((_, value)) = result.iter_mut().find(|(k, _)| k == "text") else { continue };
+        if value.as_str() == Some(&reference) {
+            *value = JsonValue::String(format!("{COMPACTED_READ_PREFIX}(referenced page); re-read the required range."));
+            *content = json::stringify(&JsonValue::Object(result));
+        }
+    }
+}
+
 // When appending the next tool turn would exceed the context budget, replace
 // the body text of the oldest committed `code_read` tool messages with short
 // stubs until the new exchange fits. Leaves system/user messages, mutations,
@@ -334,7 +352,7 @@ fn compact_older_read_history(
     for res in results {
         if let Some(text) = res.get("text").and_then(JsonValue::as_str) {
             if let Some(rest) = text.strip_prefix(REPEATED_READ_PREFIX) {
-                if let Some((quoted, _)) = rest.split_once(". ") {
+                if let Some(quoted) = rest.strip_suffix(". Use that result for the page text.") {
                     if let Ok(JsonValue::String(id)) = json::parse(quoted) {
                         protected_ids.insert(id);
                     }
@@ -458,6 +476,7 @@ fn compact_older_read_history(
                     *value = JsonValue::String(new_content);
                 }
             }
+            invalidate_read_references(&mut messages[idx + 1..], &call_id);
             compacted_reads += 1;
             saved_bytes += delta;
             did_compact = true;
@@ -2507,6 +2526,25 @@ mod exact_context_budget_tests {
             Deadline::Unlimited, &AtomicBool::new(false)), Ok(ToolTurn::Continue));
         assert!(notices.indices.is_empty());
         assert_eq!(history.as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn compaction_invalidates_older_duplicate_page_references() {
+        let hash = "a".repeat(64);
+        let mut history = JsonValue::Array(Vec::new());
+        let mut notices = BudgetNotices::default();
+        for name in ["first", "repeat"] {
+            commit_validated_tool_turn(&mut notices, &mut history, &read_turn(name, 1, &hash), &[],
+                10_000, Deadline::Unlimited, &AtomicBool::new(false)).unwrap();
+        }
+        assert!(json::stringify(&history).contains(REPEATED_READ_PREFIX));
+        let next = read_turn("another", 20, &hash);
+        let results = project_history_results(&history, &next, &[], 10_000).unwrap();
+        let limit = projected_pair_len(&history, &next, &results, 10_000).unwrap() - 1;
+        commit_validated_tool_turn(&mut notices, &mut history, &next, &[], limit,
+            Deadline::Unlimited, &AtomicBool::new(false)).unwrap();
+        assert!(!json::stringify(&history).contains(REPEATED_READ_PREFIX));
+        assert!(json::stringify(&history).contains("re-read the required range"));
     }
 
     #[test]

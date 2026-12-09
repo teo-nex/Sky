@@ -26,6 +26,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_destination("new.txt", None)
+    }
+
+    fn with_destination(destination: &str, prior_output: Option<&[u8]>) -> Self {
         let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "sky-whole-write-{}-{}",
             std::process::id(),
@@ -39,25 +43,32 @@ impl Fixture {
         fs::write(source.join("a.txt"), "OLD\n").unwrap();
         fs::write(source.join("empty.txt"), "").unwrap();
         fs::write(source.join("protected.txt"), "KEEP\n").unwrap();
-        let draft = sealed::parse_draft(
-            r#"{
+        if let Some(bytes) = prior_output {
+            fs::write(source.join(destination), bytes).unwrap();
+        }
+        let mut draft = sealed::parse_draft(
+            &r#"{
             "schema_version":2,"task_id":"whole-write-guards","goal":"Update selected text.",
             "inputs":["a.txt","empty.txt","protected.txt"],
             "scope":{"write":["a.txt","empty.txt","new.txt"]},
             "checks":["qa"],"commands":["build"],"context":{"summary":"Synthetic offline test."},
             "requirements":[{"source":"user","text":"Update selected text.","checks":["qa"]}],
             "budgets":{"model_calls":20,"tool_calls":64,"seconds":120,"context_chars":128000}
-        }"#,
+        }"#.replace("new.txt", destination),
         )
         .unwrap();
+        if prior_output.is_some() {
+            draft.inputs.push(destination.to_owned());
+            draft.inputs.sort();
+        }
         let policy = sealed::parse_policy(
-            r#"{
+            &r#"{
             "read":["a.txt","empty.txt","new.txt","protected.txt"],
             "write":["a.txt","empty.txt","new.txt"],
             "checks":[{"id":"qa","argv":["python3","-B","-c","pass"],"cwd":".","timeout":10}],
             "commands":[{"id":"build","argv":["python3","-B","-c","pass"],"cwd":".","timeout":10}],
             "budgets":{"model_calls":20,"tool_calls":64,"seconds":120,"context_chars":128000}
-        }"#,
+        }"#.replace("new.txt", destination),
         )
         .unwrap();
         let sealed = envelope::seal(&source, &draft, &policy).unwrap();
@@ -508,4 +519,33 @@ fn scoped_archive_edits_preserve_bytes_and_reject_invalid_members_before_writing
     assert_eq!(sums.get("ok"), Some(&J::Bool(true)));
     assert_eq!(fs::read_to_string(f.source.join("empty.txt")).unwrap(),
         format!("{}  new.txt\n{}  a.txt\n", sky::sha256::hex(&bytes), sky::sha256::hex(b"OLD\n")));
+}
+
+#[test]
+fn fresh_session_can_read_and_regenerate_an_existing_zip() {
+    use std::io::{Cursor, Read};
+
+    let package = |f: &mut Fixture, members: &str| f.call("code_change", args(&[
+        ("path", "package.zip"), ("action", "zip"), ("new", members),
+    ]));
+    let mut first = Fixture::with_destination("package.zip", None);
+    assert_eq!(package(&mut first, r#"["a.txt"]"#).get("ok"), Some(&J::Bool(true)));
+    let previous = fs::read(first.source.join("package.zip")).unwrap();
+    let mut second = Fixture::with_destination("package.zip", Some(&previous));
+    assert_eq!(package(&mut second, r#"["protected.txt"]"#).get("code").and_then(J::as_str), Some("STALE_READ"));
+    let receipt = second.call("code_read", J::Object(vec![
+        ("path".into(), J::String("package.zip".into())), ("start".into(), J::Number("1".into())),
+        ("end".into(), J::Number("1".into())),
+    ]));
+    assert_eq!(receipt.get("sha256").and_then(J::as_str), Some(sky::sha256::hex(&previous).as_str()));
+    let line = receipt.get("text").and_then(J::as_str).unwrap();
+    assert!(line.contains("hex@00000000 50 4b"));
+    assert_eq!(line.lines().count(), 1);
+    assert_eq!(package(&mut second, r#"["protected.txt"]"#).get("ok"), Some(&J::Bool(true)));
+    let bytes = fs::read(second.source.join("package.zip")).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    assert_eq!(archive.len(), 1);
+    let mut text = String::new();
+    archive.by_name("protected.txt").unwrap().read_to_string(&mut text).unwrap();
+    assert_eq!(text, "KEEP\n");
 }

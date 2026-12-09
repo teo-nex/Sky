@@ -342,7 +342,13 @@ impl Session {
             None => return Err(ReadFailure::UserError(FILE_NOT_FOUND)),
         };
 
-        let read_page = if self.state.can_write(path) { read_page_with_limit } else { read_input_page };
+        // The archive builder needs a fresh receipt to replace an existing ZIP.
+        // Display bounded hex rows for binary archives, retaining the whole-file hash below.
+        let read_page = if self.state.can_write(path) && !path.ends_with(".zip") {
+            read_page_with_limit
+        } else {
+            read_input_page
+        };
         let view = match read_page(&snap.bytes, start, end, cursor, read_limit) {
             Ok(v) => v,
             Err(ReadPageError::Code("STALE_READ")) => return Err(ReadFailure::UserError("STALE_READ")),

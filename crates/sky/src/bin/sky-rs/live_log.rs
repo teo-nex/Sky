@@ -113,9 +113,6 @@ pub fn run_watch(target: &Path, once: bool) -> Result<i32, String> {
         if line.len() > MAX_EVENT_LINE_BYTES {
             return Err("Sky event exceeds the log line limit.".into());
         }
-        if !line.is_empty() {
-            std::str::from_utf8(&line).map_err(|_| "Sky event log is not valid UTF-8")?;
-        }
         if line.last() == Some(&b'\n') {
             let text = std::str::from_utf8(&line).map_err(|_| "Sky event log is not valid UTF-8")?;
             let row = sky::json::parse_control(text)
@@ -130,7 +127,13 @@ pub fn run_watch(target: &Path, once: bool) -> Result<i32, String> {
             }
             continue;
         }
-        if once || target.join("RESULT.json").is_file() {
+        let finished = once || target.join("RESULT.json").is_file();
+        if let Err(error) = std::str::from_utf8(&line) {
+            if finished || error.error_len().is_some() {
+                return Err("Sky event log is not valid UTF-8".into());
+            }
+        }
+        if finished {
             return Ok(0);
         }
         reader
@@ -201,6 +204,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(run_watch(&run, false), Ok(0));
+    }
+
+    #[test]
+    fn follow_accepts_a_utf8_character_split_across_writes() {
+        use std::io::Write;
+        let temp = super::super::util::TempDir::new().unwrap();
+        let run = temp.path().join("run");
+        std::fs::create_dir(&run).unwrap();
+        let path = run.join("events.jsonl");
+        let text = "{\"event\":\"run_done\",\"text\":\"итог\"}\n".as_bytes();
+        let split = text.iter().position(|&b| b >= 128).unwrap() + 1;
+        std::fs::write(&path, &text[..split]).unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(&text[split..]).unwrap();
+        });
+        let result = run_watch(&run, false);
+        writer.join().unwrap();
+        assert_eq!(result, Ok(0));
     }
 
     #[test]

@@ -356,6 +356,12 @@ fn parse(raw: &[String]) -> Result<(String, Opts), String> {
         }
         index += 1;
     }
+    if matches!(command.as_str(), "agent-doctor" | "agent-remove")
+        && opts.one("project").is_some()
+        && (opts.one("policy").is_some() || opts.one("policy-sha256").is_some())
+    {
+        return Err("Choose --project or the policy arguments, not both".into());
+    }
     if command == "run" {
         runner::expand_mcp_inputs(&mut opts)?;
     }
@@ -988,6 +994,17 @@ mod tests {
         assert!(opts.flag("help"));
         assert!(help_text("run").contains("usage: sky-rs run"));
         assert!(GLOBAL_HELP.contains("usage: sky-rs"));
+    }
+
+    #[test]
+    fn registration_commands_reject_mixed_targets_before_execution() {
+        for command in ["agent-remove", "agent-doctor"] {
+            for option in ["--policy", "--policy-sha256"] {
+                assert!(parse(&argv(&[command, "--project", "a", option, "b"])).is_err());
+            }
+            assert!(parse(&argv(&[command, "--project", "a"])).is_ok());
+            assert!(parse(&argv(&[command, "--policy", "b", "--policy-sha256", "h"])).is_ok());
+        }
     }
 
     #[test]

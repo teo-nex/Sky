@@ -83,11 +83,24 @@ pub fn detect() -> Availability {
     }
 }
 
+fn is_executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use rustix::fs::{accessat, Access, AtFlags, CWD};
+        accessat(CWD, path, Access::EXEC_OK, AtFlags::EACCESS).is_ok()
+    }
+    #[cfg(not(unix))]
+    { true }
+}
+
 /// Finds an executable by name in `PATH`, without spawning anything.
 pub fn find_executable(name: &str) -> Option<PathBuf> {
     if name.contains('/') {
         let path = PathBuf::from(name);
-        return path.is_file().then_some(path);
+        return is_executable(&path).then_some(path);
     }
     let paths = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&paths) {
@@ -95,7 +108,7 @@ pub fn find_executable(name: &str) -> Option<PathBuf> {
         if cfg!(windows) && candidate.extension().is_none() {
             candidate.set_extension("exe");
         }
-        if candidate.is_file() {
+        if is_executable(&candidate) {
             return Some(candidate);
         }
     }
@@ -115,6 +128,19 @@ pub fn installed(base: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn tool_requires_execute_permission() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = super::super::util::TempDir::new().unwrap();
+        let executable = temp.path().join("tool");
+        std::fs::write(&executable, b"fixture").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(find_executable(executable.to_str().unwrap()), None);
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(find_executable(executable.to_str().unwrap()), Some(executable));
+    }
 
     #[test]
     fn auto_prefers_installed_native_engine() {

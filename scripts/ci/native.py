@@ -10,9 +10,11 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # Workers invoke this file with Python -I.
+from release_paths import pack_standalone, private_prefixes, release_environment, verify_archive
 
 PLATFORMS = {
     ("Darwin", "arm64"): "macos-arm64",
@@ -132,7 +134,9 @@ def build(args, result):
         run_logged([str(cargo), "test", *flags, "--no-fail-fast"], source, test_env,
                    job / "test.log", timeout=1800)
     result["phase"] = "build"
-    run_logged([str(cargo), "build", *flags, "--release", "--bin", "sky-rs"], source, env,
+    prefixes = private_prefixes(source, job, target, env)
+    release_env = release_environment(cargo, source, job, env, prefixes)
+    run_logged([str(cargo), "build", *flags, "--release", "--bin", "sky-rs"], source, release_env,
                job / "build.log", timeout=1800)
     executable = "sky-rs.exe" if result["platform"] == "windows-x86_64" else "sky-rs"
     binary = target / "release" / executable
@@ -149,9 +153,8 @@ def build(args, result):
     sums.write_text(f"{digest}  {executable}\n", encoding="ascii")
     marker.write_text(result["commit"] + "\n", encoding="ascii")
     archive = job / f"sky-native-{version}-{result['platform']}.tar.gz"
-    with tarfile.open(archive, "x:gz") as packed:
-        for path in (binary, sums, marker):
-            packed.add(path, arcname=path.name)
+    pack_standalone(archive, (binary, sums, marker))
+    verify_archive(archive, executable, prefixes)
     result["phase"] = "installed-smoke"
     run_logged(
         [sys.executable, "-I", "-B", str(source / "scripts" / "ci" / "smoke.py"),

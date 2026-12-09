@@ -50,7 +50,7 @@ jobs:
           PYTHON_ASSET: ${{ matrix.python_asset }}
         run: |
           features="$(python -B beta/build_package.py --print-features)"
-          cargo build --manifest-path crates/sky/Cargo.toml --release --locked --offline --features "$features" --bin sky
+          python -B scripts/ci/release_paths.py build -- --manifest-path crates/sky/Cargo.toml --release --locked --offline --features "$features" --bin sky
           curl --fail --silent --show-error --location --retry 2 --output "$RUNNER_TEMP/python-runtime.tar.gz" \
             "https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.12.16%2B20261110-$PYTHON_ASSET-install_only_stripped.tar.gz"
           python -B beta/build_package.py --binary "crates/sky/target/release/$SKY_BINARY" \
@@ -66,6 +66,9 @@ jobs:
           fi
           python -B beta/verify_guided_installer.py --archive "${archives[0]}" \
             --source-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/INSTALL-CHECK.json"
+      - name: Verify native paths in release archives
+        shell: bash
+        run: python -B scripts/ci/release_paths.py verify "$RUNNER_TEMP/sky-output"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: sky-guided-${{ matrix.platform }}

@@ -53,7 +53,7 @@ jobs:
           SKY_PACKAGE_BINARY: ${{ matrix.binary }}
         run: |
           features="$(python -B beta/build_package.py --print-features)"
-          cargo build --manifest-path crates/sky/Cargo.toml --release --locked --offline --features "$features" --bin sky
+          python -B scripts/ci/release_paths.py build -- --manifest-path crates/sky/Cargo.toml --release --locked --offline --features "$features" --bin sky
           python -B beta/build_package.py --binary "crates/sky/target/release/$SKY_PACKAGE_BINARY" --platform "$SKY_PACKAGE_PLATFORM" --output "$RUNNER_TEMP/sky-beta-output"
           python -I -B -c 'import shutil,sys; from pathlib import Path; out=Path(sys.argv[1]); archive,=tuple(out.glob("*.zip"))+tuple(out.glob("*.tar.gz")); shutil.unpack_archive(archive, sys.argv[2])' "$RUNNER_TEMP/sky-beta-output" "$RUNNER_TEMP/sky-beta-extracted"
           sky_version="$(python -I -B beta/sky.py --version)"
@@ -66,6 +66,9 @@ jobs:
           python -I -B "$RUNNER_TEMP/sky-beta-installed/sky.py" --help
           python -I -B "$RUNNER_TEMP/sky-beta-installed/sky.py" doctor --help
           SKY_TEST_INSTALLED_PREFIX="$RUNNER_TEMP/sky-beta-installed" python -B beta/test_beta.py BetaTests.test_installed_native_gateway_probe
+      - name: Verify native paths in release archives
+        shell: bash
+        run: python -B scripts/ci/release_paths.py verify "$RUNNER_TEMP/sky-beta-output"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: sky-audit3-${{ matrix.platform }}

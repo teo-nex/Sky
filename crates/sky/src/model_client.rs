@@ -211,7 +211,7 @@ loop {
     }
 }
 check_cancel_and_deadline(cancel, deadline)?;
-/*R5_END*/  let mut http_decoder = http_body::Decoder::new();let mut sse_decoder = sse::Decoder::new();let mut assembler = Assembler::new();let mut read_buf =[0u8;8192];let mut key_matcher = StreamingKeyMatcher::new(self.api_key.as_bytes());loop{check_cancel_and_deadline(cancel,deadline)?;let timeout = compute_poll_timeout(deadline)?;stream.set_read_timeout(Some(timeout)).map_err(|_| ERR_NETWORK_ERROR.to_string())?;match stream.read(&mut read_buf){/*R6_BEGIN*/
+/*R5_END*/  let mut http_decoder = http_body::Decoder::new();let mut sse_decoder = sse::Decoder::model_stream();let mut assembler = Assembler::new();let mut read_buf =[0u8;8192];let mut key_matcher = StreamingKeyMatcher::new(self.api_key.as_bytes());loop{check_cancel_and_deadline(cancel,deadline)?;let timeout = compute_poll_timeout(deadline)?;stream.set_read_timeout(Some(timeout)).map_err(|_| ERR_NETWORK_ERROR.to_string())?;match stream.read(&mut read_buf){/*R6_BEGIN*/
 Ok(0) => {
     http_decoder.finish().map_err(|error| map_http_decode_error(&http_decoder, &error))?;
     check_cancel_and_deadline(cancel, deadline)?;
@@ -891,7 +891,7 @@ mod tests {
     }
 
     fn decode_all(decoder_input_chunks: &[&[u8]]) -> (Vec<crate::sse::Event>, Result<(), String>) {
-        let mut decoder = sse::Decoder::new();
+        let mut decoder = sse::Decoder::model_stream();
         let mut events = Vec::new();
         for chunk in decoder_input_chunks {
             match decoder.push(chunk) {

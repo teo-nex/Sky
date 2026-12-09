@@ -7,6 +7,9 @@
 pub const MAX_CUMULATIVE_BYTES: usize = 16_777_216; // 16 MB
 pub const MAX_LINE_BYTES: usize = 256_000;
 pub const MAX_DATA_BYTES: usize = 256_000;
+// Chat gateways can send opaque encrypted reasoning in a single data event.
+pub const MAX_MODEL_EVENT_BYTES: usize = 1024 * 1024;
+pub const MAX_MODEL_LINE_BYTES: usize = MAX_MODEL_EVENT_BYTES + b"data: ".len();
 pub const MAX_EVENT_NAME_CHARS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +47,10 @@ impl Default for Decoder {
 impl Decoder {
     pub fn new() -> Decoder {
         Self::with_limits(MAX_LINE_BYTES, MAX_DATA_BYTES)
+    }
+
+    pub fn model_stream() -> Decoder {
+        Self::with_limits(MAX_MODEL_LINE_BYTES, MAX_MODEL_EVENT_BYTES)
     }
 
     pub fn with_limits(line_limit: usize, data_limit: usize) -> Decoder {

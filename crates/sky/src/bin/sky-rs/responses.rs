@@ -242,48 +242,53 @@ impl Conversation {
     ) -> Result<Vec<u8>, u16> {
         let mut content = String::new();
         let mut calls = Vec::new();
-        if !length {
-            for item in result.get("output").and_then(JsonValue::as_array).ok_or(502u16)? {
-                match item.get("type").and_then(JsonValue::as_str) {
-                    Some("reasoning") => {}
-                    Some("message") => {
-                        for part in item.get("content").and_then(JsonValue::as_array).ok_or(502u16)? {
-                            match part.get("type").and_then(JsonValue::as_str) {
-                                Some("refusal") => return Err(422),
-                                Some("output_text") => {
-                                    content.push_str(
-                                        part.get("text").and_then(JsonValue::as_str).ok_or(502u16)?,
-                                    );
-                                }
-                                _ => return Err(502),
+        let output = match result.get("output") {
+            Some(items) => items.as_array().ok_or(502u16)?.as_slice(),
+            None if length => &[],
+            None => return Err(502),
+        };
+        for item in output {
+            match item.get("type").and_then(JsonValue::as_str) {
+                Some("reasoning") => {}
+                Some("message") => {
+                    for part in item.get("content").and_then(JsonValue::as_array).ok_or(502u16)? {
+                        match part.get("type").and_then(JsonValue::as_str) {
+                            Some("refusal") => return Err(422),
+                            Some("output_text") => {
+                                content.push_str(
+                                    part.get("text").and_then(JsonValue::as_str).ok_or(502u16)?,
+                                );
                             }
+                            _ => return Err(502),
                         }
                     }
-                    Some("function_call") => {
-                        if !is_null_missing(item, "namespace")
-                            && item.get("namespace").and_then(JsonValue::as_str) != Some(NAMESPACE)
-                        {
-                            return Err(502);
-                        }
-                        let index = calls.len();
-                        calls.push(object(vec![
-                            ("index", JsonValue::Number(index.to_string())),
-                            ("id", JsonValue::String(text_field(item, "call_id").map_err(|_| 502u16)?.into())),
-                            ("type", JsonValue::String("function".into())),
-                            (
-                                "function",
-                                object(vec![
-                                    ("name", JsonValue::String(text_field(item, "name").map_err(|_| 502u16)?.into())),
-                                    (
-                                        "arguments",
-                                        JsonValue::String(text_field(item, "arguments").map_err(|_| 502u16)?.into()),
-                                    ),
-                                ]),
-                            ),
-                        ]));
-                    }
-                    _ => return Err(502),
                 }
+                // An incomplete function call cannot be executed or replayed.
+                _ if length => {}
+                Some("function_call") => {
+                    if !is_null_missing(item, "namespace")
+                        && item.get("namespace").and_then(JsonValue::as_str) != Some(NAMESPACE)
+                    {
+                        return Err(502);
+                    }
+                    let index = calls.len();
+                    calls.push(object(vec![
+                        ("index", JsonValue::Number(index.to_string())),
+                        ("id", JsonValue::String(text_field(item, "call_id").map_err(|_| 502u16)?.into())),
+                        ("type", JsonValue::String("function".into())),
+                        (
+                            "function",
+                            object(vec![
+                                ("name", JsonValue::String(text_field(item, "name").map_err(|_| 502u16)?.into())),
+                                (
+                                    "arguments",
+                                    JsonValue::String(text_field(item, "arguments").map_err(|_| 502u16)?.into()),
+                                ),
+                            ]),
+                        ),
+                    ]));
+                }
+                _ => return Err(502),
             }
         }
         let finish = if length {
@@ -631,6 +636,16 @@ mod audit_request_tests {
             ("tools", parse(r#"[{"type":"function","function":{"name":"read","parameters":{"properties":{"b":{},"a":{}},"type":"object"}}}]"#)),
             ("messages", JsonValue::Array(messages)),
         ])
+    }
+
+    #[test]
+    fn output_limit_preserves_text_but_never_dispatches_partial_tools() {
+        let mut adapter = Conversation::default();
+        let (_, history) = adapter.request(&worker(vec![])).unwrap();
+        let result = parse(r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"visible progress"}]},{"type":"function_call","arguments":"{"}],"usage":{"output_tokens":5}}"#);
+        let wire = String::from_utf8(adapter.completion(&result, true, history, "fixture-secret").unwrap()).unwrap();
+        assert!(wire.contains("visible progress") && wire.contains(r#""finish_reason":"length""#));
+        assert!(wire.contains(r#""output_tokens":5"#) && !wire.contains("tool_calls"));
     }
 
     #[test]

@@ -40,6 +40,9 @@ class Provider(BaseHTTPRequestHandler):
                           "delta": {"role": "assistant", "tool_calls": [call]}}]},
             {"choices": [], "usage": {"prompt_tokens": 40, "completion_tokens": 12}},
         ]
+        if name == "text":
+            frames[0]["choices"][0].update(
+                finish_reason="stop", delta={"role": "assistant", "content": args["content"]})
         data = ("".join("data: " + json.dumps(frame) + "\n\n" for frame in frames) + "data: [DONE]\n\n").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -67,6 +70,31 @@ def exercise(binary, root, provider):
     (project / "TASK.md").write_text("Verify the answer.")
     run = ["run", "--base", base, "--project", project, "--engine", "host"]
     verify = ("code_verify", {"complete": True})
+    ws = root / "completion"
+    (ws / "Inputs").mkdir(parents=True)
+    (ws / "TASK.md").write_text("Produce a short Markdown report.")
+    work = ["work", "--base", base, "--workspace", ws, "--engine", "host"]
+    progress = ("text", {"content": "I will finish the report."})
+    report = "# Completed\n"
+    provider.script = [progress, ("report", {"content": report}), verify]
+    recovered = cli(*work)
+    assert recovered["ok"] and Path(recovered["report"]).read_text() == report and not provider.script
+    provider.script = [progress, progress]
+    exhausted = cli(*work, expected=1)
+    assert exhausted["error_code"] == "INCOMPLETE_SUBMISSION" and not provider.script
+    (ws / "Inputs" / "sample.txt").write_text("Example input.")
+    pending = [("report", {"content": report}), verify]
+    provider.script = [progress, ("read", {"path": "TASK.md"}),
+                       ("read", {"path": "Inputs/sample.txt"}), *pending]
+    exhausted = cli(*work, expected=1)
+    assert exhausted["error_code"] == "INCOMPLETE_SUBMISSION" and provider.script == pending
+    assert exhausted["worker_telemetry"]["measured_requests"] == 3
+    provider.script = [progress, verify]
+    plain = cli(*run, "--task", "Check answer.md", "--write", "answer.md",
+                "--check", "sky-file-check markdown answer.md", expected=1)
+    assert plain["error_code"] == "INCOMPLETE_SUBMISSION" and provider.script == [verify]
+    print("work recovered once, bounded repeated stops, preserved plain run behavior", flush=True)
+
     for size in (12000, 12001):
         provider.script = [verify]
         check = f'''python3 -I -B -c "print('x'*{size - 1})"'''

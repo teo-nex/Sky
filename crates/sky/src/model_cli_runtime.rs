@@ -247,14 +247,14 @@ pub fn run(
     })?;
 
 
-    let mut outcome = model_loop::run_with_feedback(
+    let mut outcome = model_loop::run_with_submission(
         &client,
         request.messages,
         &mut tools,
         request.limits,
         deadline,
         &cancelled_flag,
-                request.parent_feedback.then_some(state),
+        model_loop::Submission::new(request.parent_feedback.then_some(state), request.require_report),
     );
 
     if outcome.error.is_none() {
@@ -1020,14 +1020,14 @@ fn run_native_inner(
         ui_runtime_install_adapters(&mut tools, ui_adapters)?;
 
 
-            let outcome = model_loop::run_with_feedback(
+            let outcome = model_loop::run_with_submission(
                 &client,
                 request.messages,
                 &mut tools,
                 request.limits,
                 deadline,
                 &cancelled_flag,
-                request.parent_feedback.then_some(state),
+                model_loop::Submission::new(request.parent_feedback.then_some(state), request.require_report),
             );
 
             let tools_used = tools.used();
@@ -1340,14 +1340,14 @@ pub(crate) fn run_native_prepared(
         ui_runtime_install_adapters(&mut tools, ui_adapters)?;
 
 
-            let outcome = model_loop::run_with_feedback(
+            let outcome = model_loop::run_with_submission(
                 &client,
                 request.messages,
                 &mut tools,
                 request.limits,
                 deadline,
                 &cancelled_flag,
-                request.parent_feedback.then_some(state),
+                model_loop::Submission::new(request.parent_feedback.then_some(state), request.require_report),
             );
 
             let tools_used = tools.used();
@@ -1623,14 +1623,14 @@ fn run_native_delivery_inner(
         ui_runtime_install_adapters(&mut tools, ui_adapters)?;
 
 
-            let outcome = model_loop::run_with_feedback(
+            let outcome = model_loop::run_with_submission(
                 &client,
                 request.messages,
                 &mut tools,
                 request.limits,
                 deadline,
                 &cancelled_flag,
-                request.parent_feedback.then_some(state),
+                model_loop::Submission::new(request.parent_feedback.then_some(state), request.require_report),
             );
 
             let tools_used = tools.used();

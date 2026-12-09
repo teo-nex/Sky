@@ -919,8 +919,11 @@ fn parent_completion_briefing(messages: &mut JsonValue) {
     }
 }
 
-fn incomplete_parent_completion(messages: &JsonValue, turn: &one_turn::Outcome,
-                                max_bytes: usize) -> Result<JsonValue, &'static str> {
+const PARENT_REMINDER: &str = "Your ordinary final response did not submit a candidate for parent review. Continue in this same session and workspace. Fix any remaining failures, then call code_verify with complete:true. A previous successful check without complete:true does not submit. No restart or budget reset.";
+const REPORT_REMINDER: &str = "The workspace report has not been submitted. Use the next two requests to write the report and submit it with code_verify complete:true.";
+
+fn incomplete_completion(messages: &JsonValue, turn: &one_turn::Outcome,
+                         max_bytes: usize, reminder: &str) -> Result<JsonValue, &'static str> {
     let mut next = messages.as_array().ok_or(PROTOCOL_ERROR)?.to_vec();
     let mut assistant = vec![
         ("role".into(), JsonValue::String("assistant".into())),
@@ -932,7 +935,7 @@ fn incomplete_parent_completion(messages: &JsonValue, turn: &one_turn::Outcome,
     next.push(JsonValue::Object(assistant));
     next.push(JsonValue::Object(vec![
         ("role".into(), JsonValue::String("user".into())),
-        ("content".into(), JsonValue::String("Your ordinary final response did not submit a candidate for parent review. Continue in this same session and workspace. Fix any remaining failures, then call code_verify with complete:true. A previous successful check without complete:true does not submit. No restart or budget reset.".into())),
+        ("content".into(), JsonValue::String(reminder.into())),
     ]));
     let result = JsonValue::Array(next);
     canonical_json_len(&result, 0, max_bytes)?;
@@ -964,7 +967,7 @@ mod parent_completion_tests {
     #[test]
     fn completion_correction_retains_actual_assistant_and_reasoning_without_submission() {
         let original=JsonValue::Array(vec![JsonValue::Object(vec![("role".into(),JsonValue::String("user".into())),("content".into(),JsonValue::String("task".into()))])]);
-        let next=incomplete_parent_completion(&original,&text_turn(),192000).unwrap();
+        let next=incomplete_completion(&original,&text_turn(),192000,PARENT_REMINDER).unwrap();
         assert_eq!(original.as_array().unwrap().len(),1);
         let items=next.as_array().unwrap();assert_eq!(items.len(),3);assert_eq!(items[0],original.as_array().unwrap()[0]);
         assert_eq!(items[1].get("content").and_then(JsonValue::as_str),Some("Finished the component"));
@@ -975,7 +978,7 @@ mod parent_completion_tests {
     }
     #[test]
     fn completion_correction_keeps_the_original_byte_guard() {
-        assert_eq!(incomplete_parent_completion(&JsonValue::Array(vec![]),&text_turn(),32).unwrap_err(), CONTEXT_LIMIT);
+        assert_eq!(incomplete_completion(&JsonValue::Array(vec![]),&text_turn(),32,PARENT_REMINDER).unwrap_err(), CONTEXT_LIMIT);
     }
 }
 
@@ -1050,6 +1053,40 @@ pub fn run_with_feedback(
     cancel: &AtomicBool,
     feedback_state: Option<&std::path::Path>,
 ) -> Outcome {
+    run_with_submission(client, messages, tools, limits, deadline, cancel,
+                        Submission::new(feedback_state, false))
+}
+
+pub(crate) enum Submission<'a> {
+    Optional,
+    WorkspaceReport,
+    Parent(&'a std::path::Path),
+}
+
+impl<'a> Submission<'a> {
+    pub(crate) fn new(parent: Option<&'a std::path::Path>, require_report: bool) -> Self {
+        match parent {
+            Some(state) => Self::Parent(state),
+            None if require_report => Self::WorkspaceReport,
+            None => Self::Optional,
+        }
+    }
+}
+
+pub(crate) fn run_with_submission(
+    client: &Client,
+    messages: &JsonValue,
+    tools: &mut Tools,
+    limits: Limits,
+    deadline: impl Into<Deadline>,
+    cancel: &AtomicBool,
+    submission: Submission<'_>,
+) -> Outcome {
+    let (feedback_state, reminder, max_reminders) = match submission {
+        Submission::Parent(state) => (Some(state), PARENT_REMINDER, 2),
+        Submission::WorkspaceReport => (None, REPORT_REMINDER, 1),
+        Submission::Optional => (None, "", 0),
+    };
     let mut review_round = 0u64;
     let mut budget_notice = 0;
     let deadline: Deadline = deadline.into();
@@ -1109,6 +1146,7 @@ pub fn run_with_feedback(
     let mut json_corrections: usize = 0;
     let mut invalid_turn_corrections: usize = 0;
     let mut incomplete_completion_corrections: usize = 0;
+    let mut report_recovery_requests: Option<u8> = None;
     let mut turn_idx: usize = 0;
 
     loop {
@@ -1157,8 +1195,14 @@ pub fn run_with_feedback(
             ("turn".into(), JsonValue::Number((turn_idx + 1).to_string())),
             ("messages".into(), JsonValue::Number(msg_count.to_string())),
         ]);
-        if feedback_state.is_some() && remaining_tool_calls == 0 {
+        if max_reminders > 0 && remaining_tool_calls == 0 {
             return Outcome { messages: committed, turns: turns_record, error: Some("TOOL_BUDGET_EXCEEDED".into()) };
+        }
+        if let Some(remaining) = &mut report_recovery_requests {
+            if *remaining == 0 {
+                return Outcome { messages: committed, turns: turns_record, error: Some("INCOMPLETE_SUBMISSION".into()) };
+            }
+            *remaining -= 1;
         }
         let turn_outcome = one_turn::run_with_tool_limit(
             client,
@@ -1493,11 +1537,11 @@ pub fn run_with_feedback(
             };
         }
 
-        // If no tool calls: stop
+        // A report or parent review needs a verified submission before stopping.
         if tool_calls_count == 0 {
             turns_record.push(turn_outcome);
-            if feedback_state.is_some() {
-                if incomplete_completion_corrections >= 2 {
+            if max_reminders > 0 {
+                if incomplete_completion_corrections >= max_reminders {
                     return Outcome { messages: committed, turns: turns_record,
                                      error: Some("INCOMPLETE_SUBMISSION".into()) };
                 }
@@ -1505,12 +1549,16 @@ pub fn run_with_feedback(
                     return Outcome { messages: committed, turns: turns_record,
                                      error: Some(TURN_BUDGET_EXCEEDED.into()) };
                 }
-                committed = match incomplete_parent_completion(&committed,
-                    turns_record.last().unwrap(), limits.max_context_bytes) {
+                committed = match incomplete_completion(&committed,
+                    turns_record.last().unwrap(), limits.max_context_bytes, reminder) {
                     Ok(next) => next,
                     Err(error) => return Outcome { messages: committed, turns: turns_record,
                                                   error: Some(error.into()) },
                 };
+                if feedback_state.is_none() {
+                    // One request to write the report and one to verify it.
+                    report_recovery_requests = Some(2);
+                }
                 incomplete_completion_corrections += 1;
                 turn_idx += 1;
                 continue;

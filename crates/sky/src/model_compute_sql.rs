@@ -18,6 +18,8 @@ use std::cell::Cell as Counter;
 pub(super) const QUERY: &str = "Invalid table query. Use one read-only SQLite SELECT or WITH statement over data and the CSV header names.";
 pub(super) const FORM: &str =
     "Tabular SQL needs a granted CSV/TSV path and one SELECT or WITH statement.";
+pub(super) const JSON_FORM: &str =
+    "Keep the JSON path and use a formula in expr. For an object with an integer array named items, use sum(data.items). SQL tables require CSV/TSV.";
 pub(super) const CELLS: &str = "Return small rows of integers or short identifier labels. Cast or round fractional results explicitly.";
 pub(super) const WORK: &str =
     "Query exceeded the bounded SQLite work limit. Reduce intermediate rows or simplify the query.";
@@ -228,6 +230,7 @@ pub(super) fn query(expr: &str, source: Option<(&str, &[u8])>, budget: &mut Budg
         let sep = match path.rsplit('.').next() {
             Some("csv") => ',',
             Some("tsv") => '\t',
+            Some("json") => return Err(JSON_FORM),
             _ => return Err(FORM),
         };
         let text = std::str::from_utf8(bytes).map_err(|_| INPUT)?;

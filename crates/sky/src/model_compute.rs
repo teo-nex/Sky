@@ -79,7 +79,7 @@ const MESSAGES: &[&str] = &[
     NUMBERS,
     EMPTY_INDEX,
     BINDING,
-    packed::FORM, rotation::FORM, sql::QUERY, sql::FORM, sql::CELLS, sql::WORK, sql::COLUMNS,
+    packed::FORM, rotation::FORM, sql::QUERY, sql::FORM, sql::JSON_FORM, sql::CELLS, sql::WORK, sql::COLUMNS,
 ];
 
 pub(crate) fn trusted_hint(message: Option<&str>) -> Option<&str> {
@@ -941,6 +941,16 @@ mod tests {
             too_deep = J::Array(vec![too_deep]);
         }
         assert!(validate_success(&call, &receipt(too_deep)).is_err());
+    }
+
+    #[test]
+    fn json_sql_rejection_explains_how_to_retry_on_the_same_input() {
+        let bytes = br#"{"items":[3,7]}"#;
+        let hint = sql::query("SELECT * FROM data", Some(("input.json", bytes)), &mut Budget::new())
+            .unwrap_err();
+        assert_eq!(trusted_hint(Some(hint)), Some(hint));
+        assert!(hint.contains("sum(data.items)"));
+        assert_eq!(with_file("sum(data.items)", "input.json", bytes).unwrap(), J::Number("10".into()));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Как подключить Sky 4.8.9 к своему агенту
+# Как подключить Sky 4.9 к своему агенту
 
 Sky устанавливается один раз. Вы открываете привычную папку проекта в агенте и поручаете Sky конкретную задачу. Воркер готовит изменения в отдельной копии и возвращает результат проверок. Перенос изменений в проект подтверждаете вы.
 
@@ -6,31 +6,31 @@ Sky распространяется через GitHub Releases. В сравне
 
 ## 1. Скачать и установить
 
-Скачайте архив для своей системы и файл `SHA256SUMS` со страницы публичного релиза. Скачать их можно без аккаунта GitHub. Сохраните оба в пустой папке и откройте в ней терминал. В архиве находится готовый клиент. Для установки понадобится новая папка в домашнем каталоге, для запуска задач — не менее 5 ГиБ свободного места на диске установки. [Скачать Sky 4.8.9](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.9)
+Скачайте архив для своей системы и файл `SHA256SUMS` со страницы публичного релиза. Скачать их можно без аккаунта GitHub. Сохраните оба в пустой папке и откройте в ней терминал. В архиве находится готовый клиент. Для установки понадобится новая папка в домашнем каталоге, для запуска задач — не менее 5 ГиБ свободного места на диске установки. [Скачать Sky 4.9](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.9)
 
 Выберите блок для своей ОС. Он сверяет архив с опубликованной контрольной суммой, распаковывает его и проверяет установленный бинарник. Команды следующих разделов выполняйте в том же терминале.
 
 ### macOS на Apple Silicon
 
 ```sh
-ARCHIVE=sky-native-0.1.0-beta.4.8.9-macos-arm64.tar.gz
-SKY="$HOME/.sky-native-4.8.9/bin/sky-rs"
+ARCHIVE=sky-native-0.1.0-beta.4.9-macos-arm64.tar.gz
+SKY="$HOME/.sky-native-4.9/bin/sky-rs"
 awk -v f="$ARCHIVE" '$2 == f {print}' SHA256SUMS | shasum -a 256 -c - &&
   mkdir -p sky-package && tar -xzf "$ARCHIVE" -C sky-package &&
-  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-4.8.9" &&
+  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-4.9" &&
   "$SKY" verify
 ```
 
 ### Windows x64, PowerShell
 
 ```powershell
-$archive = 'sky-native-0.1.0-beta.4.8.9-windows-x86_64.tar.gz'
+$archive = 'sky-native-0.1.0-beta.4.9-windows-x86_64.tar.gz'
 $sum = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
 if ((Get-Content .\SHA256SUMS) -cnotcontains "$sum  $archive") { throw 'SHA-256 архива не совпал' }
 New-Item -ItemType Directory -Force .\sky-package -ErrorAction Stop | Out-Null
 tar -xzf $archive -C .\sky-package
 if ($LASTEXITCODE -ne 0) { throw 'Не удалось распаковать архив' }
-$prefix = Join-Path $env:USERPROFILE '.sky-native-4.8.9'
+$prefix = Join-Path $env:USERPROFILE '.sky-native-4.9'
 $sky = Join-Path $prefix 'bin\sky-rs.exe'
 .\sky-package\sky-rs.exe install --prefix $prefix
 if ($LASTEXITCODE -eq 0) { & $sky verify }
@@ -39,11 +39,11 @@ if ($LASTEXITCODE -eq 0) { & $sky verify }
 ### Linux x64
 
 ```sh
-ARCHIVE=sky-native-0.1.0-beta.4.8.9-linux-x86_64.tar.gz
-SKY="$HOME/.sky-native-4.8.9/bin/sky-rs"
+ARCHIVE=sky-native-0.1.0-beta.4.9-linux-x86_64.tar.gz
+SKY="$HOME/.sky-native-4.9/bin/sky-rs"
 awk -v f="$ARCHIVE" '$2 == f {print}' SHA256SUMS | sha256sum -c - &&
   mkdir -p sky-package && tar -xzf "$ARCHIVE" -C sky-package &&
-  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-4.8.9" &&
+  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-4.9" &&
   "$SKY" verify
 ```
 

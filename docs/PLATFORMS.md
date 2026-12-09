@@ -1,6 +1,10 @@
 # Platform support
 
-## Sky Beta 4.8.9
+## Sky Beta 4.9
+
+macOS on Apple Silicon uses the native sandbox. Linux x64 supports Docker and Podman with a pinned image. Windows x64 uses Docker Desktop in Linux container mode. Review the candidate before applying changes. Linux and macOS support CLI `run --apply`. Windows requires manual transfer. Each native archive includes its executable, the SHA-256 checksum and the source commit. [4.9 release assets](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.9) · [Installation](sky-rs-port.md)
+
+## Qualification of Sky Beta 4.8.9
 
 Each archive contains the native `sky-rs` executable, its SHA-256 and the source commit. Install into a new directory. Python or other language runtimes belong to the projects whose checks use them. [Release packages and checksums](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.9) · [Инструкция на русском](QUICKSTART.ru.md) · [CLI reference](sky-rs-port.md)
 
@@ -12,7 +16,7 @@ Each archive contains the native `sky-rs` executable, its SHA-256 and the source
 
 The three release packages passed clean installation, `doctor`, Codex MCP registration, delegation and cancellation with a loopback model fixture. The separate four-way model comparison used Linux workspaces. [Qualification by platform](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/QUALIFICATION.json) · [Skybench report](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.8.9/BENCHMARK.ru.md)
 
-On Windows, Docker checks can still reject long file names or projects with many subdirectories. Cancellation during workspace preparation can also race with the first provider request. Follow the deferred Windows changes in [PR #59](https://github.com/teo-nex/Sky/pull/59).
+In 4.8.9 on Windows, Docker checks could reject long file names or projects with many subdirectories. Cancellation during workspace preparation could also race with the first provider request. Follow the deferred Windows changes in [PR #59](https://github.com/teo-nex/Sky/pull/59).
 
 ## Historical research runtimes
 

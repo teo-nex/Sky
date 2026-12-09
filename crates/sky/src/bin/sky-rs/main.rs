@@ -156,7 +156,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
         },
         "agent-config" => CommandSpec {
             booleans: &["codex"],
-            values: &["base"],
+            values: &["base", "client"],
             positional_run: false,
         },
         "agent-init" => CommandSpec {
@@ -170,6 +170,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
             ],
             values: &[
                 "base",
+                "client",
                 "project",
                 "write",
                 "create",
@@ -505,9 +506,10 @@ List models available to this installation's ChatGPT session.
 
 Clear this installation's ChatGPT session and attempt remote revocation.
 "#,
-        "agent-config" => r#"usage: sky-rs agent-config [-h] [--base DIR] [--codex]
+        "agent-config" => r#"usage: sky-rs agent-config [-h] [--base DIR] [--codex | --client NAME]
 
-Print MCP settings for this installation. --codex also installs them in the
+Print MCP settings for this installation. --client prints a native configuration fragment
+for pi, omp, hermes, dsh, opencode or command-code. --codex also installs them in the
 current Codex profile when the existing configuration can be updated safely.
 "#,
         "agent-init" => r#"usage: sky-rs agent-init [-h] --project DIR --check COMMAND [scope options]
@@ -516,6 +518,7 @@ Create a fixed-project delegation policy. Repeat --check, --write, --create,
 --read, --check-input and --include-build-file as needed.
 
 scope options:
+  --client NAME                print native fixed-policy MCP configuration for the client
   --write PATH                 existing writable file
   --create PATH                permitted new file
   --scoped                     snapshot only declared inputs
@@ -758,6 +761,10 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         return Ok(0);
     }
 
+    let client = opts.one("client").map(registration::NativeClient::parse).transpose()?;
+    if client.is_some() && ["codex", "codex-handoff-only", "project-local"].iter().any(|name| opts.flag(name)) {
+        return Err("Choose --client or Codex project/profile registration".into());
+    }
     let base = dispatch_base_path(command, opts)?;
     match command {
         "verify" => {
@@ -768,7 +775,11 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         "verify-image" => verify_image::verify(&base, opts),
         "benchmark" => benchmark::run(&base, opts),
         "agent-config" => {
-            println!("{}", registration::configure(&base, opts)?);
+            if let Some(client) = client {
+                print_json(&client.config(&registration::entry(&base)?));
+            } else {
+                println!("{}", registration::configure(&base, opts)?);
+            }
             Ok(0)
         }
         "uninstall" => {
@@ -843,7 +854,13 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             } else {
                 agent::init(&base, opts)?
             };
-            print_json(&reg);
+            if let Some(client) = client {
+                let policy = util::require_str(&reg, "policy")?;
+                let sha = util::require_str(&reg, "policy_sha256")?;
+                print_json(&client.config(&registration::policy_entry(&base, &policy, &sha)?));
+            } else {
+                print_json(&reg);
+            }
             Ok(0)
         }
         "agent-doctor" => {

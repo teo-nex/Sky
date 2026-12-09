@@ -712,6 +712,32 @@ pub fn codex_terminal_call(description: &str) -> String {
     )
 }
 
+/// Select prompt wording once per MCP connection. Older clients that omit
+/// clientInfo retain the original Codex instructions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ClientGuide {
+    Codex,
+    Native,
+}
+
+impl ClientGuide {
+    pub fn from_initialize(params: &JsonValue) -> Self {
+        match params.get("clientInfo").and_then(|v| v.get("name")).and_then(JsonValue::as_str) {
+            None | Some("") => Self::Codex,
+            Some(name) if name.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric())
+                .find(|token| !token.is_empty() && *token != "openai") == Some("codex") => Self::Codex,
+            Some(_) => Self::Native,
+        }
+    }
+
+    pub fn terminal(self, description: &str) -> String {
+        match self {
+            Self::Codex => codex_terminal_call(description),
+            Self::Native => description.to_owned(),
+        }
+    }
+}
+
 fn tool_schema(name: &str, desc: &str, props: Vec<(String, JsonValue)>, required: &[&str]) -> JsonValue {
     JsonValue::Object(vec![
         ("name".into(), JsonValue::String(name.into())),
@@ -737,6 +763,10 @@ fn tool_schema(name: &str, desc: &str, props: Vec<(String, JsonValue)>, required
 }
 
 pub fn tools_list_json() -> JsonValue {
+    tools_for_client(ClientGuide::Codex)
+}
+
+fn tools_for_client(guide: ClientGuide) -> JsonValue {
     let id_prop = || {
         object(vec![
             ("type", JsonValue::String("string".into())),
@@ -800,13 +830,13 @@ pub fn tools_list_json() -> JsonValue {
             ),
             tool_schema(
                 "sky_run",
-                &codex_terminal_call("Submit one coding worker and wait for its terminal status and candidate. If the caller identified a brief in the project, reference it and add only instructions missing from that brief. The worker reads the files. request_id is idempotent. The candidate is never applied automatically."),
+                &guide.terminal("Submit one coding worker and wait for its terminal status and candidate. If the caller identified a brief in the project, reference it and add only instructions missing from that brief. The worker reads the files. request_id is idempotent. The candidate is never applied automatically."),
                 vec![("request_id".into(), id_prop()), ("task".into(), task_prop()), ("summary_only".into(), summary_prop())],
                 &["request_id", "task"],
             ),
             tool_schema(
                 "sky_run_plan",
-                &codex_terminal_call("Delegate a related set of fixes in one call and wait for one verified candidate. Provide ordered steps on the same project. A single worker follows them in one workspace with the configured scope and checks. Combined steps including numbering must fit 1000 characters. Use this for related fixes and stop after the terminal result. The candidate is never applied automatically."),
+                &guide.terminal("Delegate a related set of fixes in one call and wait for one verified candidate. Provide ordered steps on the same project. A single worker follows them in one workspace with the configured scope and checks. Combined steps including numbering must fit 1000 characters. Use this for related fixes and stop after the terminal result. The candidate is never applied automatically."),
                 vec![
                     ("request_id".into(), id_prop()),
                     ("summary_only".into(), summary_prop()),
@@ -829,8 +859,8 @@ pub fn tools_list_json() -> JsonValue {
     )])
 }
 
-fn policy_tools(policy: &Policy) -> JsonValue {
-    let mut doc = parse_json(&stringify(&tools_list_json())).expect("static tools");
+fn policy_tools(policy: &Policy, guide: ClientGuide) -> JsonValue {
+    let mut doc = tools_for_client(guide);
     let JsonValue::Object(fields) = &mut doc else {
         panic!("static tools");
     };
@@ -2687,6 +2717,7 @@ fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
     let stdout: SharedOutput = Arc::new(Mutex::new(io::stdout()));
     let mut reader = io::BufReader::new(stdin.lock());
     let mut initialized = false;
+    let mut client_guide = ClientGuide::Codex;
     let mut terminal_jobs: BTreeMap<String, String> = BTreeMap::new();
 
     loop {
@@ -2761,15 +2792,18 @@ fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
                 let protocol = negotiate_protocol(
                     request.params.get("protocolVersion").and_then(JsonValue::as_str),
                 );
-                initialized = true;
+                if !initialized {
+                    client_guide = ClientGuide::from_initialize(&request.params);
+                    initialized = true;
+                }
                 let instructions = {
                     let guard = shared.0.lock().unwrap();
                     if guard.policy.raw.get("handoff_only").and_then(JsonValue::as_bool) == Some(true) {
-                        codex_terminal_call("Submit the ordered plan with sky_run_plan and wait for its terminal result. Report the status and candidate. If the job fails, report the failure without retrying.")
+                        client_guide.terminal("Submit the ordered plan with sky_run_plan and wait for its terminal result. Report the status and candidate. If the job fails, report the failure without retrying.")
                     } else if guard.policy.raw.get("parent_feedback").and_then(JsonValue::as_bool) == Some(true) {
                         "Read sky_policy.".to_owned()
                     } else {
-                        codex_terminal_call("Delegate only through Sky. For one task call sky_run once. For related fixes use sky_run_plan once. Await the terminal result. No hidden retries. Parent bypass prevention is not established.")
+                        client_guide.terminal("Delegate only through Sky. For one task call sky_run once. For related fixes use sky_run_plan once. Await the terminal result. No hidden retries. Parent bypass prevention is not established.")
                     }
                 };
                 result_response(
@@ -2799,7 +2833,7 @@ fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
             }
             _ if !initialized => error_response(id, -32600, "Initialize before using tools"),
             "ping" => result_response(id, JsonValue::Object(vec![])),
-            "tools/list" => result_response(id, policy_tools(&shared.0.lock().unwrap().policy)),
+            "tools/list" => result_response(id, policy_tools(&shared.0.lock().unwrap().policy, client_guide)),
             "tools/call" => {
                 let tool_name = request
                     .params
@@ -2909,6 +2943,27 @@ fn terminal_job_name(
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn native_catalog_preserves_tool_order_and_schemas_for_declared_clients() {
+        let codex = tools_list_json();
+        let other = tools_for_client(ClientGuide::Native);
+        assert!(stringify(&codex).contains("functions.exec"));
+        assert!(!stringify(&other).contains("functions.exec"));
+        let a = codex.get("tools").unwrap().as_array().unwrap();
+        let b = other.get("tools").unwrap().as_array().unwrap();
+        assert_eq!(a.len(), b.len());
+        for (lhs, rhs) in a.iter().zip(b) {
+            assert_eq!(lhs.get("name"), rhs.get("name"));
+            assert_eq!(lhs.get("inputSchema"), rhs.get("inputSchema"));
+        }
+        for (name, codex) in [("pi", false), ("omp", false), ("hermes-agent", false), ("hermes-codex", false), ("@openai/codex", true),
+            ("dsh", false), ("OpenCode", false), ("command-code", false), ("codex-mcp-client", true)] {
+            let client = object(vec![("clientInfo", object(vec![("name", JsonValue::String(name.into()))]))]);
+            assert_eq!(ClientGuide::from_initialize(&client) == ClientGuide::Codex, codex);
+        }
+        assert!(ClientGuide::from_initialize(&JsonValue::Null) == ClientGuide::Codex);
+    }
 
     #[test]
     fn tools_list_contains_all_expected_tools() {

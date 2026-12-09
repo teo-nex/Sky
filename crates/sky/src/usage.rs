@@ -39,7 +39,8 @@ impl Counts {
             "cached_tokens",
         )
         .or_else(|| count("prompt_cache_hit_tokens"))
-        .or_else(|| count("cached_input_tokens"));
+        .or_else(|| count("cached_input_tokens"))
+        .or_else(|| count("cached_tokens"));
         let writes_by_ttl = |key| ["input_tokens_details", "prompt_tokens_details"].iter()
             .find_map(|name| raw.get(name)?.get("cache_write_tokens_details")?.get(key)?.as_u64());
         Self {
@@ -99,6 +100,14 @@ mod tests {
         ] {
             let value = crate::json::parse(text).unwrap();
             assert_eq!(Counts::from_provider(&value).reasoning, expected);
+        }
+        for (text, expected) in [
+            (r#"{"cached_tokens":256}"#, Some(256)),
+            (r#"{"cached_tokens":256,"prompt_tokens_details":{"cached_tokens":0}}"#, Some(0)),
+            (r#"{"prompt_tokens":256}"#, None),
+        ] {
+            let raw = crate::json::parse(text).unwrap();
+            assert_eq!(Counts::from_provider(&raw).cached, expected);
         }
         let cache_only = crate::json::parse(r#"{"cached_input_tokens":0}"#).unwrap();
         let counts = Counts::from_provider(&cache_only);

@@ -96,20 +96,7 @@ impl Bridge {
     }
 
     pub fn start(base: &str, model: &str, key_env: &str, provider: &str) -> Result<Self, String> {
-        let upstream = if let Some(port) = base
-            .strip_prefix("http://127.0.0.1:")
-            .and_then(|s| s.strip_suffix("/v1"))
-        {
-            let port: u16 = port
-                .parse()
-                .ok()
-                .filter(|n| *n != 0)
-                .ok_or("Invalid local gateway port")?;
-            net::parse_url(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
-                .map_err(|_| "Invalid gateway URL")?
-        } else {
-            endpoint(base)?
-        };
+        let upstream = endpoint(base)?;
         let secret = std::env::var(key_env).map_err(|_| "Missing provider credential")?;
         if secret.is_empty() || secret.len() > 4096 || !secret.bytes().all(|b| b.is_ascii_graphic())
         {
@@ -918,6 +905,19 @@ mod tests {
     use super::*;
 
     const KEY: &str = "sk-live-SECRET123456789";
+
+    #[test]
+    fn worker_bridge_accepts_a_loopback_provider_with_a_path_prefix() {
+        let base = "http://127.0.0.1:8123/team/v1";
+        let url = endpoint(base).unwrap();
+        assert_eq!(url.path, "/team/v1/chat/completions");
+        // A missing credential is checked after parsing the actual worker route.
+        assert_eq!(
+            Bridge::start(base, "fixture", "SKY_TEST_ABSENT_NESTED_ROUTE_KEY", "custom")
+                .err().unwrap(),
+            "Missing provider credential"
+        );
+    }
 
     #[test]
     fn session_header_is_sent_only_for_opencode_go() {

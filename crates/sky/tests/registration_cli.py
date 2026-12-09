@@ -52,6 +52,31 @@ def start_registered(entry, profile, terminal_tools):
         assert {"sky_run", "sky_run_plan"}.isdisjoint(descriptions), descriptions
 
 
+def native_catalog_survives_model_change(binary, base, profile):
+    fragment = cli(binary, profile, "agent-config", "--base", base, "--client", "pi")
+    server = fragment["mcpServers"]["sky"]
+    config = base / "config.json"
+    original = config.read_bytes()
+    with subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as process:
+        def request(index, method, params):
+            process.stdin.write(json.dumps(dict(jsonrpc="2.0", id=index, method=method, params=params)) + "\n")
+            process.stdin.flush()
+            return json.loads(process.stdout.readline())["result"]
+        try:
+            request(1, "initialize", {"clientInfo": {"name": "pi", "version": "fixture"}})
+            first = request(2, "tools/list", {})
+            description = first["tools"][0]["description"]
+            assert "functions.exec" not in description and "Configured worker model" not in description
+            changed = json.loads(original)
+            changed["model"] = "new-worker"
+            config.write_text(json.dumps(changed))
+            assert first == request(3, "tools/list", {})
+        finally:
+            config.write_bytes(original)
+            process.stdin.close()
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp).resolve()
     outer = root / BINARY.name
@@ -62,6 +87,7 @@ with tempfile.TemporaryDirectory() as tmp:
     target = profile / "config.toml"
     cli(outer, profile, "install", "--prefix", base)
     cli(outer, profile, "setup", "--base", base, "--engine", "host", "--model", "fixture")
+    native_catalog_survives_model_change(outer, base, profile)
     register = ("agent-config", "--base", base, "--codex")
 
     for conflict in ('[mcp_servers."sky"]\ncommand = "foreign"\n',

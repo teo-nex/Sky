@@ -280,8 +280,11 @@ impl SessionGrants {
     }
 }
 
-fn guide_with_model(base: &Path) -> String {
-    let guide = sky::mcp_server::codex_terminal_call(GUIDE);
+fn guide_with_model(base: &Path, client: sky::mcp_server::ClientGuide) -> String {
+    let guide = client.terminal(GUIDE);
+    if client == sky::mcp_server::ClientGuide::Native {
+        return guide;
+    }
     match super::config::load(base) {
         Ok(config) => format!(
             "{guide} Configured worker model: {} ({}).", config.model, config.provider_name
@@ -290,7 +293,7 @@ fn guide_with_model(base: &Path) -> String {
     }
 }
 
-fn tools(base: &Path, grants: &SessionGrants) -> JsonValue {
+fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGuide) -> JsonValue {
     let id = util::obj(vec![
         ("type", util::s("string")),
         ("pattern", util::s("^[A-Za-z0-9_-]{1,64}$")),
@@ -302,7 +305,7 @@ fn tools(base: &Path, grants: &SessionGrants) -> JsonValue {
     ]);
     let mut out = vec![util::obj(vec![
         ("name", util::s("sky_delegate")),
-        ("description", util::s(guide_with_model(base))),
+        ("description", util::s(guide_with_model(base, client))),
         (
             "inputSchema",
             util::obj(vec![
@@ -646,7 +649,7 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
     let base = base.canonicalize().map_err(|_| "Missing installation")?;
     let grants = SessionGrants::new(&base, opts)?;
     let mut reader = io::stdin().lock();
-    let mut initialized = false;
+    let mut client_guide = None;
     let mut jobs = BTreeMap::<(String,String), Job>::new();
     let catalog = Catalog::default();
     let mut waiters = Vec::new();
@@ -690,7 +693,7 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
         let params = request.params;
         let response = match request.method.as_str() {
             "initialize" => {
-                initialized = true;
+                client_guide.get_or_insert_with(|| sky::mcp_server::ClientGuide::from_initialize(&params));
                 result_response(
                     id,
                     util::obj(vec![
@@ -712,9 +715,9 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                     ]),
                 )
             }
-            _ if !initialized => error_response(id, -32600, "Initialize before using tools"),
+            _ if client_guide.is_none() => error_response(id, -32600, "Initialize before using tools"),
             "ping" => result_response(id, util::obj(vec![])),
-            "tools/list" => result_response(id, tools(&base, &grants)),
+            "tools/list" => result_response(id, tools(&base, &grants, client_guide.unwrap())),
             "tools/call" => {
                 let action = (|| -> Result<Option<JsonValue>, String> {
                     let name = params
@@ -950,7 +953,7 @@ mod tests {
                 opts.values.insert("max-context-bytes".into(), vec![ceiling.to_string()]);
             }
             let grants = SessionGrants::new(base.path(), &opts).unwrap();
-            let schema = tools(base.path(), &grants);
+            let schema = tools(base.path(), &grants, sky::mcp_server::ClientGuide::Codex);
             let properties = schema.get("tools").unwrap().as_array().unwrap()[0]
                 .get("inputSchema").unwrap().get("properties").unwrap();
             assert_eq!(properties.get("model").is_some(), allow);

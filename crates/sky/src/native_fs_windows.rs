@@ -10,6 +10,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 type Handle = *mut c_void;
 const READ: u32 = 0x0012_0089; // FILE_GENERIC_READ
@@ -20,6 +21,8 @@ const NON_DIRECTORY: u32 = 0x40;
 const SYNC: u32 = 0x20;
 const OPEN_REPARSE: u32 = 0x0020_0000;
 const REPARSE_ATTRIBUTE: u32 = 0x400;
+const DELETE: u32 = 0x0001_0000;
+static CREATE_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_BYTES: usize = 4_194_304;
 
 #[repr(C)]
@@ -73,6 +76,9 @@ unsafe extern "system" {
         options: u32,
         ea: *mut c_void,
         ea_len: u32,
+    ) -> i32;
+    fn NtSetInformationFile(
+        file: Handle, status: *mut IoStatus, information: *mut c_void, length: u32, class: u32,
     ) -> i32;
     fn RtlNtStatusToDosError(status: i32) -> u32;
 }
@@ -304,6 +310,44 @@ fn set_readonly(file: &File, readonly: bool) -> Result<(), String> {
     }
     Ok(())
 }
+/// Rename the open file within its pinned parent without replacing any destination.
+fn publish_staged(file: &File, leaf: &str) -> Result<(), String> {
+    #[repr(C)]
+    struct Rename {
+        flags: u32,
+        root: Handle,
+        length: u32,
+        name: [u16; 260],
+    }
+    segment(leaf)?;
+    // A validated component is at most 255 UTF-8 bytes and fits this UTF-16 buffer.
+    // With RootDirectory null the native one-component name is relative to the open file.
+    let mut rename = Rename { flags: 0, root: null_mut(), length: 0, name: [0; 260] };
+    for (out, unit) in rename.name.iter_mut().zip(leaf.encode_utf16()) {
+        *out = unit;
+        rename.length += 2;
+    }
+    let mut ios = IoStatus { status: 0, information: 0 };
+    let status = unsafe {
+        NtSetInformationFile(file.as_raw_handle(), &mut ios, (&mut rename as *mut Rename).cast(),
+            std::mem::size_of::<Rename>() as u32, 10) // FileRenameInformation
+    };
+    if status < 0 {
+        let code = unsafe { RtlNtStatusToDosError(status) };
+        return Err(format!("Cannot publish staged file: {}", std::io::Error::from_raw_os_error(code as i32)));
+    }
+    Ok(())
+}
+
+fn delete_on_close(file: &File) -> Result<(), String> {
+    let disposition = 1u8;
+    if unsafe { SetFileInformationByHandle(file.as_raw_handle(), 4,
+        (&disposition as *const u8).cast(), 1) } == 0 {
+        return Err(last_error());
+    }
+    Ok(())
+}
+
 fn segment(s: &str) -> Result<(), String> {
     if s.is_empty()
         || s.len() > 255
@@ -710,6 +754,13 @@ impl Root {
         mode: u32,
         mutation: bool,
     ) -> Result<FileSnapshot, String> {
+        self.create_with_writer(path, bytes, mode, mutation, |file| file.write_all(bytes))
+    }
+
+    fn create_with_writer(
+        &self, path: &str, bytes: &[u8], mode: u32, mutation: bool,
+        write: impl FnOnce(&mut File) -> std::io::Result<()>,
+    ) -> Result<FileSnapshot, String> {
         if bytes.len() > MAX_BYTES || ![0o400, 0o444, 0o600, 0o644].contains(&mode) {
             return Err("Windows create requires <=4MiB and mode0400/0444/0600/0644".into());
         }
@@ -730,25 +781,42 @@ impl Root {
         } else {
             None
         };
-        let mut file = nt_open(&parent, parts[parts.len() - 1], false, 2, true, sd.as_ref())?
-            .ok_or("create failed")?;
-        file.write_all(bytes).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        if mode & 0o200 == 0 {
-            set_readonly(&file, true)?;
+        let leaf = parts[parts.len() - 1];
+        let count = CREATE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let stage = format!(".sky-create-{}-{count}.tmp", std::process::id());
+        if stage.eq_ignore_ascii_case(leaf) {
+            return Err("Reserved source staging name".into());
         }
-        let created = info(&file)?;
-        drop(file);
-        let result = self
-            .read(path, MAX_BYTES)?
-            .ok_or("created file disappeared")?;
-        if (result.dev, result.inode) != identity(&created)
-            || result.bytes != bytes
-            || result.mode != mode
-        {
-            return Err("created file drift".into());
+        let mut file = nt_open_extra(&parent, &stage, false, 2, true, sd.as_ref(), DELETE)?
+            .ok_or("stage creation failed")?;
+        let mut readonly = false;
+        let result = (|| {
+            write(&mut file).map_err(|e| e.to_string())?;
+            if mode & 0o200 == 0 {
+                set_readonly(&file, true)?;
+                readonly = true;
+            }
+            file.sync_all().map_err(|e| e.to_string())?;
+            let snapshot = locked_snapshot(&file)?;
+            if snapshot.bytes != bytes || snapshot.mode != mode || info(&file)?.links != 1 {
+                return Err("Staged content, access mode or link count changed".into());
+            }
+            #[cfg(feature = "study-public-inputs")]
+            crate::contract::verify_study_public_input(path, &snapshot.sha256)?;
+            self.verify_visible_root()?;
+            publish_staged(&file, leaf)?;
+            Ok(snapshot)
+        })();
+        if let Err(error) = &result {
+            let cleanup = (|| {
+                if readonly { set_readonly(&file, false)?; }
+                delete_on_close(&file)
+            })();
+            if let Err(cleanup) = cleanup {
+                return Err(format!("{error}; could not remove stage '{stage}': {cleanup}"));
+            }
         }
-        Ok(result)
+        result
     }
     pub(crate) fn verify_private_acl(&self) -> Result<(), String> {
         self.verify_visible_root()?;
@@ -916,18 +984,7 @@ impl Root {
         {
             return Err("stale remove target".into());
         }
-        let disposition = 1u8;
-        if unsafe {
-            SetFileInformationByHandle(
-                file.as_raw_handle(),
-                4,
-                (&disposition as *const u8).cast(),
-                1,
-            )
-        } == 0
-        {
-            return Err(last_error());
-        }
+        delete_on_close(&file)?;
         drop(file);
         if self.read(path, MAX_BYTES)?.is_some() {
             return Err("remove visible result drift".into());
@@ -986,5 +1043,33 @@ impl IdentitySnapshot {
     }
     pub fn execution_authority(&self) -> bool {
         false
+    }
+}
+
+
+#[cfg(test)]
+mod create_tests {
+    use super::*;
+
+    #[test]
+    fn partial_stage_write_leaves_destination_available_for_retry() {
+        let base = std::env::var_os("SKY_WINDOWS_NATIVE_TEST_ROOT")
+            .map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let path = base.join(format!("sky-create-failure-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let root = Root::open(&path).unwrap();
+        let error = root.create_with_writer("result.txt", b"complete", 0o600, true, |file| {
+            file.write_all(b"part")?;
+            Err(std::io::Error::other("simulated write failure"))
+        }).unwrap_err();
+        assert!(error.contains("simulated write failure"));
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+        let complete = root.create("result.txt", b"complete", 0o600).unwrap();
+        assert_eq!(root.read("result.txt", 64).unwrap(), Some(complete));
+        assert!(root.create("result.txt", b"other", 0o400).is_err());
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 1);
+        assert_eq!(std::fs::read(path.join("result.txt")).unwrap(), b"complete");
+        drop(root);
+        std::fs::remove_dir_all(path).unwrap();
     }
 }

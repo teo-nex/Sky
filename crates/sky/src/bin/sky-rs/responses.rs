@@ -94,12 +94,20 @@ fn hash_message(history: &mut Context, message: &JsonValue) -> Result<(), u16> {
         for call in message.get("tool_calls").and_then(JsonValue::as_array).into_iter().flatten() {
             let function = field(call, "function")?;
             let arguments = text_field(function, "arguments")?;
-            let normalized = json::parse(arguments)
-                .map(|v| json::stringify(&v))
-                .unwrap_or_else(|_| arguments.to_owned());
+            let name = text_field(function, "name")?;
+            let normalized = match json::parse(arguments) {
+                Ok(JsonValue::Object(mut fields))
+                    if cfg!(feature = "study-fused-verify") && matches!(name, "write" | "edit") => {
+                    // The worker removes an explicit false before committing an intermediate mutation.
+                    fields.retain(|(key, value)| !(key == "complete" && *value == JsonValue::Bool(false)));
+                    json::stringify(&JsonValue::Object(fields))
+                }
+                Ok(value) => json::stringify(&value),
+                Err(_) => arguments.to_owned(),
+            };
             projection.push(JsonValue::Array(vec![
                 JsonValue::String(text_field(call, "id")?.into()),
-                JsonValue::String(text_field(function, "name")?.into()),
+                JsonValue::String(name.into()),
                 JsonValue::String(normalized),
             ]));
         }
@@ -646,6 +654,20 @@ mod audit_request_tests {
         let wire = String::from_utf8(adapter.completion(&result, true, history, "fixture-secret").unwrap()).unwrap();
         assert!(wire.contains("visible progress") && wire.contains(r#""finish_reason":"length""#));
         assert!(wire.contains(r#""output_tokens":5"#) && !wire.contains("tool_calls"));
+    }
+
+    #[cfg(feature = "study-fused-verify")]
+    #[test]
+    fn intermediate_mutation_replays_original_reasoning() {
+        let worker=|m|object(vec![("model",JsonValue::String("fixture".into())),("tools",JsonValue::Array(vec![])),("messages",JsonValue::Array(m))]);
+        let mut adapter=Conversation::default();
+        let user=json::parse(r#"{"role":"user","content":"task"}"#).unwrap();
+        let (_,hash)=adapter.request(&worker(vec![user.clone()])).unwrap();
+        let output=json::parse(r#"{"output":[{"type":"reasoning","encrypted_content":"opaque-sample"},{"type":"function_call","name":"write","call_id":"c","arguments":"{\"path\":\"a\",\"content\":\"v\",\"complete\":false}"}]}"#).unwrap();
+        adapter.completion(&output,false,hash,"unit-credential-123").unwrap();
+        let msg=json::parse(r#"{"role":"assistant","content":"","tool_calls":[{"id":"c","function":{"name":"write","arguments":"{\"path\":\"a\",\"content\":\"v\"}"}}]}"#).unwrap();
+        let (next,_)=adapter.request(&worker(vec![user,msg])).unwrap();
+        assert!(json::stringify(&next).contains("opaque-sample"));
     }
 
     #[test]

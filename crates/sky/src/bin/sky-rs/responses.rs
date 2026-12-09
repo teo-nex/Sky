@@ -620,6 +620,18 @@ impl Conversation {
 #[cfg(test)]
 mod audit_request_tests {
     use super::*;
+    fn read_fixture_request(socket: &mut std::net::TcpStream) -> super::super::net::RequestHead {
+        use std::io::Read;
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let head = super::super::net::read_request_head(socket, 8192).unwrap();
+        let (_, value) = head.headers.iter().find(|(k, _)| k == "content-length").unwrap();
+        let size: usize = std::str::from_utf8(value).unwrap().parse().unwrap();
+        let remaining = size.checked_sub(head.rest.len()).unwrap();
+        let read = std::io::copy(&mut socket.take(remaining as u64), &mut std::io::sink()).unwrap();
+        assert_eq!(read, remaining as u64);
+        head
+    }
+
     #[test]
     fn chatgpt_preserves_output_budget_and_rejects_invalid_limits() {
         let mut req = json::parse_control(r#"{"model":"test","tools":[],"messages":[{"role":"user","content":"hello"}]}"#).unwrap();
@@ -766,11 +778,7 @@ mod audit_request_tests {
             for (index, expected) in [None, None, None, Some("route-A"), Some("route-A"), None, None, None].into_iter().enumerate() {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-                let head = super::super::net::read_request_head(&mut socket, 8192).unwrap();
-                let size = head.headers.iter().find(|(k,_)| k == "content-length").unwrap();
-                let size: usize = std::str::from_utf8(&size.1).unwrap().parse().unwrap();
-                let mut unread = vec![0; size - head.rest.len()];
-                std::io::Read::read_exact(&mut socket, &mut unread).unwrap();
+                let head = read_fixture_request(&mut socket);
                 let sent = head.headers.iter().find(|(k,_)| k == "x-codex-turn-state")
                     .map(|(_, v)| std::str::from_utf8(v).unwrap());
                 assert_eq!(sent, expected);
@@ -823,7 +831,7 @@ mod audit_request_tests {
                     Ok((mut stream, _)) => {
                         stream.set_nonblocking(false).unwrap();
                         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                        let head = super::super::net::read_request_head(&mut stream, 8192).unwrap();
+                        let head = read_fixture_request(&mut stream);
                         assert_eq!(head.method, "POST");
                         stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
                         break;
@@ -855,7 +863,7 @@ mod audit_request_tests {
             let url=super::super::net::parse_url(&format!("http://{}/",listener.local_addr().unwrap())).unwrap();
             let peer=thread::spawn(move || {
                 let (mut stream,_)=listener.accept().unwrap();
-                super::super::net::read_request_head(&mut stream,8192).unwrap();
+                read_fixture_request(&mut stream);
                 stream.write_all(wire.as_bytes()).unwrap();
             });
             let mut c=Conversation::default();
@@ -895,7 +903,7 @@ mod audit_request_tests {
                             stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                             stream.set_nonblocking(false).unwrap();
                             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                            let head = super::super::net::read_request_head(&mut stream, 8192).unwrap();
+                            let head = read_fixture_request(&mut stream);
                             assert_eq!(head.method, "POST");
                             count += 1;
                             stream.write_all(wire.as_bytes()).unwrap();

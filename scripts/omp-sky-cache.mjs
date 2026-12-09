@@ -46,7 +46,7 @@ async function completed(response) {
   }
 }
 
-export function wrapSkyFetch(original, base, allowedModel) {
+export function wrapSkyFetch(original, base, allowedModel, prepare = body => body) {
   const endpoint = endpointFor(base);
   const sessions = new Map();
   async function wrapped(input, init) {
@@ -68,6 +68,7 @@ export function wrapSkyFetch(original, base, allowedModel) {
     if (typeof session !== "string" || !session || session.length > 512 || !auth || headers.has(stateHeader)) {
       return original(input, init);
     }
+    body = prepare(body);
     const scope = hash(JSON.stringify([hash(auth), session, body.model]));
     const now = Date.now();
     for (const [k,v] of sessions) if (v.until <= now) sessions.delete(k);
@@ -111,5 +112,8 @@ export function wrapSkyFetch(original, base, allowedModel) {
 }
 
 if (process.env.SKY_CACHE_BASE_URL && process.env.SKY_CACHE_MODEL) {
-  globalThis.fetch = wrapSkyFetch(globalThis.fetch, process.env.SKY_CACHE_BASE_URL, process.env.SKY_CACHE_MODEL);
+  const model = process.env.SKY_CACHE_MODEL;
+  const layout = process.env.SKY_CACHE_INSTRUCTIONS;
+  const prepare = layout ? (await import("./sky-cache-instructions.mjs")).instructionLayout(layout, model) : undefined;
+  globalThis.fetch = wrapSkyFetch(globalThis.fetch, process.env.SKY_CACHE_BASE_URL, model, prepare);
 }

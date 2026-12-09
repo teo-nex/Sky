@@ -20,6 +20,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Test external harness adapters
+        run: node --test scripts/ci/omp-sky-cache.test.mjs scripts/ci/sky-responses-ws.test.mjs scripts/ci/sky-cache-instructions.test.mjs
       - name: Test standalone library and CLI
         run: cargo test --locked --manifest-path crates/sky/Cargo.toml --features standalone-client --lib --bin sky-rs --no-fail-fast
       - shell: bash

@@ -161,7 +161,7 @@ class Upstream {
   }
 }
 
-export function createBridge(baseURL, allowedModel, observe) {
+export function createBridge(baseURL, allowedModel, observe, prepare = body => body) {
   const base = checkedBase(baseURL);
   if (!allowedModel) throw Error("Provide the upstream model ID");
   const sockets = new Set(), sessions = new Map();
@@ -203,7 +203,7 @@ export function createBridge(baseURL, allowedModel, observe) {
         sockets.add(connection);
         if (!overlapping) sessions.set(key,connection);
       }
-      await connection.stream(body,res,info=>observe?.(req,connection,info));
+      await connection.stream(prepare(body),res,info=>observe?.(req,connection,info));
     } catch (err) {
       connection?.close();
       if (res.headersSent) {
@@ -224,7 +224,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.stderr.write("Usage: node sky-responses-ws.mjs <loopback-api-base> <wire-model-id> <local-port>\n");
     process.exitCode = 2;
   } else {
-    const app = createBridge(base,model);
+    const layout = process.env.SKY_CACHE_INSTRUCTIONS;
+    const prepare = layout ? (await import("./sky-cache-instructions.mjs")).instructionLayout(layout, model) : undefined;
+    const app = createBridge(base, model, undefined, prepare);
     app.listen(Number(rawPort),"127.0.0.1",()=>process.stdout.write("Listening at http://127.0.0.1:"+app.address().port+"/v1\n"));
   }
 }

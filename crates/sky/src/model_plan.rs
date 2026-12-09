@@ -59,7 +59,7 @@ fn admit_policy(policy: &Policy) -> Result<(), &'static str> {
     if policy.budgets.seconds != 0 && (policy.budgets.seconds < 1 || policy.budgets.seconds > 1800) {
         return Err(INVALID_PLAN);
     }
-    if policy.budgets.context_chars < 1 || policy.budgets.context_chars > 16000 {
+    if !(1..=sealed::MAX_CONTEXT_BUDGET).contains(&policy.budgets.context_chars) {
         return Err(INVALID_PLAN);
     }
 
@@ -360,5 +360,22 @@ pub fn validate(text: &str, policy: &Policy) -> Result<JsonValue, &'static str> 
         Ok(JsonValue::Object(out))
     } else {
         Err(INVALID_PLAN)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_accepts_contract_context_budget() {
+        let mut policy = sealed::parse_policy(r#"{"read":["a.py"],"write":["a.py"],"commands":[],"checks":[],"budgets":{"model_calls":8,"tool_calls":40,"seconds":120,"context_chars":16000}}"#).unwrap();
+        let plan = r#"{"schema_version":1,"status":"needs_context","goal":"Read the selected file","requested_inputs":["a.py"]}"#;
+        for context in [sealed::DEFAULT_CONTEXT_BUDGET, sealed::MAX_CONTEXT_BUDGET] {
+            policy.budgets.context_chars = context;
+            assert!(validate(plan, &policy).is_ok());
+        }
+        policy.budgets.context_chars = sealed::MAX_CONTEXT_BUDGET + 1;
+        assert_eq!(validate(plan, &policy), Err(INVALID_PLAN));
     }
 }

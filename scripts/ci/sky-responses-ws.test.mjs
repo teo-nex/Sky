@@ -99,3 +99,22 @@ test("preserves explicit HTTP continuations and requires an authorized local des
     assert.equal(forwarded.url,"/v1/responses");
   } finally {await stop(local);await stop(upstream);}
 });
+
+test("recognizes returned tool calls only when caller preserves their meaning", () => {
+  const essential = {type:"function_call",name:"policy",call_id:"c1",arguments:'{ "x": 9007199254740993, "s": "a  b" }'};
+  const original = {...essential,id:"f1",status:"completed",metadata:{key:1},internal_chat_message_metadata_passthrough:{key:2}};
+  function match(candidate, first=user) {
+    const s=new Continuation();
+    s.complete(s.prepare(body),{...reply,output:[original]});
+    return s.prepare({...body,input:[first,candidate,next]});
+  }
+  assert.deepEqual(match(essential).frame.input,[next]);
+  const compact={...essential,arguments:'{"x":9007199254740993,"s":"a  b"}'};
+  assert.equal(match(compact).reuse,true);
+  for (const changed of [{name:"other"},{call_id:"other"},{id:"other"},{metadata:{}},{extra:true},{arguments:compact.arguments.replace("993","992")},{arguments:compact.arguments.replace("a  b","a b")}]) {
+    assert.equal(match({...compact,...changed}).reuse,false);
+  }
+  assert.equal(match(compact,{...user,metadata:{}}).reuse,false);
+  const c=new Continuation(); c.complete(c.prepare({...body,input:[original]}),{...reply,output:[original]});
+  assert.equal(c.prepare({...body,input:[essential,essential,next]}).reuse,false);
+});

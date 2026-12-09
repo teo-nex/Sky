@@ -19,24 +19,58 @@ function canonical(value) {
 }
 const signature = value => digest(JSON.stringify(canonical(value)));
 
+const responseFields = ["id", "status", "metadata", "internal_chat_message_metadata_passthrough"];
+
+// Ignore JSON formatting only. Preserve digits, ordering, escapes, duplicate keys and whitespace in strings.
+function compactArguments(value) {
+  try { JSON.parse(value); } catch { return value; }
+  return value.replace(/"(?:[^"\\\\]|\\\\[\\s\\S])*"|[ \\t\\n\\r]+/g, token => token.startsWith('"') ? token : "");
+}
+
+function toolProjection(item) {
+  if (item?.type !== "function_call" || typeof item.arguments !== "string" ||
+      typeof item.name !== "string" || !item.name || typeof item.call_id !== "string" || !item.call_id) return;
+  const core = { ...item, arguments: compactArguments(item.arguments) };
+  const optional = {};
+  for (const key of responseFields) {
+    if (Object.hasOwn(core, key)) {
+      optional[key] = signature(core[key]);
+      delete core[key];
+    }
+  }
+  return { core: signature(core), optional };
+}
+
+function matchesOutput(saved, item, exact) {
+  if (saved.exact === exact) return true;
+  if (!saved.tool) return false;
+  const candidate = toolProjection(item);
+  return !!candidate && saved.tool.core === candidate.core &&
+    Object.entries(candidate.optional).every(([k, v]) => saved.tool.optional[k] === v);
+}
+
 export class Continuation {
   prepare(body) {
     const { input, stream, ...contract } = body;
     const key = signature(contract);
     const heads = input.map(signature);
     const previous = this.previous;
-    const reuse = !!(previous && previous.contract === key && heads.length > previous.heads.length &&
-      previous.heads.every((h,i) => h === heads[i]));
     this.previous = undefined;
+    const start = previous?.heads.length ?? 0;
+    const end = start + (previous?.outputs.length ?? 0);
+    const reuse = !!previous && previous.contract === key && heads.length > end &&
+      previous.heads.every((hash, i) => hash === heads[i]) &&
+      previous.outputs.every((saved, i) => matchesOutput(saved, input[start + i], heads[start + i]));
     const frame = reuse
-      ? { ...contract, type: "response.create", previous_response_id: previous.id, input: input.slice(previous.heads.length) }
+      ? { ...contract, type: "response.create", previous_response_id: previous.id, input: input.slice(end) }
       : { ...contract, type: "response.create", input };
     return { frame, heads, key, reuse };
   }
   complete(request, response) {
     if (response?.status === "completed" && typeof response.id === "string" && response.id &&
         Array.isArray(response.output) && response.output.length) {
-      this.previous = { id: response.id, contract: request.key, heads: [...request.heads, ...response.output.map(signature)] };
+      this.previous = { id: response.id, contract: request.key, heads: request.heads,
+        outputs: response.output.map(item => ({ exact: signature(item), tool: toolProjection(item) })) };
     }
   }
 }

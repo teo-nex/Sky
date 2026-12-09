@@ -1,6 +1,6 @@
 """Build and smoke-test the standalone Sky release on a native runner."""
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import os
@@ -121,9 +121,14 @@ def build(args, result):
                     "--profile", profile, "--manifest-path", "crates/sky/Cargo.toml"],
                    source, env, job / f"clean-{profile}.log", timeout=180)
     result["phase"] = "test"
-    runtime = (windows_test_runtime(source, target, args.image, env)
-               if result["platform"] == "windows-x86_64" else nullcontext(env))
-    with runtime as test_env:
+    with ExitStack() as stack:
+        test_env = env
+        if result["platform"] == "windows-x86_64":
+            # The pinned helper is discovered relative to the test executable.
+            # Keep both private to this job, even if a previous worker was killed.
+            test_target = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="t-", dir=job)))
+            test_env = stack.enter_context(windows_test_runtime(
+                source, test_target, args.image, dict(env, CARGO_TARGET_DIR=str(test_target))))
         run_logged([str(cargo), "test", *flags, "--no-fail-fast"], source, test_env,
                    job / "test.log", timeout=1800)
     result["phase"] = "build"

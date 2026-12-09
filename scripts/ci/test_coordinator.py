@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 import coordinator
+import native
 
 
 WORKER = """
@@ -70,6 +71,57 @@ class TransportTest(unittest.TestCase):
             self.assertEqual(check(), receipt)
             evidence.write_bytes(b"x" * len(data))
             self.assertIsNone(check())
+
+    def test_snapshot_timeout_posts_error_and_keeps_job_retryable(self):
+        from types import SimpleNamespace
+        commit = "a" * 40
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            job = state / "jobs" / commit
+            with (mock.patch.object(coordinator, "post") as post,
+                  mock.patch.object(coordinator, "snapshot",
+                                    side_effect=subprocess.TimeoutExpired("git fetch", 120))):
+                self.assertFalse(coordinator.run({}, state, SimpleNamespace(ref=commit, retry=False)))
+            self.assertEqual([call.args[4] for call in post.call_args_list], ["pending", "error"])
+            receipt, = job.glob("snapshot-error-*.json")
+            self.assertEqual(json.loads(receipt.read_text())["phase"], "snapshot")
+            self.assertFalse((job / "complete.json").exists())
+
+    def test_interrupted_windows_runtime_cannot_block_a_new_job(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        targets = []
+        @contextmanager
+        def private_runtime(source, target, image, env):
+            self.assertEqual(Path(env["CARGO_TARGET_DIR"]), target)
+            runtime = target / "debug" / "runtime"
+            runtime.mkdir(parents=True)
+            targets.append(target)
+            yield env
+
+        class ReachedCargoTest(Exception):
+            pass
+
+        def log(argv, cwd, env, path, timeout):
+            if argv[1] == "test":
+                raise ReachedCargoTest
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            shared = path / "shared"
+            stale = shared / "debug" / "runtime"
+            stale.mkdir(parents=True)
+            for name in ("job1", "job2"):
+                job = path / name
+                (job / "source").mkdir(parents=True)
+                args = SimpleNamespace(job=job, target=shared, cargo=sys.executable, image="fixture")
+                with (mock.patch.object(native, "windows_test_runtime", private_runtime),
+                      mock.patch.object(native, "run_logged", side_effect=log),
+                      self.assertRaises(ReachedCargoTest)):
+                    native.build(args, {"commit": "a" * 40, "platform": "windows-x86_64"})
+                self.assertEqual(targets[-1].parent, job)
+            self.assertTrue(stale.is_dir())
+            self.assertNotEqual(targets[0], targets[1])
 
     def test_competing_process_exits_without_dispatch(self):
         with tempfile.TemporaryDirectory() as temp:

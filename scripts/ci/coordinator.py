@@ -216,7 +216,14 @@ def run(config, state, args):
         (job / "complete.json").unlink(missing_ok=True)
     emit(f"Sky CI {commit}")
     post(config, commit, job, "ci/sky", "pending", "Building and testing three native platforms")
-    archive = snapshot(config, state, job, commit)
+    try:
+        archive = snapshot(config, state, job, commit)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        save(job / f"snapshot-error-{time.time_ns()}.json",
+             {"commit": commit, "phase": "snapshot", "error": str(error)})
+        post(config, commit, job, "ci/sky", "error", "Could not prepare the CI source snapshot")
+        emit(f"Source snapshot failed: {error}")
+        return False
     results = {}
     interrupted = False
     with ThreadPoolExecutor(max_workers=3) as pool:

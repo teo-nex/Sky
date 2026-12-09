@@ -859,6 +859,33 @@ fn attest_container(
     }
 }
 
+fn inspected_exit(kind: &str, cid: &str, container: Option<&crate::json::JsonValue>, attached: Option<i32>) -> Result<Option<i32>, String> {
+    let state = field(container, "State");
+    if field(container, "Id").and_then(|v| v.as_str()) != Some(cid)
+        || field(state, "OOMKilled").and_then(|v| v.as_bool()) != Some(false)
+        || field(state, "Error").and_then(|v| v.as_str()).is_some_and(|e| !e.is_empty())
+    {
+        return Err("Container did not exit cleanly".into());
+    }
+    match field(state, "Status").and_then(|v| v.as_str()) {
+        Some("exited") => {}
+        // Podman can report stopped after the process exits, before its
+        // runtime cleanup has advanced the container to exited.
+        Some("stopped") if kind == "podman"
+            && field(state, "Running").and_then(|v| v.as_bool()) == Some(false)
+            && field(state, "FinishedAt").and_then(|v| v.as_str())
+                .is_some_and(|time| !time.is_empty() && !time.starts_with("0001-01-01")) => {}
+        Some("running" | "stopping") => return Ok(None),
+        _ => return Err("Container did not exit cleanly".into()),
+    }
+    let code = field(state, "ExitCode").and_then(|v| v.as_i64())
+        .and_then(|n| u8::try_from(n).ok()).map(i32::from).ok_or("Missing OCI exit code")?;
+    if attached != Some(code) {
+        return Err("Container attachment failed".into());
+    }
+    Ok(Some(code))
+}
+
 static CLI_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn cli_command(engine: &Engine, home: &Path) -> Command {
@@ -1172,34 +1199,29 @@ fn execute_profile_mode(
             }
             Capture::Exited(output) => output,
         };
-        let state = run_capture(
-            cli_command(&engine, cli_home),
-            &args(&["inspect", &cid]),
-            bounded(Instant::now() + Duration::from_secs(15)),
-            cancel,
-        )?;
-        let text = std::str::from_utf8(&state.out).map_err(|_| "Missing OCI exit receipt")?;
-        let observed: crate::json::JsonValue =
-            crate::json::parse_control(text).map_err(|_| "Missing OCI exit receipt")?;
-        let container = index(&observed, 0);
-        let status = field(container, "State");
-        if !state.status.success()
-            || field(container, "Id").and_then(|v| v.as_str()) != Some(cid.as_str())
-            || field(status, "Status").and_then(|v| v.as_str()) != Some("exited")
-            || field(status, "OOMKilled").and_then(|v| v.as_bool()) != Some(false)
-            || field(status, "Error")
-                .and_then(|v| v.as_str())
-                .is_some_and(|e| !e.is_empty())
-        {
-            return Err("Container did not exit cleanly".into());
-        }
-        let code = field(status, "ExitCode")
-            .and_then(|v| v.as_i64())
-            .and_then(|n| i32::try_from(n).ok())
-            .ok_or("Missing OCI exit code")?;
-        if !io.status.success() && code == 0 {
-            return Err("Container attachment failed".into());
-        }
+        let exit_end = bounded(Instant::now() + Duration::from_secs(15)).min(outer_end);
+        let inspect_exit = || -> Result<Option<i32>, String> {
+            let state = run_capture(cli_command(&engine, cli_home), &args(&["inspect", &cid]), exit_end, cancel)?;
+            if !state.status.success() {
+                return Err("Missing OCI exit receipt".into());
+            }
+            let text = std::str::from_utf8(&state.out).map_err(|_| "Missing OCI exit receipt")?;
+            let observed = crate::json::parse_control(text).map_err(|_| "Missing OCI exit receipt")?;
+            inspected_exit(&engine.kind, &cid, index(&observed, 0), io.status.code())
+        };
+        let code = match inspect_exit()? {
+            Some(code) => code,
+            None => {
+                // A remote attach can close before the engine records the exit.
+                let waited = run_capture(cli_command(&engine, cli_home), &args(&["wait", &cid]), exit_end, cancel)?;
+                let code = std::str::from_utf8(&waited.out).ok().and_then(|s| s.trim().parse::<i32>().ok())
+                    .ok_or("Missing OCI wait receipt")?;
+                if !waited.status.success() || inspect_exit()? != Some(code) {
+                    return Err("OCI wait and inspect receipts disagree".into());
+                }
+                code
+            }
+        };
         let mut stderr = io.err;
         let (code, timed_out) = decode_exit(code, &mut stderr)?;
         Ok(Outcome::Done {
@@ -1314,6 +1336,30 @@ fn execute_profile_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn podman_stopped_requires_a_completed_matching_exit_receipt() {
+        let receipt = r#"{"Id":"owned","State":{"Status":"stopped","Running":false,"OOMKilled":false,"Error":"","ExitCode":42,"FinishedAt":"2026-12-09T06:54:25.750157773+03:00"}}"#;
+        let check = |engine, id, attached, document: &str| {
+            let value = crate::json::parse_control(document).unwrap();
+            inspected_exit(engine, id, Some(&value), attached)
+        };
+        assert_eq!(check("podman", "owned", Some(42), receipt).unwrap(), Some(42));
+        assert!(check("docker", "owned", Some(42), receipt).is_err());
+        assert!(check("podman", "other", Some(42), receipt).is_err());
+        assert!(check("podman", "owned", Some(0), receipt).is_err());
+        assert!(check("podman", "owned", None, receipt).is_err());
+        let running = receipt.replace("stopped", "running").replace(r#""Running":false"#, r#""Running":true"#);
+        assert_eq!(check("podman", "owned", Some(42), &running).unwrap(), None);
+        for invalid in [
+            receipt.replace("2026-12-09T06:54:25.750157773+03:00", "0001-01-01T00:00:00Z"),
+            receipt.replace(r#""Running":false"#, r#""Running":true"#),
+            receipt.replace(r#""OOMKilled":false"#, r#""OOMKilled":true"#),
+            receipt.replace(r#""Error":"""#, r#""Error":"failure""#),
+        ] {
+            assert!(check("podman", "owned", Some(42), &invalid).is_err());
+        }
+    }
 
     #[cfg(unix)]
     #[test]

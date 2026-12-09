@@ -15,12 +15,13 @@ use rusqlite::{
 };
 use std::cell::Cell as Counter;
 
-pub(super) const QUERY: &str = "Invalid table query. Use one read-only SQLite SELECT or WITH statement over data and the CSV header names.";
+pub(super) const QUERY: &str = "Invalid table query. Use one read-only SELECT or non-recursive WITH over data and the CSV header names.";
 pub(super) const FORM: &str =
     "Tabular SQL needs a granted CSV/TSV path and one SELECT or WITH statement.";
 pub(super) const JSON_FORM: &str =
     "Keep the JSON path and use a formula in expr. For an object with an integer array named items, use sum(data.items). SQL tables require CSV/TSV.";
 pub(super) const CELLS: &str = "Return small rows of integers or short identifier labels. Cast or round fractional results explicitly.";
+pub(super) const RESULT_SIZE: &str = "The SQL result exceeds 128 cells or 2048 bytes. Aggregate in SQL or select a smaller set of rows and columns.";
 pub(super) const WORK: &str =
     "Query exceeded the bounded SQLite work limit. Reduce intermediate rows or simplify the query.";
 pub(super) const COLUMNS: &str = "SQL requires 1 to 64 distinct column names ignoring ASCII case.";
@@ -272,7 +273,7 @@ pub(super) fn query(expr: &str, source: Option<(&str, &[u8])>, budget: &mut Budg
     let mut size = 2;
     while let Some(row) = rows.next().map_err(sql_error)? {
         if (result.len() + 1) * width > MAX_RESULT_ITEMS {
-            return Err(CELLS);
+            return Err(RESULT_SIZE);
         }
         let mut values = Vec::with_capacity(width);
         for col in 0..width {
@@ -293,7 +294,7 @@ pub(super) fn query(expr: &str, source: Option<(&str, &[u8])>, budget: &mut Budg
         let row = J::Array(values);
         size += json::stringify(&row).len() + usize::from(!result.is_empty());
         if size > MAX_RESULT_BYTES {
-            return Err(CELLS);
+            return Err(RESULT_SIZE);
         }
         result.push(row);
     }

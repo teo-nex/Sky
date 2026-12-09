@@ -79,7 +79,7 @@ const MESSAGES: &[&str] = &[
     NUMBERS,
     EMPTY_INDEX,
     BINDING,
-    packed::FORM, rotation::FORM, sql::QUERY, sql::FORM, sql::JSON_FORM, sql::CELLS, sql::WORK, sql::COLUMNS,
+    packed::FORM, rotation::FORM, sql::QUERY, sql::FORM, sql::JSON_FORM, sql::CELLS, sql::RESULT_SIZE, sql::WORK, sql::COLUMNS,
 ];
 
 pub(crate) fn trusted_hint(message: Option<&str>) -> Option<&str> {
@@ -941,6 +941,16 @@ mod tests {
             too_deep = J::Array(vec![too_deep]);
         }
         assert!(validate_success(&call, &receipt(too_deep)).is_err());
+    }
+
+    #[test]
+    fn oversized_sql_result_reports_the_bound_and_accepts_an_aggregate() {
+        let csv = format!("qty\n{}", "1\n".repeat(129));
+        let input = Some(("rows.csv", csv.as_bytes()));
+        let hint = sql::query("SELECT qty FROM data", input, &mut Budget::new()).unwrap_err();
+        assert_eq!(hint, sql::RESULT_SIZE);
+        assert_eq!(trusted_hint(Some(hint)), Some(hint));
+        assert!(sql::query("SELECT sum(qty) FROM data", input, &mut Budget::new()).is_ok());
     }
 
     #[test]

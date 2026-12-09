@@ -573,10 +573,14 @@ impl Job {
 fn send(id: &JsonValue, result: JsonValue) {
     let _ = write_response(&result_response(id.clone(), result));
 }
-fn content(result: Result<JsonValue, String>) -> JsonValue {
-    let (text, is_error) = match result {
-        Ok(v) => (json::stringify(&v), false),
-        Err(e) => (e, true),
+fn content(result: Result<JsonValue, String>, compact_receipt: bool) -> JsonValue {
+    let text = match result {
+        Ok(v) => {
+            use sky::mcp_server::ReplyView;
+            let view = if compact_receipt { ReplyView::Receipt } else { ReplyView::Full };
+            return view.render(&v);
+        }
+        Err(e) => e,
     };
     util::obj(vec![
         (
@@ -586,7 +590,7 @@ fn content(result: Result<JsonValue, String>) -> JsonValue {
                 ("text", util::s(text)),
             ])]),
         ),
-        ("isError", JsonValue::Bool(is_error)),
+        ("isError", JsonValue::Bool(true)),
     ])
 }
 fn terminal(result: &JsonValue) -> bool {
@@ -648,6 +652,7 @@ impl Replay {
 pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
     let base = base.canonicalize().map_err(|_| "Missing installation")?;
     let grants = SessionGrants::new(&base, opts)?;
+    let compact_replies = opts.flag("compact-replies");
     let mut reader = io::stdin().lock();
     let mut client_guide = None;
     let mut jobs = BTreeMap::<(String,String), Job>::new();
@@ -782,7 +787,7 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                             drop(request);
                             let cancelled = replay.cancelled.lock().unwrap_or_else(|e| e.into_inner());
                             let result = if *cancelled { Err("Delegation waiter cancelled".into()) } else { result };
-                            send(&replay.rpc_id, content(result));
+                            send(&replay.rpc_id, content(result, compact_replies));
                         }));
                         Ok(None)
                     };
@@ -878,14 +883,17 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                         };
                         drop(request);
                         active.store(false, Ordering::Release);
-                        send(&id, content(result));
+                        send(&id, content(result, compact_replies));
                     }));
                     Ok(None)
                 })();
                 match action {
                     Ok(None) => continue,
-                    Ok(Some(v)) => result_response(id, content(Ok(v))),
-                    Err(e) => result_response(id, content(Err(e))),
+                    Ok(Some(v)) => {
+                        let delegate = params.get("name").and_then(JsonValue::as_str) == Some("sky_delegate");
+                        result_response(id, content(Ok(v), compact_replies && delegate))
+                    }
+                    Err(e) => result_response(id, content(Err(e), false)),
                 }
             }
             _ => error_response(id, -32601, "Method not found"),

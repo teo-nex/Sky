@@ -155,12 +155,13 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
             positional_run: false,
         },
         "agent-config" => CommandSpec {
-            booleans: &["codex"],
+            booleans: &["codex", "compact-replies"],
             values: &["base", "client"],
             positional_run: false,
         },
         "agent-init" => CommandSpec {
             booleans: &[
+                "compact-replies",
                 "scoped",
                 "exclude-media",
                 "parent-feedback",
@@ -199,7 +200,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
             positional_run: false,
         },
         "serve" => CommandSpec {
-            booleans: &["standalone", "session-projects"],
+            booleans: &["standalone", "session-projects", "compact-replies"],
             values: &["base", "policy", "policy-sha256", "allow-model", "max-context-bytes"],
             positional_run: false,
         },
@@ -506,7 +507,7 @@ List models available to this installation's ChatGPT session.
 
 Clear this installation's ChatGPT session and attempt remote revocation.
 "#,
-        "agent-config" => r#"usage: sky-rs agent-config [-h] [--base DIR] [--codex | --client NAME]
+        "agent-config" => r#"usage: sky-rs agent-config [-h] [--base DIR] [--codex | --client NAME [--compact-replies]]
 
 Print MCP settings for this installation. --client prints a native configuration fragment
 for pi, omp, hermes, dsh, opencode or command-code. --codex also installs them in the
@@ -519,6 +520,7 @@ Create a fixed-project delegation policy. Repeat --check, --write, --create,
 
 scope options:
   --client NAME                print native fixed-policy MCP configuration for the client
+  --compact-replies            move diagnostic fields into MCP metadata for this client
   --write PATH                 existing writable file
   --create PATH                permitted new file
   --scoped                     snapshot only declared inputs
@@ -545,7 +547,7 @@ Verify a fixed policy or a project integration without making model calls.
 
 Remove a project integration or revoke a content-addressed policy.
 "#,
-        "serve" => r#"usage: sky-rs serve [-h] (--policy PATH --policy-sha256 HASH | --session-projects) [--standalone]
+        "serve" => r#"usage: sky-rs serve [-h] (--policy PATH --policy-sha256 HASH | --session-projects) [--standalone] [--compact-replies]
 
 Run the headless MCP stdio server. stdout contains only protocol messages.
 Session options:
@@ -744,10 +746,11 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             .one("policy-sha256")
             .ok_or("serve requires --policy <path> --policy-sha256 <sha>")?;
         let binary = std::env::current_exe().map_err(|e| e.to_string())?;
-        return Ok(sky::mcp_server::serve_standalone(
+        return Ok(sky::mcp_server::serve_standalone_with_replies(
             Path::new(policy),
             sha,
             binary,
+            opts.flag("compact-replies"),
         ));
     }
     if command == "install" {
@@ -762,6 +765,9 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
     }
 
     let client = opts.one("client").map(registration::NativeClient::parse).transpose()?;
+    if opts.flag("compact-replies") && client.is_none() {
+        return Err("--compact-replies requires --client for registration".into());
+    }
     if client.is_some() && ["codex", "codex-handoff-only", "project-local"].iter().any(|name| opts.flag(name)) {
         return Err("Choose --client or Codex project/profile registration".into());
     }
@@ -776,7 +782,7 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         "benchmark" => benchmark::run(&base, opts),
         "agent-config" => {
             if let Some(client) = client {
-                print_json(&client.config(&registration::entry(&base)?));
+                print_json(&client.config(registration::entry(&base)?, opts.flag("compact-replies")));
             } else {
                 println!("{}", registration::configure(&base, opts)?);
             }
@@ -857,7 +863,7 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             if let Some(client) = client {
                 let policy = util::require_str(&reg, "policy")?;
                 let sha = util::require_str(&reg, "policy_sha256")?;
-                print_json(&client.config(&registration::policy_entry(&base, &policy, &sha)?));
+                print_json(&client.config(registration::policy_entry(&base, &policy, &sha)?, opts.flag("compact-replies")));
             } else {
                 print_json(&reg);
             }

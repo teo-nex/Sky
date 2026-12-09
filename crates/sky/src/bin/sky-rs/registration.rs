@@ -32,7 +32,10 @@ impl NativeClient {
 
     /// Format an unfiltered registration created by Sky. Values are resolved
     /// by the launching client, so the generated config contains no keys.
-    pub fn config(self, entry: &Registration) -> JsonValue {
+    pub fn config(self, mut entry: Registration, compact_replies: bool) -> JsonValue {
+        if compact_replies {
+            entry.args.push("--compact-replies".into());
+        }
         use util::{n, obj, s, strings};
         let env = JsonValue::Object(entry.env_vars.iter().map(|name| {
             let reference = match self {

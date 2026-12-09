@@ -420,6 +420,7 @@ struct TerminalWaiter {
     rpc_id: JsonValue,
     out: SharedOutput,
     summary_only: bool,
+    compact_reply: bool,
 }
 
 struct JobEntry {
@@ -677,7 +678,7 @@ fn terminal_result(entry: &JobEntry, installation: &str, legacy_final: bool, ret
         append_failure_summary(&mut fields, details);
         &[]
     };
-    for key in names.iter().chain(["model", "model_source", "run_id", "worker_telemetry"].iter()) {
+    for key in names.iter().chain(["model", "model_source", "run_id", "final", "worker_telemetry"].iter()) {
         if let Some(value) = details.get(key) {
             fields.push(((*key).to_string(), value.clone()));
         }
@@ -1847,6 +1848,40 @@ fn tool_value(result: &JsonValue) -> JsonValue {
     ])
 }
 
+/// Keep operator diagnostics on the MCP response without appending them to the
+/// model's conversation. The full result remains available through sky_result.
+#[derive(Clone, Copy)]
+pub enum ReplyView {
+    Full,
+    Policy,
+    Receipt,
+}
+
+impl ReplyView {
+    pub fn render(self, value: &JsonValue) -> JsonValue {
+        let diagnostic_fields: &[&str] = match self {
+            Self::Policy => &["config_sha256", "engine_sha256", "python_path_sha256"],
+            Self::Receipt if value.get("state").and_then(JsonValue::as_str) == Some("SUCCEEDED") => &[
+                "usage", "worker_telemetry", "summary_json_bytes", "model", "model_source", "run_id", "final",
+            ],
+            _ => return tool_value(value),
+        };
+        let Some(fields) = value.as_object() else { return tool_value(value) };
+        let (diagnostics, visible): (Vec<_>, Vec<_>) = fields.iter().cloned()
+            .partition(|(key, _)| diagnostic_fields.contains(&key.as_str()));
+        if diagnostics.is_empty() { return tool_value(value); }
+        let mut reply = tool_value(&JsonValue::Object(visible));
+        set_object_field(&mut reply, "_meta", object(vec![
+            ("io.github.teo-nex/sky-diagnostics".into(), JsonValue::Object(diagnostics)),
+        ]));
+        reply
+    }
+
+    fn terminal(compact: bool) -> Self {
+        if compact { Self::Receipt } else { Self::Full }
+    }
+}
+
 fn result_response(id: JsonValue, result: JsonValue) -> JsonValue {
     object(vec![
         ("jsonrpc", JsonValue::String("2.0".into())),
@@ -2000,7 +2035,7 @@ fn complete_job(
     };
     shared.1.notify_all();
     if let Some((waiter, result)) = completion {
-        let response = result_response(waiter.rpc_id, tool_value(&result));
+        let response = result_response(waiter.rpc_id, ReplyView::terminal(waiter.compact_reply).render(&result));
         let _ = write_response(&waiter.out, &response);
     }
 }
@@ -2333,6 +2368,7 @@ fn terminal_tool_call(
     args: &JsonValue,
     rpc_id: JsonValue,
     out: SharedOutput,
+    compact_reply: bool,
 ) -> Result<Option<JsonValue>, String> {
     let mut guard = shared.0.lock().unwrap();
     ensure_call_policy(&mut guard, true)?;
@@ -2361,7 +2397,7 @@ fn terminal_tool_call(
     if entry.waiting.is_some() {
         return Err("A caller already awaits this job; use sky_status or sky_result".into());
     }
-    entry.waiting = Some(TerminalWaiter { rpc_id, out, summary_only });
+    entry.waiting = Some(TerminalWaiter { rpc_id, out, summary_only, compact_reply });
     Ok(None)
 }
 
@@ -2610,18 +2646,22 @@ fn cancel_notification(
 }
 
 pub fn serve(policy_path: &Path, policy_sha: &str) -> i32 {
-    serve_with(policy_path, policy_sha, Launcher::Package)
+    serve_with(policy_path, policy_sha, Launcher::Package, false)
 }
 
 pub fn serve_standalone(policy_path: &Path, policy_sha: &str, binary: PathBuf) -> i32 {
-    serve_with(policy_path, policy_sha, Launcher::Standalone(binary))
+    serve_standalone_with_replies(policy_path, policy_sha, binary, false)
+}
+
+pub fn serve_standalone_with_replies(policy_path: &Path, policy_sha: &str, binary: PathBuf, compact_replies: bool) -> i32 {
+    serve_with(policy_path, policy_sha, Launcher::Standalone(binary), compact_replies)
 }
 
 pub fn verify_standalone(path: &Path, sha: &str, binary: PathBuf) -> Result<JsonValue, String> {
     Ok(Policy::load_and_verify(path, sha, &Launcher::Standalone(binary), true)?.raw)
 }
 
-fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
+fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher, compact_replies: bool) -> i32 {
     // Policy and installation pins are checked at startup. The worker binary
     // digest is deferred until a job is admitted, so read-only sessions
     // (sky_policy/status/result) do not pay a multi-megabyte hash.
@@ -2849,19 +2889,23 @@ fn serve_with(policy_path: &Path, policy_sha: &str, launcher: Launcher) -> i32 {
                     result_response(id, tool_error_value("Expected object tool arguments".into()))
                 } else if matches!(tool_name, "sky_run" | "sky_run_plan") {
                     let key = rpc_id_key(&id);
-                    match terminal_tool_call(&shared, tool_name, &tool_args, id.clone(), Arc::clone(&stdout)) {
+                    // An explicit false still requests the legacy full receipt.
+                    let compact = compact_replies
+                        && tool_args.get("summary_only").and_then(JsonValue::as_bool) != Some(false);
+                    match terminal_tool_call(&shared, tool_name, &tool_args, id.clone(), Arc::clone(&stdout), compact) {
                         Ok(None) => {
                             if let Some(job_id) = terminal_job_name(&shared, &tool_args) {
                                 terminal_jobs.insert(key, job_id);
                             }
                             continue;
                         }
-                        Ok(Some(value)) => result_response(id, tool_value(&value)),
+                        Ok(Some(value)) => result_response(id, ReplyView::terminal(compact).render(&value)),
                         Err(error) => result_response(id, tool_error_value(error)),
                     }
                 } else {
+                    let view = if compact_replies && tool_name == "sky_policy" { ReplyView::Policy } else { ReplyView::Full };
                     match handle_tool_call(&shared, tool_name, &tool_args) {
-                        Ok(value) => result_response(id, tool_value(&value)),
+                        Ok(value) => result_response(id, view.render(&value)),
                         Err(error) => result_response(id, tool_error_value(error)),
                     }
                 }
@@ -2943,6 +2987,28 @@ fn terminal_job_name(
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn compact_view_keeps_evidence_and_unabridged_failure_details() {
+        let value = parse_json(r#"{"state":"SUCCEEDED","checks":[],"verified_artifact":{"untrusted_content":"ok"},"usage":{"cached_input_tokens":0},"evidence_directory":"job"}"#).unwrap();
+        let reply = ReplyView::Receipt.render(&value);
+        let visible = parse_json(reply.get("content").unwrap().as_array().unwrap()[0].get("text").unwrap().as_str().unwrap()).unwrap();
+        assert_eq!(visible.get("verified_artifact"), value.get("verified_artifact"));
+        assert_eq!(visible.get("evidence_directory"), value.get("evidence_directory"));
+        assert_eq!(visible.get("checks"), value.get("checks"));
+        assert!(visible.get("usage").is_none());
+        let meta = reply.get("_meta").unwrap().get("io.github.teo-nex/sky-diagnostics").unwrap();
+        assert_eq!(meta.get("usage"), value.get("usage"));
+        let failed = parse_json(r#"{"state":"FAILED","error":"missing input","usage":{}}"#).unwrap();
+        assert_eq!(ReplyView::Receipt.render(&failed), tool_value(&failed));
+        let policy = parse_json(r#"{"config_sha256":"pin","allow_apply":false,"write":["out"],"check_inputs":[{"path":"test","sha256":"required"}]}"#).unwrap();
+        let reply = ReplyView::Policy.render(&policy);
+        let visible = parse_json(reply.get("content").unwrap().as_array().unwrap()[0].get("text").unwrap().as_str().unwrap()).unwrap();
+        for field in ["allow_apply", "write", "check_inputs"] {
+            assert_eq!(visible.get(field), policy.get(field));
+        }
+        assert_eq!(reply.get("_meta").unwrap().get("io.github.teo-nex/sky-diagnostics").unwrap().get("config_sha256"), policy.get("config_sha256"));
+    }
 
     #[test]
     fn native_catalog_preserves_tool_order_and_schemas_for_declared_clients() {

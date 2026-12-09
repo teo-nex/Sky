@@ -11,7 +11,7 @@ pub const MAX_CONTENT_BYTES:usize = 256_000;pub const MAX_TOOL_ARGUMENTS_BYTES:u
 .checked_add(data_len).map_or(true,|v| v > MAX_CUMULATIVE_EVENT_BYTES){return Err("CUMULATIVE_LIMIT_EXCEEDED".to_string());}self.cumulative_event_data_bytes += data_len;let json = crate::json::parse_model_event(&event.data).map_err(|_| "INVALID_JSON".to_string())?;let obj = json.as_object().ok_or_else(|| "ROOT_NOT_OBJECT".to_string())?;for(k,_)in obj{if k == "error"{return Err("MODEL_ERROR".to_string());}}let mut usage_val:Option<&JsonValue> = None;let mut choices_val:Option<&JsonValue> = None;for(k,v)in obj{match k.as_str(){"usage" =>{usage_val = Some(v);}"choices" =>{choices_val = Some(v);}_ =>{}}}if let Some(u)= usage_val{self.process_usage(u)?;}let choices = match choices_val{Some(c)=> c.as_array().ok_or_else(|| "CHOICES_NOT_ARRAY".to_string())?,None =>{return Err("MISSING_CHOICES".to_string());}};
 // A provider filter is terminal. Continue collecting usage trailers without
 // exposing partial content or invoking tools from this response.
-if self.terminal_finish_reason.as_deref() == Some("content_filter") {
+if matches!(self.terminal_finish_reason.as_deref(), Some("content_filter" | "refusal")) {
     return Ok(());
 }
 if choices.is_empty() {
@@ -45,6 +45,12 @@ if let Some(reason) = self.terminal_finish_reason.as_deref() {
 if choices.len()!= 1{return Err("INVALID_CHOICES_COUNT".to_string());}let choice = choices[0].as_object().ok_or_else(|| "CHOICE_NOT_OBJECT".to_string())?;let mut choice_index:Option<u64> = None;let mut delta_val:Option<&JsonValue> = None;let mut finish_reason_val:Option<&JsonValue> = None;for(k,v)in choice{match k.as_str(){"index" =>{let idx = v.as_u64().ok_or_else(|| "INVALID_CHOICE_INDEX".to_string())?;choice_index = Some(idx);}"delta" =>{delta_val = Some(v);}"finish_reason" =>{finish_reason_val = Some(v);}_ =>{}}}if let Some(idx)= choice_index{if idx != 0{return Err("NONZERO_CHOICE_INDEX".to_string());}}else{return Err("MISSING_CHOICE_INDEX".to_string());}if finish_reason_val.and_then(JsonValue::as_str) == Some("content_filter") {
     self.terminal_finish_reason = Some("content_filter".into());
     return Ok(());
+}
+if let Some(value) = delta_val.and_then(|delta| delta.get("refusal")).filter(|v| *v != &JsonValue::Null) {
+    if !value.as_str().ok_or("INVALID_REFUSAL")?.is_empty() {
+        self.terminal_finish_reason = Some("refusal".into());
+        return Ok(());
+    }
 }
 if let Some(delta)= delta_val{let delta_obj = delta
 .as_object().ok_or_else(|| "DELTA_NOT_OBJECT".to_string())?;self.process_delta(delta_obj)?;}if let Some(fr)= finish_reason_val{if fr != &JsonValue::Null{let fr_str = fr
@@ -133,7 +139,6 @@ fn process_delta(&mut self, delta: &[(String, JsonValue)]) -> Result<(), String>
                     return Err("UNEXPECTED_ROLE".into());
                 }
             }
-            "refusal" if value.as_str() != Some("") => return Err("MODEL_REFUSAL".into()),
             "function_call" => return Err("LEGACY_FUNCTION_CALL".into()),
             "content" => {
                 let text = value.as_str().ok_or("INVALID_CONTENT")?;
@@ -199,7 +204,7 @@ fn rejected_wire(&self, tools: &JsonValue, completion: bool) -> Option<crate::to
     let _ = completion;
     crate::tool_json_recovery::RejectedTurn::from_wire(JsonValue::Object(assistant), usage, tools)
 }
-pub fn finish(mut self)-> Result<Turn,String>{if self.poisoned{return Err("ASSEMBLER_POISONED".to_string());}if !self.received_done{self.poisoned = true;return Err("MISSING_DONE".to_string());}let finish_reason = match self.terminal_finish_reason.take(){Some(fr)=> fr,None =>{self.poisoned = true;return Err("MISSING_FINISH_REASON".to_string());}};if finish_reason == "content_filter" {
+pub fn finish(mut self)-> Result<Turn,String>{if self.poisoned{return Err("ASSEMBLER_POISONED".to_string());}if !self.received_done{self.poisoned = true;return Err("MISSING_DONE".to_string());}let finish_reason = match self.terminal_finish_reason.take(){Some(fr)=> fr,None =>{self.poisoned = true;return Err("MISSING_FINISH_REASON".to_string());}};if matches!(finish_reason.as_str(), "content_filter" | "refusal") {
     return Ok(Turn { content: String::new(), reasoning_content: None, tool_calls: Vec::new(), finish_reason, usage: self.usage });
 }
 if finish_reason == "length"{self.tool_accumulators.clear();return Ok(Turn{content:self.content,reasoning_content:self.reasoning_content,tool_calls:Vec::new(),finish_reason,usage:self.usage,});}if finish_reason == "stop"{if !self.tool_accumulators.is_empty(){self.poisoned = true;return Err("TOOL_CALLS_ON_STOP".to_string());}return Ok(Turn{content:self.content,reasoning_content:self.reasoning_content,tool_calls:Vec::new(),finish_reason,usage:self.usage,});}if finish_reason == "tool_calls"{if self.tool_accumulators.is_empty(){self.poisoned = true;return Err("NO_TOOL_CALLS_ON_TOOL_CALLS_FINISH".to_string());}let num_tools = self.tool_accumulators.len();let mut final_tool_calls = Vec::with_capacity(num_tools);let mut seen_ids = std::collections::HashSet::new();for expected_idx in 0..num_tools as u64{let acc = match self.tool_accumulators.remove(&expected_idx){Some(a)=> a,None =>{self.poisoned = true;return Err("NONCONTIGUOUS_TOOL_INDICES".to_string());}};if !acc.had_type_function{self.poisoned = true;return Err("TOOL_MISSING_TYPE_FUNCTION".to_string());}if acc.id.is_empty(){self.poisoned = true;return Err("EMPTY_TOOL_ID".to_string());}if !seen_ids.insert(acc.id.clone()){self.poisoned = true;return Err("DUPLICATE_TOOL_ID".to_string());}if acc.name.is_empty(){self.poisoned = true;return Err("EMPTY_TOOL_NAME".to_string());}if !acc.name.chars().all(|c| c.is_ascii_alphanumeric()|| c == '_'){self.poisoned = true;return Err("INVALID_TOOL_NAME_CHARS".to_string());}let parsed_args = match Parser::new(&acc.arguments).and_then(|mut p| p.parse()){Ok(val)=> val,Err(_)=>{self.poisoned = true;return Err("INVALID_TOOL_ARGUMENTS_JSON".to_string());}};if parsed_args.as_object().is_none(){self.poisoned = true;return Err("TOOL_ARGUMENTS_NOT_OBJECT".to_string());}final_tool_calls.push(ToolCall{index:expected_idx,id:acc.id,name:acc.name,arguments:parsed_args,});}return Ok(Turn{content:self.content,reasoning_content:self.reasoning_content,tool_calls:final_tool_calls,finish_reason,usage:self.usage,});}self.poisoned = true;Err("INVALID_FINISH_REASON".to_string())}}
@@ -287,6 +292,23 @@ mod tests {
         a.accept(frame(reordered)).unwrap();
         assert_eq!(a.usage.as_ref().unwrap().get("estimated"),Some(&JsonValue::Bool(true)));
         assert_eq!(a.accept(frame(&reordered.replace("42", "41"))).unwrap_err(),"CONFLICTING_USAGE");
+    }
+
+    #[test]
+    fn refusal_keeps_usage_and_discards_partial_output() {
+        let mut assembler = Assembler::new();
+        for row in [
+            r#"{"choices":[{"index":0,"delta":{"content":"partial","tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"refusal":"declined"},"finish_reason":null}]}"#,
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5}}"#, "[DONE]",
+        ] {
+            assembler.accept(frame(row)).unwrap();
+        }
+        let turn = assembler.finish().unwrap();
+        assert_eq!(turn.finish_reason, "refusal");
+        assert!(turn.content.is_empty() && turn.reasoning_content.is_none() && turn.tool_calls.is_empty());
+        assert_eq!(turn.usage.unwrap().get("completion_tokens").and_then(JsonValue::as_u64), Some(5));
     }
 
     #[test]

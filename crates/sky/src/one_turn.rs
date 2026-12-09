@@ -474,10 +474,11 @@ pub fn run_with_tool_limit(
         };
     }
 
-    if turn.finish_reason == "content_filter" {
+    if matches!(turn.finish_reason.as_str(), "content_filter" | "refusal") {
+        let error = if turn.finish_reason == "refusal" { "MODEL_REFUSAL" } else { "CONTENT_FILTER" };
         return Outcome { rejected_tool_turn: None, content: None, reasoning_content: None,
             finish_reason: Some(turn.finish_reason), usage: turn.usage, tool_calls: Vec::new(),
-            tool_results: Vec::new(), error: Some("CONTENT_FILTER".into()),
+            tool_results: Vec::new(), error: Some(error.into()),
         };
     }
 

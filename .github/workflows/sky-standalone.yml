@@ -25,6 +25,7 @@ jobs:
       - shell: bash
         env:
           BINARY: ${{ matrix.binary }}
+          SKY_BUILD_COMMIT: ${{ github.sha }}
         run: |
           cargo build --release --locked --manifest-path crates/sky/Cargo.toml --bin sky-rs --features standalone-client
           version="$("crates/sky/target/release/$BINARY" --version | python -c 'import json, sys; print(json.load(sys.stdin)["version"])')"
@@ -40,6 +41,7 @@ jobs:
           tar -xzf "$archive" -C "$smoke"
           "$smoke/$BINARY" install --prefix "$smoke/installed" --sha256 "$(cut -d ' ' -f 1 SHA256SUMS)"
           "$smoke/installed/bin/$BINARY" verify --base "$smoke/installed"
+          "$smoke/installed/bin/$BINARY" --version | python -c 'import json, os, sys; assert json.load(sys.stdin)["source_commit"] == os.environ["GITHUB_SHA"]'
           "$smoke/installed/bin/$BINARY" setup --base "$smoke/installed" --engine host --model fixture --base-url http://127.0.0.1:43128/v1
           export CODEX_HOME="$smoke/codex"
           mkdir "$CODEX_HOME"

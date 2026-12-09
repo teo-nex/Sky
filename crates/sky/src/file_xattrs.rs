@@ -49,6 +49,22 @@ impl FileXattrs {
         Ok(Self(attrs))
     }
 
+    pub fn matches_stage(&self, staged: &Self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            // macOS may assign provenance to the new inode even when the source
+            // has none. Keep that label. Every original attribute must still match.
+            self.0.iter().all(|(name, value)| staged.0.get(name) == Some(value))
+                && staged.0.keys().all(|name| {
+                    self.0.contains_key(name) || name.as_slice() == b"com.apple.provenance"
+                })
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self == staged
+        }
+    }
+
     /// The destination is a newly staged regular file. Keep any equivalent
     /// filesystem-managed labels it inherited. Never grant a new inode Linux
     /// file capabilities or copy a signature to modified content.
@@ -57,7 +73,7 @@ impl FileXattrs {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
         let staged = Self::read(file)?;
-        if staged == *self {
+        if self.matches_stage(&staged) {
             return Ok(());
         }
         for (name, value) in &self.0 {
@@ -78,7 +94,7 @@ impl FileXattrs {
             fsetxattr(file, key, value, XattrFlags::empty())
                 .map_err(|error| format!("Cannot preserve extended attribute {key:?}: {error}"))?;
         }
-        if Self::read(file)? != *self {
+        if !self.matches_stage(&Self::read(file)?) {
             return Err("Staged extended attributes differ from the original".into());
         }
         Ok(())
@@ -87,6 +103,25 @@ impl FileXattrs {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl FileXattrs {
+    pub fn matches_stage(&self, staged: &Self) -> bool { self == staged }
     pub fn read(_: &File) -> Result<Self, String> { Ok(Self::default()) }
     pub fn copy_to_stage(&self, _: &File) -> Result<(), String> { Ok(()) }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_new_provenance_label_is_permitted() {
+        let attr = |name: &[u8], value: u8| FileXattrs(BTreeMap::from([(name.to_vec(), vec![value])]));
+        let empty = FileXattrs::default();
+        let provenance = attr(b"com.apple.provenance", 1);
+        assert!(empty.matches_stage(&provenance));
+        assert!(provenance.matches_stage(&provenance));
+        assert!(!provenance.matches_stage(&empty));
+        assert!(!provenance.matches_stage(&attr(b"com.apple.provenance", 2)));
+        assert!(!empty.matches_stage(&attr(b"com.apple.quarantine", 1)));
+        assert!(!attr(b"user.tag", 1).matches_stage(&provenance));
+    }
 }

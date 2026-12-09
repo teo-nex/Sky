@@ -13,6 +13,7 @@ pub const MUTATION_ERROR: &str = "MUTATION_ERROR";
 pub const STALE_READ: &str = "STALE_READ";
 pub(crate) const WRITE_ARGUMENTS_MESSAGE: &str = "write requires exactly path (string) and content (string). Nothing was written; retry write with both fields before verification.";
 pub(crate) const EMPTY_WRITE_MESSAGE: &str = "Empty write would erase an existing nonempty file. Nothing changed; the read receipt remains valid. Supply the complete replacement content. For intentional removal, use edit with an explicit replace or delete action.";
+pub(crate) const MISSING_REPLACEMENT_MESSAGE: &str = r#"The replace call is missing the required "new" string. To remove the matched text, resend the same path and old with "new": "". To substitute text, set "new" to the replacement."#;
 #[cfg(feature = "study-atomic-edits")]
 pub(crate) const EDIT_ARGUMENTS_MESSAGE: &str = "Single edit requires action (create/replace/delete), path and new; replace also needs old; delete needs new=\"\". batch_replace requires action, path and edits:[{old,new}], with no top-level old/new. Omit sha256; Sky validates the current receipt itself. Nothing changed; correct the arguments in this session.";
 
@@ -195,6 +196,9 @@ fn mutate(session: &mut Session, id: &str, args: &JsonValue, whole_write: bool, 
 
     let new_val = match new_opt {
         Some(n) => n,
+        None if action == "replace" && old_opt.is_some() => {
+            return crate::tool_protocol::error_response_with_message(Some(id), INVALID_ARGUMENTS, Some(MISSING_REPLACEMENT_MESSAGE));
+        }
         None => return error_response(Some(id), INVALID_ARGUMENTS),
     };
 

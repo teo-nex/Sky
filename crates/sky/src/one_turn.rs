@@ -166,7 +166,7 @@ pub fn tool_schema() -> JsonValue {
             "type": "string",
             "minLength": 1
           },
-          "new": { "type": "string" }
+          "new": { "type": "string", "description": "Replacement text. For replace, always send this field. To remove the matched substring send an explicit empty string." }
         },
         "required": ["path", "action", "old", "new"]
       }

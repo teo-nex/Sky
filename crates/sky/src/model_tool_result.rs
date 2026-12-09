@@ -1843,6 +1843,13 @@ fn trusted_error_hint(call: &crate::stream_turn::ToolCall, code: &str, message: 
                 && message == Some(crate::session_change::EMPTY_WRITE_MESSAGE) =>
             Some(crate::session_change::EMPTY_WRITE_MESSAGE),
         ("code_write", "INVALID_ARGUMENTS") => Some(crate::session_change::WRITE_ARGUMENTS_MESSAGE),
+        ("code_change", "INVALID_ARGUMENTS")
+            if call.arguments.get("action").and_then(PPJ::as_str) == Some("replace")
+                && call.arguments.get("old").and_then(PPJ::as_str).is_some()
+                && call.arguments.get("path").and_then(PPJ::as_str).is_some()
+                && call.arguments.get("new").is_none()
+                && message == Some(crate::session_change::MISSING_REPLACEMENT_MESSAGE) =>
+            Some(crate::session_change::MISSING_REPLACEMENT_MESSAGE),
         #[cfg(feature = "study-atomic-edits")]
         ("code_change", "INVALID_ARGUMENTS") => Some(crate::session_change::EDIT_ARGUMENTS_MESSAGE),
         ("code_change", "PATCH_NOT_UNIQUE") => [
@@ -2469,6 +2476,20 @@ mod recovery_hint_tests {
             let content = wire.as_array().unwrap().last().unwrap().get("content").unwrap().as_str().unwrap();
             assert_eq!(json::parse(content).unwrap().get("message"), projected.get("message"));
         }
+    }
+
+    #[test]
+    fn missing_replace_value_preserves_the_specific_hint_in_model_history() {
+        let mut call = call("code_change");
+        call.arguments = json::parse(r#"{"action":"replace","path":"x.py","old":"previous"}"#).unwrap();
+        let hint = crate::session_change::MISSING_REPLACEMENT_MESSAGE;
+        let projected = project(&call, &failure("INVALID_ARGUMENTS", hint), &[], 128000).unwrap();
+        assert_eq!(projected.get("message").and_then(J::as_str), Some(hint));
+        validate_public_history(&history(&call, &projected), &[], 128000).unwrap();
+        #[cfg(feature = "study-atomic-edits")]
+        validate_public_history(&history(&call, &failure("INVALID_ARGUMENTS", crate::session_change::EDIT_ARGUMENTS_MESSAGE)), &[], 128000).unwrap();
+        call.arguments = json::parse(r#"{"action":"replace","path":"x.py","old":"previous","new":""}"#).unwrap();
+        assert!(ph_public_result(&call, &projected, &[], 128000).is_err());
     }
 
     #[cfg(feature = "study-atomic-edits")]

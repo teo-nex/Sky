@@ -115,6 +115,16 @@ test("recognizes returned tool calls only when caller preserves their meaning", 
     assert.equal(match({...compact,...changed}).reuse,false);
   }
   assert.equal(match(compact,{...user,metadata:{}}).reuse,false);
+  const args = { description: 'one "two" three', line: "A\nB", path: "a\\b" };
+  const formatted = { ...essential, arguments: JSON.stringify(args, null, "\t").replaceAll("\n", "\r\n") };
+  function afterFormatted(candidate) {
+    const history = new Continuation();
+    history.complete(history.prepare(body), { ...reply, output: [formatted] });
+    return history.prepare({ ...body, input: [user, { ...essential, arguments: JSON.stringify(candidate) }, next] });
+  }
+  assert.equal(afterFormatted(args).reuse, true);
+  assert.equal(afterFormatted({ ...args, line: "AB" }).reuse, false);
+  assert.equal(afterFormatted({ ...args, path: "ab" }).reuse, false);
   const c=new Continuation(); c.complete(c.prepare({...body,input:[original]}),{...reply,output:[original]});
   assert.equal(c.prepare({...body,input:[essential,essential,next]}).reuse,false);
 });

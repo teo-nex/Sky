@@ -24,7 +24,7 @@ const responseFields = ["id", "status", "metadata", "internal_chat_message_metad
 // Ignore JSON formatting only. Preserve digits, ordering, escapes, duplicate keys and whitespace in strings.
 function compactArguments(value) {
   try { JSON.parse(value); } catch { return value; }
-  return value.replace(/"(?:[^"\\\\]|\\\\[\\s\\S])*"|[ \\t\\n\\r]+/g, token => token.startsWith('"') ? token : "");
+  return value.replace(/"(?:[^"\\]|\\[\s\S])*"|[ \t\r\n]+/g, token => token.startsWith('"') ? token : "");
 }
 
 function toolProjection(item) {

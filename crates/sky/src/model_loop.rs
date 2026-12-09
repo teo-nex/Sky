@@ -1916,7 +1916,7 @@ pub fn run_resume(
             }
         };
 
-        let (_sess, turn_outcome) = match checkpoint.run_turn(nonce, client, deadline, cancel) {
+        let (_sess, turn_outcome) = match checkpoint.run_loop_turn(nonce, client, deadline, cancel) {
             Ok((s, outcome)) => (s, outcome),
             Err(e) => {
                 return Outcome {

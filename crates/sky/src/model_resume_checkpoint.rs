@@ -649,6 +649,28 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
         deadline: impl Into<Deadline>,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<(&'s mut Session<'a, 'supervisor, 'roots>, crate::one_turn::Outcome), &'static str> {
+        self.execute_turn(nonce, client, deadline.into(), cancel, true)
+    }
+
+    // The full loop inspects every receipt and closes the session itself for terminal failures.
+    pub(crate) fn run_loop_turn(
+        self,
+        nonce: [u8; 32],
+        client: &crate::model_client::Client,
+        deadline: impl Into<Deadline>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(&'s mut Session<'a, 'supervisor, 'roots>, crate::one_turn::Outcome), &'static str> {
+        self.execute_turn(nonce, client, deadline.into(), cancel, false)
+    }
+
+    fn execute_turn(
+        self,
+        nonce: [u8; 32],
+        client: &crate::model_client::Client,
+        deadline: Deadline,
+        cancel: &std::sync::atomic::AtomicBool,
+        close_on_tool_error: bool,
+    ) -> Result<(&'s mut Session<'a, 'supervisor, 'roots>, crate::one_turn::Outcome), &'static str> {
         let (session, history) = self.admit(nonce, cancel)?;
 
         let remaining = match session.remaining() {
@@ -660,7 +682,6 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
         };
 
         let now = std::time::Instant::now();
-        let deadline: Deadline = deadline.into();
         let effective_deadline = deadline.min(session.effective_deadline).min(session.tools.deadline());
 
         if cancel.load(std::sync::atomic::Ordering::SeqCst) || now >= effective_deadline {
@@ -679,40 +700,12 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
             remaining.max_tool_calls,
         );
 
-        let mut should_close = false;
-
-        if outcome.error.is_some() {
-            should_close = true;
-        }
-
-        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-            should_close = true;
-        }
-
-        if std::time::Instant::now() >= effective_deadline {
-            should_close = true;
-        }
-
-        if session.tools.is_terminal() {
-            should_close = true;
-        }
-
-        match outcome.finish_reason.as_deref() {
-            Some("tool_calls") => {}
-            _ => {
-                should_close = true;
-            }
-        }
-
-        for res in &outcome.tool_results {
-            let ok = res.get("ok").and_then(|v| v.as_bool());
-            if ok != Some(true) {
-                should_close = true;
-                break;
-            }
-        }
-
-        if should_close {
+        let tool_error = close_on_tool_error && outcome.tool_results.iter()
+            .any(|result| result.get("ok").and_then(crate::json::JsonValue::as_bool) != Some(true));
+        if outcome.error.is_some() || cancel.load(Ordering::SeqCst)
+            || std::time::Instant::now() >= effective_deadline || session.tools.is_terminal()
+            || outcome.finish_reason.as_deref() != Some("tool_calls") || tool_error
+        {
             session.closed = true;
         }
 

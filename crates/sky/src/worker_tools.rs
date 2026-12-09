@@ -1823,6 +1823,44 @@ mod request_deadline_tests {
     }
 
     #[test]
+    fn resume_loop_allows_correction_after_denied_read() {
+        use std::{io::{Read as _,Write as _},net::TcpListener,time::Instant};
+        use crate::{model_client::{Client,Config},model_loop::{Limits,run_resume},model_resume_checkpoint::Session as Resume};
+        let (_f,mut tools)=Fixture::open();
+        let listener=TcpListener::bind(("127.0.0.1",0)).unwrap();
+        let port=listener.local_addr().unwrap().port();
+        let gateway=std::thread::spawn(move || {
+            for frame in [
+                r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","id":"r","function":{"name":"read","arguments":"{\"path\":\"missing.py\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+                r#"{"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}"#,
+            ] {
+            let (mut sock, _) = listener.accept().unwrap();
+            let response = format!("data: {frame}\n\ndata: [DONE]\n\n");
+            let mut request=Vec::new();
+            let mut one=[0u8;1];
+            while !request.ends_with(b"\r\n\r\n"){sock.read_exact(&mut one).unwrap();request.push(one[0]);}
+            let headers=std::str::from_utf8(&request).unwrap();
+            let len:usize=headers.lines().find_map(|s|s.strip_prefix("Content-Length: ")).unwrap().trim().parse().unwrap();
+            sock.read_exact(&mut vec![0;len]).unwrap();
+            write!(sock,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",response.len(),response).unwrap();
+            }
+        });
+        let config=Config::parse(&format!(r#"{{"base_url":"http://127.0.0.1:{port}/v1","model":"fixture","api_key_env":"FIXTURE","max_output_tokens":400}}"#)).unwrap();
+        let client=Client::with_credential(config,"only-fixture-secret-no-network".into()).unwrap();
+        let cancel=AtomicBool::new(false);
+        let deadline=Instant::now()+std::time::Duration::from_secs(8);
+        let nonce=[1;32];
+        let mut session=Resume::open(&mut tools,Limits{max_turns:5,max_tool_calls:15,max_context_bytes:128000},nonce,deadline,&cancel).unwrap();
+        let mut msgs=JsonValue::Array(vec![]);
+        if let JsonValue::Array(xs)=&mut msgs{xs.push(json::parse(r#"{"role":"user","content":"read the selected file"}"#).unwrap());}
+        let result=run_resume(&client,msgs,&mut session,nonce,deadline,&cancel);
+        assert_eq!(result.turns.len(), 2, "{:?}", result.error);
+        assert_eq!(result.turns[0].tool_results[0].get("code").and_then(JsonValue::as_str), Some("DENIED"));
+        assert_eq!(result.turns[1].finish_reason.as_deref(), Some("stop"));
+        gateway.join().unwrap();
+    }
+
+    #[test]
     fn code_compute_uses_only_admitted_bytes_and_consumes_one_call() {
         let bytes = b"part,stock\r\nframe,901\r\nwheel,17\r\n";
         let parent = std::env::temp_dir().canonicalize().unwrap();

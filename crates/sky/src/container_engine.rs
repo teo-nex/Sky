@@ -26,6 +26,16 @@ const PROBE_END: &str = "SKY-PROBE-v1-END";
 const OUTER_SLACK: Duration = Duration::from_secs(10);
 const BOUNDARY_PROBE: &str = r#"set -eu
 umask 077
+# Read the trusted shell's own status before unpacking or executing project data.
+masks=0
+while read -r key value rest; do
+    case "$key" in
+        CapInh:|CapPrm:|CapEff:|CapBnd:|CapAmb:)
+            case "$value" in ''|*[!0]*) exit 126;; esac
+            masks=$((masks + 1));;
+    esac
+done < /proc/self/status
+test "$masks" -eq 5 || exit 126
 printf '%s\n' 'SKY-PROBE-v1-BEGIN'
 cat /proc/self/status
 printf '%s\n' 'SKY-PROBE-v1-END'"#;
@@ -682,6 +692,17 @@ exit "$rc""#,
     (create, command)
 }
 
+// Podman on macOS expands --cap-drop=ALL to its default capability list in
+// inspect. Accept this one exact representation only with the original flag.
+fn expanded_podman_drops(drops: &[String], argv: &[String]) -> bool {
+    const DEFAULTS: &[&str] = &["CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID",
+        "CAP_KILL", "CAP_NET_BIND_SERVICE", "CAP_SETFCAP", "CAP_SETGID", "CAP_SETPCAP",
+        "CAP_SETUID", "CAP_SYS_CHROOT"];
+    let mut names: Vec<_> = drops.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    names == DEFAULTS && argv.iter().any(|arg| arg == "--cap-drop=ALL")
+}
+
 fn attest_container(
     kind: &str,
     spec: Option<&crate::json::JsonValue>,
@@ -750,7 +771,9 @@ fn attest_container(
         field(host, "ReadonlyRootfs").and_then(|v| v.as_bool()) == Some(true),
     );
     let capdrop_exact = str_array(field(host, "CapDrop")).is_some_and(|drops| {
-        drops.len() == 1 && drops.iter().all(|c| c.eq_ignore_ascii_case("ALL"))
+        (drops.len() == 1 && drops[0].eq_ignore_ascii_case("ALL"))
+            || (podman && str_array(field(config, "CreateCommand"))
+                .is_some_and(|argv| expanded_podman_drops(&drops, &argv)))
     });
     check(
         "capabilities_dropped",
@@ -1420,6 +1443,17 @@ tar -cf - Cargo.toml Cargo.lock src | /bin/sh -eu -c "$SKY_CHECK_SCRIPT" sky-che
             assert_eq!(err, b"err");
         }
 
+    }
+
+    #[test]
+    fn expanded_capabilities_require_all_defaults_and_original_flag() {
+        let mut drops = args(&["CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID",
+            "CAP_KILL", "CAP_NET_BIND_SERVICE", "CAP_SETFCAP", "CAP_SETGID", "CAP_SETPCAP",
+            "CAP_SETUID", "CAP_SYS_CHROOT"]);
+        assert!(expanded_podman_drops(&drops, &args(&["--cap-drop=ALL"])));
+        assert!(!expanded_podman_drops(&drops, &[]));
+        drops.pop();
+        assert!(!expanded_podman_drops(&drops, &args(&["--cap-drop=ALL"])));
     }
 
     #[test]

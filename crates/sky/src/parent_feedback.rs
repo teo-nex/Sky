@@ -27,15 +27,16 @@ fn decode(value: &J, round: u64, digest: &str) -> Result<Decision, &'static str>
 }
 
 fn candidate_snapshot(workspace: &Path, draft: &crate::sealed::Draft) -> Result<revision::Snapshot, String> {
-    // revision::snapshot also runs the initial-seal filesystem rule that a
-    // pre-existing writable file must be an input. At parent-review time a
-    // newly created output legitimately exists, so present existing write-scope
-    // files as inputs for measurement only. The snapshot's selected union and
-    // integrity comparison are unchanged; absent outputs remain null.
+    // The seal requires existing writable files to be inputs. Review measures
+    // the candidate after edits, so a deleted writable input is now absent
+    // and a newly created writable file is now present. Keep the same union.
     let mut measured = draft.clone();
-    for path in &measured.write_scope {
-        if workspace.join(path).symlink_metadata().is_ok() && !measured.inputs.contains(path) {
-            measured.inputs.push(path.clone());
+    measured.inputs.retain(|name| !draft.write_scope.contains(name));
+    for path in &draft.write_scope {
+        match workspace.join(path).symlink_metadata() {
+            Ok(_) => measured.inputs.push(path.clone()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Cannot inspect writable candidate file '{path}': {error}")),
         }
     }
     revision::snapshot(workspace, &measured)
@@ -101,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn candidate_snapshot_accepts_a_newly_created_write_scope_file() {
+    fn candidate_snapshot_tracks_created_and_deleted_writable_inputs() {
         let unique = format!(
             "sky-parent-feedback-test-{}-{}",
             std::process::id(),
@@ -132,6 +133,14 @@ mod tests {
         );
         let snapshot = candidate_snapshot(&workspace, &draft).unwrap();
         assert!(snapshot.baseline.get("created.txt").is_some_and(Option::is_some));
+        let mut draft = draft;
+        draft.inputs.push("deleted.txt".into());
+        draft.write_scope.push("deleted.txt".into());
+        let snapshot = candidate_snapshot(&workspace, &draft).unwrap();
+        assert_eq!(snapshot.baseline.get("deleted.txt"), Some(&None));
+        assert!(snapshot.baseline.get("created.txt").is_some_and(Option::is_some));
+        std::fs::remove_file(workspace.join("input.txt")).unwrap();
+        assert!(candidate_snapshot(&workspace, &draft).is_err());
         std::fs::remove_dir_all(workspace).unwrap();
     }
 

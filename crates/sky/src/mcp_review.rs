@@ -141,14 +141,56 @@ pub(super) fn respond(
     ]);
     let bytes = stringify(&reply);
     if let Some(round_number) = round.as_u64() {
-        super::write_new_control(
-            job,
-            &format!("PARENT-FEEDBACK-{round_number:04}.json"),
-            bytes.as_bytes(),
-        )?;
+        let name = format!("PARENT-FEEDBACK-{round_number:04}.json");
+        let audit = Root::open(job)?;
+        match audit.read(&name, bytes.len())? {
+            None => { audit.create(&name, bytes.as_bytes(), 0o600)?; }
+            Some(saved) if saved.bytes == bytes.as_bytes() => {}
+            Some(_) => return Err("A different decision was already recorded for this round".into()),
+        }
     }
     pending
         .state
         .create(&pending.name, bytes.as_bytes(), 0o600)?;
     parse_control(r#"{"ok":true}"#)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feedback_resumes_only_the_same_recorded_decision() {
+        let temp = std::env::temp_dir();
+        #[cfg(not(windows))]
+        let temp = temp.canonicalize().unwrap();
+        let install = temp.join(format!("sky-feedback-retry-{}-{}", std::process::id(), super::super::live_log::now_ms()));
+        let job = install.join("job");
+        let run = install.join("runs/run-test");
+        let state = run.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir(&job).unwrap();
+        let channel = object(vec![("run", JsonValue::String(run.display().to_string())),
+            ("state", JsonValue::String(state.display().to_string()))]);
+        std::fs::write(job.join("PARENT-CHANNEL.json"), stringify(&channel)).unwrap();
+        let request = stringify(&object(vec![("round", JsonValue::Number("1".into())),
+            ("candidate", JsonValue::String(state.join("prepared/workspace").display().to_string()))]));
+        std::fs::write(state.join("parent-review-0001.request.json"), &request).unwrap();
+        let decision = object(vec![("round", JsonValue::Number("1".into())),
+            ("request_sha256", JsonValue::String(crate::sha256::hex(request.as_bytes()))),
+            ("decision", JsonValue::String("accept".into())), ("feedback", JsonValue::String(String::new()))]);
+        let audit = stringify(&decision);
+        std::fs::write(job.join("PARENT-FEEDBACK-0001.json"), &audit).unwrap();
+        let mut args = decision;
+        set_object_field(&mut args, "request_id", JsonValue::String("case".into()));
+        let mut conflict = args.clone();
+        set_object_field(&mut conflict, "decision", JsonValue::String("reject".into()));
+        let reply = state.join("parent-review-0001.reply.json");
+        assert!(respond(&job, install.to_str().unwrap(), "sky_feedback", &conflict).is_err());
+        assert!(!reply.exists());
+        respond(&job, install.to_str().unwrap(), "sky_feedback", &args).unwrap();
+        assert_eq!(std::fs::read_to_string(reply).unwrap(), audit);
+        assert!(!awaiting(&job, install.to_str().unwrap()));
+        std::fs::remove_dir_all(install).unwrap();
+    }
 }

@@ -591,26 +591,55 @@ fn terminal(result: &JsonValue) -> bool {
         Some("SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"))
 }
 
-fn saved_tool(registration: &JsonValue, name: &str, args: &JsonValue, id: &str) -> Result<JsonValue, String> {
-    let mut connection = Connection::start(registration)?;
-    let result = if name == "sky_delegate" {
-        connection.delegated_result(id).and_then(|result| {
-            if terminal(&result) {
-                Ok(result)
-            } else {
-                Err("Saved request has no terminal receipt".into())
-            }
-        })
+fn saved_tool(registration: &JsonValue, name: &str, args: &JsonValue) -> Result<JsonValue, String> {
+    Connection::start(registration)?.tool(name, args.clone()).map_err(saved_error)
+}
+
+fn saved_error(error: String) -> String {
+    if matches!(error.as_str(), "Unknown request identity" | "Unknown request ID") {
+        "Saved session request has no recoverable worker record; inspect its policy and job evidence".into()
     } else {
-        connection.tool(name, args.clone())
-    };
-    result.map_err(|error| {
-        if error == "Unknown request identity" || error == "Unknown request ID" {
-            "Saved session request has no recoverable worker record; inspect its policy and job evidence".into()
+        error
+    }
+}
+
+#[derive(Clone)]
+struct Replay {
+    key: (String, String),
+    rpc_id: JsonValue,
+    cancelled: Arc<Mutex<bool>>,
+    connection: Arc<Mutex<Option<Connection>>>,
+}
+
+impl Replay {
+    fn check(&self, closed: &AtomicBool) -> Result<(), String> {
+        if *self.cancelled.lock().unwrap_or_else(|e| e.into_inner()) {
+            Err("Delegation waiter cancelled".into())
+        } else if closed.load(Ordering::Acquire) {
+            Err("Session closed while awaiting the request".into())
         } else {
-            error
+            Ok(())
         }
-    })
+    }
+
+    fn wait(&self, request: &requests::Request, args: &JsonValue, closed: &AtomicBool) -> Result<JsonValue, String> {
+        if self.connection.lock().unwrap().is_none() {
+            loop {
+                self.check(closed)?;
+                if request.try_lock()? { break; }
+                thread::sleep(Duration::from_millis(50));
+            }
+            let reg = request.lookup(Some(args))?.ok_or("No saved job for reserved request")?;
+            *self.connection.lock().unwrap() = Some(Connection::start(&reg)?);
+        }
+        loop {
+            self.check(closed)?;
+            let result = self.connection.lock().unwrap().as_mut().ok_or("Worker stopped")?
+                .delegated_result(&self.key.1).map_err(saved_error)?;
+            if terminal(&result) { return Ok(result); }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
@@ -621,7 +650,7 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
     let mut jobs = BTreeMap::<(String,String), Job>::new();
     let catalog = Catalog::default();
     let mut waiters = Vec::new();
-    let mut replays: Vec<(JsonValue, Arc<Mutex<bool>>)> = Vec::new();
+    let mut replays = Vec::<Replay>::new();
     let closed = Arc::new(AtomicBool::new(false));
     loop {
         let frame = match read_frame(&mut reader) {
@@ -643,9 +672,9 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
         let Some(id) = request.id else {
             if request.method == "notifications/cancelled" {
                 if let Some(rpc_id) = request.params.get("requestId") {
-                    for (id, cancelled) in &replays {
-                        if id == rpc_id {
-                            *cancelled.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                    for replay in &replays {
+                        if &replay.rpc_id == rpc_id {
+                            *replay.cancelled.lock().unwrap_or_else(|e| e.into_inner()) = true;
                         }
                     }
                     for ((_, request_id), job) in &jobs {
@@ -721,51 +750,52 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                         }
                     }
                     waiters.retain(|t: &thread::JoinHandle<()>| !t.is_finished());
-                    if !request.try_lock()? {
-                        if !delegate {
-                            return Err("Request is being handled by another session".into());
+                    replays.retain(|replay| Arc::strong_count(&replay.cancelled) > 1);
+                    if !delegate {
+                        for replay in replays.iter().filter(|replay| replay.key == key) {
+                            if let Some(conn) = replay.connection.lock().unwrap().as_mut() {
+                                return conn.tool(name, worker_args).map(Some);
+                            }
                         }
-                        if waiters.len() >= 64 {
-                            return Err("Too many pending delegation calls".into());
-                        }
-                        // A replay waits asynchronously for the original owner. It
-                        // only reads the durable receipt and can never submit work.
-                        let (args, id, ident, closed) = (args.clone(), id.clone(), ident.to_owned(), closed.clone());
-                        replays.retain(|(_, flag)| Arc::strong_count(flag) > 1);
-                        let cancelled = Arc::new(Mutex::new(false));
-                        replays.push((id.clone(), Arc::clone(&cancelled)));
-                        waiters.push(thread::spawn(move || {
-                            let result = (|| {
-                                while !request.try_lock()? {
-                                    if *cancelled.lock().unwrap_or_else(|e| e.into_inner()) {
-                                        return Err("Delegation waiter cancelled".into());
-                                    }
-                                    if closed.load(Ordering::Acquire) {
-                                        return Err("Session closed while awaiting the request".into());
-                                    }
-                                    thread::sleep(Duration::from_millis(50));
-                                }
-                                let reg = request.lookup(Some(&args))?.ok_or("No saved job for reserved request")?;
-                                saved_tool(&reg, "sky_delegate", &args, &ident)
-                            })();
-                            // Serialize cancellation with delivery, including the final write.
-                            let guard = cancelled.lock().unwrap_or_else(|e| e.into_inner());
-                            let result = if *guard { Err("Delegation waiter cancelled".into()) } else { result };
-                            send(&id, content(result));
-                        }));
-                        return Ok(None);
                     }
-                    let existing = request.lookup(delegate.then_some(args))?;
+                    let locked = request.try_lock()?;
+                    if !locked && !delegate {
+                        return Err("Request is being handled by another session".into());
+                    }
+                    let existing = if locked { request.lookup(delegate.then_some(args))? } else { None };
+                    let start_replay = |request, connection, waiters: &mut Vec<thread::JoinHandle<()>>,
+                                        replays: &mut Vec<Replay>| -> Result<Option<JsonValue>, String> {
+                        if waiters.len() >= 64 { return Err("Too many pending delegation calls".into()); }
+                        let replay = Replay {
+                            key: key.clone(), rpc_id: id.clone(), cancelled: Arc::new(Mutex::new(false)),
+                            connection: Arc::new(Mutex::new(connection)),
+                        };
+                        replays.push(replay.clone());
+                        let (args, closed) = (args.clone(), closed.clone());
+                        waiters.push(thread::spawn(move || {
+                            let result = replay.wait(&request, &args, &closed);
+                            // Release the fixed server before releasing the request lease.
+                            drop(replay.connection.lock().unwrap().take());
+                            drop(request);
+                            let cancelled = replay.cancelled.lock().unwrap_or_else(|e| e.into_inner());
+                            let result = if *cancelled { Err("Delegation waiter cancelled".into()) } else { result };
+                            send(&replay.rpc_id, content(result));
+                        }));
+                        Ok(None)
+                    };
+                    if !locked {
+                        return start_replay(request, None, &mut waiters, &mut replays);
+                    }
                     let at_capacity = jobs.values().any(|j| j.active.load(Ordering::Acquire))
                         || (!jobs.contains_key(&key) && jobs.len() >= 64);
                     let mut conn = if let Some(reg) = existing {
                         if !delegate {
-                            return saved_tool(&reg, name, &worker_args, ident).map(Some);
+                            return saved_tool(&reg, name, &worker_args).map(Some);
                         }
                         let mut conn = Connection::start(&reg)?;
                         match conn.delegated_result(ident) {
                             Ok(result) if terminal(&result) => return Ok(Some(result)),
-                            Ok(_) => return Err("Saved request has no terminal receipt".into()),
+                            Ok(_) => return start_replay(request, Some(conn), &mut waiters, &mut replays),
                             Err(error) if error == "Unknown request identity" && request.may_submit(&reg)? => {
                                 // This reservation can still spend quota. Recheck its immutable
                                 // execution policy against the current operator grants.
@@ -862,11 +892,14 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
         }
     }
     closed.store(true, Ordering::Release);
-    // Running delegations keep their worker: dropping the connections ends
-    // each child server, whose detached worker persists the terminal receipt
-    // for a later session (sky_result replays it). Cancelling here would
-    // destroy paid work the client may still reconnect to.
-    drop(jobs);
+    // Reap the fixed servers before this process releases its request leases.
+    // Their detached jobs run independently and can be reopened by the next client.
+    for job in jobs.values() {
+        drop(job.connection.lock().unwrap().take());
+    }
+    for replay in &replays {
+        drop(replay.connection.lock().unwrap().take());
+    }
     Ok(0)
 }
 

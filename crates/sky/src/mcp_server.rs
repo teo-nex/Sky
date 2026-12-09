@@ -2448,11 +2448,15 @@ fn handle_tool_call(
             if summary_only && entry.final_receipt.is_some() {
                 return Ok(terminal_result(entry, &install, false, return_file.as_deref()));
             }
-            let delivery = delivered_final(entry, &install);
+            let (delivery, artifact) = checked_delivery(entry, &install, return_file.as_deref())
+                .map_or((None, None), |(record, artifact)| (Some(record), artifact));
             let mut status_obj = match status_fields(entry, &install, delivery.as_deref()) {
                 JsonValue::Object(f) => f,
                 _ => vec![],
             };
+            if let Some(artifact) = artifact {
+                status_obj.push(("verified_artifact".into(), artifact));
+            }
             status_obj.push((
                 "evidence_directory".into(),
                 JsonValue::String(entry.folder.display().to_string()),

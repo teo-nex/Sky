@@ -234,6 +234,9 @@ fn registered_worker_verifies_a_candidate_and_rejects_changed_pins() {
     assert_eq!(artifact.get("path").and_then(JsonValue::as_str), Some("answer.md"));
     assert_eq!(artifact.get("untrusted_content").and_then(JsonValue::as_str), Some("OK"));
     assert_eq!(artifact.get("bytes").and_then(JsonValue::as_u64), Some(2));
+    let full_result = parsed_receipt(fixed_call(entry, "sky_result", r#"{"request_id":"first"}"#));
+    assert_eq!(full_result.get("verified_artifact"), Some(artifact));
+    assert!(full_result.get("final").is_some());
     assert_eq!(artifact.get("sha256").unwrap().as_str().unwrap(), sky::sha256::hex(b"OK"));
     assert!(final_record.get("result").unwrap().get("verified_artifact").is_none());
     assert!(!project.join("answer.md").exists());
@@ -418,6 +421,8 @@ fn session_delegation_returns_summary_and_keeps_full_result_available() {
     cli(&base, "setup", &setup);
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let (detached_tx, detached_rx) = std::sync::mpsc::channel();
+    let (finish_tx, finish_rx) = std::sync::mpsc::channel();
     let model = thread::spawn(move || {
         let stream = listener.accept().unwrap().0;
         started_tx.send(()).unwrap();
@@ -427,6 +432,11 @@ fn session_delegation_returns_summary_and_keeps_full_result_available() {
         for turn in 0..2 {
             answer_turn(listener.accept().unwrap().0, turn);
         }
+        let stream = listener.accept().unwrap().0;
+        detached_tx.send(()).unwrap();
+        finish_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        answer_turn(stream, 0);
+        answer_turn(listener.accept().unwrap().0, 1);
     });
     let mut client = SessionClient::open(&base);
     let mut peer = SessionClient::open(&base);
@@ -603,6 +613,35 @@ fn session_delegation_returns_summary_and_keeps_full_result_available() {
         failure.get("error").unwrap().as_str().unwrap().contains("CANDIDATE_INVALIDATED")
     );
     assert!(failure.get("candidate").is_none());
+
+    let detached = delegation.replace(r#""request_id":"first""#, r#""request_id":"reconnect","return_file":"answer.md""#);
+    client.send(20, "tools/call", &detached);
+    detached_rx.recv_timeout(Duration::from_secs(30)).expect("detached worker reached local fixture");
+    client.close();
+    let mut client = SessionClient::open(&base);
+    let status_query = r#"{"name":"sky_status","arguments":{"request_id":"reconnect"}}"#;
+    let running = payload(client.rpc(21, "tools/call", status_query));
+    assert_eq!(running.get("state").and_then(JsonValue::as_str), Some("RUNNING"));
+    client.send(22, "tools/call", &detached);
+    assert_eq!(client.rpc(23, "ping", "{}").as_object().unwrap().len(), 0);
+    writeln!(client.input.as_mut().unwrap(),
+        r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":22}}}}"#).unwrap();
+    let (id, cancelled) = client.receive();
+    assert_eq!(id, 22);
+    assert!(json::stringify(&cancelled).contains("waiter cancelled"));
+
+    client.send(24, "tools/call", &detached);
+    let still_running = payload(client.rpc(25, "tools/call", status_query));
+    assert_eq!(still_running.get("state").and_then(JsonValue::as_str), Some("RUNNING"));
+    finish_tx.send(()).unwrap();
+    let (id, finished) = client.receive();
+    assert_eq!(id, 24);
+    let finished = payload(finished);
+    assert_eq!(finished.get("state").and_then(JsonValue::as_str), Some("SUCCEEDED"));
+    let full = payload(client.rpc(26, "tools/call", &status_query.replace("sky_status", "sky_result")));
+    assert_eq!(full.get("final").unwrap().get("result").unwrap().get("run_id"), finished.get("run_id"));
+    assert_eq!(finished.get("verified_artifact").unwrap().get("untrusted_content").and_then(JsonValue::as_str), Some("OK"));
+    assert_eq!(full.get("verified_artifact"), finished.get("verified_artifact"));
     client.close();
     model.join().unwrap();
 }

@@ -70,12 +70,16 @@ class NoRedirect(HTTPRedirectHandler):
 class Bridge:
     """Ephemeral 127.0.0.1 HTTP-to-HTTPS streaming bridge for one Sky worker run."""
 
-    def __init__(self, upstream_url: str, api_key: str, model: str, *, log_path=None, strip_reasoning_effort: bool = False):
+    def __init__(self, upstream_url: str, api_key: str, model: str, *, log_path=None, strip_reasoning_effort: bool = False, session_id: str | None = None):
         self.upstream_url = validate_upstream_url(upstream_url)
         self.api_key = api_key
         self.model = model
         self.log_path = log_path
         self.strip_reasoning_effort = strip_reasoning_effort
+        # OpenCode Go routes and prompt-caches per conversation and rejects a
+        # request without a stable conversation id ("MissingSessionID").
+        # One bridge serves one conversation, so a per-bridge id is stable.
+        self.session_id = session_id
         self.token = secrets.token_urlsafe(32)
         self.failure = None
         self.requests = 0
@@ -138,16 +142,19 @@ class Bridge:
                         payload_bytes=len(body),
                     )
                     endpoint = bridge.upstream_url + "/chat/completions"
+                    request_headers = {
+                        "Authorization": "Bearer " + bridge.api_key,
+                        "Content-Type": "application/json",
+                        "Accept": "text/event-stream",
+                        "User-Agent": "sky-native/0.1.0-beta.4",
+                    }
+                    if bridge.session_id:
+                        request_headers["x-opencode-session"] = bridge.session_id
                     req = Request(
                         endpoint,
                         data=body,
                         method="POST",
-                        headers={
-                            "Authorization": "Bearer " + bridge.api_key,
-                            "Content-Type": "application/json",
-                            "Accept": "text/event-stream",
-                            "User-Agent": "sky-native/0.1.0-beta.4",
-                        },
+                        headers=request_headers,
                     )
                     self.response_started = False
                     try:

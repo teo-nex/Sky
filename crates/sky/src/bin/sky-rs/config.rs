@@ -58,7 +58,7 @@ impl ConfigFile {
         let bridge = if self.chatgpt {
             Bridge::chatgpt(base.to_owned(), &self.model, self.turn_seconds)?
         } else {
-            Bridge::start(&self.base_url, &self.model, &self.api_key_env)?
+            Bridge::start(&self.base_url, &self.model, &self.api_key_env, &self.provider_name)?
         };
         let mut worker = self.clone();
         // Only the custom/gateway adapter treats "none" as an omitted field.

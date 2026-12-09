@@ -1848,8 +1848,8 @@ fn tool_value(result: &JsonValue) -> JsonValue {
     ])
 }
 
-/// Keep operator diagnostics on the MCP response without appending them to the
-/// model's conversation. The full result remains available through sky_result.
+/// Keep the compact response small even for hosts that forward every MCP
+/// field to the model. The full terminal record is durable and queryable.
 #[derive(Clone, Copy)]
 pub enum ReplyView {
     Full,
@@ -1867,14 +1867,11 @@ impl ReplyView {
             _ => return tool_value(value),
         };
         let Some(fields) = value.as_object() else { return tool_value(value) };
-        let (diagnostics, visible): (Vec<_>, Vec<_>) = fields.iter().cloned()
-            .partition(|(key, _)| diagnostic_fields.contains(&key.as_str()));
-        if diagnostics.is_empty() { return tool_value(value); }
-        let mut reply = tool_value(&JsonValue::Object(visible));
-        set_object_field(&mut reply, "_meta", object(vec![
-            ("io.github.teo-nex/sky-diagnostics".into(), JsonValue::Object(diagnostics)),
-        ]));
-        reply
+        let visible = fields.iter()
+            .filter(|(key, _)| !diagnostic_fields.contains(&key.as_str()))
+            .cloned()
+            .collect();
+        tool_value(&JsonValue::Object(visible))
     }
 
     fn terminal(compact: bool) -> Self {
@@ -2997,8 +2994,8 @@ mod tests {
         assert_eq!(visible.get("evidence_directory"), value.get("evidence_directory"));
         assert_eq!(visible.get("checks"), value.get("checks"));
         assert!(visible.get("usage").is_none());
-        let meta = reply.get("_meta").unwrap().get("io.github.teo-nex/sky-diagnostics").unwrap();
-        assert_eq!(meta.get("usage"), value.get("usage"));
+        assert!(reply.get("_meta").is_none());
+        assert_eq!(ReplyView::Full.render(&value), tool_value(&value));
         let failed = parse_json(r#"{"state":"FAILED","error":"missing input","usage":{}}"#).unwrap();
         assert_eq!(ReplyView::Receipt.render(&failed), tool_value(&failed));
         let policy = parse_json(r#"{"config_sha256":"pin","allow_apply":false,"write":["out"],"check_inputs":[{"path":"test","sha256":"required"}]}"#).unwrap();
@@ -3007,7 +3004,8 @@ mod tests {
         for field in ["allow_apply", "write", "check_inputs"] {
             assert_eq!(visible.get(field), policy.get(field));
         }
-        assert_eq!(reply.get("_meta").unwrap().get("io.github.teo-nex/sky-diagnostics").unwrap().get("config_sha256"), policy.get("config_sha256"));
+        assert!(visible.get("config_sha256").is_none());
+        assert!(reply.get("_meta").is_none());
     }
 
     #[test]

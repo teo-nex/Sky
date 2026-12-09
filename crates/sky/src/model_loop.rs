@@ -328,6 +328,7 @@ fn compact_older_read_history(
     turn: &one_turn::Outcome,
     results: &[JsonValue],
     budget: usize,
+    notices: &mut BudgetNotices,
 ) -> Option<usize> {
     let mut protected_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for res in results {
@@ -343,6 +344,17 @@ fn compact_older_read_history(
     }
 
     let mut candidate = committed.clone();
+    if !notices.indices.is_empty() {
+        let JsonValue::Array(messages) = &mut candidate else { return None };
+        for &idx in notices.indices.iter().rev() {
+            messages.remove(idx);
+        }
+        if let Ok(len) = projected_pair_len(&candidate, turn, results, budget) {
+            notices.indices.clear();
+            *committed = candidate;
+            return Some(len);
+        }
+    }
     let msg_count = match &candidate {
         JsonValue::Array(messages) => messages.len(),
         _ => return None,
@@ -453,6 +465,7 @@ fn compact_older_read_history(
 
         if did_compact {
             if let Ok(len) = projected_pair_len(&candidate, turn, results, budget) {
+                notices.indices.clear();
                 *committed = candidate;
                 crate::telemetry::emit(
                     "history_compacted",
@@ -473,6 +486,7 @@ fn compact_older_read_history(
 // checking the tool session. The raw turn is always retained for audit and
 // delivery. Only a next model request needs the projected exchange to fit.
 fn commit_validated_tool_turn(
+    notices: &mut BudgetNotices,
     committed: &mut JsonValue,
     turn: &one_turn::Outcome,
     checks: &[String],
@@ -486,7 +500,7 @@ fn commit_validated_tool_turn(
             let len = match projected_pair_len(committed, turn, &results, budget) {
                 Ok(len) => len,
                 Err(CONTEXT_LIMIT) if !complete => {
-                    compact_older_read_history(committed, turn, &results, budget)
+                    compact_older_read_history(committed, turn, &results, budget, notices)
                         .ok_or(CONTEXT_LIMIT)?
                 }
                 Err(error) => return Err(error),
@@ -1040,10 +1054,17 @@ fn budget_stage(used: usize, limit: usize, minimum: usize) -> u8 {
     if used >= limit - limit / 5 { 2 } else if used >= limit.div_ceil(2) { 1 } else { 0 }
 }
 
-fn append_budget_notice(history: &mut JsonValue, limits: &Limits, turns: usize, calls: usize, previous: &mut u8) {
+#[derive(Default)]
+struct BudgetNotices {
+    stage: u8,
+    // These are positions of notices inserted by this run. User input is never identified by text.
+    indices: Vec<usize>,
+}
+
+fn append_budget_notice(history: &mut JsonValue, limits: &Limits, turns: usize, calls: usize, notices: &mut BudgetNotices) {
     let stage = budget_stage(turns, limits.max_turns, 12).max(budget_stage(calls, limits.max_tool_calls, 24));
-    if stage <= *previous { return; }
-    *previous = stage;
+    if stage <= notices.stage { return; }
+    notices.stage = stage;
     let mut remaining = Vec::new();
     if limits.max_turns > 0 { remaining.push(format!("{} model turns", limits.max_turns.saturating_sub(turns))); }
     if limits.max_tool_calls != usize::MAX { remaining.push(format!("{} tool calls", limits.max_tool_calls.saturating_sub(calls))); }
@@ -1054,6 +1075,8 @@ fn append_budget_notice(history: &mut JsonValue, limits: &Limits, turns: usize, 
     if let JsonValue::Array(items) = history { items.push(note); }
     if canonical_json_len(history, 0, limits.max_context_bytes).is_err() {
         if let JsonValue::Array(items) = history { items.pop(); }
+    } else if let JsonValue::Array(items) = history {
+        notices.indices.push(items.len() - 1);
     }
 }
 
@@ -1101,7 +1124,7 @@ pub(crate) fn run_with_submission(
         Submission::Optional => (None, "", 0),
     };
     let mut review_round = 0u64;
-    let mut budget_notice = 0;
+    let mut budget_notice = BudgetNotices::default();
     let deadline: Deadline = deadline.into();
     let effective_deadline = deadline.min(tools.deadline());
     tools.set_request_deadline(deadline);
@@ -1629,7 +1652,7 @@ pub(crate) fn run_with_submission(
         }
 
         let decision = match commit_validated_tool_turn(
-            &mut committed, &turn_outcome, selected, limits.max_context_bytes, current_deadline, cancel,
+            &mut budget_notice, &mut committed, &turn_outcome, selected, limits.max_context_bytes, current_deadline, cancel,
         ) {
             Ok(decision) => decision,
             Err(error) => {
@@ -2104,7 +2127,7 @@ pub fn run_resume(
         }
 
         let decision = commit_validated_tool_turn(
-            &mut committed, &turn_outcome, &session.tools().prepared().authority().draft.checks,
+            &mut BudgetNotices::default(), &mut committed, &turn_outcome, &session.tools().prepared().authority().draft.checks,
             max_context_bytes, effective_deadline_after, cancel,
         );
         turns_record.push(turn_outcome);
@@ -2329,7 +2352,7 @@ mod exact_context_budget_tests {
         let mut turn = check_turn(true);
         assert!(crate::model_tool_result::validate(&turn.tool_calls[0], &turn.tool_results[0], &checks, budget).is_ok());
         let commit = |history: &mut JsonValue, turn: &one_turn::Outcome| {
-            commit_validated_tool_turn(history, turn, &checks, budget, Deadline::Unlimited, &cancel)
+            commit_validated_tool_turn(&mut BudgetNotices::default(), history, turn, &checks, budget, Deadline::Unlimited, &cancel)
         };
         assert_eq!(commit(&mut history, &turn), Ok(ToolTurn::Verified { history_retained: false }));
         assert_eq!(history, original);
@@ -2345,9 +2368,9 @@ mod exact_context_budget_tests {
         let checks = vec!["qa".into()];
         let turn = check_turn(true);
         let mut history = JsonValue::Array(vec![]);
-        assert_eq!(commit_validated_tool_turn(&mut history, &turn, &checks, 32_000,
+        assert_eq!(commit_validated_tool_turn(&mut BudgetNotices::default(), &mut history, &turn, &checks, 32_000,
             Deadline::Unlimited, &AtomicBool::new(true)), Err(CANCELLED));
-        assert_eq!(commit_validated_tool_turn(&mut history, &turn, &checks, 32_000,
+        assert_eq!(commit_validated_tool_turn(&mut BudgetNotices::default(), &mut history, &turn, &checks, 32_000,
             Deadline::At(Instant::now()), &AtomicBool::new(false)), Err(DEADLINE_EXCEEDED));
         let mut bad = check_turn(true);
         let raw = json::stringify(&bad.tool_results[0]).replacen(
@@ -2355,7 +2378,7 @@ mod exact_context_budget_tests {
             &format!(r#""revision":"{}""#, "b".repeat(64)), 1,
         );
         bad.tool_results[0] = json::parse(&raw).unwrap();
-        assert_eq!(commit_validated_tool_turn(&mut history, &bad, &checks, 32_000,
+        assert_eq!(commit_validated_tool_turn(&mut BudgetNotices::default(), &mut history, &bad, &checks, 32_000,
             Deadline::Unlimited, &AtomicBool::new(false)), Err(PROTOCOL_ERROR));
     }
 
@@ -2421,7 +2444,7 @@ mod exact_context_budget_tests {
         for id in ["first", "second"] {
             let mut turn = read_turn(id, 1, &hash);
             turn.tool_calls[0].arguments = json::parse(r#"{"path":"src.txt"}"#).unwrap();
-            assert!(matches!(commit_validated_tool_turn(&mut history,&turn,&[],192000,Deadline::Unlimited,&AtomicBool::new(false)),Ok(ToolTurn::Continue)));
+            assert!(matches!(commit_validated_tool_turn(&mut BudgetNotices::default(), &mut history,&turn,&[],192000,Deadline::Unlimited,&AtomicBool::new(false)),Ok(ToolTurn::Continue)));
         }
         let mut wire = policy.project(&history,&[]);
         crate::model_wire::render_in_place(&mut wire);
@@ -2471,6 +2494,22 @@ mod exact_context_budget_tests {
     }
 
     #[test]
+    fn optional_budget_notice_yields_to_the_next_tool_result() {
+        let mut history = json::parse(r#"[{"role":"user","content":"task"}]"#).unwrap();
+        let turn = read_turn("one", 1, &"a".repeat(64));
+        let results = project_history_results(&history, &turn, &[], 192_000).unwrap();
+        let budget = projected_pair_len(&history, &turn, &results, 192_000).unwrap();
+        let limits = Limits { max_turns: 32, max_tool_calls: 96, max_context_bytes: budget };
+        let mut notices = BudgetNotices::default();
+        append_budget_notice(&mut history, &limits, 16, 16, &mut notices);
+        assert_eq!(notices.indices, [1]);
+        assert_eq!(commit_validated_tool_turn(&mut notices, &mut history, &turn, &[], budget,
+            Deadline::Unlimited, &AtomicBool::new(false)), Ok(ToolTurn::Continue));
+        assert!(notices.indices.is_empty());
+        assert_eq!(history.as_array().unwrap().len(), 3);
+    }
+
+    #[test]
     fn compacts_oldest_code_read_when_next_turn_exceeds_context_budget() {
         let sha_a = "a".repeat(64);
         let sha_b = "b".repeat(64);
@@ -2483,11 +2522,11 @@ mod exact_context_budget_tests {
         let mut history = JsonValue::Array(vec![]);
         let budget = 3_500;
         assert_eq!(
-            commit_validated_tool_turn(&mut history, &first, &[], budget, Deadline::Unlimited, &AtomicBool::new(false)),
+            commit_validated_tool_turn(&mut BudgetNotices::default(), &mut history, &first, &[], budget, Deadline::Unlimited, &AtomicBool::new(false)),
             Ok(ToolTurn::Continue),
         );
         assert_eq!(
-            commit_validated_tool_turn(&mut history, &second, &[], budget, Deadline::Unlimited, &AtomicBool::new(false)),
+            commit_validated_tool_turn(&mut BudgetNotices::default(), &mut history, &second, &[], budget, Deadline::Unlimited, &AtomicBool::new(false)),
             Ok(ToolTurn::Continue),
         );
         // Fast path: neither read was compacted while within budget.
@@ -2496,7 +2535,7 @@ mod exact_context_budget_tests {
 
         // Third read triggers compaction of the oldest read and succeeds within budget.
         assert_eq!(
-            commit_validated_tool_turn(&mut history, &third, &[], budget, Deadline::Unlimited, &AtomicBool::new(false)),
+            commit_validated_tool_turn(&mut BudgetNotices::default(), &mut history, &third, &[], budget, Deadline::Unlimited, &AtomicBool::new(false)),
             Ok(ToolTurn::Continue),
         );
         let after_third = json::stringify(&history);
@@ -2514,14 +2553,14 @@ mod exact_context_budget_tests {
         let first = read_turn("read_1", 1, &sha_a);
         let mut history = JsonValue::Array(vec![]);
         assert_eq!(
-            commit_validated_tool_turn(&mut history, &first, &[], 4_000, Deadline::Unlimited, &AtomicBool::new(false)),
+            commit_validated_tool_turn(&mut BudgetNotices::default(), &mut history, &first, &[], 4_000, Deadline::Unlimited, &AtomicBool::new(false)),
             Ok(ToolTurn::Continue),
         );
         let snapshot = history.clone();
         // Tiny budget cannot fit the new turn even if the older read were compacted.
         let second = read_turn("read_2", 200, &"b".repeat(64));
         assert_eq!(
-            commit_validated_tool_turn(&mut history, &second, &[], 500, Deadline::Unlimited, &AtomicBool::new(false)),
+            commit_validated_tool_turn(&mut BudgetNotices::default(), &mut history, &second, &[], 500, Deadline::Unlimited, &AtomicBool::new(false)),
             Err(CONTEXT_LIMIT),
         );
         assert_eq!(history, snapshot);
@@ -3010,7 +3049,7 @@ mod budget_notice_tests {
     #[test]
     fn bounded_reminders_are_append_only_and_leave_short_runs_untouched() {
         let mut history = json::parse(r#"[{"role":"user","content":"task"}]"#).unwrap();
-        let mut stage = 0;
+        let mut stage = BudgetNotices::default();
         let mut limits = Limits { max_turns: 32, max_tool_calls: 96, max_context_bytes: 4096 };
         let original = history.clone();
         append_budget_notice(&mut history, &limits, 5, 23, &mut stage);
@@ -3024,7 +3063,7 @@ mod budget_notice_tests {
         assert_eq!(&history.as_array().unwrap()[..2], first.as_array().unwrap());
         limits.max_context_bytes = 16;
         let mut limited = original.clone();
-        append_budget_notice(&mut limited, &limits, 29, 90, &mut 0);
+        append_budget_notice(&mut limited, &limits, 29, 90, &mut BudgetNotices::default());
         assert_eq!(limited, original);
     }
 }

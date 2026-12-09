@@ -15,7 +15,7 @@ pub(crate) const WRITE_ARGUMENTS_MESSAGE: &str = "write requires exactly path (s
 pub(crate) const EMPTY_WRITE_MESSAGE: &str = "Empty write would erase an existing nonempty file. Nothing changed; the read receipt remains valid. Supply the complete replacement content. For intentional removal, use edit with an explicit replace or delete action.";
 pub(crate) const MISSING_REPLACEMENT_MESSAGE: &str = r#"The replace call is missing the required "new" string. To remove the matched text, resend the same path and old with "new": "". To substitute text, set "new" to the replacement."#;
 #[cfg(feature = "study-atomic-edits")]
-pub(crate) const EDIT_ARGUMENTS_MESSAGE: &str = "Single edit requires action (create/replace/delete), path and new; replace also needs old; delete needs new=\"\". batch_replace requires action, path and edits:[{old,new}], with no top-level old/new. Omit sha256; Sky validates the current receipt itself. Nothing changed; correct the arguments in this session.";
+pub(crate) const EDIT_ARGUMENTS_MESSAGE: &str = "Single edit requires action (create/replace/delete), path and new; replace also needs old; delete needs new=\"\". batch_replace requires action, path and edits:[{old,new}], with no top-level old; set top-level new to null or omit it. Omit sha256; Sky validates the current receipt itself. Nothing changed; correct the arguments in this session.";
 
 fn invalid_write_arguments(id: &str) -> JsonValue {
     let mut response = error_response(Some(id), INVALID_ARGUMENTS);

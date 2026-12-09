@@ -171,6 +171,9 @@ mod tests {
         assert!(description.contains("current write_verified receipt"));
         assert!(description.contains("batch_replace"));
         let properties = edit.get("parameters").unwrap().get("properties").unwrap();
+        let required = edit.get("parameters").unwrap().get("required").unwrap().as_array().unwrap();
+        assert!(required.iter().any(|key| key.as_str() == Some("new")));
+        assert_eq!(properties.get("new").unwrap().get("type"), Some(&json::parse(r#"["string","null"]"#).unwrap()));
         assert!(properties.get("edits").is_some());
         assert!(properties.get("sha256").is_none());
         let complete = properties.get("complete").unwrap().get("description").unwrap().as_str().unwrap();

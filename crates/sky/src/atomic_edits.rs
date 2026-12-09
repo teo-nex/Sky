@@ -31,10 +31,12 @@ fn exact(value: &J, keys: &[&str]) -> bool {
 }
 
 pub fn parse(args: &J) -> Result<Batch<'_>, &'static str> {
-    let keys = ["action", "path", "edits", "sha256"];
-    let has_explicit_sha = args.get("sha256").is_some();
-    let required_keys = if has_explicit_sha { &keys[..] } else { &keys[..3] };
-    if !exact(args, required_keys)
+    let mut keys = vec!["action", "path", "edits"];
+    if args.get("sha256").is_some() { keys.push("sha256"); }
+    // A batch carries the replacement text inside each entry. Older callers omit
+    // the outer new field; the model-facing schema uses null for that case.
+    if args.get("new") == Some(&J::Null) { keys.push("new"); }
+    if !exact(args, &keys)
         || args.get("action").and_then(J::as_str) != Some("batch_replace") {
         return Err(ERR_INVALID_ARGUMENTS);
     }
@@ -122,15 +124,18 @@ pub(crate) fn advertise(schema: &mut J) {
         for (key, value) in function {
             if key == "description" {
                 if let J::String(text) = value {
-                    text.push_str(" batch_replace: supply edits on one path; omit top-level old/new. Each old must match once in order. All edits commit atomically.");
+                    text.push_str(" batch_replace: set new to null, omit old, and supply edits on one path. Each old must match once in order. All edits commit atomically.");
                 }
             } else if key == "parameters" {
                 let J::Object(parameters) = value else { continue };
                 for (key, value) in parameters {
-                    if key == "required" { *value = crate::json::parse(r#"["path","action"]"#).unwrap(); }
+                    if key == "required" { *value = crate::json::parse(r#"["path","action","new"]"#).unwrap(); }
                     if key != "properties" { continue; }
                     let J::Object(properties) = value else { continue };
                     for (key, value) in properties.iter_mut() {
+                        if key == "new" {
+                            *value = crate::json::parse(r#"{"type":["string","null"],"description":"For single actions use a string. To remove the matched text, pass an explicit empty string. Only batch_replace uses null here and supplies the replacements in edits."}"#).unwrap();
+                        }
                         if key == "action" {
                             let J::Object(action) = value else { continue };
                             if let Some((_, J::Array(values))) = action.iter_mut().find(|(k,_)| k == "enum") {

@@ -178,6 +178,25 @@ fn dependent_edits_commit_once_with_valid_receipt_and_canonical_history() {
 
 #[cfg(feature="study-atomic-edits")]
 #[test]
+fn batch_accepts_null_single_replacement_without_loosening_edit_checks() {
+    let mut fixture = Fixture::new();
+    let _ = fixture.read();
+    let before = fixture.bytes();
+    for extra in [r#""new":"""#, r#""new":"unexpected""#, r#""new":null,"old":"OLD""#] {
+        let args = json::parse(&format!(r#"{{"action":"batch_replace","path":"a.txt","edits":[{{"old":"OLD","new":""}}],{extra}}}"#)).unwrap();
+        assert_eq!(code(&fixture.call("code_change",args).1), Some("INVALID_ARGUMENTS"));
+        assert_eq!(fixture.bytes(),before);
+    }
+    let args = json::parse(r#"{"action":"batch_replace","path":"a.txt","edits":[{"old":"OLD","new":""}],"new":null}"#).unwrap();
+    model_history::validate_resume_arguments("code_change",&json::stringify(&args),192000).unwrap();
+    let (call,result)=fixture.call("code_change",args);
+    assert_eq!(result.get("ok"),Some(&J::Bool(true)));
+    assert_eq!(fixture.bytes(),"\r\n界🦀\r\n".as_bytes());
+    model_tool_result::validate(&call,&result,&["qa".into()],192000).unwrap();
+}
+
+#[cfg(feature="study-atomic-edits")]
+#[test]
 fn batch_without_explicit_sha_still_requires_fresh_scoped_source() {
     let mut fixture = Fixture::new();
     let original = fixture.bytes();

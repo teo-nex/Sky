@@ -1,9 +1,8 @@
 //! Isolated raw-argv checks through a local Docker/Podman CLI. Never use
 //! the ambient Docker context, forward credentials, or bind mount host files.
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -302,76 +301,8 @@ enum Capture {
     Expired { out: Vec<u8>, err: Vec<u8> },
 }
 
-fn capture(
-    mut cmd: Command,
-    args: &[String],
-    input: Vec<u8>,
-    end: Instant,
-    cancel: &AtomicBool,
-) -> Result<Capture, String> {
-    if Instant::now() >= end {
-        return Err("ROW_TIMEOUT".into());
-    }
-    if cancel.load(Ordering::Relaxed) {
-        return Err("CANCELLED".into());
-    }
-    let mut child = cmd
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "Cannot start OCI CLI")?;
-    let mut stdin = child.stdin.take().ok_or("Missing engine stdin")?;
-    let stdout = child.stdout.take().ok_or("Missing engine stdout")?;
-    let stderr = child.stderr.take().ok_or("Missing engine stderr")?;
-    let writer = std::thread::spawn(move || stdin.write_all(&input));
-    fn bounded(mut r: impl Read) -> std::io::Result<Vec<u8>> {
-        let mut data = Vec::new();
-        r.by_ref()
-            .take(OUT_LIMIT as u64 + 1)
-            .read_to_end(&mut data)?;
-        Ok(data)
-    }
-    let out = std::thread::spawn(move || bounded(stdout));
-    let err = std::thread::spawn(move || bounded(stderr));
-    let status = loop {
-        if let Some(s) = child
-            .try_wait()
-            .map_err(|_| "Cannot wait for OCI process")?
-        {
-            break Some(s);
-        }
-        if cancel.load(Ordering::Relaxed) || Instant::now() >= end {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let out = out
-        .join()
-        .map_err(|_| "OCI reader stopped")?
-        .map_err(|_| "Cannot read OCI stdout")?;
-    let err = err
-        .join()
-        .map_err(|_| "OCI reader stopped")?
-        .map_err(|_| "Cannot read OCI stderr")?;
-    let writer_failed = match writer.join() {
-        Ok(result) => result.is_err(),
-        Err(_) => true,
-    };
-    let Some(status) = status else {
-        return Ok(Capture::Expired { out, err });
-    };
-    if out.len() + err.len() > OUT_LIMIT {
-        return Err("OUTPUT_LIMIT".into());
-    }
-    if writer_failed && status.success() {
-        return Err("Incomplete OCI input".into());
-    }
-    Ok(Capture::Exited(Output { status, out, err }))
-}
+mod capture_io;
+use capture_io::capture;
 
 /// Capture for engine operations whose partial output is irrelevant on
 /// deadline expiry; the caller classifies ROW_TIMEOUT versus budget
@@ -379,11 +310,10 @@ fn capture(
 fn run_capture(
     cmd: Command,
     args: &[String],
-    input: Vec<u8>,
     end: Instant,
     cancel: &AtomicBool,
 ) -> Result<Output, String> {
-    match capture(cmd, args, input, end, cancel)? {
+    match capture(cmd, args, None, end, cancel)? {
         Capture::Exited(output) => Ok(output),
         Capture::Expired { .. } => Err(if cancel.load(Ordering::Relaxed) {
             "CANCELLED"
@@ -432,7 +362,6 @@ pub fn provision(
         if !run_capture(
             engine.command(),
             &args(&["pull", image]),
-            vec![],
             end,
             &cancel,
         )?
@@ -445,7 +374,6 @@ pub fn provision(
     let inspected = run_capture(
         engine.command(),
         &args(&["image", "inspect", image]),
-        vec![],
         end,
         &cancel,
     )?;
@@ -1142,7 +1070,6 @@ fn execute_profile_mode(
         let inspected = run_capture(
             cli_command(&engine, cli_home),
             &args(&["image", "inspect", &id]),
-            vec![],
             op_end,
             cancel,
         )?;
@@ -1181,7 +1108,6 @@ fn execute_profile_mode(
         let created = run_capture(
             cli_command(&engine, cli_home),
             &create,
-            vec![],
             op_end,
             cancel,
         )?;
@@ -1198,7 +1124,6 @@ fn execute_profile_mode(
         let result = run_capture(
             cli_command(&engine, cli_home),
             &args(&["inspect", &cid]),
-            vec![],
             op_end,
             cancel,
         )?;
@@ -1233,7 +1158,7 @@ fn execute_profile_mode(
         let io = capture(
             cli_command(&engine, cli_home),
             &args(&["start", "-a", "-i", &cid]),
-            archive,
+            Some((&archive, cli_home)),
             outer_end,
             cancel,
         )?;
@@ -1250,7 +1175,6 @@ fn execute_profile_mode(
         let state = run_capture(
             cli_command(&engine, cli_home),
             &args(&["inspect", &cid]),
-            vec![],
             bounded(Instant::now() + Duration::from_secs(15)),
             cancel,
         )?;
@@ -1303,7 +1227,6 @@ fn execute_profile_mode(
                 "--filter",
                 &format!("label=sky.owner={owner}"),
             ]),
-            vec![],
             until,
             &clean,
         )?;
@@ -1318,7 +1241,6 @@ fn execute_profile_mode(
                 || !run_capture(
                     cli_command(&engine, cli_home),
                     &args(&["rm", "-f", cid]),
-                    vec![],
                     until,
                     &clean,
                 )?

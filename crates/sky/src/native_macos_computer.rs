@@ -18,9 +18,9 @@
 //! OS containment. An OS action is not an atomic transaction; state may change
 //! between capture and act, and an already-issued AX action may complete even
 //! if the caller times out. On timeout/cancel the backend is poisoned, the
-//! worker observes cancellation, and `close` genuinely joins the worker; an
-//! uncooperative OS call cannot be force-killed, so `close` returns only after
-//! the worker thread has actually exited.
+//! worker's authority is revoked, and the caller can release the UI handler.
+//! The retired worker releases its CF objects on its own thread as soon as the
+//! in-flight OS call returns. An ordinary close joins the worker.
 
 #![allow(non_camel_case_types, non_upper_case_globals)]
 
@@ -223,8 +223,8 @@ impl MacComputerBackend {
     fn poison_and_close(&mut self) {
         self.poisoned = true;
         self.capture_ready = false;
-        if let Some(mut w) = self.worker.take() {
-            w.shutdown();
+        if let Some(worker) = self.worker.take() {
+            worker.retire();
         }
     }
 }
@@ -249,11 +249,6 @@ impl ComputerBackend for MacComputerBackend {
 
         #[cfg(target_os = "macos")]
         {
-            if self.poisoned || self.worker.is_none() {
-                if self.poisoned {
-                    return Err(UiEngineCode::BackendUnavailable);
-                }
-            }
             if self.poisoned {
                 return Err(UiEngineCode::BackendUnavailable);
             }
@@ -496,9 +491,7 @@ impl ComputerBackend for MacComputerBackend {
         {
             self.poisoned = true;
             self.capture_ready = false;
-            if let Some(mut w) = self.worker.take() {
-                w.shutdown();
-            }
+            drop(self.worker.take());
         }
     }
 }
@@ -1526,13 +1519,19 @@ fn validate_element(
 }
 
 #[cfg(target_os = "macos")]
+fn control_and_label_visible(viewport: Rect, control: Rect, label: Rect) -> bool {
+    viewport.contains(&control) && viewport.contains(&label)
+}
+
+#[cfg(target_os = "macos")]
 fn validate_title_ui_element(
     ctx: OpCtx<'_>,
     pid: u32,
     pinned_window: &RetainedCf,
     tuie: &RetainedCf,
     attrs: &AttrCache,
-    clip: Rect,
+    viewport: Rect,
+    control: Rect,
 ) -> Result<bool, UiEngineCode> {
     if !tuie.is_kind(unsafe { ffi::AXUIElementGetTypeID() }) {
         return Ok(false);
@@ -1574,10 +1573,7 @@ fn validate_title_ui_element(
         Some(r) => r,
         None => return Ok(false),
     };
-    if !clip.contains(&r) {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(control_and_label_visible(viewport, control, r))
 }
 
 #[cfg(target_os = "macos")]
@@ -1670,8 +1666,8 @@ fn traverse_node(
         Some(r) => r,
         None => return Ok(()),
     };
-    let own_visible = window_rect.contains(&r) && clip.contains(&r);
-    let child_clip = clip.intersect(&r);
+    let viewport = clip.intersect(&window_rect);
+    let own_visible = viewport.contains(&r);
 
     // Label: AXTitle, then AXDescription; AXTitleUIElement only when it is a
     // non-editable AXStaticText belonging to the same pinned window and wholly
@@ -1688,7 +1684,7 @@ fn traverse_node(
     }
     if label.is_empty() {
         if let Some(tuie) = copy_attr(ctx, el, &attrs.title_ui_element)? {
-            if validate_title_ui_element(ctx, pid, pinned_window, &tuie, attrs, child_clip)? {
+            if validate_title_ui_element(ctx, pid, pinned_window, &tuie, attrs, viewport, r)? {
                 let mut t = match get_string_attr(ctx, &tuie, &attrs.value)? {
                     Some(v) => v,
                     None => String::new(),
@@ -1815,6 +1811,7 @@ fn traverse_node(
         return Err(UiEngineCode::BoundsExceeded);
     }
 
+    let child_clip = viewport.intersect(&r);
     for child in children.iter() {
         if !child.is_kind(unsafe { ffi::AXUIElementGetTypeID() }) {
             return Err(UiEngineCode::BackendUnavailable);
@@ -1981,24 +1978,27 @@ impl Worker {
         })
     }
 
-    fn shutdown(&mut self) {
-        // Once cancel is observed by the worker it must never be reset:
-        // cancelled operations cannot be reused as authority.
+    fn request_stop(&self) {
         self.cancel.store(true, Ordering::SeqCst);
-        // Best effort: the worker also observes `cancel` on each loop turn.
         let _ = self.cmd_tx.try_send(Command::Close);
-        if let Some(j) = self.join.take() {
-            // Joining blocks until the worker thread actually exits; an OS
-            // call that ignores the timeout cannot be force-killed.
-            let _ = j.join();
-        }
+    }
+
+    fn retire(mut self) {
+        self.request_stop();
+        // An AX message may already be in flight. Its permanently revoked
+        // worker owns all native references and checks cancellation before
+        // issuing any further action. Dropping the handle detaches the thread.
+        drop(self.join.take());
     }
 }
 
 #[cfg(target_os = "macos")]
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.shutdown();
+        if let Some(handle) = self.join.take() {
+            self.request_stop();
+            let _ = handle.join();
+        }
     }
 }
 
@@ -2582,3 +2582,65 @@ fn verify_element_belongs_to_window(
 
 #[cfg(not(target_os = "macos"))]
 use std::marker::PhantomData as _NonMacosMarker;
+
+
+#[cfg(all(test, target_os = "macos"))]
+mod accessibility_regressions {
+    use super::*;
+    use std::sync::{Arc, mpsc};
+
+    #[test]
+    fn sibling_label_and_control_must_both_fit_the_visible_container() {
+        let window = Rect { x: 0.0, y: 0.0, w: 400.0, h: 200.0 };
+        let row = Rect { x: 20.0, y: 50.0, w: 320.0, h: 40.0 };
+        let field = Rect { x: 120.0, y: 60.0, w: 200.0, h: 20.0 };
+        let label = Rect { x: 30.0, y: 60.0, w: 80.0, h: 20.0 };
+        let viewport = row.intersect(&window);
+        assert!(control_and_label_visible(viewport, field, label));
+        assert!(!control_and_label_visible(viewport, field, Rect { x: 10.0, ..label }));
+        assert!(!control_and_label_visible(viewport, Rect { x: 300.0, ..field }, label));
+    }
+
+    #[test]
+    fn cancelled_capture_releases_handler_while_the_worker_is_still_blocked() {
+        let mut backend = MacComputerBackend::new(MacComputerConfig {
+            pid: 1, executable: "/fixture".into(), start_seconds: 1,
+            start_microseconds: 0, window_title: "Fixture".into(),
+        }).unwrap();
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel(1);
+        let (res_tx, res_rx) = mpsc::sync_channel(1);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (retired_tx, retired_rx) = mpsc::channel();
+        let revoked = Arc::new(AtomicBool::new(false));
+        let flag = revoked.clone();
+        let join = std::thread::spawn(move || {
+            let Ok(Command::Capture { deadline }) = cmd_rx.recv() else { panic!("expected capture") };
+            entered_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let now_revoked = OpCtx { deadline, cancel: &flag }.check().err();
+            drop(res_tx);
+            retired_tx.send(now_revoked).unwrap();
+        });
+        backend.worker = Some(Worker { cmd_tx, res_rx, join: Some(join), cancel: revoked.clone() });
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let caller_flag = cancelled.clone();
+        let (returned_tx, returned_rx) = mpsc::channel();
+        let handler = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let result = backend.capture(deadline, &|| caller_flag.load(Ordering::Acquire)).err();
+            let next = backend.capture(deadline, &|| false).err();
+            returned_tx.send((result, next)).unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        cancelled.store(true, Ordering::Release);
+        let returned = returned_rx.recv_timeout(Duration::from_secs(1));
+        let revoked_before_release = revoked.load(Ordering::SeqCst);
+        release_tx.send(()).unwrap();
+        handler.join().unwrap();
+        assert_eq!(returned.unwrap(), (Some(UiEngineCode::Expired), Some(UiEngineCode::BackendUnavailable)));
+        assert!(revoked_before_release);
+        assert_eq!(retired_rx.recv_timeout(Duration::from_secs(2)).unwrap(), Some(UiEngineCode::Expired));
+    }
+}

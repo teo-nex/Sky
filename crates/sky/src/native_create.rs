@@ -9,7 +9,7 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::io::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
@@ -54,6 +54,7 @@ unsafe extern "C" {
 use crate::linux_posix::{openat, unlinkat, fchmod, renameatx_np, O_RDONLY, O_RDWR, O_NONBLOCK, O_CREAT, O_EXCL, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC, RENAME_EXCL};
 
 const MAX_CREATE_LIMIT: usize = 4_194_304;
+type SyncParent = fn(BorrowedFd<'_>) -> rustix::io::Result<()>;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 impl Root {
@@ -104,7 +105,7 @@ impl Root {
 
         self.verify_visible_root()?;
 
-        self.do_create(path, &segments, bytes, mode, true, set_metadata)
+        self.do_create(path, &segments, bytes, mode, Some(|fd| rustix::fs::fsync(fd)), set_metadata)
     }
 
     fn do_create(
@@ -113,7 +114,7 @@ impl Root {
         segments: &[&str],
         bytes: &[u8],
         mode: u32,
-        durable: bool,
+        sync_parent: Option<SyncParent>,
         set_metadata: impl FnOnce(&File) -> Result<(), String>,
     ) -> Result<FileSnapshot, String> {
         let (ancestors, leaf_name) = segments.split_at(segments.len() - 1);
@@ -183,7 +184,7 @@ impl Root {
                 .write_all(bytes)
                 .map_err(|e| format!("failed to write bytes to temp file: {}", e))?;
             set_metadata(&temp_file)?;
-            if durable {
+            if sync_parent.is_some() {
                 temp_file
                     .sync_all()
                     .map_err(|e| format!("failed to sync temp file: {}", e))?;
@@ -264,7 +265,7 @@ impl Root {
                 return Err("size drift after create".to_string());
             }
 
-            let read_snapshot = if durable {
+            let read_snapshot = if sync_parent.is_some() {
                 let snapshot = self.read(path, bytes.len())?
                     .ok_or("read after create returned None")?;
                 if snapshot.bytes != bytes || snapshot.dev != temp_dev ||
@@ -294,6 +295,9 @@ impl Root {
                 return Err("parent directory changed identity after create verification".to_string());
             }
 
+            if let Some(sync) = sync_parent {
+                sync(parent_fd).map_err(|e| format!("Failed to sync published directory entry '{path}': {e}"))?;
+            }
             Ok(read_snapshot)
         })();
 
@@ -357,6 +361,13 @@ impl Root {
                     }
                 }
 
+                if published_leaf {
+                    if let Some(sync) = sync_parent {
+                        sync(parent_fd).map_err(|e| format!(
+                            "{orig_err}; cleanup of published '{path}' could not be made durable: {e}"
+                        ))?;
+                    }
+                }
                 Err(orig_err)
             }
         }
@@ -403,6 +414,32 @@ impl Root {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn directory_sync_failure_reverses_published_entry_and_syncs_cleanup() {
+        use rustix::fs::{AtFlags, statat};
+        use std::sync::atomic::AtomicUsize;
+        static SYNCS: AtomicUsize = AtomicUsize::new(0);
+        fn fail_after_publication(parent: BorrowedFd<'_>) -> rustix::io::Result<()> {
+            let present = statat(parent, "result", AtFlags::SYMLINK_NOFOLLOW);
+            match SYNCS.fetch_add(1, Ordering::SeqCst) {
+                0 => { assert!(present.is_ok()); Err(rustix::io::Errno::IO) }
+                1 => { assert_eq!(present.unwrap_err(), rustix::io::Errno::NOENT); Ok(()) }
+                _ => panic!("unexpected directory sync"),
+            }
+        }
+        let temp = std::env::temp_dir().join(format!("sky-create-fsync-{}", std::process::id()));
+        fs::create_dir(&temp).unwrap();
+        let base = fs::canonicalize(&temp).unwrap();
+        fs::create_dir(base.join("sub")).unwrap();
+        let root = Root::open(&base).unwrap();
+        let err = root.do_create("sub/result", &["sub", "result"], b"verified", 0o644,
+            Some(fail_after_publication), |_| Ok(())).unwrap_err();
+        assert!(err.contains("sync published directory entry"));
+        assert_eq!(SYNCS.load(Ordering::SeqCst), 2);
+        assert!(root.read("sub/result", 64).unwrap().is_none());
+        fs::remove_dir_all(&temp).unwrap();
+    }
 
     #[test]
     fn test_native_create_success_and_exclusive_collision() {
@@ -524,7 +561,7 @@ pub(crate) fn copy_selected(
     }
 
     let segments: Vec<&str> = path.split('/').collect();
-    let dest_snap = destination.do_create(path, &segments, &expected.bytes, expected.mode, false, |_| Ok(()))?;
+    let dest_snap = destination.do_create(path, &segments, &expected.bytes, expected.mode, None, |_| Ok(()))?;
 
     let post_source = source
         .read_with_expected(path, MAX_CREATE_LIMIT, Some(expected))?

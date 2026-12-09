@@ -21,50 +21,6 @@ use std::sync::atomic::AtomicBool;
 /// Default per-command ceiling for the probe container.
 const PROBE_TIMEOUT_SECONDS: u64 = 30;
 
-/// Splits a declared acceptance command into argv the same way the runner does
-/// for simple cases: whitespace separated, honouring single and double quotes.
-///
-/// This is deliberately not a shell. The runtime seals the raw argv an operator
-/// writes; here we only need `argv[0]` to resolve, so a quote-aware split is
-/// enough and shell syntax (`|`, `&&`, `$VAR`) is left untouched.
-fn split_command(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut has_token = false;
-    let mut quote: Option<char> = None;
-    for ch in text.chars() {
-        match quote {
-            Some(q) => {
-                if ch == q {
-                    quote = None;
-                } else {
-                    current.push(ch);
-                }
-            }
-            None => match ch {
-                '\'' | '"' => {
-                    quote = Some(ch);
-                    has_token = true;
-                }
-                c if c.is_whitespace() => {
-                    if has_token || !current.is_empty() {
-                        out.push(std::mem::take(&mut current));
-                        has_token = false;
-                    }
-                }
-                c => {
-                    current.push(c);
-                    has_token = true;
-                }
-            },
-        }
-    }
-    if has_token || !current.is_empty() {
-        out.push(current);
-    }
-    out
-}
-
 /// Builds policy rows from operator-supplied command strings.
 fn rows_from_commands(commands: &[String]) -> Result<Vec<PolicyRow>, String> {
     if commands.is_empty() {
@@ -72,10 +28,7 @@ fn rows_from_commands(commands: &[String]) -> Result<Vec<PolicyRow>, String> {
     }
     let mut rows = Vec::with_capacity(commands.len());
     for (index, command) in commands.iter().enumerate() {
-        let argv = split_command(command);
-        if argv.is_empty() || argv[0].trim().is_empty() {
-            return Err(format!("--check {} is empty", index + 1));
-        }
+        let argv = super::selection::parse_command(command)?;
         rows.push(PolicyRow {
             id: format!("check{}", index + 1),
             argv,
@@ -104,35 +57,16 @@ fn staged_profile(base: &Path, image: &str, scratch: &Path) -> Result<PathBuf, S
     // Accept either a full image id (`sha256:...`) or a reference, mirroring
     // `prepare-image`, so an operator can verify the image they just built by
     // tag without copying its digest by hand.
-    let pinned = if image.strip_prefix("sha256:").is_some() {
-        if image_digest(image).is_none() {
-            return Err("Invalid --image digest".into());
-        }
-        image.to_string()
-    } else {
-        // Resolve the tag to an id through the same inspect path the builder uses.
-        let cli = sky::container_engine::Engine::load(&doc)?;
-        let out = cli
-            .command()
-            .args(["image", "inspect", image])
-            .output()
-            .map_err(|_| "Cannot inspect image")?;
-        if !out.status.success() {
-            return Err(format!("Image not installed: {image}"));
-        }
-        let rows: JsonValue = sky::json::parse_control(
-            std::str::from_utf8(&out.stdout).map_err(|_| "Invalid image inspection")?,
-        )
-        .map_err(|_| "Invalid image inspection")?;
-        let id = rows
-            .as_array()
-            .and_then(|rows| rows.first())
-            .and_then(|row| row.get("Id"))
-            .and_then(JsonValue::as_str)
-            .filter(|id| image_digest(id).is_some())
-            .ok_or("Invalid inspected image ID")?;
-        id.to_string()
-    };
+    if image.starts_with("sha256:") && image_digest(image).is_none() {
+        return Err("Invalid --image digest".into());
+    }
+    let cli = sky::container_engine::Engine::load(&doc)?;
+    let inspected = super::image::inspect(&cli, image)?;
+    let observed = super::image::inspected_digest(&inspected)?;
+    if image.strip_prefix("sha256:").is_some_and(|requested| requested != observed) {
+        return Err("Pinned image does not match the installed image".into());
+    }
+    let pinned = format!("sha256:{observed}");
 
     let mut next: Vec<(String, JsonValue)> = Vec::new();
     let mut replaced = false;
@@ -198,15 +132,21 @@ fn verify_inner(
         rows, &paths, &cancel, deadline, &profile,
     )?;
 
+    let builtins: Vec<_> = rows.iter().filter(|row| sky::builtin_check::supported(&row.argv)).collect();
     let mut report = JsonValue::Object(vec![
         ("ok".into(), JsonValue::Bool(missing.is_none())),
         ("image".into(), JsonValue::String(image.to_string())),
         (
             "checked".into(),
-            JsonValue::Number(rows.len().to_string()),
+            JsonValue::Number((rows.len() - builtins.len()).to_string()),
         ),
     ]);
 
+    if !builtins.is_empty() {
+        util::set_field(&mut report, "built_in_checks", JsonValue::Array(
+            builtins.iter().map(|row| JsonValue::String(row.id.clone())).collect(),
+        ));
+    }
     match missing {
         None => {
             util::set_field(
@@ -214,6 +154,7 @@ fn verify_inner(
                 "executables",
                 JsonValue::Array(
                     rows.iter()
+                        .filter(|row| !sky::builtin_check::supported(&row.argv))
                         .map(|row| JsonValue::String(row.argv[0].clone()))
                         .collect(),
                 ),
@@ -264,21 +205,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn splits_plain_commands() {
-        assert_eq!(split_command("npm test"), vec!["npm", "test"]);
-        assert_eq!(split_command("  cargo   test --offline "), vec!["cargo", "test", "--offline"]);
-    }
-
-    #[test]
-    fn keeps_quoted_arguments_together() {
-        assert_eq!(
-            split_command("sh -c 'pytest -q'"),
-            vec!["sh", "-c", "pytest -q"]
-        );
-        assert_eq!(
-            split_command("python3 -c \"print(1)\""),
-            vec!["python3", "-c", "print(1)"]
-        );
+    fn uses_policy_command_parsing_for_image_checks() {
+        let row = rows_from_commands(&[r#"python -c "print(1)""#.into()]).unwrap();
+        assert_eq!(row[0].argv, ["python3", "-c", "print(1)"]);
+        for invalid in ["/usr/bin/python3 -V", "./gradlew test", "python3 'unfinished"] {
+            assert!(rows_from_commands(&[invalid.into()]).is_err());
+        }
     }
 
     #[test]

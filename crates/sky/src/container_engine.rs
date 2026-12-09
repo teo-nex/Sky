@@ -46,6 +46,10 @@ tar -xf -
 for cache in registry git; do
     if test -d "/opt/sky/cargo/$cache"; then cp -R "/opt/sky/cargo/$cache" /work/cargo/ || exit 1; fi
 done
+if test -d /opt/sky/node-deps && ! test -r /opt/sky/node-deps/project.sha256; then
+    printf '%s\n' 'Cannot read prepared Node dependency checksums' >&2
+    exit 1
+fi
 if test -f /opt/sky/node-deps/project.sha256 && sha256sum -c /opt/sky/node-deps/project.sha256 >/dev/null 2>&1; then
     if test -f /opt/sky/node-deps/workspaces; then
         (cd /opt/sky/node-deps/project && find . -type d -name node_modules -prune -exec sh -ec '
@@ -57,11 +61,14 @@ if test -f /opt/sky/node-deps/project.sha256 && sha256sum -c /opt/sky/node-deps/
         ln -s /opt/sky/node-deps/project/node_modules node_modules
     fi
 fi
+# Expose image-installed console scripts only after trusted workspace setup.
+export PATH="/opt/sky/python-venv/bin:$PATH"
 exec "$@" </dev/null"#;
 
 // Only inspect the fixed PATH. A shell builtin/alias may be reported by
 // command -v even when raw exec cannot launch it. Never run the check itself.
-const CHECK_EXECUTABLES: &str = r#"IFS=:
+const CHECK_EXECUTABLES: &str = r#"export PATH="/opt/sky/python-venv/bin:$PATH"
+IFS=:
 i=0
 for tool do
     found=0
@@ -1401,6 +1408,54 @@ tar -cf - Cargo.toml Cargo.lock src | /bin/sh -eu -c "$SKY_CHECK_SCRIPT" sky-che
             .env("SKY_CHECK_SCRIPT", worker)
             .output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepared_node_checksums_gate_the_dependency_tree() {
+        let worker = CHECK.replace("/work/", "${R}/work/").replace("/opt/sky", "${R}/opt/sky");
+        let result = Command::new("/bin/sh").args(["-eu", "-c", r#"
+R=$(mktemp -d "${TMPDIR:-/tmp}/sky-node.XXXXXXXX")
+export R
+trap 'rm -rf "$R"' EXIT
+deps="$R/opt/sky/node-deps"
+mkdir -p "$deps/project/node_modules/fixture" "$R/project"
+printf 'module.exports = 42\n' > "$deps/project/node_modules/fixture/index.js"
+cd "$R/project"
+printf '{}\n' > package.json
+check() { tar -cf - package.json | /bin/sh -eu -c "$SKY_CHECK" sky-check "$@"; }
+if check true 2>"$R/err"; then exit 1; fi
+grep -q 'Cannot read prepared Node dependency checksums' "$R/err"
+sha256sum package.json > "$deps/project.sha256"
+check /bin/sh -ec 'test -r node_modules/fixture/index.js'
+rm -rf "$R/work"
+printf '{"changed":true}\n' > package.json
+check /bin/sh -ec 'test ! -e node_modules'
+"#]).env("SKY_CHECK", worker).output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepared_python_and_console_scripts_are_available_only_to_checks() {
+        let worker = CHECK.replace("/work/", "${R}/work/").replace("/opt/sky", "${R}/opt/sky");
+        let probe = CHECK_EXECUTABLES.replace("/opt/sky", "${R}/opt/sky");
+        let result = Command::new("/bin/sh").args(["-eu", "-c", r#"
+R=$(mktemp -d "${TMPDIR:-/tmp}/sky-python.XXXXXXXX")
+export R
+trap 'rm -rf "$R"' EXIT
+venv="$R/opt/sky/python-venv"
+python3 -m venv --without-pip "$venv"
+"$venv/bin/python3" -c 'import pathlib, sysconfig; (pathlib.Path(sysconfig.get_path("purelib")) / "sky_fixture.py").write_text("value = 42\n")'
+# A console script can have the same name as a trusted setup command.
+printf '#!/bin/sh\nexit 91\n' > "$venv/bin/tar"
+cp "$venv/bin/tar" "$venv/bin/sky-console"
+chmod 755 "$venv/bin/tar" "$venv/bin/sky-console"
+/bin/sh -eu -c "$SKY_PROBE" sky-probe sky-console
+tar -cf - -T /dev/null | /bin/sh -eu -c "$SKY_CHECK" sky-check python3 -c 'import sky_fixture; assert sky_fixture.value == 42'
+"#]).env("SKY_CHECK", worker).env("SKY_PROBE", probe).output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(result.stdout, b"available\n");
     }
 
     #[cfg(unix)]

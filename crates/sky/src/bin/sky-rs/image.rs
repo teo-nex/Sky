@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Stdio;
 
-fn inspect(cli: &sky::container_engine::Engine, name: &str) -> Result<JsonValue, String> {
+pub(super) fn inspect(cli: &sky::container_engine::Engine, name: &str) -> Result<JsonValue, String> {
     let out = cli
         .command()
         .args(["image", "inspect", name])
@@ -25,7 +25,7 @@ fn inspect(cli: &sky::container_engine::Engine, name: &str) -> Result<JsonValue,
         .unwrap_or(JsonValue::Null))
 }
 
-fn inspected_digest(row: &JsonValue) -> Result<&str, String> {
+pub(super) fn inspected_digest(row: &JsonValue) -> Result<&str, String> {
     row.get("Id")
         .and_then(JsonValue::as_str)
         .and_then(image_digest)
@@ -142,7 +142,7 @@ fn append_runtime_layers(dockerfile: &mut String, plan: &ManifestPlan, with_3d_t
     }
     if let Some(req_file) = plan.python_file {
         dockerfile.push_str(&format!(
-            "RUN python3 -m venv /opt/sky/python-venv && /opt/sky/python-venv/bin/pip install --no-cache-dir -r {req_file}\nENV PATH=\"/opt/sky/python-venv/bin:${{PATH}}\"\n"
+            "RUN umask 022 && python3 -m venv /opt/sky/python-venv && /opt/sky/python-venv/bin/pip install --no-cache-dir -r {req_file}\nENV PATH=\"/opt/sky/python-venv/bin:${{PATH}}\"\n"
         ));
     }
     if with_3d_tools {
@@ -278,7 +278,9 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         } else {
             ""
         };
-        dockerfile.push_str(&format!("RUN {install}{peers} --ignore-scripts --no-audit --no-fund\nCOPY project.sha256 /opt/sky/node-deps/project.sha256\nWORKDIR /opt/sky/dependency-source\n"));
+        // The build context stays private on the host. The unprivileged check
+        // user needs read/search access to the checksum and dependency tree.
+        dockerfile.push_str(&format!("RUN umask 022 && {install}{peers} --ignore-scripts --no-audit --no-fund\nCOPY project.sha256 /opt/sky/node-deps/project.sha256\nRUN chmod -R a+rX,go-w /opt/sky/node-deps\nWORKDIR /opt/sky/dependency-source\n"));
     }
     append_runtime_layers(&mut dockerfile, &plan, with_3d_tools);
     dockerfile.push_str("WORKDIR /\n");
@@ -311,9 +313,11 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         options.mode(0o600);
     }
     let log = options.open(&log_path).map_err(|e| e.to_string())?;
+    let iid_file = out.join("build.iid");
     let status = cli
         .command()
-        .args(["build", "--pull=false", "-t", tag])
+        .args(["build", "--pull=false", "--iidfile"])
+        .arg(&iid_file)
         .arg(&out)
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -336,7 +340,9 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
     if Some(inspected_digest(&inspect(&cli, &reference)?)?) != image_digest(image_id) {
         return Err("Pinned base image changed during build".into());
     }
-    let result = inspect(&cli, tag)?;
+    let built = util::read_text(&iid_file, 128)?;
+    let digest = image_digest(built.trim()).ok_or("Build returned an invalid image ID")?;
+    let result = inspect(&cli, &format!("sha256:{digest}"))?;
     if result
         .get("Config")
         .and_then(|config| config.get("Volumes"))
@@ -345,13 +351,21 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
     {
         return Err("Result image has implicit mounts".into());
     }
+    let result_id = format!("sha256:{}", inspected_digest(&result)?);
     util::write_new(
         &out.join("IMAGE.json"),
         sky::json::stringify(&result).as_bytes(),
         0o600,
     )?;
-    let result_id = util::s(format!("sha256:{}", inspected_digest(&result)?));
     let evidence = out.to_str().ok_or("Output path is not valid UTF-8")?;
+    fs::remove_file(&iid_file).map_err(|e| e.to_string())?;
+    // The operator's existing tag may only change after validation and
+    // evidence writes succeed. Publish the exact inspected image.
+    if !cli.command().args(["tag", &result_id, tag]).status()
+        .map_err(|_| "Cannot publish prepared image tag")?.success()
+    {
+        return Err("Cannot publish prepared image tag".into());
+    }
     // The evidence directory is published from here on; the unwind below only
     // prunes the random base tag once it is no longer needed by anything.
     cleanup.keep = true;
@@ -359,7 +373,7 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         "{}",
         util::obj(vec![
             ("ok", JsonValue::Bool(true)),
-            ("image", result_id),
+            ("image", util::s(result_id)),
             ("base", util::s(image_id)),
             ("network_during_preparation", JsonValue::Bool(true)),
             ("model_calls", util::n(0)),

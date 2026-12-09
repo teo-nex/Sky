@@ -148,6 +148,8 @@ fn docker_and_podman_ids_and_output_paths_support_prepare_and_build_diagnostics(
     let endpoint = format!("unix://{}", socket.display());
     let digest = "a".repeat(64);
     let id = format!("sha256:{digest}");
+    let built_digest = "b".repeat(64);
+    let built_id = format!("sha256:{built_digest}");
     let arch = if cfg!(target_arch = "aarch64") {
         "arm64"
     } else {
@@ -157,19 +159,39 @@ fn docker_and_podman_ids_and_output_paths_support_prepare_and_build_diagnostics(
     fs::create_dir(&project).unwrap();
     fs::write(project.join("Cargo.toml"), "[workspace]\nmembers=[]\n").unwrap();
     fs::write(project.join("Cargo.lock"), "version = 3\n").unwrap();
+    fs::write(project.join("package.json"), r#"{"name":"fixture","version":"1.0.0"}"#).unwrap();
+    fs::write(project.join("package-lock.json"), "{}").unwrap();
 
     for engine in ["podman", "docker"] {
         let cli = dir.0.join(engine);
         let observed_id = if engine == "podman" { &digest } else { &id };
+        let observed_built = if engine == "podman" { &built_digest } else { &built_id };
         // Accept both engines' global endpoint options before the subcommand.
         let script = format!(
             r#"#!/bin/sh
 [ "$1" != "--remote" ] || shift
 [ "$1" != "--url" ] && [ "$1" != "--host" ] || shift 2
+fixture=${{0%/*}}
 case "$1 $2" in
-  'image inspect') printf '%s\n' '[{{"Id":"{observed_id}","Os":"linux","Architecture":"{arch}","Config":{{}},"RepoTags":["original:tag","sky-base:test"]}}]' ;;
-  'tag '*|'image rm') exit 0 ;;
-  'build '*) case "$4" in sky-fail:*) echo 'intentional build diagnostic' >&2; exit 72 ;; esac ;;
+  'image inspect')
+    inspected='{observed_id}'
+    config='{{}}'
+    if [ "$3" = '{built_id}' ]; then
+      inspected='{observed_built}'
+      [ ! -f "$fixture/invalid-result" ] || config='{{"Volumes":{{"/data":{{}}}}}}'
+    fi
+    printf '[{{"Id":"%s","Os":"linux","Architecture":"{arch}","Config":%s,"RepoTags":["original:tag","sky-base:test"]}}]\n' "$inspected" "$config" ;;
+  'tag '*)
+    case "$3" in
+      sky-base:*) ;;
+      *) printf '%s %s\n' "$2" "$3" >> "$fixture/published" ;;
+    esac ;;
+  'image rm'|'ps -aq') exit 0 ;;
+  'create '*) exit 71 ;;
+  'build '*)
+    [ "$3" = "--iidfile" ] || exit 73
+    if [ -f "$fixture/fail-build" ]; then echo 'intentional build diagnostic' >&2; exit 72; fi
+    printf '%s\n' '{observed_built}' > "$4" ;;
   *) echo "unexpected engine command $*" >&2; exit 19 ;;
 esac
 "#
@@ -196,6 +218,19 @@ esac
             json::parse(&fs::read_to_string(Path::new(base).join("runtime/engine.json")).unwrap())
                 .unwrap();
         assert_eq!(cfg.get("image_id").unwrap().as_str(), Some(id.as_str()));
+        // Both inspect representations must reach the same container-create
+        // sentinel. The fixture never launches a container.
+        assert_eq!(error(dir.cli(&["verify-image", "--base", base, "--image",
+            "sky-verify:test", "--check", "node --version"])), "OCI create failed");
+        assert_eq!(error(dir.cli(&["verify-image", "--base", base, "--image",
+            &id, "--check", "/usr/bin/python3 -V"])), "Use a tool basename in the pinned image PATH");
+        let internal = success(dir.cli(&["verify-image", "--base", base, "--image", &id,
+            "--check", "sky-file-check markdown README.md"]));
+        assert_eq!(internal.get("executables").unwrap().as_array().unwrap().len(), 0);
+        assert_eq!(internal.get("built_in_checks").unwrap().as_array().unwrap().len(), 1);
+        let unknown_id = format!("sha256:{}", "c".repeat(64));
+        assert!(error(dir.cli(&["verify-image", "--base", base, "--image", &unknown_id,
+            "--check", "sky-file-check markdown README.md"])).contains("does not match"));
         let prepare = |output: &str, tag: &str| {
             dir.cli(&[
                 "prepare-image",
@@ -216,11 +251,27 @@ esac
             absolute.display().to_string(),
         ] {
             let result = success(prepare(&output, "sky-pass:test"));
-            assert_eq!(result.get("image").unwrap().as_str(), Some(id.as_str()));
+            assert_eq!(result.get("image").unwrap().as_str(), Some(built_id.as_str()));
             assert!(dir.0.join(&output).join("IMAGE.json").is_file());
+            assert_eq!(fs::metadata(dir.0.join(&output).join("project.sha256")).unwrap()
+                .permissions().mode() & 0o777, 0o600);
+            let recipe = fs::read_to_string(dir.0.join(&output).join("Dockerfile")).unwrap();
+            assert!(recipe.contains("COPY project.sha256 /opt/sky/node-deps/project.sha256\nRUN chmod -R a+rX,go-w /opt/sky/node-deps"));
         }
+        let published_path = dir.0.join("published");
+        let published = fs::read_to_string(&published_path).unwrap();
+        assert!(published.lines().all(|line| line == format!("{built_id} sky-pass:test")));
+        let invalid = dir.0.join("invalid-result");
+        fs::write(&invalid, "").unwrap();
+        assert_eq!(error(prepare(&format!("{engine}-invalid"), "sky-pass:test")),
+            "Result image has implicit mounts");
+        fs::remove_file(invalid).unwrap();
+        assert_eq!(fs::read_to_string(&published_path).unwrap(), published);
         let failed = format!("{engine}-failed");
+        let fail = dir.0.join("fail-build");
+        fs::write(&fail, "").unwrap();
         let reason = error(prepare(&failed, "sky-fail:test"));
+        fs::remove_file(fail).unwrap();
         let (_, log) = reason.split_once("inspect ").unwrap();
         let log = Path::new(log);
         assert!(

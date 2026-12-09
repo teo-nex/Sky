@@ -14,7 +14,7 @@ use std::path::Path;
 
 pub use sky::candidate_delivery::{load, Receipt};
 use sky::json::JsonValue;
-use sky::file_xattrs::FileXattrs;
+use sky::source_metadata::SourceMetadata;
 use sky::native_fs::{FileSnapshot, Root};
 use sky::native_mutation::MutationError;
 
@@ -27,13 +27,13 @@ enum Written {
     Replaced { name: String, sha: String, mode: u32 },
 }
 
-fn source_xattrs(root: &Root, name: &str, snap: &FileSnapshot) -> Result<FileXattrs, String> {
+fn source_metadata(root: &Root, name: &str, snap: &FileSnapshot) -> Result<SourceMetadata, String> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    return root.read_xattrs(name, snap);
+    return root.read_source_metadata(name, snap);
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (root, name, snap);
-        Ok(FileXattrs::default())
+        Ok(SourceMetadata::default())
     }
 }
 
@@ -227,7 +227,7 @@ pub fn apply(
     // re-validate the exact workspace before any mutation.
     revalidate_candidate_workspace(&run.join("state/prepared/workspace"), candidate_snaps, receipt, writable)?;
 
-    let mut original_xattrs = BTreeMap::new();
+    let mut original_metadata = BTreeMap::new();
     // Preflight every destination before the first write.
     selection.verify_source(project, &root)?;
     for name in writable {
@@ -257,18 +257,33 @@ pub fn apply(
             if let Some(parent) = backup.parent() {
                 ensure_dir(parent, 0o700)?;
             }
-            let attrs = source_xattrs(&root, name, &current)?;
-            if !attrs.0.is_empty() {
+            let attrs = source_metadata(&root, name, &current)?;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                if candidate.is_none() {
+                    root.check_delete_restore(name, original.mode, &attrs)?;
+                }
+                let access_sidecar = run.join("original-access").join(name);
+                ensure_dir(access_sidecar.parent().ok_or("Invalid access metadata backup path")?, 0o700)?;
+                let access = obj(vec![
+                    ("uid", n(attrs.uid.into())),
+                    ("gid", n(attrs.gid.into())),
+                    #[cfg(target_os = "macos")]
+                    ("macos_acl_external_base64", s(sky::b64::encode_standard(attrs.mac_acl.bytes()))),
+                ]);
+                save_json(&access_sidecar, &access)?;
+            }
+            if !attrs.attrs.0.is_empty() {
                 // Inert sidecars also represent ACLs/system labels without granting
                 // any permissions to the private crash-recovery copies.
                 let sidecar = run.join("original-xattrs").join(name);
                 ensure_dir(sidecar.parent().ok_or("Invalid xattr backup path")?, 0o700)?;
-                let entries = attrs.0.iter().map(|(key, value)| {
+                let entries = attrs.attrs.0.iter().map(|(key, value)| {
                     (sky::b64::encode_standard(key), s(sky::b64::encode_standard(value)))
                 }).collect();
                 save_json(&sidecar, &JsonValue::Object(entries))?;
             }
-            original_xattrs.insert(name.clone(), attrs);
+            original_metadata.insert(name.clone(), attrs);
             write_new(&backup, &current.bytes, 0o600)?;
         }
     }
@@ -282,8 +297,8 @@ pub fn apply(
     #[cfg(unix)]
     {
         let mut dirs = std::collections::BTreeSet::new();
-        for name in original_xattrs.keys() {
-            for subdir in ["original-xattrs", "originals"] {
+        for name in original_metadata.keys() {
+            for subdir in ["original-access", "original-xattrs", "originals"] {
                 let file = run.join(subdir).join(name);
                 if file.exists() {
                     dirs.extend(file.ancestors().skip(1).take_while(|p| p.starts_with(run)).map(Path::to_owned));
@@ -310,6 +325,9 @@ pub fn apply(
         for name in writable {
             let Some(candidate) = candidate_snaps.get(name) else {
                 if let Some(original) = selection.files.get(name) {
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let removal = root.remove_with_metadata(name, original, &original_metadata[name]);
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                     let removal = remove_with_expected_mode(&root, name, &original.sha256, original.mode);
                     if removal.is_ok() || removal.as_ref().is_err_and(|error| error.is_left_mutated()) {
                         written.push(Written::Deleted { name: name.clone() });
@@ -395,8 +413,8 @@ pub fn apply(
             if current.mode != expected_mode {
                 return Err(format!("Applied file mode mismatch: {name}"));
             }
-            if let Some(attrs) = original_xattrs.get(name) {
-                if !attrs.matches_stage(&source_xattrs(&root, name, &current)?) {
+            if let Some(attrs) = original_metadata.get(name) {
+                if !attrs.matches_stage(&source_metadata(&root, name, &current)?) {
                     return Err(format!("Applied file extended attributes mismatch: {name}"));
                 }
             }
@@ -428,7 +446,7 @@ pub fn apply(
                 Written::Deleted { name } => {
                     let original = &selection.files[name];
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    let restored = root.create_preserving_xattrs(name, &original.bytes, original.mode, original_xattrs.get(name));
+                    let restored = root.create_preserving_metadata(name, &original.bytes, original.mode, &original_metadata[name]);
                     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                     let restored = root.create(name, &original.bytes, original.mode);
                     restored.map(|_| ()).map_err(MutationError::not_exchanged)
@@ -476,7 +494,7 @@ pub fn apply(
                     .ok()
                     .flatten()
                     .is_some_and(|snap| snap.sha256 == original.sha256 && snap.mode == original.mode
-                        && source_xattrs(&root, name, &snap).ok().zip(original_xattrs.get(name))
+                        && source_metadata(&root, name, &snap).ok().zip(original_metadata.get(name))
                             .is_some_and(|(restored, original)| original.matches_stage(&restored)));
                 if !reversed {
                     let mut conflict = format!(
@@ -571,6 +589,25 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn unreproducible_metadata_fails_before_deletion() {
+        let temp = crate::util::TempDir::new().unwrap();
+        let project = fs::canonicalize(temp.path()).unwrap();
+        fs::write(project.join("source"), b"original").unwrap();
+        let root = Root::open(&project).unwrap();
+        let original = root.read("source", 64).unwrap().unwrap();
+        let mut metadata = root.read_source_metadata("source", &original).unwrap();
+        #[cfg(target_os = "macos")]
+        let protected = b"com.apple.sky-test".to_vec();
+        #[cfg(target_os = "linux")]
+        let protected = b"security.sky-test".to_vec();
+        metadata.attrs.0.insert(protected, vec![1]);
+        assert!(root.check_delete_restore("source", original.mode, &metadata).is_err());
+        assert_eq!(root.read("source", 64).unwrap(), Some(original));
+        assert_eq!(fs::read_dir(&project).unwrap().count(), 1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn apply_preserves_attributes_on_publication_and_rollback() {
         for force_rollback in [false, true] {
             for delete in [false, true] {
@@ -608,6 +645,33 @@ mod tests {
         let tag_name = "user.review_tag";
         let tag = b"review\0tag";
         setxattr(project.join("a.sh"), tag_name, tag, XattrFlags::empty()).unwrap();
+        let source_file = fs::File::open(project.join("a.sh")).unwrap();
+        use std::os::unix::fs::MetadataExt;
+        // Test a distinct group when the runner has one available (unprivileged macOS included).
+        let initial_gid = source_file.metadata().unwrap().gid();
+        if let Some(group) = rustix::process::getgroups().unwrap().into_iter()
+            .find(|group| group.as_raw() != initial_gid) {
+            rustix::fs::fchown(&source_file, None, Some(group)).unwrap();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let user = std::process::Command::new("/usr/bin/id").arg("-un").output().unwrap();
+            let ace = format!("user:{} allow readattr", std::str::from_utf8(&user.stdout).unwrap().trim());
+            assert!(std::process::Command::new("/bin/chmod").arg("+a").arg(ace).arg(project.join("a.sh")).status().unwrap().success());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // Linux's version-2 access ACL, containing an explicit named-user ACE.
+            let mut acl = 2u32.to_le_bytes().to_vec();
+            for (tag, perm, id) in [(1u16,7u16,u32::MAX),(2,4,65534),(4,5,u32::MAX),(16,5,u32::MAX),(32,5,u32::MAX)] {
+                acl.extend(tag.to_le_bytes()); acl.extend(perm.to_le_bytes()); acl.extend(id.to_le_bytes());
+            }
+            rustix::fs::fsetxattr(&source_file, "system.posix_acl_access", acl.as_slice(), XattrFlags::empty()).unwrap();
+        }
+        let original_access = SourceMetadata::read(&source_file).unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(!original_access.mac_acl.bytes().is_empty());
+        drop(source_file);
         let selection = crate::selection::select_with(&project, None, false, &[]).unwrap();
 
         if !delete {
@@ -654,10 +718,17 @@ mod tests {
             }
         }
         if !delete || force_rollback {
-            let attrs = FileXattrs::read(&fs::File::open(project.join("a.sh")).unwrap()).unwrap();
+            let restored_file = fs::File::open(project.join("a.sh")).unwrap();
+            let restored = SourceMetadata::read(&restored_file).unwrap();
+            assert!(original_access.matches_stage(&restored));
+            let attrs = restored.attrs;
             assert_eq!(attrs.0.get(tag_name.as_bytes()).unwrap(), tag);
             assert_eq!(fs::metadata(project.join("a.sh")).unwrap().permissions().mode() & 0o777, 0o755);
         }
+        let access_backup = crate::util::read_json(&run.join("original-access/a.sh"), 100_000).unwrap();
+        assert_eq!(access_backup.get("gid"), Some(&n(original_access.gid.into())));
+        #[cfg(target_os = "macos")]
+        assert_eq!(access_backup.get("macos_acl_external_base64"), Some(&s(sky::b64::encode_standard(original_access.mac_acl.bytes()))));
         let sidecar = crate::util::read_json(&run.join("original-xattrs/a.sh"), 16_384).unwrap();
         assert_eq!(sidecar.get(&sky::b64::encode_standard(tag_name.as_bytes())).unwrap().as_str(),
                    Some(sky::b64::encode_standard(tag).as_str()));

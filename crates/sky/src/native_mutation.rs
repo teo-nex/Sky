@@ -336,7 +336,7 @@ pub use crate::native_mutation_error::{MutationError, MutationProgress};
 /// Everything staged and captured during the pre-exchange phase of a replace,
 /// needed to perform the atomic swap and to verify or reverse it afterwards.
 struct ReplacePrepared {
-    xattrs: crate::file_xattrs::FileXattrs,
+    xattrs: crate::source_metadata::SourceMetadata,
     parent_file: File,
     c_temp: CString,
     c_leaf: CString,
@@ -548,7 +548,7 @@ impl Root {
         if bsd_flags & !0x8000 != 0 {
             return Err("Cannot safely preserve special BSD file flags".into());
         }
-        let xattrs = crate::file_xattrs::FileXattrs::read(&orig_file)?;
+        let xattrs = crate::source_metadata::SourceMetadata::read(&orig_file)?;
         let orig_meta = CapturedMeta::from_file_meta(&orig_meta_raw);
         let stage_mode = expected_mode.unwrap_or(orig_meta.mode & 0o777);
 
@@ -647,7 +647,7 @@ impl Root {
                 .read(path, MAX_REPLACE_LIMIT)?
                 .ok_or_else(|| "target disappeared before swap".to_string())?;
 
-            if crate::file_xattrs::FileXattrs::read(&orig_file)? != xattrs {
+            if crate::source_metadata::SourceMetadata::read(&orig_file)? != xattrs {
                 return Err("Target extended attributes changed before swap".into());
             }
             if current_target_snap.sha256 != expected_sha256
@@ -702,7 +702,7 @@ impl Root {
         c_leaf: &CString,
         temp_name: &str,
         orig_meta: &CapturedMeta,
-        xattrs: &crate::file_xattrs::FileXattrs,
+        xattrs: &crate::source_metadata::SourceMetadata,
         new_dev: u64,
         new_ino: u64,
         stage_mode: u32,
@@ -761,8 +761,8 @@ impl Root {
                 return Err("final backup identity conflict immediately before unlink".to_string());
             }
 
-            if crate::file_xattrs::FileXattrs::read(&final_backup_file)? != *xattrs
-                || !xattrs.matches_stage(&self.read_xattrs(path, &post_snap)?)
+            if crate::source_metadata::SourceMetadata::read(&final_backup_file)? != *xattrs
+                || !xattrs.matches_stage(&self.read_source_metadata(path, &post_snap)?)
             {
                 return Err("File extended attributes changed during swap".into());
             }
@@ -872,9 +872,36 @@ impl Root {
         }
     }
 
+    /// Rehearse deletion recovery on the same filesystem and in the same ACL inheritance
+    /// context. The anonymous descriptor is discarded before touching the source file.
+    pub fn check_delete_restore(&self, path: &str, mode: u32,
+        metadata: &crate::source_metadata::SourceMetadata) -> Result<(), String> {
+        use rustix::fs::{AtFlags, Mode, OFlags, openat, unlinkat};
+        validate_path_syntax(path, true)?;
+        if mode > 0o777 || mode & 0o400 == 0 { return Err("File mode prevents verified restoration".into()); }
+        self.verify_visible_root()?;
+        let parts: Vec<_> = path.split('/').collect();
+        let parent = open_parent_dir(self, &parts[..parts.len()-1])?;
+        let count = REPLACE_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let name = format!(".sky_restore_check_{}_{}", std::process::id(), count);
+        let fd = openat(&parent, name.as_str(), OFlags::CREATE | OFlags::EXCL | OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW, Mode::RUSR | Mode::WUSR)
+            .map_err(|e| format!("Cannot stage deletion recovery check: {e}"))?;
+        let file = File::from(fd);
+        let own = file.metadata().map_err(|e| e.to_string())?;
+        let visible = open_hidden_descriptor(&parent, &name)?.metadata().map_err(|e| e.to_string())?;
+        if own.dev() != visible.dev() || own.ino() != visible.ino() { return Err("Recovery probe identity changed".into()); }
+        unlinkat(&parent, name.as_str(), AtFlags::empty()).map_err(|e| format!("Cannot discard recovery probe: {e}"))?;
+        rustix::fs::fchmod(&file, Mode::from_bits_truncate(mode as _)).map_err(|e| e.to_string())?;
+        metadata.copy_to_stage(&file)?;
+        if file.metadata().map_err(|e| e.to_string())?.mode() & 0o7777 != mode {
+            return Err("Restored file would have a different mode".into());
+        }
+        Ok(())
+    }
+
     /// Public atomic remove primitive.
     pub fn remove(&self, path: &str, expected_sha256: &str) -> Result<(), String> {
-        self.remove_bound(path, expected_sha256, None, None)
+        self.remove_bound(path, expected_sha256, None, None, None)
             .map_err(MutationError::into_message)
     }
 
@@ -889,7 +916,7 @@ impl Root {
         expected_sha256: &str,
         expected_mode: u32,
     ) -> Result<(), MutationError> {
-        self.remove_bound(path, expected_sha256, None, Some(expected_mode))
+        self.remove_bound(path, expected_sha256, None, Some(expected_mode), None)
     }
 
     pub(crate) fn remove_captured(
@@ -897,8 +924,13 @@ impl Root {
         path: &str,
         expected: &FileSnapshot,
     ) -> Result<(), String> {
-        self.remove_bound(path, &expected.sha256, Some(expected), Some(expected.mode & 0o777))
+        self.remove_bound(path, &expected.sha256, Some(expected), Some(expected.mode & 0o777), None)
             .map_err(MutationError::into_message)
+    }
+
+    pub fn remove_with_metadata(&self, path: &str, expected: &FileSnapshot,
+        metadata: &crate::source_metadata::SourceMetadata) -> Result<(), MutationError> {
+        self.remove_bound(path, &expected.sha256, Some(expected), Some(expected.mode), Some(metadata))
     }
 
     fn remove_bound(
@@ -907,6 +939,7 @@ impl Root {
         expected_sha256: &str,
         expected_snapshot: Option<&FileSnapshot>,
         expected_mode: Option<u32>,
+        expected_metadata: Option<&crate::source_metadata::SourceMetadata>,
     ) -> Result<(), MutationError> {
         // ===== Pre-capture phase =====
         // Every failure before the atomic capture rename below leaves the
@@ -930,6 +963,13 @@ impl Root {
         let (ancestors, _leaf) = segments.split_at(segments.len() - 1);
 
         // ===== Atomic capture boundary =====
+        if let Some(expected) = expected_metadata {
+            let current = crate::source_metadata::SourceMetadata::read(&orig_file)
+                .map_err(MutationError::not_exchanged)?;
+            if &current != expected {
+                return Err(MutationError::not_exchanged("Source metadata changed before deletion".into()));
+            }
+        }
         let cap_res = unsafe {
             renameatx_np(
                 parent_file.as_raw_fd(),
@@ -950,7 +990,7 @@ impl Root {
         // ===== Post-capture phase =====
         self.finish_remove(
             path, expected_sha256, ancestors, &parent_file, &c_leaf, &c_capture,
-            &capture_name, &orig_meta, orig_file, parent_dev, parent_ino,
+            &capture_name, &orig_meta, orig_file, expected_metadata, parent_dev, parent_ino,
         )
     }
 
@@ -1083,6 +1123,7 @@ impl Root {
         capture_name: &str,
         orig_meta: &CapturedMeta,
         orig_file: File,
+        expected_metadata: Option<&crate::source_metadata::SourceMetadata>,
         parent_dev: u64,
         parent_ino: u64,
     ) -> Result<(), MutationError> {
@@ -1127,6 +1168,11 @@ impl Root {
                 return Err("final backup identity conflict immediately before unlink".to_string());
             }
 
+            if let Some(expected) = expected_metadata {
+                if crate::source_metadata::SourceMetadata::read(&final_backup_file)? != *expected {
+                    return Err("Source metadata changed during deletion".into());
+                }
+            }
             let unlink_res = unsafe { unlinkat(parent_file.as_raw_fd(), c_capture.as_ptr(), 0) };
             if unlink_res != 0 {
                 return Err(format!(

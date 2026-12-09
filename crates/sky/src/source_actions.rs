@@ -38,7 +38,7 @@ pub(crate) fn indeterminate_paths(&self) -> &[String] {
 &self.indeterminate_paths
 }
 }
-pub(crate) fn apply_row(source: &Root, row: &Row) -> Result<Option<FileSnapshot>, String> {
+fn apply_row(source: &Root, row: &Row, _metadata: Option<&crate::source_metadata::SourceMetadata>) -> Result<Option<FileSnapshot>, String> {
 match (row.before(), row.after()) {
 (None, Some(after)) => {
 let snap = source.create(row.path(), &after.bytes, after.mode & 0o7777)?;
@@ -49,6 +49,10 @@ let snap = source.replace_captured(row.path(), before, &after.bytes)?;
 Ok(Some(snap))
 }
 (Some(before), None) => {
+#[cfg(unix)]
+source.remove_with_metadata(row.path(), before, _metadata.ok_or("Missing source metadata for deletion")?)
+    .map_err(|error| error.message)?;
+#[cfg(not(unix))]
 source.remove_captured(row.path(), before)?;
 Ok(None)
 }
@@ -69,7 +73,7 @@ Deleted {
 path: String,
 before: FileSnapshot,
 #[cfg(unix)]
-attrs: crate::file_xattrs::FileXattrs,
+attrs: crate::source_metadata::SourceMetadata,
 },
 }
 impl AppliedAction {
@@ -108,20 +112,27 @@ indeterminate_paths: Vec::new(),
 }
 let mut successful_actions: Vec<AppliedAction> = Vec::new();
 let mut applied_paths: Vec<String> = Vec::new();
+let mut deletion_metadata = std::collections::BTreeMap::<String, crate::source_metadata::SourceMetadata>::new();
+#[cfg(unix)]
+for row in &rows {
+    if let (Some(before), None) = (row.before(), row.after()) {
+        let source = &producer.state.source;
+        match source.read_source_metadata(row.path(), before).and_then(|metadata| {
+            source.check_delete_restore(row.path(), before.mode, &metadata)?;
+            Ok(metadata)
+        }) {
+            Ok(metadata) => { deletion_metadata.insert(row.path().to_owned(), metadata); }
+            Err(error) => return compensate_and_fail(producer, plan, &revision, successful_actions, None, error),
+        }
+    }
+}
 for row in rows {
 if let Err(e) = plan.verify_current(producer) {
 return compensate_and_fail(producer, plan, &revision, successful_actions, None, e);
 }
-#[cfg(unix)]
-let delete_attrs = match (row.before(), row.after()) {
-    (Some(before), None) => match producer.state.source.read_xattrs(row.path(), before) {
-        Ok(attrs) => Some(attrs),
-        Err(error) => return compensate_and_fail(producer, plan, &revision, successful_actions, None, error),
-    },
-    _ => None,
-};
+let delete_attrs = deletion_metadata.remove(row.path());
 producer.ready = false;
-let action_result = apply_row(&producer.state.source, &row);
+let action_result = apply_row(&producer.state.source, &row, delete_attrs.as_ref());
 let own_snap = match action_result {
 Ok(snap) => snap,
 Err(e) => {
@@ -297,7 +308,7 @@ has_failure = true;
 continue;
 }
 #[cfg(unix)]
-let create_res = source.create_preserving_xattrs(&path, &before.bytes, before.mode & 0o7777, Some(&attrs));
+let create_res = source.create_preserving_metadata(&path, &before.bytes, before.mode & 0o7777, &attrs);
 #[cfg(not(unix))]
 let create_res = source.create(&path, &before.bytes, before.mode & 0o7777);
 let restored_snap = match create_res {
@@ -309,7 +320,7 @@ continue;
 }
 };
 #[cfg(unix)]
-if !source.read_xattrs(&path, &restored_snap).is_ok_and(|restored| attrs.matches_stage(&restored)) {
+if !source.read_source_metadata(&path, &restored_snap).is_ok_and(|restored| attrs.matches_stage(&restored)) {
     indeterminate_paths.push(path);
     has_failure = true;
     continue;

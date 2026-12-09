@@ -69,6 +69,14 @@ impl FileXattrs {
     /// filesystem-managed labels it inherited. Never grant a new inode Linux
     /// file capabilities or copy a signature to modified content.
     pub fn copy_to_stage(&self, file: &File) -> Result<(), String> {
+        self.copy_attrs(file, false)
+    }
+
+    pub(crate) fn copy_with_source_acl(&self, file: &File) -> Result<(), String> {
+        self.copy_attrs(file, true)
+    }
+
+    fn copy_attrs(&self, file: &File, _preserve_access_acl: bool) -> Result<(), String> {
         use rustix::fs::{XattrFlags, fsetxattr};
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
@@ -82,7 +90,8 @@ impl FileXattrs {
             }
             let key = OsStr::from_bytes(name);
             #[cfg(target_os = "linux")]
-            let protected = !name.starts_with(b"user.");
+            let protected = !name.starts_with(b"user.")
+                && !(_preserve_access_acl && name.as_slice() == b"system.posix_acl_access");
             #[cfg(target_os = "macos")]
             let protected = name.starts_with(b"com.apple.")
                 && !name.starts_with(b"com.apple.metadata:")
@@ -93,6 +102,12 @@ impl FileXattrs {
             }
             fsetxattr(file, key, value, XattrFlags::empty())
                 .map_err(|error| format!("Cannot preserve extended attribute {key:?}: {error}"))?;
+        }
+        #[cfg(target_os = "linux")]
+        if _preserve_access_acl && staged.0.contains_key(b"system.posix_acl_access".as_slice())
+            && !self.0.contains_key(b"system.posix_acl_access".as_slice()) {
+            rustix::fs::fremovexattr(file, "system.posix_acl_access")
+                .map_err(|e| format!("Cannot remove inherited source-incompatible ACL: {e}"))?;
         }
         if !self.matches_stage(&Self::read(file)?) {
             return Err("Staged extended attributes differ from the original".into());

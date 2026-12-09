@@ -267,6 +267,14 @@ impl Root {
 
     /// Bind the attribute capture to the same ordinary inode just read by the caller.
     pub fn read_xattrs(&self, relative: &str, snap: &FileSnapshot) -> Result<crate::file_xattrs::FileXattrs, String> {
+        self.read_bound_metadata(relative, snap, crate::file_xattrs::FileXattrs::read)
+    }
+
+    pub fn read_source_metadata(&self, relative: &str, snap: &FileSnapshot) -> Result<crate::source_metadata::SourceMetadata, String> {
+        self.read_bound_metadata(relative, snap, crate::source_metadata::SourceMetadata::read)
+    }
+
+    fn read_bound_metadata<T>(&self, relative: &str, snap: &FileSnapshot, read: impl FnOnce(&File) -> Result<T, String>) -> Result<T, String> {
         validate_path_syntax(relative, false)?;
         self.verify_visible_root()?;
         let (file, before) = self.open_metadata_file(relative)?
@@ -274,7 +282,7 @@ impl Root {
         if (before.dev(), before.ino(), before.mode() & 0o7777) != (snap.dev, snap.inode, snap.mode) {
             return Err("Source changed before extended attributes were read".into());
         }
-        let attributes = crate::file_xattrs::FileXattrs::read(&file)?;
+        let attributes = read(&file)?;
         if self.read_metadata(relative)? != Some(metadata_parts(&before)) {
             return Err("Source changed while reading extended attributes".into());
         }

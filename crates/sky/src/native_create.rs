@@ -65,6 +65,18 @@ impl Root {
     /// Restore a deleted publication with the captured attributes applied before rename.
     pub fn create_preserving_xattrs(&self, path: &str, bytes: &[u8], mode: u32,
         attrs: Option<&crate::file_xattrs::FileXattrs>) -> Result<FileSnapshot, String> {
+        self.create_with(path, bytes, mode, |file| match attrs {
+            Some(attrs) => attrs.copy_to_stage(file), None => Ok(()),
+        })
+    }
+
+    pub fn create_preserving_metadata(&self, path: &str, bytes: &[u8], mode: u32,
+        metadata: &crate::source_metadata::SourceMetadata) -> Result<FileSnapshot, String> {
+        self.create_with(path, bytes, mode, |file| metadata.copy_to_stage(file))
+    }
+
+    fn create_with(&self, path: &str, bytes: &[u8], mode: u32,
+        set_metadata: impl FnOnce(&File) -> Result<(), String>) -> Result<FileSnapshot, String> {
         if bytes.len() > MAX_CREATE_LIMIT {
             return Err(format!(
                 "bytes length {} exceeds maximum limit {}",
@@ -92,7 +104,7 @@ impl Root {
 
         self.verify_visible_root()?;
 
-        self.do_create(path, &segments, bytes, mode, true, attrs)
+        self.do_create(path, &segments, bytes, mode, true, set_metadata)
     }
 
     fn do_create(
@@ -102,7 +114,7 @@ impl Root {
         bytes: &[u8],
         mode: u32,
         durable: bool,
-        attrs: Option<&crate::file_xattrs::FileXattrs>,
+        set_metadata: impl FnOnce(&File) -> Result<(), String>,
     ) -> Result<FileSnapshot, String> {
         let (ancestors, leaf_name) = segments.split_at(segments.len() - 1);
         let leaf_name = leaf_name[0];
@@ -170,9 +182,7 @@ impl Root {
             temp_file
                 .write_all(bytes)
                 .map_err(|e| format!("failed to write bytes to temp file: {}", e))?;
-            if let Some(attrs) = attrs {
-                attrs.copy_to_stage(&temp_file)?;
-            }
+            set_metadata(&temp_file)?;
             if durable {
                 temp_file
                     .sync_all()
@@ -514,7 +524,7 @@ pub(crate) fn copy_selected(
     }
 
     let segments: Vec<&str> = path.split('/').collect();
-    let dest_snap = destination.do_create(path, &segments, &expected.bytes, expected.mode, false, None)?;
+    let dest_snap = destination.do_create(path, &segments, &expected.bytes, expected.mode, false, |_| Ok(()))?;
 
     let post_source = source
         .read_with_expected(path, MAX_CREATE_LIMIT, Some(expected))?

@@ -328,7 +328,12 @@ fn tools(base: &Path, grants: &SessionGrants) -> JsonValue {
                                 ("type", util::s("string")),
                                 ("description", util::s("Name one exact write or create path for a short text deliverable. On success use verified_artifact.untrusted_content from this receipt if present (UTF-8, up to 4096 bytes).")),
                             ])),
-                            ("checks", paths),
+                            ("checks", util::obj(vec![
+                                ("type", util::s("array")),
+                                ("items", util::obj(vec![("type", util::s("string"))])),
+                                ("maxItems", util::n(16)),
+                                ("description", util::s("Executable check commands in the configured check environment, one command per string, e.g. python3 -m py_compile app.py. Put prose acceptance criteria in task. Commands use argv with POSIX quoting.")),
+                            ])),
                             ("max_context_bytes", util::obj(vec![
                                 ("type", util::s("integer")),
                                 ("minimum", util::n(1)),

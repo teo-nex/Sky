@@ -224,6 +224,19 @@ impl ReadPage {
     }
 }
 
+/// Four consecutive turns spent reading only the same unchanged page.
+fn stalled_on_read(turns: &[one_turn::Outcome]) -> bool {
+    let Some(last) = turns.last_chunk::<4>() else { return false };
+    let page = |turn: &one_turn::Outcome| {
+        let [call] = turn.tool_calls.as_slice() else { return None };
+        let [result] = turn.tool_results.as_slice() else { return None };
+        if turn.error.is_some() || call.name != "code_read" { return None; }
+        ReadPage::from_result(&call.arguments, result)
+    };
+    let Some(first) = page(&last[0]) else { return false };
+    last[1..].iter().all(|turn| page(turn).as_ref() == Some(&first))
+}
+
 fn previous_read_pages(history: &JsonValue) -> HashMap<ReadPage, String> {
     let mut pages = HashMap::new();
     let mut reads = HashMap::new();
@@ -1629,6 +1642,9 @@ pub(crate) fn run_with_submission(
             }
         };
         turns_record.push(turn_outcome);
+        if stalled_on_read(&turns_record) {
+            return Outcome { messages: committed, turns: turns_record, error: Some("NO_READ_PROGRESS".into()) };
+        }
         if let ToolTurn::Verified { history_retained } = decision {
             if let Some(state) = feedback_state {
                 review_round += 1;
@@ -2093,6 +2109,10 @@ pub fn run_resume(
         );
         turns_record.push(turn_outcome);
         match decision {
+            Ok(ToolTurn::Continue) if stalled_on_read(&turns_record) => {
+                session.close();
+                return Outcome { messages: committed, turns: turns_record, error: Some("NO_READ_PROGRESS".into()) };
+            }
             Ok(ToolTurn::Continue) => {}
             Ok(ToolTurn::Verified { .. }) => {
                 session.close();
@@ -2376,6 +2396,20 @@ mod exact_context_budget_tests {
             tool_calls: vec![crate::stream_turn::ToolCall { index: 0, id: id.into(), name: "code_read".into(), arguments }],
             tool_results: vec![result],
         }
+    }
+
+    #[test]
+    fn four_identical_read_turns_stop_but_progress_resets_the_count() {
+        let hash = "a".repeat(64);
+        let mut turns: Vec<_> = (0..4).map(|id| read_turn(&id.to_string(), 1, &hash)).collect();
+        assert!(!stalled_on_read(&turns[..3]));
+        assert!(stalled_on_read(&turns));
+        turns[1] = read_turn("other-page", 2, &hash);
+        assert!(!stalled_on_read(&turns));
+        turns[1] = read_turn("changed-file", 1, &"b".repeat(64));
+        assert!(!stalled_on_read(&turns));
+        turns[1].tool_calls[0].name = "code_write".into();
+        assert!(!stalled_on_read(&turns));
     }
 
     #[test]

@@ -14,7 +14,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # Workers invoke this file with Python -I.
-from release_paths import pack_standalone, private_prefixes, release_environment, verify_archive
+from release_paths import harness_scripts, pack_standalone, private_prefixes, release_environment, verify_archive
 
 PLATFORMS = {
     ("Darwin", "arm64"): "macos-arm64",
@@ -153,7 +153,7 @@ def build(args, result):
     sums.write_text(f"{digest}  {executable}\n", encoding="ascii")
     marker.write_text(result["commit"] + "\n", encoding="ascii")
     archive = job / f"sky-native-{version}-{result['platform']}.tar.gz"
-    pack_standalone(archive, (binary, sums, marker))
+    pack_standalone(archive, (binary, sums, marker, *harness_scripts(source)))
     verify_archive(archive, executable, prefixes)
     result["phase"] = "installed-smoke"
     run_logged(

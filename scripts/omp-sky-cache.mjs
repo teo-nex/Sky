@@ -1,0 +1,115 @@
+import { createHash, randomUUID } from "node:crypto";
+
+const hash = (value) => createHash("sha256").update(value).digest("hex");
+const stateHeader = "x-codex-turn-state";
+const maxSessions = 64;
+const ttl = 5 * 60 * 1000;
+
+function endpointFor(base) {
+  const url = new URL(base);
+  if (!["http:", "https:"].includes(url.protocol) || !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname) ||
+      url.username || url.password || url.search || url.hash) {
+    throw new Error("SKY_CACHE_BASE_URL must be a loopback API base URL");
+  }
+  return url.href.replace(/\/+$/, "") + "/responses";
+}
+
+// Keep the original SDK Response intact. Read only enough SSE to attest completion.
+async function completed(response) {
+  const reader = response.clone().body?.getReader();
+  if (!reader) return false;
+  const decoder = new TextDecoder();
+  let bytes = 0, pending = "";
+  const timer = setTimeout(() => { reader.cancel().catch(() => {}); }, 90_000);
+  timer.unref?.();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return false;
+      bytes += value.byteLength;
+      if (bytes > 2_000_000) return false;
+      pending += decoder.decode(value, { stream: true });
+      let newline;
+      while ((newline = pending.indexOf("\n")) !== -1) {
+        const line = pending.slice(0, newline).trimEnd();
+        pending = pending.slice(newline + 1);
+        if (!line.startsWith("data:")) continue;
+        let event;
+        try { event = JSON.parse(line.slice(5)); } catch { continue; }
+        if (event.type === "response.completed") return event.response?.status === "completed";
+        if (["response.failed", "response.incomplete", "error"].includes(event.type)) return false;
+      }
+    }
+  } finally {
+    clearTimeout(timer);
+    void reader.cancel().catch(() => {});
+  }
+}
+
+export function wrapSkyFetch(original, base, allowedModel) {
+  const endpoint = endpointFor(base);
+  const sessions = new Map();
+  async function wrapped(input, init) {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url;
+    if (url !== endpoint || (init?.method ?? input?.method)?.toUpperCase() !== "POST" ||
+        typeof init?.body !== "string" || Buffer.byteLength(init.body) > 2_000_000) {
+      return original(input, init);
+    }
+    let body;
+    try { body = JSON.parse(init.body); } catch { return original(input, init); }
+    if (body?.model !== allowedModel || !Array.isArray(body.input) || !Array.isArray(body.tools) ||
+        !body.tools.length || body.stream !== true || body.previous_response_id || body.conversation ||
+        body.store === true || body.background || body.input.some(item => item?.type === "item_reference")) {
+      return original(input, init);
+    }
+    const headers = new Headers(init.headers ?? input?.headers);
+    const session = headers.get("session-id") || headers.get("session_id") || headers.get("x-session-id") || body.prompt_cache_key;
+    const auth = headers.get("authorization");
+    if (typeof session !== "string" || !session || session.length > 512 || !auth || headers.has(stateHeader)) {
+      return original(input, init);
+    }
+    const scope = hash(JSON.stringify([hash(auth), session, body.model]));
+    const now = Date.now();
+    for (const [k,v] of sessions) if (v.until <= now) sessions.delete(k);
+    let s = sessions.get(scope);
+    if (!s) {
+      if (sessions.size >= maxSessions) sessions.delete(sessions.keys().next().value);
+      s = { id: randomUUID(), epoch: 0 };
+    }
+    sessions.delete(scope);
+    sessions.set(scope, s);
+    s.until = now + ttl;
+    const index = ++s.epoch;
+    const old = s.previous;
+    s.previous = undefined;
+    const heads = body.input.map(item => hash(JSON.stringify(item)));
+    const contract = hash(JSON.stringify([body.instructions, body.tools, body.tool_choice, body.model]));
+    const appended = old && old.contract === contract && old.until > now &&
+      heads.length > old.heads.length && old.heads.every((h,i) => h === heads[i]) &&
+      body.input.slice(old.heads.length).every(item =>
+        item?.role === "assistant" || item?.role === "tool" ||
+        ["reasoning", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output"].includes(item?.type)
+      );
+    if (appended) headers.set(stateHeader, old.hint);
+    headers.delete("session-id");
+    headers.delete("x-session-id");
+    headers.set("session_id", s.id);
+    headers.delete("content-length");
+    const response = await original(input, { ...init, headers, body: JSON.stringify({ ...body, prompt_cache_key: s.id }) });
+    // The provider may send its turn-scoped token only on the first response.
+    const hint = appended ? old.hint : response.headers.get(stateHeader);
+    const until = appended ? old.until : now + ttl;
+    if (response.status === 200 && hint && /^[\x21-\x7e ]{1,8191}$/.test(hint) &&
+        response.headers.get("content-type")?.includes("text/event-stream")) {
+      void completed(response).then(ok => {
+        if (ok && s.epoch === index && sessions.get(scope) === s) s.previous = { heads, contract, hint, until };
+      }).catch(() => {});
+    }
+    return response;
+  }
+  return Object.assign(wrapped, original);
+}
+
+if (process.env.SKY_CACHE_BASE_URL && process.env.SKY_CACHE_MODEL) {
+  globalThis.fetch = wrapSkyFetch(globalThis.fetch, process.env.SKY_CACHE_BASE_URL, process.env.SKY_CACHE_MODEL);
+}

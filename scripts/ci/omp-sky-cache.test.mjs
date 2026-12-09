@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { wrapSkyFetch } from "../omp-sky-cache.mjs";
+
+const base = "http://127.0.0.1:8080/v1";
+const model = "example-model";
+const user = { role: "user", content: "Review this source." };
+const call = { type: "function_call", name: "sky_policy" };
+const result = { type: "function_call_output", output: "scope" };
+
+function fixture() {
+  let sent;
+  let completed = true;
+  let responseHint = "provider-hint";
+  const fetch = wrapSkyFetch(async (url, init) => {
+    sent = { headers: new Headers(init.headers), body: JSON.parse(init.body) };
+    const type = completed ? "response.completed" : "response.failed";
+    const status = completed ? "completed" : "failed";
+    const event = JSON.stringify({ type, response: { status } });
+    return new Response(`data: ${event}\n\n`, {
+      headers: { "content-type": "text/event-stream", ...(responseHint && { "x-codex-turn-state": responseHint }) }
+    });
+  }, base, model);
+  return {
+    setResponseHint(hint) { responseHint = hint; },
+    setFailed() { completed = false; },
+    async send(input, overrides = {}, headers = {}, url = base + "/responses") {
+      const body = { model, input, tools: [{ name: "sky_policy" }], stream: true, prompt_cache_key: "thread", ...overrides };
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { authorization: "Bearer fixture", session_id: "thread", ...headers },
+        body: JSON.stringify(body)
+      });
+      await response.text();
+      await setImmediate();
+      return sent;
+    }
+  };
+}
+
+test("shares a scope and echoes the returned hint on an appended tool turn", async () => {
+  const f = fixture();
+  const first = await f.send([user]);
+  const key = first.body.prompt_cache_key;
+  assert.notEqual(key, "thread");
+  assert.equal(first.headers.get("session_id"), key);
+  assert(!first.headers.has("x-codex-turn-state"));
+  const next = await f.send([user, call, result]);
+  assert.equal(next.body.prompt_cache_key, key);
+  assert.equal(next.headers.get("x-codex-turn-state"), "provider-hint");
+});
+
+test("retains the first hint across completed tool calls and expires it on a new user turn", async () => {
+  const f = fixture();
+  await f.send([user]);
+  f.setResponseHint(null);
+  await f.send([user, call]);
+  f.setResponseHint("different-hint");
+  const third = await f.send([user, call, result]);
+  assert.equal(third.headers.get("x-codex-turn-state"), "provider-hint");
+  const fourth = await f.send([user, call, result, call]);
+  assert.equal(fourth.headers.get("x-codex-turn-state"), "provider-hint");
+  const newTurn = await f.send([user, call, result, call, { role: "user", content: "Next" }]);
+  assert(!newTurn.headers.has("x-codex-turn-state"));
+});
+
+test("isolates credentials and suppresses stale routing state", async () => {
+  const f = fixture();
+  const first = await f.send([user]);
+  const other = await f.send([user, call], {}, { authorization: "Bearer separate" });
+  assert.notEqual(first.body.prompt_cache_key, other.body.prompt_cache_key);
+  assert(!other.headers.has("x-codex-turn-state"));
+  const newTurn = await f.send([user, { role: "user", content: "Next task" }]);
+  assert(!newTurn.headers.has("x-codex-turn-state"));
+  f.setFailed();
+  await f.send([user]);
+  const afterFailure = await f.send([user, call]);
+  assert(!afterFailure.headers.has("x-codex-turn-state"));
+});
+
+test("passes through other routes, models, explicit continuations and caller hints", async () => {
+  const f = fixture();
+  for (const overrides of [{ tools: [] }, { model: "another" }, { store: true }, { background: true },
+    { previous_response_id: "id" }, { conversation: "id" }, { input: [{ type: "item_reference", id: "history" }] }]) {
+    const sent = await f.send([user], overrides);
+    assert.equal(sent.body.prompt_cache_key, "thread");
+  }
+  const explicit = await f.send([user], {}, { "x-codex-turn-state": "client-state" });
+  assert.equal(explicit.headers.get("x-codex-turn-state"), "client-state");
+  assert.equal(explicit.body.prompt_cache_key, "thread");
+  const otherRoute = await f.send([user], {}, {}, base + "/chat/completions");
+  assert.equal(otherRoute.body.prompt_cache_key, "thread");
+  assert.throws(() => wrapSkyFetch(fetch, "https://example.org/v1", model));
+});

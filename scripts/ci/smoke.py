@@ -13,13 +13,20 @@ import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_paths import harness_scripts
+
+helpers = harness_scripts(Path(__file__).resolve().parents[2])
 work=Path(sys.argv[1]).resolve()
 package,=work.glob('sky-native-*.tar.gz')
 root=work/'acceptance'
 root.mkdir()
 with tarfile.open(package,'r:gz') as packed:
-    assert set(packed.getnames()) == {'SHA256SUMS','SOURCE_COMMIT','sky-rs.exe' if os.name=='nt' else 'sky-rs'}
+    expected_names = {'SHA256SUMS','SOURCE_COMMIT','sky-rs.exe' if os.name=='nt' else 'sky-rs'}
+    assert set(packed.getnames()) == expected_names | {path.name for path in helpers}
     packed.extractall(root,filter='data')
+for source in helpers:
+    assert (root / source.name).read_bytes() == source.read_bytes(), source.name
 name = 'sky-rs.exe' if os.name=='nt' else 'sky-rs'
 binary = root/name
 commit=(root/'SOURCE_COMMIT').read_text().strip()

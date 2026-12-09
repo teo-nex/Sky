@@ -35,7 +35,7 @@ jobs:
           if command -v sha256sum >/dev/null; then sha256sum "$BINARY" > SHA256SUMS; else shasum -a 256 "$BINARY" > SHA256SUMS; fi
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
           archive="../sky-native-$version-${{ matrix.platform }}.tar.gz"
-          python -B ../scripts/ci/release_paths.py pack "$archive" "$BINARY" SHA256SUMS SOURCE_COMMIT
+          python -B ../scripts/ci/release_paths.py pack --harness-scripts "$archive" "$BINARY" SHA256SUMS SOURCE_COMMIT
           python -B ../scripts/ci/release_paths.py verify --binary "$BINARY" "$archive"
           smoke="$RUNNER_TEMP/sky-native-smoke"
           mkdir "$smoke"

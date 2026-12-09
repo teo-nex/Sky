@@ -50,6 +50,11 @@ def release_environment(cargo, source, job, env, prefixes):
     return dict(env, CARGO_ENCODED_RUSTFLAGS="\x1f".join(([flags] if flags else []) + remaps))
 
 
+def harness_scripts(source):
+    names = ("omp-sky-cache.mjs", "sky-responses-ws.mjs", "prepare-review-input.py")
+    return [source / "scripts" / name for name in names]
+
+
 def pack_standalone(archive, paths):
     def public_owner(entry):
         entry.uid = entry.gid = 0
@@ -106,6 +111,7 @@ if __name__ == "__main__":
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("build").add_argument("cargo_args", nargs=argparse.REMAINDER)
     pack = commands.add_parser("pack")
+    pack.add_argument("--harness-scripts", action="store_true")
     pack.add_argument("archive", type=Path)
     pack.add_argument("files", nargs="+", type=Path)
     verify = commands.add_parser("verify")
@@ -122,7 +128,8 @@ if __name__ == "__main__":
         cargo_args = args.cargo_args[1:] if args.cargo_args[:1] == ["--"] else args.cargo_args
         subprocess.run(["cargo", "build", *cargo_args], cwd=source, env=env, check=True)
     elif args.action == "pack":
-        pack_standalone(args.archive, args.files)
+        extras = harness_scripts(source) if args.harness_scripts else []
+        pack_standalone(args.archive, [*args.files, *extras])
     elif args.archive.is_dir():
         archives = [*args.archive.glob("*.tar.gz"), *args.archive.glob("*.zip")]
         if not archives:

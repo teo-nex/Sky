@@ -239,19 +239,29 @@ fn proxy_env(name_upper: &str) -> Option<String> {
     std::env::var(name_upper.to_lowercase()).ok().filter(|v| !v.is_empty())
 }
 
-fn no_proxy_bypass(host: &str) -> bool {
-    let Some(raw) = proxy_env("NO_PROXY") else { return false };
-    let host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
-    for entry in raw.split(',') {
+fn no_proxy_bypass(url: &Url, exclusions: &str) -> bool {
+    let host = url.host.trim_matches(['[', ']']).to_ascii_lowercase();
+    exclusions.split(',').any(|entry| {
         let entry = entry.trim().trim_start_matches('.').to_ascii_lowercase();
-        if entry.is_empty() {
-            continue;
-        }
-        if entry == "*" || host == entry || host.ends_with(&format!(".{entry}")) {
+        if entry == "*" {
             return true;
         }
-    }
-    false
+        let (name, port) = if let Some(ipv6) = entry.strip_prefix('[') {
+            let Some((name, suffix)) = ipv6.split_once(']') else { return false };
+            if suffix.is_empty() { (name, None) }
+            else if let Some(value) = suffix.strip_prefix(':') { (name, Some(value)) }
+            else { return false; }
+        } else if entry.matches(':').count() == 1 {
+            let (name, port) = entry.split_once(':').unwrap();
+            (name, Some(port))
+        } else {
+            (entry.as_str(), None)
+        };
+        if name.is_empty() || port.is_some_and(|p| p.parse::<u16>().ok() != Some(url.port)) {
+            return false;
+        }
+        host == name || host.ends_with(&format!(".{name}"))
+    })
 }
 
 /// Python urllib parity: build_opener honors the ambient proxy environment.
@@ -259,10 +269,44 @@ fn no_proxy_bypass(host: &str) -> bool {
 /// loopback is local by definition and worker bridges must be immune to
 /// ambient proxy configuration.
 fn proxy_for(url: &Url) -> Result<Option<ProxySpec>, String> {
-    if !url.https || url.is_loopback() || no_proxy_bypass(&url.host) {
+    if !url.https || url.is_loopback() || proxy_env("NO_PROXY").is_some_and(|entries| no_proxy_bypass(url, &entries)) {
         return Ok(None);
     }
     proxy_env("HTTPS_PROXY").as_deref().map(parse_proxy).transpose()
+}
+
+fn percent_decode(text: &str, form_encoding: bool) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                if index + 2 >= bytes.len() {
+                    return Err("truncated percent escape".into());
+                }
+                let hex = |b: u8| -> Result<u8, String> {
+                    match b {
+                        b'0'..=b'9' => Ok(b - b'0'),
+                        b'a'..=b'f' => Ok(b - b'a' + 10),
+                        b'A'..=b'F' => Ok(b - b'A' + 10),
+                        _ => Err("invalid percent escape".into()),
+                    }
+                };
+                out.push((hex(bytes[index + 1])? << 4) | hex(bytes[index + 2])?);
+                index += 3;
+            }
+            b'+' if form_encoding => {
+                out.push(b' ');
+                index += 1;
+            }
+            b => {
+                out.push(b);
+                index += 1;
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn parse_proxy(raw: &str) -> Result<ProxySpec, String> {
@@ -275,7 +319,16 @@ fn parse_proxy(raw: &str) -> Result<ProxySpec, String> {
     }
     let authority = address.trim_end_matches('/');
     let (auth, hostport) = match authority.rsplit_once('@') {
-        Some((auth, hostport)) => (Some(sky::b64::encode_standard(auth.as_bytes())), hostport),
+        Some((auth, hostport)) => {
+            let (user, password) = auth.split_once(':').unwrap_or((auth, ""));
+            let mut plain = percent_decode(user, false)?;
+            if plain.contains(&b':') {
+                return Err("Invalid HTTP proxy user name".into());
+            }
+            plain.push(b':');
+            plain.extend(percent_decode(password, false)?);
+            (Some(sky::b64::encode_standard(&plain)), hostport)
+        }
         None => (None, authority),
     };
     let parsed = parse_url(&format!("{scheme}://{hostport}"))?;
@@ -780,39 +833,9 @@ pub fn read_request_head(stream: &mut TcpStream, cap: usize) -> Result<RequestHe
 /// Percent-decodes query parameters using application/x-www-form-urlencoded
 /// rules, rejecting malformed pairs and duplicates.
 pub fn query_fields(query: &str, max: usize) -> Result<Vec<(String, String)>, String> {
-    fn unescape(text: &str) -> Result<String, String> {
-        let mut out = Vec::with_capacity(text.len());
-        let bytes = text.as_bytes();
-        let mut index = 0;
-        while index < bytes.len() {
-            match bytes[index] {
-                b'%' => {
-                    if index + 2 >= bytes.len() {
-                        return Err("truncated percent escape".into());
-                    }
-                    let hex = |b: u8| -> Result<u8, String> {
-                        match b {
-                            b'0'..=b'9' => Ok(b - b'0'),
-                            b'a'..=b'f' => Ok(b - b'a' + 10),
-                            b'A'..=b'F' => Ok(b - b'A' + 10),
-                            _ => Err("invalid percent escape".into()),
-                        }
-                    };
-                    out.push((hex(bytes[index + 1])? << 4) | hex(bytes[index + 2])?);
-                    index += 3;
-                }
-                b'+' => {
-                    out.push(b' ');
-                    index += 1;
-                }
-                b => {
-                    out.push(b);
-                    index += 1;
-                }
-            }
-        }
-        String::from_utf8(out).map_err(|_| "invalid UTF-8 in query".into())
-    }
+    let unescape = |text: &str| {
+        String::from_utf8(percent_decode(text, true)?).map_err(|_| String::from("invalid UTF-8 in query"))
+    };
     let mut fields: Vec<(String, String)> = Vec::new();
     for pair in query.split('&') {
         if pair.is_empty() {
@@ -929,6 +952,25 @@ mod exchange_tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
+
+    #[test]
+    fn proxy_exclusions_respect_host_suffix_and_port() {
+        let url = parse_url("https://a.example.test:8443/path").unwrap();
+        assert!(no_proxy_bypass(&url, "elsewhere:443, .example.test:8443"));
+        assert!(!no_proxy_bypass(&url, ".example.test:443"));
+        assert!(no_proxy_bypass(&url, "example.test"));
+        assert!(!no_proxy_bypass(&url, "ample.test"));
+        let ip = parse_url("https://[::1]:8443").unwrap();
+        assert!(no_proxy_bypass(&ip, "[::1]:8443"));
+        assert!(!no_proxy_bypass(&ip, "[::1]:443"));
+    }
+
+    #[test]
+    fn proxy_basic_auth_uses_decoded_url_bytes() {
+        let p = parse_proxy("http://user%2Btest:pass%40word%3A+@localhost:3128").unwrap();
+        assert_eq!(p.auth.unwrap(), sky::b64::encode_standard(b"user+test:pass@word:+"));
+        assert!(parse_proxy("http://user:bad%4@localhost").is_err());
+    }
 
     #[test]
     fn exchange_posts_and_reads_content_length_response() {

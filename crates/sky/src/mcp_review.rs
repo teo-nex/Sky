@@ -71,9 +71,11 @@ fn pending(job: &Path, install: &str) -> Result<Option<Pending>, String> {
             .ok_or("Missing review request")?;
         let text = std::str::from_utf8(&snapshot.bytes).map_err(|_| "Invalid review request")?;
         let mut value: JsonValue = parse_control(text).map_err(|_| "Invalid review request")?;
+        // The worker publishes the normalized path of its opened workspace.
+        // On Windows a registered run may carry a verbatim drive prefix.
+        let candidate = root.path.join("prepared").join("workspace");
         if value.get("round").and_then(JsonValue::as_u64) != round.parse().ok()
-            || value.get("candidate").and_then(JsonValue::as_str)
-                != state.join("prepared/workspace").to_str()
+            || value.get("candidate").and_then(JsonValue::as_str) != candidate.to_str()
         {
             return Err("Review candidate does not match bound worker".into());
         }
@@ -161,24 +163,26 @@ mod tests {
 
     #[test]
     fn feedback_resumes_only_the_same_recorded_decision() {
-        let temp = std::env::temp_dir();
-        #[cfg(not(windows))]
-        let temp = temp.canonicalize().unwrap();
+        let temp = std::env::temp_dir().canonicalize().unwrap();
         let install = temp.join(format!("sky-feedback-retry-{}-{}", std::process::id(), super::super::live_log::now_ms()));
         let job = install.join("job");
-        let run = install.join("runs/run-test");
+        let run = install.join("runs").join("run-test");
         let state = run.join("state");
-        std::fs::create_dir_all(&state).unwrap();
+        let workspace = state.join("prepared").join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let candidate = Root::open(&workspace).unwrap().path.clone();
         std::fs::create_dir(&job).unwrap();
         let channel = object(vec![("run", JsonValue::String(run.display().to_string())),
             ("state", JsonValue::String(state.display().to_string()))]);
         std::fs::write(job.join("PARENT-CHANNEL.json"), stringify(&channel)).unwrap();
         let request = stringify(&object(vec![("round", JsonValue::Number("1".into())),
-            ("candidate", JsonValue::String(state.join("prepared/workspace").display().to_string()))]));
+            ("candidate", JsonValue::String(candidate.display().to_string()))]));
         std::fs::write(state.join("parent-review-0001.request.json"), &request).unwrap();
         let decision = object(vec![("round", JsonValue::Number("1".into())),
             ("request_sha256", JsonValue::String(crate::sha256::hex(request.as_bytes()))),
             ("decision", JsonValue::String("accept".into())), ("feedback", JsonValue::String(String::new()))]);
+        let review = respond(&job, install.to_str().unwrap(), "sky_review", &JsonValue::Null).unwrap();
+        assert_eq!(review.get("candidate").and_then(JsonValue::as_str), candidate.to_str());
         let audit = stringify(&decision);
         std::fs::write(job.join("PARENT-FEEDBACK-0001.json"), &audit).unwrap();
         let mut args = decision;

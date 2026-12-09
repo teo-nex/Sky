@@ -331,6 +331,8 @@ fn cleanup_staged_file(
     }
 }
 
+use crate::source_metadata::{PublishedFile, SourceMetadata};
+
 pub use crate::native_mutation_error::{MutationError, MutationProgress};
 
 /// Everything staged and captured during the pre-exchange phase of a replace,
@@ -370,7 +372,8 @@ impl Root {
         expected_sha256: &str,
         bytes: &[u8],
     ) -> Result<FileSnapshot, String> {
-        self.replace_bound(path, expected_sha256, bytes, None, None)
+        self.replace_bound(path, expected_sha256, bytes, None, None, None)
+            .map(|published| published.snapshot)
             .map_err(MutationError::into_message)
     }
 
@@ -388,7 +391,8 @@ impl Root {
         expected_mode: u32,
         bytes: &[u8],
     ) -> Result<FileSnapshot, MutationError> {
-        self.replace_bound(path, expected_sha256, bytes, None, Some(expected_mode))
+        self.replace_bound(path, expected_sha256, bytes, None, Some(expected_mode), None)
+            .map(|published| published.snapshot)
     }
 
     pub(crate) fn replace_captured(
@@ -403,8 +407,15 @@ impl Root {
             bytes,
             Some(expected),
             Some(expected.mode & 0o777),
+            None,
         )
+        .map(|published| published.snapshot)
         .map_err(MutationError::into_message)
+    }
+
+    pub fn replace_with_metadata(&self, path: &str, expected: &FileSnapshot,
+        metadata: &SourceMetadata, bytes: &[u8]) -> Result<PublishedFile, MutationError> {
+        self.replace_bound(path, &expected.sha256, bytes, Some(expected), Some(expected.mode), Some(metadata))
     }
 
     fn replace_bound(
@@ -414,13 +425,14 @@ impl Root {
         bytes: &[u8],
         expected_snapshot: Option<&FileSnapshot>,
         expected_mode: Option<u32>,
-    ) -> Result<FileSnapshot, MutationError> {
+        expected_metadata: Option<&SourceMetadata>,
+    ) -> Result<PublishedFile, MutationError> {
         // ===== Pre-exchange phase =====
         // Every failure before the atomic RENAME_SWAP below leaves the destination
         // byte-for-byte untouched, so all of these map to `NotExchanged`. The phase
         // is isolated in a closure returning plain `String` errors so the existing
         // validation and staging logic is preserved verbatim.
-        let prepared = self.prepare_replace(path, expected_sha256, bytes, expected_snapshot, expected_mode)
+        let prepared = self.prepare_replace(path, expected_sha256, bytes, expected_snapshot, expected_mode, expected_metadata)
             .map_err(MutationError::not_exchanged)?;
 
         let ReplacePrepared {
@@ -478,6 +490,7 @@ impl Root {
         bytes: &[u8],
         expected_snapshot: Option<&FileSnapshot>,
         expected_mode: Option<u32>,
+        expected_metadata: Option<&SourceMetadata>,
     ) -> Result<ReplacePrepared, String> {
         validate_replace_arguments(path, expected_sha256, bytes)?;
         if let Some(mode) = expected_mode {
@@ -549,6 +562,9 @@ impl Root {
             return Err("Cannot safely preserve special BSD file flags".into());
         }
         let xattrs = crate::source_metadata::SourceMetadata::read(&orig_file)?;
+        if expected_metadata.is_some_and(|expected| expected != &xattrs) {
+            return Err("Source access metadata changed before replacement".into());
+        }
         let orig_meta = CapturedMeta::from_file_meta(&orig_meta_raw);
         let stage_mode = expected_mode.unwrap_or(orig_meta.mode & 0o777);
 
@@ -708,8 +724,8 @@ impl Root {
         stage_mode: u32,
         parent_dev: u64,
         parent_ino: u64,
-    ) -> Result<FileSnapshot, MutationError> {
-        let post_swap_closure = (|| -> Result<FileSnapshot, String> {
+    ) -> Result<PublishedFile, MutationError> {
+        let post_swap_closure = (|| -> Result<PublishedFile, String> {
             read_and_verify_backup(parent_file, temp_name, expected_sha256, orig_meta)?;
 
             let post_snap = self
@@ -761,8 +777,8 @@ impl Root {
                 return Err("final backup identity conflict immediately before unlink".to_string());
             }
 
-            if crate::source_metadata::SourceMetadata::read(&final_backup_file)? != *xattrs
-                || !xattrs.matches_stage(&self.read_source_metadata(path, &post_snap)?)
+            let metadata = self.read_source_metadata(path, &post_snap)?;
+            if SourceMetadata::read(&final_backup_file)? != *xattrs || !xattrs.matches_stage(&metadata)
             {
                 return Err("File extended attributes changed during swap".into());
             }
@@ -776,7 +792,7 @@ impl Root {
                 ));
             }
 
-            Ok(post_snap)
+            Ok(PublishedFile { snapshot: post_snap, metadata })
         })();
 
         match post_swap_closure {
@@ -792,6 +808,7 @@ impl Root {
                             && snap.dev == new_dev
                             && snap.inode == new_ino
                             && (snap.mode & 0o777) == stage_mode
+                            && self.read_source_metadata(path, &snap).is_ok_and(|actual| xattrs.matches_stage(&actual))
                     });
                 let backup_still_exact = read_and_verify_backup(
                     parent_file,
@@ -799,7 +816,8 @@ impl Root {
                     expected_sha256,
                     orig_meta,
                 )
-                .is_ok();
+                .is_ok() && open_hidden_descriptor(parent_file, temp_name)
+                    .and_then(|backup| SourceMetadata::read(&backup)).is_ok_and(|actual| &actual == xattrs);
                 let can_rollback = target_still_exact && backup_still_exact;
 
                 if can_rollback {
@@ -840,6 +858,7 @@ impl Root {
                                 && snap.dev == orig_meta.dev
                                 && snap.inode == orig_meta.ino
                                 && (snap.mode & 0o777) == (orig_meta.mode & 0o777)
+                                && self.read_source_metadata(path, &snap).is_ok_and(|actual| &actual == xattrs)
                         });
                     if !restored_exact {
                         return Err(MutationError::left_mutated(

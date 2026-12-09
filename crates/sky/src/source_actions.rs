@@ -49,10 +49,10 @@ let snap = source.replace_captured(row.path(), before, &after.bytes)?;
 Ok(Some(snap))
 }
 (Some(before), None) => {
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 source.remove_with_metadata(row.path(), before, _metadata.ok_or("Missing source metadata for deletion")?)
     .map_err(|error| error.message)?;
-#[cfg(not(unix))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 source.remove_captured(row.path(), before)?;
 Ok(None)
 }
@@ -72,7 +72,7 @@ after: FileSnapshot,
 Deleted {
 path: String,
 before: FileSnapshot,
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 attrs: crate::source_metadata::SourceMetadata,
 },
 }
@@ -113,7 +113,7 @@ indeterminate_paths: Vec::new(),
 let mut successful_actions: Vec<AppliedAction> = Vec::new();
 let mut applied_paths: Vec<String> = Vec::new();
 let mut deletion_metadata = std::collections::BTreeMap::<String, crate::source_metadata::SourceMetadata>::new();
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 for row in &rows {
     if let (Some(before), None) = (row.before(), row.after()) {
         let source = &producer.state.source;
@@ -157,7 +157,7 @@ before: before.clone(),
 after: after.clone(),
 },
 (Some(before), None) => AppliedAction::Deleted {
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 attrs: delete_attrs.expect("captured deletion attributes"),
 path: row.path().to_string(),
 before: before.clone(),
@@ -301,15 +301,15 @@ continue;
 compensated_paths.push(path.clone());
 restored_expectations.push((path, Some(restored_snap)));
 }
-AppliedAction::Deleted { path, before, #[cfg(unix)] attrs } => {
+AppliedAction::Deleted { path, before, #[cfg(any(target_os = "linux", target_os = "macos"))] attrs } => {
 if pre_undo_snap.is_some() {
 indeterminate_paths.push(path);
 has_failure = true;
 continue;
 }
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 let create_res = source.create_preserving_metadata(&path, &before.bytes, before.mode & 0o7777, &attrs);
-#[cfg(not(unix))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 let create_res = source.create(&path, &before.bytes, before.mode & 0o7777);
 let restored_snap = match create_res {
 Ok(s) => s,
@@ -319,7 +319,7 @@ has_failure = true;
 continue;
 }
 };
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 if !source.read_source_metadata(&path, &restored_snap).is_ok_and(|restored| attrs.matches_stage(&restored)) {
     indeterminate_paths.push(path);
     has_failure = true;

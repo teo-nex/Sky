@@ -14,7 +14,7 @@ use std::path::Path;
 
 pub use sky::candidate_delivery::{load, Receipt};
 use sky::json::JsonValue;
-use sky::source_metadata::SourceMetadata;
+use sky::source_metadata::{PublishedFile, SourceMetadata};
 use sky::native_fs::{FileSnapshot, Root};
 use sky::native_mutation::MutationError;
 
@@ -23,8 +23,9 @@ use super::util::{ensure_dir, n, obj, s, save_json, strings, write_new};
 
 enum Written {
     Deleted { name: String },
-    Created { name: String, sha: String, mode: u32 },
-    Replaced { name: String, sha: String, mode: u32 },
+    Created { name: String, published: PublishedFile },
+    Replaced { name: String, published: PublishedFile },
+    Unverified { name: String },
 }
 
 fn source_metadata(root: &Root, name: &str, snap: &FileSnapshot) -> Result<SourceMetadata, String> {
@@ -37,62 +38,61 @@ fn source_metadata(root: &Root, name: &str, snap: &FileSnapshot) -> Result<Sourc
     }
 }
 
-fn replace_preserving_mode(
-    root: &Root,
-    name: &str,
-    expected_sha: &str,
-    expected_mode: u32,
-    bytes: &[u8],
-) -> Result<FileSnapshot, MutationError> {
+fn replace_bound(root: &Root, name: &str, expected: &FileSnapshot,
+    metadata: &SourceMetadata, bytes: &[u8]) -> Result<PublishedFile, MutationError> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        root.replace_with_mode(name, expected_sha, expected_mode, bytes)
-    }
+    return root.replace_with_metadata(name, expected, metadata, bytes);
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        // Source apply is unsupported by the Windows backend. Keep the portable
-        // fallback honest for unsupported targets: fence before and after the
-        // legacy hash-checked operation using its synthetic mode representation.
-        // This path is non-atomic and cannot prove reversal, so any failure after
-        // the write attempt is conservatively treated as a left-mutated destination.
-        let current = root
-            .read(name, MAX_FILE as usize)
-            .map_err(MutationError::not_exchanged)?
-            .ok_or_else(|| MutationError::not_exchanged(format!("target file '{name}' does not exist")))?;
-        if current.sha256 != expected_sha || current.mode != expected_mode {
-            return Err(MutationError::not_exchanged(format!("Source project changed during apply: {name}")));
-        }
-        let written = root
-            .replace(name, expected_sha, bytes)
-            .map_err(|e| MutationError::left_mutated(e, None))?;
-        if written.mode != expected_mode {
-            return Err(MutationError::left_mutated(format!("Applied file mode mismatch: {name}"), None));
-        }
-        Ok(written)
+        let _ = metadata;
+        check_snapshot(root, name, expected)?;
+        let snapshot = root.replace(name, &expected.sha256, bytes)
+            .map_err(|error| MutationError::left_mutated(error, None))?;
+        Ok(PublishedFile { snapshot, metadata: SourceMetadata::default() })
     }
 }
 
-fn remove_with_expected_mode(
-    root: &Root,
-    name: &str,
-    expected_sha: &str,
-    expected_mode: u32,
-) -> Result<(), MutationError> {
+fn remove_bound(root: &Root, name: &str, expected: &FileSnapshot,
+    metadata: &SourceMetadata) -> Result<(), MutationError> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        root.remove_with_mode(name, expected_sha, expected_mode)
-    }
+    return root.remove_with_metadata(name, expected, metadata);
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let current = root
-            .read(name, MAX_FILE as usize)
-            .map_err(MutationError::not_exchanged)?
-            .ok_or_else(|| MutationError::not_exchanged(format!("target file '{name}' does not exist")))?;
-        if current.sha256 != expected_sha || current.mode != expected_mode {
-            return Err(MutationError::not_exchanged(format!("Destination changed after publication: {name}")));
+        let _ = metadata;
+        check_snapshot(root, name, expected)?;
+        root.remove(name, &expected.sha256).map_err(|error| MutationError::left_mutated(error, None))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn check_snapshot(root: &Root, name: &str, expected: &FileSnapshot) -> Result<(), MutationError> {
+    let current = root.read(name, MAX_FILE as usize).map_err(MutationError::not_exchanged)?;
+    if current.as_ref() != Some(expected) {
+        return Err(MutationError::not_exchanged(format!("Source file changed: {name}")));
+    }
+    Ok(())
+}
+
+fn undo_write(root: &Root, item: &Written, original: Option<&FileSnapshot>,
+    original_access: Option<&SourceMetadata>) -> Result<(), MutationError> {
+    match item {
+        Written::Created { name, published } =>
+            remove_bound(root, name, &published.snapshot, &published.metadata),
+        Written::Replaced { name, published } =>
+            replace_bound(root, name, &published.snapshot, &published.metadata,
+                &original.expect("replacement backup").bytes).map(|_| ()),
+        Written::Deleted { name } => {
+            let original = original.expect("deletion backup");
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let restored = root.create_preserving_metadata(name, &original.bytes, original.mode,
+                original_access.expect("deletion access metadata"));
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let restored = { let _ = original_access; root.create(name, &original.bytes, original.mode) };
+            restored.map(|_| ()).map_err(MutationError::not_exchanged)
         }
-        root.remove(name, expected_sha)
-            .map_err(|e| MutationError::left_mutated(e, None))
+        Written::Unverified { name } => Err(MutationError::not_exchanged(format!(
+            "Published identity unavailable for '{name}'; original backup retained"
+        ))),
     }
 }
 
@@ -130,7 +130,7 @@ fn validate_candidate_workspace_mode(
 impl Written {
     fn name(&self) -> String {
         match self {
-            Self::Created { name, .. } | Self::Replaced { name, .. } | Self::Deleted { name } => name.clone(),
+            Self::Created { name, .. } | Self::Replaced { name, .. } | Self::Deleted { name } | Self::Unverified { name } => name.clone(),
         }
     }
 }
@@ -325,10 +325,7 @@ pub fn apply(
         for name in writable {
             let Some(candidate) = candidate_snaps.get(name) else {
                 if let Some(original) = selection.files.get(name) {
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    let removal = root.remove_with_metadata(name, original, &original_metadata[name]);
-                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                    let removal = remove_with_expected_mode(&root, name, &original.sha256, original.mode);
+                    let removal = remove_bound(&root, name, original, &original_metadata[name]);
                     if removal.is_ok() || removal.as_ref().is_err_and(|error| error.is_left_mutated()) {
                         written.push(Written::Deleted { name: name.clone() });
                     }
@@ -344,47 +341,27 @@ pub fn apply(
             if creates.contains(name) {
                 // Match the Python launcher: new files are published 0644, not
                 // the private 0600 mode used inside the candidate workspace.
-                root.create(name, &candidate.bytes, 0o644)?;
-                written.push(Written::Created {
-                    name: name.clone(),
-                    sha: candidate.sha256.clone(),
-                    mode: 0o644,
-                });
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let published = root.create_recorded(name, &candidate.bytes, 0o644)?;
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let published = PublishedFile { snapshot: root.create(name, &candidate.bytes, 0o644)?,
+                    metadata: SourceMetadata::default() };
+                written.push(Written::Created { name: name.clone(), published });
             } else {
                 let original = &selection.files[name];
                 if candidate.sha256 == original.sha256 {
                     continue;
                 }
-                // BUG 1: track the write independently of primitive success. The
-                // primitive performs the atomic exchange before some of its own
-                // validation, so a returned error does NOT mean the destination is
-                // untouched. When it reports `LeftMutated` the exchange happened and
-                // could not be reversed, so record the write here — reversal will be
-                // attempted and then verified below — instead of losing track of it.
-                match replace_preserving_mode(
-                    &root,
-                    name,
-                    &original.sha256,
-                    original.mode & 0o777,
-                    &candidate.bytes,
-                ) {
-                    Ok(_) => {
-                        written.push(Written::Replaced {
-                            name: name.clone(),
-                            sha: candidate.sha256.clone(),
-                            mode: original.mode & 0o777,
-                        });
+                match replace_bound(&root, name, original, &original_metadata[name], &candidate.bytes) {
+                    Ok(published) => {
+                        written.push(Written::Replaced { name: name.clone(), published });
                     }
                     Err(err) => {
                         if err.is_left_mutated() {
                             if let Some(recovery) = &err.recovery {
                                 hidden_temps.insert(name.clone(), recovery.clone());
                             }
-                            written.push(Written::Replaced {
-                                name: name.clone(),
-                                sha: candidate.sha256.clone(),
-                                mode: original.mode & 0o777,
-                            });
+                            written.push(Written::Unverified { name: name.clone() });
                         }
                         return Err(format!(
                             "{}; persistent original preserved at '{}'",
@@ -438,25 +415,12 @@ pub fn apply(
         // reversal is attempted for it too. These steps are best-effort: the
         // fail-closed verdict below is decided by verified final state, never by
         // the mere absence of an error here.
+        let mut rollback_failures = Vec::new();
         for item in written.iter().rev() {
-            let rollback = match item {
-                Written::Created { name, sha, mode } => {
-                    remove_with_expected_mode(&root, name, sha, *mode)
-                }
-                Written::Deleted { name } => {
-                    let original = &selection.files[name];
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    let restored = root.create_preserving_metadata(name, &original.bytes, original.mode, &original_metadata[name]);
-                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                    let restored = root.create(name, &original.bytes, original.mode);
-                    restored.map(|_| ()).map_err(MutationError::not_exchanged)
-                }
-                Written::Replaced { name, sha, mode } => {
-                    replace_preserving_mode(&root, name, sha, *mode, &selection.files[name].bytes)
-                        .map(|_| ())
-                }
-            };
+            let name = item.name();
+            let rollback = undo_write(&root, item, selection.files.get(&name), original_metadata.get(&name));
             if let Err(rollback_error) = rollback {
+                rollback_failures.push(format!("{name}: {}", rollback_error.message));
                 if let Some(recovery) = &rollback_error.recovery {
                     hidden_temps.insert(item.name(), recovery.clone());
                 }
@@ -475,7 +439,7 @@ pub fn apply(
         // Residual: this verification is point-in-time. A concurrent mutation that
         // lands after it cannot be seen; that window is irreducible while the
         // project tree remains writable by other processes.
-        let mut conflicts: Vec<String> = Vec::new();
+        let mut conflicts = rollback_failures;
         for name in writable {
             if creates.contains(name) {
                 let absent = matches!(root.read(name, MAX_FILE as usize), Ok(None));
@@ -585,6 +549,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(last_check_ids(&response).into_iter().collect::<Vec<_>>(), ["acceptance"]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn compensation_keeps_independent_saves_and_access_edits() {
+        for created in [false, true] {
+            for new_inode in [false, true] {
+                let temp = crate::util::TempDir::new().unwrap();
+                let project = fs::canonicalize(temp.path()).unwrap();
+                let root = Root::open(&project).unwrap();
+                let mut original = None;
+                let name = "result".to_owned();
+                let item = if created {
+                    let published = root.create_recorded(&name, b"published", 0o644).unwrap();
+                    Written::Created { name: name.clone(), published }
+                } else {
+                    let before = root.create_recorded(&name, b"original", 0o644).unwrap();
+                    let published = replace_bound(&root, &name, &before.snapshot, &before.metadata, b"published").unwrap();
+                    original = Some(before.snapshot);
+                    Written::Replaced { name: name.clone(), published }
+                };
+                if new_inode {
+                    root.create("saved", b"published", 0o644).unwrap();
+                    fs::rename(project.join("saved"), project.join(&name)).unwrap();
+                } else {
+                    rustix::fs::setxattr(project.join(&name), "user.sky_saved", b"keep",
+                        rustix::fs::XattrFlags::empty()).unwrap();
+                }
+                let saved = root.read(&name, 64).unwrap().unwrap();
+                let access = root.read_source_metadata(&name, &saved).unwrap();
+                assert!(undo_write(&root, &item, original.as_ref(), None).is_err());
+                assert_eq!(root.read(&name, 64).unwrap().unwrap(), saved);
+                assert_eq!(root.read_source_metadata(&name, &saved).unwrap(), access);
+            }
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

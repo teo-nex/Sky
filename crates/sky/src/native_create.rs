@@ -63,6 +63,19 @@ impl Root {
         self.create_preserving_xattrs(path, bytes, mode, None)
     }
 
+    pub fn create_recorded(&self, path: &str, bytes: &[u8], mode: u32)
+        -> Result<crate::source_metadata::PublishedFile, String> {
+        let mut metadata = None;
+        let snapshot = self.create_with(path, bytes, mode, |stage| {
+            metadata = Some(crate::source_metadata::SourceMetadata::read(stage)?);
+            Ok(())
+        })?;
+        Ok(crate::source_metadata::PublishedFile {
+            snapshot,
+            metadata: metadata.expect("create published the verified stage"),
+        })
+    }
+
     /// Restore a deleted publication with the captured attributes applied before rename.
     pub fn create_preserving_xattrs(&self, path: &str, bytes: &[u8], mode: u32,
         attrs: Option<&crate::file_xattrs::FileXattrs>) -> Result<FileSnapshot, String> {

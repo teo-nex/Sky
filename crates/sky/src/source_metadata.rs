@@ -4,6 +4,13 @@
 use crate::file_xattrs::FileXattrs;
 use std::fs::File;
 
+/// A source publication whose inverse is bound to the returned inode and access metadata.
+#[derive(Debug)]
+pub struct PublishedFile {
+    pub snapshot: crate::native_fs::FileSnapshot,
+    pub metadata: SourceMetadata,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SourceMetadata {
     pub attrs: FileXattrs,

@@ -1052,6 +1052,13 @@ fn execute_profile_mode(
     {
         return Err("Invalid OCI command".into());
     }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("CANCELLED".into());
+    }
+    let start = Instant::now();
+    if matches!(deadline, Deadline::At(end) if start >= end) {
+        return Err("BUDGET_EXHAUSTED".into());
+    }
     let profile = crate::contract::read_control_file(file)?;
     let doc: crate::json::JsonValue =
         crate::json::parse_control(&profile).map_err(|_| "Invalid OCI profile")?;
@@ -1062,7 +1069,6 @@ fn execute_profile_mode(
         .filter(|id| id.strip_prefix("sha256:").is_some_and(hash))
         .ok_or("Invalid image ID")?
         .to_string();
-    let start = Instant::now();
     let row_end = start + Duration::from_secs(row.timeout);
     let model_end = match deadline {
         Deadline::Unlimited => None,
@@ -1114,17 +1120,25 @@ fn execute_profile_mode(
     let owner = crate::sha256::hex(&random);
     let name = format!("sky-{}", &owner[..24]);
 
-    let run = || -> Result<Outcome, String> {
+    let check_budget = || {
+        if cancel.load(Ordering::Relaxed) {
+            Err("CANCELLED".into())
+        } else if Instant::now() >= op_end {
+            Err("ROW_TIMEOUT".into())
+        } else {
+            Ok(())
+        }
+    };
+    let mut creation_attempted = false;
+    let mut run = || -> Result<Outcome, String> {
         let archive = if probe_executables {
             Vec::new()
         } else {
-            crate::container_input::archive(&paths.workspace)?
+            crate::container_input::archive(&paths.workspace, check_budget)?
         };
         // Charge image preflight, archiving and creation against the row
         // budget exactly like the Python helper charges environment setup.
-        if Instant::now() >= op_end {
-            return Err("ROW_TIMEOUT".into());
-        }
+        check_budget()?;
         let inspected = run_capture(
             cli_command(&engine, cli_home),
             &args(&["image", "inspect", &id]),
@@ -1162,6 +1176,8 @@ fn execute_profile_mode(
         let (create, expected_cmd) =
             create_argv(&engine.kind, &name, &owner, &arch, &id, inner, &row.argv, script);
 
+        check_budget()?;
+        creation_attempted = true;
         let created = run_capture(
             cli_command(&engine, cli_home),
             &create,
@@ -1275,6 +1291,9 @@ fn execute_profile_mode(
     let clean = AtomicBool::new(false);
     let until = Instant::now() + Duration::from_secs(15);
     let cleanup = (|| -> Result<(), String> {
+        if !creation_attempted {
+            return Ok(());
+        }
         let list = run_capture(
             cli_command(&engine, cli_home),
             &args(&[
@@ -1473,6 +1492,17 @@ tar -cf - -T /dev/null | /bin/sh -eu -c "$SKY_CHECK" sky-check python3 -c 'impor
         let missing = run(&["sh", ":", "also-missing"]);
         assert_eq!(missing.status.code(), Some(42));
         assert_eq!(missing.stdout, b"missing 1\n");
+    }
+
+    #[test]
+    fn cancelled_and_expired_rows_skip_profile_io() {
+        let row = PolicyRow { id: "noop".into(), argv: args(&["true"]), cwd: ".".into(), timeout: 1 };
+        let paths = CommandPaths { workspace: PathBuf::new(), scratch: PathBuf::new(), extra_read: vec![] };
+        let missing = Path::new("missing-profile.json");
+        assert_eq!(execute_profile(&row, &paths, &AtomicBool::new(true), Deadline::Unlimited, missing)
+            .unwrap_err(), "CANCELLED");
+        assert_eq!(execute_profile(&row, &paths, &AtomicBool::new(false), Deadline::At(Instant::now()), missing)
+            .unwrap_err(), "BUDGET_EXHAUSTED");
     }
 
     #[test]

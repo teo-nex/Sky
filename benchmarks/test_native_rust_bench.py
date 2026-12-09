@@ -1,14 +1,32 @@
 """Regression tests for the historical native-runtime benchmark."""
+import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
-from native_rust_bench import check_wall_times, stats_ms
+from native_rust_bench import check_wall_times, mcp_roundtrip, stats_ms
 
 
 class HistoricalBenchmarkTests(unittest.TestCase):
+    def test_mcp_measurement_requires_the_requested_policy(self):
+        policy = {"project": "fixture"}
+        tool_list = {"tools": [{"name": "sky_policy"}]}
+        def replies(last):
+            results = [{}, {}, tool_list, last]
+            return "\n".join(json.dumps({"id": i, "result": value}) for i, value in enumerate(results, 1))
+        good = {"content": [{"type": "text", "text": json.dumps(policy)}]}
+        with patch("native_rust_bench.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = replies(good)
+            self.assertGreaterEqual(mcp_roundtrip(["fixture"], policy), 0)
+            for bad in [dict(good, isError=True), {"content": [{"type":"text","text":"{}"}]}]:
+                run.return_value.stdout = replies(bad)
+                with self.assertRaises(ValueError):
+                    mcp_roundtrip(["fixture"], policy)
+
     def test_check_timing_uses_run_specific_events_in_mixed_stderr(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

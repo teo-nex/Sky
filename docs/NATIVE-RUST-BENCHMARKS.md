@@ -29,7 +29,7 @@ python3 -I -B benchmarks/native_rust_bench.py --package "/path/to/extracted/sky-
 | `doctor` sandbox self-test (median, 10 runs) | **8.77 ms** (p95: 9.95 ms) | 69.83 ms (p95: 169.21 ms) | **7.96×** |
 | MCP stdio 4-RPC roundtrip (`initialize` + `ping` + `tools/list` + `sky_policy`, median, 10 runs) | **3.31 ms** (p95: 3.86 ms) | 62.55 ms (p95: 63.46 ms) | **18.92×** |
 | Sandboxed `code_verify` check wall time (5 runs, Seatbelt, networkless, disposable copy) | **23.0 ms** (min: 21 ms, p95: 25 ms) | — (OCI Podman VM requires 2 GiB RAM + container lifecycle) | — |
-| Full 2-turn E2E run with local mock SSE (snapshot + seal + 2 turns + check + receipt) | **235.54 ms** (p95: 237.66 ms) | — | — |
+| Full 2-turn E2E through the Python launcher and native worker (snapshot + seal + 2 turns + check + receipt) | — | **235.54 ms** (p95: 237.66 ms) | — |
 | Release binary size (`crates/sky/target/release/sky`, zero external crates) | **3.16 MB** | — | — |
 
 ### Live Model Verification (`gpt-6.2-sol`, `reasoning_effort=medium`, no Docker/Podman)

@@ -12,6 +12,31 @@ class Page(HTMLParser):
   if a.get('id'):self.ids.add(a['id'])
   for k in ['href','src']:
    if a.get(k):self.links.append(a[k])
+def verify_result_rows(reader, strata):
+    fields = ['study', 'host', 'model', 'pairs', 'sky_logical', 'mini_logical', 'ratio',
+              'ci95_low', 'ci95_high', 'sky_functional', 'mini_functional', 'sky_strict',
+              'mini_strict', 'unknown_usage']
+    if reader.fieldnames != fields:
+        raise ValueError('Unexpected results.csv header')
+    remaining = {(s['host'], s['model']): s for s in strata}
+    for row in reader:
+        key = (row['host'], row['model'])
+        s = remaining.pop(key, None)
+        if s is None or row['study'] != 'v359' or None in row:
+            raise ValueError(f'Unexpected results.csv row {key}')
+        sky, mini = s['arms']['sky'], s['arms']['mini']
+        expected = [s['execution_pairs'], sky['logical'], mini['logical'],
+                    sky['logical'] / mini['logical'], *s['logical_ratio_ci95'],
+                    sky['functional_passes'], mini['functional_passes'],
+                    sky['strict_quality_passes'], mini['strict_quality_passes'],
+                    sky['unknown_usage_attempts'] + mini['unknown_usage_attempts']]
+        for field, value in zip(fields[3:], expected, strict=True):
+            if type(value)(row[field]) != value:
+                raise ValueError(f'results.csv {key}: {field} differs from evidence')
+    if remaining:
+        raise ValueError('Missing results.csv rows')
+
+
 def check():
  errors=[];links=0;pages={p:Page(p.read_text()) for p in (ROOT/'site').rglob('*.html')}
  for path,page in pages.items():
@@ -49,8 +74,8 @@ def check():
  for r in DATA['mechanism']:
   for a in r['arms'].values():assert a['known_first_input']+a['known_later_input']+a['known_output']==a['logical']
  assert (ROOT/'site/research/downloads/evidence.json').read_bytes()==(ROOT/'research/evidence.json').read_bytes()
- rows=list(csv.DictReader((ROOT/'site/research/downloads/results.csv').open()));assert len(rows)==4
- for row,s in zip(rows,DATA['strata']):assert int(row['sky_logical'])==s['arms']['sky']['logical'] and float(row['ratio'])==s['logical_ratio']
+ with (ROOT/'site/research/downloads/results.csv').open(encoding='utf-8',newline='') as csv_file:
+  verify_result_rows(csv.DictReader(csv_file), DATA['strata'])
  assert len(RECOVERED['studies'])==6 and RECOVERED['selected_primary_hash_checks']==118
  assert RECOVERED['full_raw_reaudit'] is False and RECOVERED['current_beta_measurement'] is False
  assert RECOVERED['first_ever_Sky_version_recovered'] is False

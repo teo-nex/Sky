@@ -63,7 +63,7 @@ def bench_doctor(install_dir: Path, runs: int = 10) -> dict:
     }
 
 
-def mcp_roundtrip(cmd: list[str]) -> float:
+def mcp_roundtrip(cmd: list[str], expected_policy: dict) -> float:
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
         {"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}},
@@ -74,18 +74,29 @@ def mcp_roundtrip(cmd: list[str]) -> float:
     t0 = time.perf_counter()
     proc = subprocess.run(cmd, input=payload, capture_output=True, text=True, timeout=15)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    assert proc.returncode == 0, f"MCP exited {proc.returncode}: {proc.stderr}"
-    lines = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
-    assert len(lines) == 4, f"Expected 4 JSON-RPC responses, got {len(lines)}"
-    assert all("result" in r for r in lines), f"Unexpected error: {lines}"
+    if proc.returncode:
+        raise ValueError(f"MCP exited with status {proc.returncode}")
+    rows = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    if [row.get("id") for row in rows] != [m["id"] for m in messages]:
+        raise ValueError("Incomplete MCP reply sequence")
+    for row in rows:
+        result = row.get("result")
+        if "error" in row or not isinstance(result, dict) or result.get("isError"):
+            raise ValueError("MCP returned an error")
+    if not any(t.get("name") == "sky_policy" for t in rows[2]["result"].get("tools", [])):
+        raise ValueError("sky_policy was not advertised")
+    content = rows[-1]["result"].get("content", [])
+    if len(content) != 1 or content[0].get("type") != "text" or json.loads(content[0]["text"]) != expected_policy:
+        raise ValueError("sky_policy returned a different policy")
     return elapsed_ms
 
 
 def bench_mcp(install_dir: Path, policy_path: Path, policy_sha: str, runs: int = 10) -> dict:
     rust_cmd = [str(RUST_BIN), "mcp", "serve", "--policy", str(policy_path), "--policy-sha256", policy_sha]
     py_cmd = [sys.executable, "-I", "-B", str(install_dir / "sky.py"), "serve", "--policy", str(policy_path), "--policy-sha256", policy_sha]
-    rust_times = [mcp_roundtrip(rust_cmd) for _ in range(runs)]
-    py_times = [mcp_roundtrip(py_cmd) for _ in range(runs)]
+    expected_policy = json.loads(policy_path.read_text(encoding="utf-8"))
+    rust_times = [mcp_roundtrip(rust_cmd, expected_policy) for _ in range(runs)]
+    py_times = [mcp_roundtrip(py_cmd, expected_policy) for _ in range(runs)]
     return {
         "rust_mcp_roundtrip": stats_ms(rust_times),
         "python_mcp_roundtrip": stats_ms(py_times),
@@ -135,6 +146,7 @@ def bench_e2e_native_run(install_dir: Path, proj_dir: Path, port: int, runs: int
         assert res["ok"] is True
         check_times.extend(check_wall_times(Path(res["artifacts"])))
     return {
+        "e2e_launcher": "python sky.py run",
         "e2e_2turn_wall": stats_ms(total_times),
         "sandbox_check_wall": stats_ms(check_times),
     }

@@ -115,27 +115,36 @@ impl Url {
 }
 
 pub enum Transport {
-    Plain(TcpStream),
+    Plain { socket: TcpStream, deadline: Instant },
     Tls(Box<StreamOwned<ClientConnection, Transport>>),
 }
 
+fn time_left(deadline: Instant) -> std::io::Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err(std::io::ErrorKind::TimedOut.into())
+    } else {
+        Ok(remaining)
+    }
+}
+
 impl Transport {
-    pub fn set_timeouts(&self, remaining: Duration) {
-        let stream = match self {
-            Transport::Plain(s) => s,
-            Transport::Tls(s) => return s.sock.set_timeouts(remaining),
-        };
-        let cap = remaining.max(Duration::from_millis(1));
-        let _ = stream.set_read_timeout(Some(cap));
-        let _ = stream.set_write_timeout(Some(cap));
+    fn set_deadline(&mut self, end: Instant) {
+        match self {
+            Transport::Plain { deadline, .. } => *deadline = end,
+            Transport::Tls(tls) => tls.sock.set_deadline(end),
+        }
     }
 }
 
 impl Read for Transport {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
-            Transport::Plain(s) => s.read(buf),
-            Transport::Tls(s) => s.read(buf),
+            Transport::Plain { socket, deadline } => {
+                socket.set_read_timeout(Some(time_left(*deadline)?))?;
+                socket.read(buf)
+            }
+            Transport::Tls(tls) => tls.read(buf),
         }
     }
 }
@@ -143,14 +152,17 @@ impl Read for Transport {
 impl Write for Transport {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
-            Transport::Plain(s) => s.write(buf),
-            Transport::Tls(s) => s.write(buf),
+            Transport::Plain { socket, deadline } => {
+                socket.set_write_timeout(Some(time_left(*deadline)?))?;
+                socket.write(buf)
+            }
+            Transport::Tls(tls) => tls.write(buf),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
-            Transport::Plain(s) => s.flush(),
-            Transport::Tls(s) => s.flush(),
+            Transport::Plain { socket, .. } => socket.flush(),
+            Transport::Tls(tls) => tls.flush(),
         }
     }
 }
@@ -343,25 +355,46 @@ fn io_failure(error: std::io::Error, operation: &str) -> String {
     }
 }
 
-fn tcp_connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
-    let numeric_host = host.trim_start_matches('[').trim_end_matches(']');
+fn resolve_before(host: &str, port: u16, deadline: Instant) -> Result<Vec<std::net::SocketAddr>, String> {
+    use std::net::{IpAddr, SocketAddr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+    // The system resolver has no portable cancellation interface. Bound both the
+    // caller's wait and the number of lookups that can outlive their caller.
+    static RESOLVING: AtomicUsize = AtomicUsize::new(0);
+    let host = host.trim_matches(['[', ']']);
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    time_left(deadline).map_err(|e| io_failure(e, "DNS lookup"))?;
+    RESOLVING.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < 16).then_some(n + 1))
+        .map_err(|_| "DNS resolver is busy")?;
+    let (tx, rx) = sync_channel(1);
+    let host = host.to_owned();
+    if std::thread::Builder::new().name("sky-dns".into()).spawn(move || {
+        let result = (host.as_str(), port).to_socket_addrs().map(|addresses| addresses.collect());
+        RESOLVING.fetch_sub(1, Ordering::AcqRel);
+        let _ = tx.send(result);
+    }).is_err() {
+        RESOLVING.fetch_sub(1, Ordering::AcqRel);
+        return Err("cannot start DNS resolver".into());
+    }
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|e| match e {
+        RecvTimeoutError::Timeout => "DNS lookup timed out",
+        RecvTimeoutError::Disconnected => "cannot resolve host",
+    })?.map_err(|_| "cannot resolve host".into())
+}
+
+fn tcp_connect(host: &str, port: u16, deadline: Instant) -> Result<TcpStream, String> {
     let mut last_err = None;
-    let mut stream = None;
-    let lookup = (numeric_host, port)
-        .to_socket_addrs()
-        .map_err(|_| "cannot resolve host".to_string())?;
-    for address in lookup {
-        match TcpStream::connect_timeout(&address, timeout) {
-            Ok(s) => {
-                stream = Some(s);
-                break;
-            }
+    for address in resolve_before(host, port, deadline)? {
+        let remaining = time_left(deadline).map_err(|e| io_failure(e, "connect"))?;
+        match TcpStream::connect_timeout(&address, remaining) {
+            Ok(stream) => return Ok(stream),
             Err(e) => last_err = Some(e),
         }
     }
-    stream.ok_or_else(|| {
-        last_err.map(|e| io_failure(e, "connect")).unwrap_or_else(|| "cannot connect".into())
-    })
+    Err(last_err.map(|e| io_failure(e, "connect")).unwrap_or_else(|| "cannot connect".into()))
 }
 
 /// Establishes a CONNECT tunnel through the proxy to the target authority.
@@ -414,22 +447,18 @@ fn connect_tunnel(stream: &mut Transport, url: &Url, proxy: &ProxySpec) -> Resul
 /// Connects to `url`, performing the TLS handshake when required. Plain HTTP
 /// is only valid for loopback destinations; callers must enforce that rule
 /// before asking for a non-TLS transport.
-pub fn connect(url: &Url, timeout: Duration) -> Result<Transport, String> {
-    connect_via(url, timeout, proxy_for(url)?.as_ref())
+pub fn connect(url: &Url, deadline: Instant) -> Result<Transport, String> {
+    connect_via(url, deadline, proxy_for(url)?.as_ref())
 }
 
-fn connect_via(url: &Url, timeout: Duration, proxy: Option<&ProxySpec>) -> Result<Transport, String> {
+fn connect_via(url: &Url, deadline: Instant, proxy: Option<&ProxySpec>) -> Result<Transport, String> {
     let (host, port) = match proxy {
         Some(p) => (p.host.as_str(), p.port),
         None => (url.host.as_str(), url.port),
     };
-    let stream = tcp_connect(host, port, timeout)?;
-    let _ = stream.set_nodelay(true);
-    stream
-        .set_read_timeout(Some(timeout))
-        .and_then(|_| stream.set_write_timeout(Some(timeout)))
-        .map_err(|_| "cannot configure socket timeouts".to_string())?;
-    let mut stream = Transport::Plain(stream);
+    let socket = tcp_connect(host, port, deadline)?;
+    let _ = socket.set_nodelay(true);
+    let mut stream = Transport::Plain { socket, deadline };
     if let Some(p) = proxy {
         if p.https {
             stream = tls_transport(stream, &p.host)?;
@@ -524,7 +553,7 @@ impl Response {
         let mut buf = [0u8; 8192];
         while self.decoder.status().is_none() {
             self.stream
-                .set_timeouts(self.deadline.saturating_duration_since(Instant::now()));
+                .set_deadline(self.deadline);
             let n = self.stream.read(&mut buf).map_err(|error| {
                 if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
                     "response timed out".to_string()
@@ -591,7 +620,7 @@ impl Response {
                 return Ok(None);
             }
             self.stream
-                .set_timeouts(self.deadline.saturating_duration_since(Instant::now()));
+                .set_deadline(self.deadline);
             if Instant::now() >= self.deadline {
                 return Err("response timed out".into());
             }
@@ -685,7 +714,7 @@ pub(super) fn connect_for_request(url: &Url, deadline: Instant) -> Result<Transp
     if remaining.is_zero() {
         return Err(NetError::timeout("request budget exhausted"));
     }
-    connect(url, remaining.min(Duration::from_secs(10)))
+    connect(url, deadline.min(Instant::now() + Duration::from_secs(10)))
         .map_err(|e| if e.contains("timed out") { NetError::timeout(e) } else { NetError::connect(e) })
 }
 
@@ -702,7 +731,7 @@ pub(super) fn exchange_connected(
     if remaining.is_zero() {
         return Err(NetError::timeout("request budget exhausted"));
     }
-    transport.set_timeouts(remaining);
+    transport.set_deadline(deadline);
     write_request(&mut transport, method, url, headers, body)
         .map_err(|e| classify(&e))?;
     let mut response = Response {
@@ -954,6 +983,18 @@ mod exchange_tests {
     use std::net::TcpListener;
 
     #[test]
+    fn expired_budget_stops_name_lookup_and_socket_io() {
+        let expired = Instant::now();
+        assert_eq!(resolve_before("localhost", 443, expired).unwrap_err(), "DNS lookup timed out");
+        assert_eq!(tcp_connect("127.0.0.1", 443, expired).unwrap_err(), "connect timed out");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut transport = Transport::Plain { socket, deadline: expired };
+        assert_eq!(transport.write(b"x").unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(transport.read(&mut [0u8]).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
     fn proxy_exclusions_respect_host_suffix_and_port() {
         let url = parse_url("https://a.example.test:8443/path").unwrap();
         assert!(no_proxy_bypass(&url, "elsewhere:443, .example.test:8443"));
@@ -1053,8 +1094,7 @@ mod audit_transport_tests {
             assert_eq!(received, expected);
             socket.write_all(b"HTTP/1.1 200 Connection established\r\n\r\nok").unwrap();
         });
-        let mut stream = Transport::Plain(TcpStream::connect(addr).unwrap());
-        stream.set_timeouts(Duration::from_secs(3));
+        let mut stream = Transport::Plain { socket: TcpStream::connect(addr).unwrap(), deadline: Instant::now() + Duration::from_secs(3) };
         connect_tunnel(&mut stream, &parse_url("https://fixture.test").unwrap(), &parse_proxy("http://localhost").unwrap()).unwrap();
         let mut data = [0; 2];
         stream.read_exact(&mut data).unwrap();
@@ -1076,7 +1116,7 @@ mod audit_transport_tests {
             socket.read_exact(&mut record).unwrap();
             assert_eq!(&record[..2], &[0x16, 0x03]);
         });
-        assert!(connect_via(&parse_url("https://fixture.test").unwrap(), Duration::from_secs(3), Some(&proxy)).is_err());
+        assert!(connect_via(&parse_url("https://fixture.test").unwrap(), Instant::now() + Duration::from_secs(3), Some(&proxy)).is_err());
         peer.join().unwrap();
     }
 

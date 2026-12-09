@@ -29,6 +29,31 @@ fn check_failure(name: &str, result: &JsonValue) -> Option<&'static str> {
         .then_some(crate::checks::CHECK_EXECUTABLE_MISSING)
 }
 
+fn member<'a>(item: &'a mut JsonValue, key: &str) -> Option<&'a mut JsonValue> {
+    let JsonValue::Object(fields) = item else { return None };
+    fields.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+fn advertise_edit_actions(schema: &mut JsonValue, actions: &[&str], help: &str) {
+    let JsonValue::Array(tools) = schema else { return };
+    for tool in tools {
+        let Some(f) = member(tool, "function") else { continue };
+        if f.get("name").and_then(JsonValue::as_str) != Some("code_change") { continue; }
+        if let Some(JsonValue::String(description)) = member(f, "description").filter(|_| !help.is_empty()) {
+            description.push(' ');
+            description.push_str(help);
+        }
+        let Some(p) = member(f, "parameters") else { continue };
+        if let Some(JsonValue::Array(keys)) = member(p, "required") {
+            keys.retain(|key| key.as_str() != Some("old"));
+        }
+        if let Some(JsonValue::Array(values)) = member(p, "properties")
+            .and_then(|v| member(v, "action")).and_then(|v| member(v, "enum")) {
+            values.extend(actions.iter().map(|action| JsonValue::String((*action).into())));
+        }
+    }
+}
+
 fn constrain_code_run_command_ids(mut schema: JsonValue, command_ids: &[String]) -> JsonValue {
     if command_ids.is_empty() {
         return schema;
@@ -367,7 +392,10 @@ pub fn run_with_tool_limit(
     let mut tools_arg = tools_arg;
     crate::search_read::advertise(&mut tools_arg);
     if tools.prepared().authority().draft.write_scope.iter().any(|p| p.ends_with(".gltf")) {
-        crate::gltf_track::advertise(&mut tools_arg);
+        advertise_edit_actions(&mut tools_arg, &["gltf_track"], "");
+    }
+    if tools.prepared().authority().draft.write_scope.iter().any(|p| p.ends_with(".zip") || p.rsplit('/').next() == Some("SHA256SUMS")) {
+        advertise_edit_actions(&mut tools_arg, &["zip", "sha256sums"], crate::archive_edit::FORM);
     }
     if crate::model_interface::duplicate_run(&tools.prepared().authority().draft, tools.prepared().policy()) {
         if let JsonValue::Array(items) = &mut tools_arg {

@@ -24,7 +24,6 @@ import uuid
 PROFILE = Path(__file__).with_name('profile.json')
 DOCKER_PATH_FILE = 'docker.path'
 DAEMON = 'npipe:////./pipe/dockerDesktopLinuxEngine'
-SYSTEM_ROOT = r'C:\Windows'
 ALLOWED_WORKSPACE_ROOT = str(Path(__file__).resolve().parent.parent / 'runs')
 CREATE_NO_WINDOW = 0x08000000
 NATIVE_WINDOWS = sys.platform == 'win32'
@@ -47,6 +46,21 @@ class CancellationRequested(TimeoutError):
 
 class CliTerminationError(RuntimeError):
     pass
+
+
+def system_environment():
+    import ctypes
+    from ctypes import wintypes
+    get_root = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemWindowsDirectoryW
+    get_root.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+    get_root.restype = wintypes.UINT
+    buf = ctypes.create_unicode_buffer(32768)
+    length = get_root(buf, len(buf))
+    root = buf.value
+    if not 0 < length < len(buf) or not ntpath.splitdrive(root)[0] or not ntpath.isabs(root):
+        raise OSError("Could not resolve the Windows system directory")
+    return {'SystemRoot': root, 'WINDIR': root,
+            'PATH': ';'.join([ntpath.join(root, 'System32'), root, ntpath.join(root, 'System32', 'Wbem')])}
 
 
 def digest(data):
@@ -262,8 +276,7 @@ class OCIEnvironment:
         config.mkdir(mode=0o700)
         save(config / 'config.json', {'auths': {}, 'currentContext': 'default'})
         self.name = 'sky-v359-' + uuid.uuid4().hex
-        self.cli_env = {'SystemRoot': SYSTEM_ROOT, 'WINDIR': SYSTEM_ROOT,
-                        'PATH': SYSTEM_ROOT + r'\System32;' + SYSTEM_ROOT + r';' + SYSTEM_ROOT + r'\System32\Wbem',
+        self.cli_env = {**system_environment(),
                         'HOME': str(self.artifact_dir / 'home'), 'USERPROFILE': str(self.artifact_dir / 'home'),
                         'TEMP': str(self.artifact_dir / 'tmp'), 'TMP': str(self.artifact_dir / 'tmp'),
                         'DOCKER_CONFIG': str(config), 'DOCKER_HOST': DAEMON}

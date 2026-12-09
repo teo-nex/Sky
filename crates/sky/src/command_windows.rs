@@ -8,6 +8,7 @@ use crate::native_fs::Root;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{Read, Write};
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -43,6 +44,7 @@ struct ExtendedLimits {
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetSystemWindowsDirectoryW(buffer: *mut u16, size: u32) -> u32;
     fn CreateJobObjectW(sa: *const c_void, name: *const u16) -> *mut c_void;
     fn SetInformationJobObject(job: *mut c_void, class: u32, info: *const c_void, len: u32) -> i32;
     fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
@@ -50,6 +52,18 @@ unsafe extern "system" {
 }
 fn failed() -> String {
     COMMAND_FAILED.into()
+}
+fn system_windows_directory() -> Result<std::path::PathBuf, String> {
+    let mut buffer = vec![0u16; 32_768];
+    let len = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if len == 0 || len >= buffer.len() {
+        return Err(failed());
+    }
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len]));
+    if !path.is_absolute() {
+        return Err(failed());
+    }
+    Ok(path)
 }
 fn check(cancel: &AtomicBool, deadline: Deadline) -> Result<(), String> {
     if cancel.load(Ordering::Relaxed) {
@@ -202,12 +216,13 @@ pub fn execute_until(
     {
         return Err(failed());
     }
+    let system_root = system_windows_directory()?;
     let mut command = Command::new(&deployment.python);
     command
         .arg("-I").arg("-B").arg(&deployment.helper)
         .env_clear()
-        .env("SystemRoot", r"C:\Windows")
-        .env("WINDIR", r"C:\Windows")
+        .env("SystemRoot", &system_root)
+        .env("WINDIR", &system_root)
         .env("PATH", &paths.scratch)
         .env("HOME", &paths.scratch)
         .env("USERPROFILE", &paths.scratch)

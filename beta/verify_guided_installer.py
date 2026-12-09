@@ -12,6 +12,13 @@ import uuid
 from pathlib import Path
 
 
+def verify_versions(adapter, installed, source, adapter_output, core_output):
+    assert adapter == installed == source['adapter_version']
+    assert source['package_version_tag'] == 'v' + adapter
+    assert adapter_output.strip() == adapter
+    assert core_output.strip().endswith(' ' + source['native_version']), core_output
+
+
 def verify(archive, root, source_commit):
     root.mkdir()
     started = time.monotonic()
@@ -43,11 +50,8 @@ def verify(archive, root, source_commit):
     sky = installed['sky_command']
     manifest = json.loads((prefix / 'MANIFEST.json').read_bytes())
     version = manifest['version']
-    assert version == installed['version'] == source['adapter_version'] == source['native_version']
-    assert source['package_version_tag'] == 'v' + version
-    assert run([*sky, '--version']).strip() == version
     core = str(prefix / 'bin' / ('sky-core.exe' if os.name == 'nt' else 'sky-core'))
-    assert run([core, '--version']).strip().endswith(' ' + version)
+    verify_versions(version, installed['version'], source, run([*sky, '--version']), run([core, '--version']))
     assert run([core, '--build-profile']).strip() == 'sky::public-input-profile::beta::v1'
     assert '--check-model' in run([*sky, 'doctor', '--help'])
     subprocess.run([sys.executable, '-B', str(Path(__file__).with_name('test_beta.py')),
@@ -128,7 +132,7 @@ def verify(archive, root, source_commit):
         assert sample.read_bytes() == b'VALUE = 1\n'
         checked['codex_config' if mode == '1' else 'manual_stdio'] = 'verified'
     return {'archive': archive.name, 'archive_size_bytes': archive.stat().st_size,
-            'sha256': digest, 'source_commit': source_commit, 'version': version,
+            'sha256': digest, 'source_commit': source_commit, 'version': version, 'native_version': source['native_version'],
             'platform': sys.platform, 'installer_and_resume': 'verified',
             'mcp_handshake': 'verified', 'decline_and_restore': 'verified',
             'session_registration_and_preflight': 'verified',

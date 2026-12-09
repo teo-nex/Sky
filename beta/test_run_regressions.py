@@ -18,6 +18,33 @@ import prepare_image
 import sky
 
 
+class PackageRuntime(unittest.TestCase):
+    def test_adapter_and_native_versions_may_differ(self):
+        from verify_guided_installer import verify_versions
+        adapter, core = '0.1.0-beta.4.7', '0.1.0-beta.4.9'
+        source = {'adapter_version': adapter, 'native_version': core, 'package_version_tag': 'v' + adapter}
+        verify_versions(adapter, adapter, source, adapter, 'Sky ' + core)
+        with self.assertRaises(AssertionError):
+            verify_versions(adapter, adapter, source, adapter, 'Sky ' + adapter)
+
+    def test_windows_system_directory_is_resolved_from_the_os(self):
+        import ctypes
+        runtime = str(Path(__file__).with_name('runtime'))
+        with patch.object(sys, 'path', [runtime, *sys.path]):
+            import oci_windows
+
+        def get_root(buffer, size):
+            buffer.value = r'D:\WinSystem'
+            return len(buffer.value)
+
+        with patch.object(ctypes, 'WinDLL', create=True,
+                          return_value=SimpleNamespace(GetSystemWindowsDirectoryW=get_root)):
+            env = oci_windows.system_environment()
+        self.assertEqual(env['SystemRoot'], r'D:\WinSystem')
+        self.assertEqual(env['WINDIR'], env['SystemRoot'])
+        self.assertEqual(env['PATH'], r'D:\WinSystem\System32;D:\WinSystem;D:\WinSystem\System32\Wbem')
+
+
 class LegacyRuns(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

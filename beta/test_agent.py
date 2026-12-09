@@ -415,7 +415,9 @@ os._exit(41)
    descriptions={t['name']:t['description'] for t in agent.tools(feedback)}
    self.assertEqual({name for name,text in descriptions.items() if wait in text},expected)
    self.assertEqual({'sky_run','sky_run_plan'}.intersection(descriptions),expected)
-   for name in expected:self.assertIn('only on state SUCCEEDED',descriptions[name])
+   for name in expected:
+    self.assertIn('check isError',descriptions[name])
+    self.assertIn('require state SUCCEEDED',descriptions[name])
    self.assertEqual(len(descriptions),7)
  def test_tools_expose_no_authority_overrides(self):
   tools={t['name']:t['inputSchema'] for t in agent.tools()};self.assertEqual(len(tools),7)

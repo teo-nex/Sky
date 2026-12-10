@@ -16,6 +16,12 @@ Ask your agent to use Sky for a real task. Give it the files it may change and a
 
 Beta 4.9 preserves file ownership and access rules when applying reviewed changes, restores interrupted MCP delegations and records usage on streamed refusals. Container image preparation verifies the image before publishing its tag.
 
+## Skybench results for 4.9
+
+Pi + Sky 4.9 passed **47 of 49 attempts (95.9%)** across 19 tasks. Pi alone passed 49, Pi + Sky 4.8.9 passed 47, and both Codex controls passed 49. At the study's fixed API rates, Pi + Sky 4.9 cost **54.1–54.6% less than Pi alone** across all attempts, including failed attempts and worker calls. Cached input accounted for 56.2–62.2% of its input tokens.
+
+The original grader scored Pi + Sky 4.9 at 41/49. It rejected supported wording and citations in six answers. The corrected rules were applied to every client. Two fresh booking runs passed and are reported separately. [Study report (RU)](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.9/BENCHMARK.ru.md) · [Results and costs (JSON)](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.9/BENCHMARK.json)
+
 ## Skybench results for 4.8.9
 
 The four configurations ran the same 19 tasks on Linux, with 49 attempts each. Costs use fixed API rates and include unsuccessful attempts. Both Sky rows include the Sol 6.2 parent (`xhigh`) and Luna 6 worker (`high`). Both Codex profiles ran Sol 6.2 at `xhigh`.

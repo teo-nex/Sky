@@ -1,9 +1,22 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const stateHeader = "x-codex-turn-state";
 const maxSessions = 64;
 const ttl = 5 * 60 * 1000;
+
+// Name-based UUID in the RFC 9562 URL namespace. A credential-scoped name keeps
+// the provider key stable across restarts without sharing caller identifiers.
+const urlNamespace = Buffer.from("6ba7b8119dad11d180b400c04fd430c8", "hex");
+
+function cacheSessionId(endpoint, auth, session, model, callerKey) {
+  const name = createHmac("sha256", auth).update(JSON.stringify([session, model, callerKey])).digest("hex");
+  const bytes = createHash("sha1").update(urlNamespace).update(endpoint + "#sky-cache/" + name).digest();
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const id = bytes.toString("hex", 0, 16);
+  return [id.slice(0, 8), id.slice(8, 12), id.slice(12, 16), id.slice(16, 20), id.slice(20)].join("-");
+}
 
 function endpointFor(base) {
   const url = new URL(base);
@@ -69,13 +82,13 @@ export function wrapSkyFetch(original, base, allowedModel, prepare = body => bod
       return original(input, init);
     }
     body = prepare(body);
-    const scope = hash(JSON.stringify([hash(auth), session, body.model]));
+    const scope = cacheSessionId(endpoint, auth, session, body.model, body.prompt_cache_key ?? null);
     const now = Date.now();
     for (const [k,v] of sessions) if (v.until <= now) sessions.delete(k);
     let s = sessions.get(scope);
     if (!s) {
       if (sessions.size >= maxSessions) sessions.delete(sessions.keys().next().value);
-      s = { id: randomUUID(), epoch: 0 };
+      s = { epoch: 0 };
     }
     sessions.delete(scope);
     sessions.set(scope, s);
@@ -94,9 +107,9 @@ export function wrapSkyFetch(original, base, allowedModel, prepare = body => bod
     if (appended) headers.set(stateHeader, old.hint);
     headers.delete("session-id");
     headers.delete("x-session-id");
-    headers.set("session_id", s.id);
+    headers.set("session_id", scope);
     headers.delete("content-length");
-    const response = await original(input, { ...init, headers, body: JSON.stringify({ ...body, prompt_cache_key: s.id }) });
+    const response = await original(input, { ...init, headers, body: JSON.stringify({ ...body, prompt_cache_key: scope }) });
     // The provider may send its turn-scoped token only on the first response.
     const hint = appended ? old.hint : response.headers.get(stateHeader);
     const until = appended ? old.until : now + ttl;

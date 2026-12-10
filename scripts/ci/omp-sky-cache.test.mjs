@@ -93,3 +93,29 @@ test("passes through other routes, models, explicit continuations and caller hin
   assert.equal(otherRoute.body.prompt_cache_key, "thread");
   assert.throws(() => wrapSkyFetch(fetch, "https://example.org/v1", model));
 });
+
+test("keeps the cache key when the adapter restarts without restoring a turn hint", async () => {
+  const prior = await fixture().send([user]);
+  const resumed = await fixture().send([user, call, result]);
+  assert.match(resumed.body.prompt_cache_key, /^[a-f0-9]{8}-[a-f0-9]{4}-5[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.equal(resumed.body.prompt_cache_key, prior.body.prompt_cache_key);
+  assert.equal(resumed.headers.get("session_id"), prior.headers.get("session_id"));
+  assert(!resumed.headers.has("x-codex-turn-state"));
+});
+
+test("honors distinct caller cache keys within one harness session", async () => {
+  const f = fixture();
+  const a = await f.send([user], { prompt_cache_key: "project-a" });
+  const b = await f.send([user, call], { prompt_cache_key: "project-b" });
+  assert.notEqual(a.body.prompt_cache_key, b.body.prompt_cache_key);
+  assert(!b.headers.has("x-codex-turn-state"));
+});
+
+test("evicting a session drops the hint but preserves its cache key", async () => {
+  const f = fixture();
+  const first = await f.send([user]);
+  for (let i = 0; i < 64; i++) await f.send([user], {}, { session_id: "other-" + i });
+  const resumed = await f.send([user, call]);
+  assert.equal(resumed.body.prompt_cache_key, first.body.prompt_cache_key);
+  assert(!resumed.headers.has("x-codex-turn-state"));
+});

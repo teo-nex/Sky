@@ -888,6 +888,28 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
         ("content".to_string(), JsonValue::String(system_instructions.to_string())),
     ]);
 
+    let orig_list = match original_messages {
+        JsonValue::Array(arr) => arr.as_slice(),
+        _ => &[],
+    };
+
+    // A project run appends verification guidance to the literal task as its goal.
+    // Keep the user requirement once. Preserve all history for any other envelope.
+    const REQUIREMENT_REFERENCE: &str = "Fulfil the user requirement below.";
+    let mut history = orig_list;
+    let mut goal = draft.goal.clone();
+    if let ([requirement], [first, rest @ ..]) = (draft.requirements.as_slice(), orig_list)
+        && requirement.source == "user"
+        && requirement.text.len() > REQUIREMENT_REFERENCE.len()
+        && first.as_object().is_some_and(|fields| fields.len() == 2)
+        && first.get("role").and_then(JsonValue::as_str) == Some("user")
+        && first.get("content").and_then(JsonValue::as_str) == Some(&requirement.text)
+        && let Some(suffix) = draft.goal.strip_prefix(&requirement.text)
+        && (suffix.is_empty() || suffix.starts_with('\n'))
+    {
+        goal = format!("{REQUIREMENT_REFERENCE}{suffix}");
+        history = rest;
+    }
     let reqs_json: Vec<JsonValue> = draft
         .requirements
         .iter()
@@ -904,7 +926,7 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
         .collect();
 
     let task_data = JsonValue::Object(vec![
-        ("goal".to_string(), JsonValue::String(draft.goal.clone())),
+        ("goal".to_string(), JsonValue::String(goal)),
         (
             "context_summary".to_string(),
             JsonValue::String(draft.context.summary.clone()),
@@ -934,15 +956,10 @@ fn compile_briefing_messages(draft: &crate::sealed::Draft, original_messages: &J
         ("content".to_string(), JsonValue::String(user_task_content)),
     ]);
 
-    let orig_list = match original_messages {
-        JsonValue::Array(arr) => arr.as_slice(),
-        _ => &[],
-    };
-
     let mut out = Vec::with_capacity(2 + orig_list.len());
     out.push(system_msg);
     out.push(task_msg);
-    out.extend_from_slice(orig_list);
+    out.extend_from_slice(history);
 
     JsonValue::Array(out)
 }
@@ -2223,6 +2240,26 @@ mod selective_translation_regression {
             budgets: Budgets { model_calls: 16, tool_calls: 64, seconds: 210, context_chars: 128000 },
             raw_json: J::Null,
         }
+    }
+
+    #[test]
+    fn exact_user_brief_is_sent_once_and_followup_is_kept() {
+        let mut d = draft();
+        let task = "Preserve café and 🙂 exactly, including the final newline.";
+        d.goal = format!("{task}\nVerify the candidate.");
+        d.requirements[0].source = "user".into();
+        d.requirements[0].text = task.into();
+        let input = |text| J::Object(vec![("role".into(), J::String("user".into())), ("content".into(), J::String(String::from(text)))]);
+        let followup = input("Keep the log.");
+        let compiled = compile_briefing_messages(&d, &J::Array(vec![input(task), followup.clone()]), false, &Default::default());
+        let items = compiled.as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[2], followup);
+        let brief = items[1].get("content").unwrap().as_str().unwrap();
+        assert_eq!(brief.matches(task).count(), 1);
+        assert!(brief.contains("Verify the candidate."));
+        let other = compile_briefing_messages(&d, &J::Array(vec![input("Different request")]), false, &Default::default());
+        assert_eq!(other.as_array().unwrap()[2], input("Different request"));
     }
 
     #[test]

@@ -584,6 +584,8 @@ operator-only networked/build action, never a worker action.
 
 Install or start the local container engine. This may request OS permissions
 and network access; it is an explicit operator-only action.
+On Windows, exit 3010 (restart_required) means restart Windows and rerun
+prepare-engine. Only start polling Docker after exit 0 (wait_for_engine).
 "#,
         "verify-image" => r#"usage: sky-rs verify-image [-h] [--base DIR] --image TAG|sha256:ID
                           (--check COMMAND)...

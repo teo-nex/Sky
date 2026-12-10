@@ -6,14 +6,18 @@ use std::io::Write;
 use std::path::Path;
 #[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
-use std::process::{Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 fn run_step(program: &Path, args: &[&str]) -> Result<ExitStatus, String> {
-    let mut child = Command::new(program)
+    let child = Command::new(program)
         .args(args)
         .spawn()
         .map_err(|e| format!("Cannot start {}: {e}", program.display()))?;
+    wait_step(child)
+}
+
+fn wait_step(mut child: Child) -> Result<ExitStatus, String> {
     let end = Instant::now() + Duration::from_secs(600);
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -37,16 +41,61 @@ fn step(program: &Path, args: &[&str]) -> Result<(), String> {
     }
 }
 
-const ENGINE_READY: &str = "Wait for the local engine, then run setup with a pinned Linux image.";
+#[derive(Debug, PartialEq, Eq)]
+enum SetupOutcome {
+    WaitForEngine,
+    #[cfg(any(windows, test))]
+    RestartRequired,
+}
+
+impl SetupOutcome {
+    fn response(&self) -> (sky::json::JsonValue, i32) {
+        let (status, next, exit_code) = match self {
+            Self::WaitForEngine => (
+                "wait_for_engine",
+                "Wait for the local engine, then run setup with a pinned Linux image.",
+                0,
+            ),
+            #[cfg(any(windows, test))]
+            Self::RestartRequired => (
+                "restart_required",
+                "Restart Windows after enabling WSL2, then rerun engine setup.",
+                3010,
+            ),
+        };
+        (
+            super::util::obj(vec![
+                ("ok", sky::json::JsonValue::Bool(exit_code == 0)),
+                ("status", super::util::s(status)),
+                ("next", super::util::s(next)),
+            ]),
+            exit_code,
+        )
+    }
+}
+
+// WSL may return either the Win32 error or HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED).
+#[cfg(any(windows, test))]
+fn wsl_needs_install(code: Option<i32>) -> Result<bool, String> {
+    match code.map(|code| code as u32) {
+        Some(0) => Ok(false),
+        Some(code @ (5 | 0x8007_0005)) => Err(format!(
+            "wsl.exe --status: access denied (code {}). Check WSL access with your Windows administrator.",
+            code
+        )),
+        Some(_) => Ok(true),
+        None => Err("wsl.exe --status was interrupted".into()),
+    }
+}
 
 #[cfg(any(windows, test))]
-fn wsl_setup_next(code: Option<i32>) -> Result<&'static str, String> {
+fn wsl_setup_next(code: Option<i32>) -> Result<SetupOutcome, String> {
     match code {
-        Some(0 | 3010 | 1641) => {
-            Ok("Restart Windows after enabling WSL2, then rerun engine setup.")
-        }
-        Some(code) => Err(format!("WSL setup exited with code {code}")),
-        None => Err("WSL setup was interrupted".into()),
+        Some(0 | 3010 | 1641) => Ok(SetupOutcome::RestartRequired),
+        Some(code) => Err(format!(
+            "wsl.exe --install --no-distribution exited with code {code}"
+        )),
+        None => Err("wsl.exe --install --no-distribution was interrupted".into()),
     }
 }
 
@@ -146,7 +195,7 @@ fn active_apt_source(path: &Path, origin: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn prepare() -> Result<&'static str, String> {
+fn prepare() -> Result<SetupOutcome, String> {
     let sudo = Path::new("/usr/bin/sudo");
     if !Path::new("/usr/bin/docker").is_file() {
         let text =
@@ -238,11 +287,11 @@ fn prepare() -> Result<&'static str, String> {
     }
     step(sudo, &["/usr/bin/systemctl", "start", "docker"])?;
     // Group membership is a separate, root-equivalent grant. Never silently add the user.
-    Ok(ENGINE_READY)
+    Ok(SetupOutcome::WaitForEngine)
 }
 
 #[cfg(target_os = "macos")]
-fn prepare() -> Result<&'static str, String> {
+fn prepare() -> Result<SetupOutcome, String> {
     if !Path::new("/Applications/Docker.app").is_dir() {
         if std::env::consts::ARCH != "aarch64" {
             return Err("Pinned automatic installation requires Apple Silicon".into());
@@ -295,11 +344,11 @@ fn prepare() -> Result<&'static str, String> {
         Path::new("/usr/bin/open"),
         &["-a", "/Applications/Docker.app"],
     )?;
-    Ok(ENGINE_READY)
+    Ok(SetupOutcome::WaitForEngine)
 }
 
 #[cfg(windows)]
-fn prepare() -> Result<&'static str, String> {
+fn prepare() -> Result<SetupOutcome, String> {
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?);
     let app = local.join("Programs/DockerDesktop/Docker Desktop.exe");
     let global = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("Missing ProgramFiles")?)
@@ -310,16 +359,26 @@ fn prepare() -> Result<&'static str, String> {
         }
         let sys = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
             .join("System32");
-        if step(&sys.join("wsl.exe"), &["--status"]).is_err() {
+        let child = Command::new(sys.join("wsl.exe"))
+            .arg("--status")
+            .env("WSL_UTF8", "1")
+            .stdout(std::process::Stdio::from(std::io::stderr()))
+            .spawn()
+            .map_err(|e| format!("Cannot start wsl.exe --status: {e}"))?;
+        let probe = wait_step(child)?;
+        eprintln!("wsl.exe --status exited with {probe}");
+        if wsl_needs_install(probe.code())? {
+            eprintln!("Running wsl.exe --install --no-distribution with administrator approval.");
             let status = run_step(
                 &sys.join("WindowsPowerShell/v1.0/powershell.exe"),
                 &[
                     "-NoProfile",
                     "-NonInteractive",
                     "-Command",
-                    "$p=Start-Process (Join-Path $env:SystemRoot 'System32\\wsl.exe') -ArgumentList '--install','--no-distribution' -Verb RunAs -PassThru -Wait; exit $p.ExitCode",
+                    "$ErrorActionPreference='Stop'; $env:WSL_UTF8='1'; $p=Start-Process (Join-Path $env:SystemRoot 'System32\\wsl.exe') -ArgumentList '--install','--no-distribution' -Verb RunAs -PassThru -Wait; exit $p.ExitCode",
                 ],
             )?;
+            eprintln!("WSL install step exited with {status}");
             return wsl_setup_next(status.code());
         }
         let temp = super::util::TempDir::new()?;
@@ -335,22 +394,16 @@ fn prepare() -> Result<&'static str, String> {
     Command::new(if app.is_file() { app } else { global })
         .spawn()
         .map_err(|_| "Cannot start Docker Desktop")?;
-    Ok(ENGINE_READY)
+    Ok(SetupOutcome::WaitForEngine)
 }
 
 pub fn run(opts: &Opts) -> Result<i32, String> {
     if !opts.flag("install-engine") {
         return Err("Pass --install-engine to authorize Docker installation/start and OS permission prompts".into());
     }
-    let next = prepare()?;
-    println!(
-        "{}",
-        super::util::obj(vec![
-            ("ok", sky::json::JsonValue::Bool(true)),
-            ("next", super::util::s(next)),
-        ])
-    );
-    Ok(0)
+    let (response, exit_code) = prepare()?.response();
+    println!("{response}");
+    Ok(exit_code)
 }
 
 #[cfg(test)]
@@ -402,14 +455,36 @@ mod tests {
     }
 
     #[test]
-    fn wsl_reports_reboot_after_success_and_propagates_installation_errors() {
-        for code in [0, 3010, 1641] {
+    fn wsl_probe_stops_on_denied_access() {
+        assert_eq!(wsl_needs_install(Some(0)), Ok(false));
+        assert_eq!(wsl_needs_install(Some(1)), Ok(true));
+        for code in [5, 0x8007_0005u32 as i32] {
             assert!(
-                wsl_setup_next(Some(code))
-                    .unwrap()
-                    .contains("Restart Windows")
+                wsl_needs_install(Some(code))
+                    .unwrap_err()
+                    .contains("access denied")
             );
         }
+        assert!(wsl_needs_install(None).is_err());
+    }
+
+    #[test]
+    fn wsl_reports_reboot_after_success_and_propagates_installation_errors() {
+        for code in [0, 3010, 1641] {
+            let (response, exit_code) = wsl_setup_next(Some(code)).unwrap().response();
+            assert_eq!(exit_code, 3010);
+            assert_eq!(
+                response.get("status"),
+                Some(&super::super::util::s("restart_required"))
+            );
+            assert_eq!(response.get("ok"), Some(&sky::json::JsonValue::Bool(false)));
+        }
+        let (response, exit_code) = SetupOutcome::WaitForEngine.response();
+        assert_eq!(exit_code, 0);
+        assert_eq!(
+            response.get("status"),
+            Some(&super::super::util::s("wait_for_engine"))
+        );
         assert!(wsl_setup_next(Some(1603)).unwrap_err().contains("1603"));
         assert!(wsl_setup_next(None).is_err());
     }

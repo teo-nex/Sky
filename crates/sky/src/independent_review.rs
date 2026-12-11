@@ -234,6 +234,7 @@ impl Review {
 
 
 impl Review {
+    #[cfg(all(test, unix))]
     pub(crate) fn run_native(
         producer: &Prepared,
         package: &Package,
@@ -327,18 +328,6 @@ impl Review {
         Ok(review)
     }
 
-    pub(crate) fn accept_again_native(
-        &self,
-        producer: &Prepared,
-        package: &Package,
-        executor: &mut crate::worker_tools::ProtectedNativeChecks,
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<Vec<CheckReceipt>, String> {
-        self.verify(producer, package)?;
-        let new_receipts = Self::repeat_native(&self.clone, self.revision(), executor, cancel)?;
-        self.verify(producer, package)?;
-        Ok(new_receipts)
-    }
 
     pub(crate) fn accept_verified_native(
         &self,

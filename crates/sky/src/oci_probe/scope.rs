@@ -29,13 +29,7 @@ impl NativeCreatedScopeBinding {
         &self.cid
     }
 
-    pub(crate) fn cgroup_path(&self) -> &str {
-        &self.cgroup_path
-    }
 
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
 }
 
 pub(crate) struct NativeCreatedCleanupPreflight {
@@ -43,11 +37,6 @@ pub(crate) struct NativeCreatedCleanupPreflight {
     cgroup_target: String,
 }
 
-impl NativeCreatedCleanupPreflight {
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
-}
 
 pub(super) fn compute_boundary_digest(
     home: &std::path::Path,

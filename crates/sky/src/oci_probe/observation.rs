@@ -25,9 +25,6 @@ impl NativeCommandObservation {
         &self.errors
     }
 
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
 }
 
 pub(crate) struct NativeEntryObservation {
@@ -59,9 +56,6 @@ impl NativeEntryObservation {
         self.error
     }
 
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
 }
 
 pub(crate) struct NativeSupervisorObservation {
@@ -73,9 +67,6 @@ impl NativeSupervisorObservation {
         &self.entries
     }
 
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
 }
 
 fn native_observation_slots<'borrow, 'root>(

@@ -894,7 +894,6 @@ fn model_cli_prepare(
 } // END SKY MODEL INPUT PREPARATION
 // BEGIN SKY MODEL CLI OUTPUT
 const OUTPUT_LIMIT: &str = "OUTPUT_LIMIT";
-const INVALID_OUTPUT: &str = "INVALID_OUTPUT";
 
 fn output_escaped_str_len(s: &str, remaining: usize) -> Result<usize, &'static str> {
     sky::json::escaped_len(s, remaining).ok_or(OUTPUT_LIMIT)
@@ -921,17 +920,6 @@ fn output_u64_len(mut val: u64) -> usize {
     len
 }
 
-fn output_usize_len(mut val: usize) -> usize {
-    if val == 0 {
-        return 1;
-    }
-    let mut len = 0;
-    while val > 0 {
-        len += 1;
-        val /= 10;
-    }
-    len
-}
 
 fn prescan_outcome(
     outcome: &sky::model_loop::Outcome,

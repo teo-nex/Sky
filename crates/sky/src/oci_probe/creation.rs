@@ -17,15 +17,6 @@ pub(crate) struct NativeCreationIntent {
     source_inode: u64,
 }
 
-impl NativeCreationIntent {
-    pub(crate) fn filename(&self) -> &str {
-        &self.filename
-    }
-
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
-}
 
 pub(crate) fn native_creation_intent_write(
     journal: &crate::native_fs::Root,
@@ -422,15 +413,6 @@ pub(crate) struct NativeCreationAttempt {
     source_inode: u64,
 }
 
-impl NativeCreationAttempt {
-    pub(crate) fn filename(&self) -> &str {
-        &self.filename
-    }
-
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
-}
 
 fn validate_creation_inputs(
     journal: &crate::native_fs::Root,

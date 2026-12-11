@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::artifacts::Package;
 use crate::contract::validate_path_syntax;
@@ -36,7 +36,6 @@ impl Row {
 
 #[derive(Debug)]
 struct ParentPin {
-    relative: String,
     root: Root,
 }
 
@@ -187,7 +186,6 @@ impl Plan {
                     let pin_root = Root::open(&abs_path)?;
                     pin_root.verify_visible_root()?;
                     parents.push(ParentPin {
-                        relative: rel.clone(),
                         root: pin_root,
                     });
                 }

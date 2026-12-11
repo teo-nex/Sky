@@ -460,7 +460,6 @@ fn compute_canonical_len(
     }
 }
 type PRJValue = crate::json::JsonValue;
-type PRJField<'a> = &'a [(String, PRJValue)];
 fn pr_is_hex_lower(b: u8) -> bool {
     b.is_ascii_digit() || (b >= b'a' && b <= b'f')
 }

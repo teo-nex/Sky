@@ -233,16 +233,6 @@ impl<'supervisor,'roots> Tools<'supervisor,'roots> {
         Ok(pkg)
     }
 
-    fn check_deadline_and_cancel(&mut self, cancel: &AtomicBool) -> Option<&'static str> {
-        if cancel.load(Ordering::Relaxed) {
-            return Some(CANCELLED);
-        }
-        if Instant::now() >= self.execution_deadline() {
-            self.session.gate.close();
-            return Some(BUDGET_EXHAUSTED);
-        }
-        None
-    }
 
     pub fn dispatch(&mut self, line: &str, cancel: &AtomicBool) -> JsonValue {
         self.dispatch_with_read_limit(line, cancel, crate::tool_text::MAX_CHAR_CAP)

@@ -538,33 +538,12 @@ impl NativeCommandResult {
         &self.command
     }
 
-    pub(crate) fn effective_argv(&self) -> &[String] {
-        &self.effective_argv
-    }
 
-    pub(crate) fn revision(&self) -> &str {
-        &self.revision
-    }
 
-    pub(crate) fn contract_digest(&self) -> &str {
-        &self.contract_digest
-    }
 
-    pub(crate) fn operator_sha256(&self) -> &str {
-        &self.operator_sha256
-    }
 
-    pub(crate) fn id(&self) -> &str {
-        &self.id
-    }
 
-    pub(crate) fn capability(&self) -> &'static str {
-        "native-rootless-oci"
-    }
 
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
 }
 
 enum TargetSelector {

@@ -44,7 +44,7 @@ fn check_arguments_bounded(
         }
 
         let mut pending = 1usize;
-        let mut total_estimated = visited_nodes
+        let total_estimated = visited_nodes
             .checked_add(pending)
             .ok_or(INVALID_TURN)?;
         if total_estimated > MAX_ARG_NODES_TOTAL {

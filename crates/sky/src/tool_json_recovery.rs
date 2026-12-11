@@ -106,6 +106,7 @@ mod tests {
 }
 
 impl RejectedTurn {
+    #[cfg(feature="study-json-recovery")]
     pub(crate) fn from_wire(assistant: J, usage: J, tools: &J) -> Option<Self> {
         Self::from_wire_kind(assistant, usage, tools, false)
     }
@@ -115,6 +116,7 @@ impl RejectedTurn {
         Self::from_wire_kind(assistant, usage, tools, true)
     }
 
+    #[cfg(feature="study-json-recovery")]
     fn from_wire_kind(assistant: J, usage: J, tools: &J, misplaced_completion: bool) -> Option<Self> {
         let schema = tools.as_array()?;
         for key in ["prompt_tokens", "completion_tokens", "total_tokens"] {

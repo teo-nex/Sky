@@ -263,7 +263,7 @@ fn configure(raw: &[u8]) -> Option<(UiHostConfig, Box<dyn UiEngine>)> {
         Err(_) => return None,
     };
 
-    let mut backend = match MacComputerBackend::new(MacComputerConfig {
+    let backend = match MacComputerBackend::new(MacComputerConfig {
         pid: pid as u32,
         executable: executable.to_string(),
         start_seconds,

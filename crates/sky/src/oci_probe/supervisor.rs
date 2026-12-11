@@ -15,17 +15,11 @@ pub(crate) struct NativePendingChildSettlement {
 }
 
 impl NativePendingChildSettlement {
-    pub(crate) fn child_pid(&self) -> u32 {
-        self.child_pid
-    }
 
     pub(crate) fn child_reaped(&self) -> bool {
         self.child_reaped
     }
 
-    pub(crate) fn exit_code(&self) -> Option<i32> {
-        self.exit_code
-    }
 
     pub(crate) fn signals_before_reap(&self) -> u32 {
         self.signals_before_reap
@@ -39,9 +33,6 @@ impl NativePendingChildSettlement {
         self.error
     }
 
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
 }
 
 pub(crate) fn native_pending_child_settle(
@@ -175,25 +166,9 @@ impl<'root> NativeManagedCommand<'root> {
         self.quarantined
     }
 
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
 
-    pub(crate) fn local_attempted(&self) -> &[bool; NATIVE_OBSERVATION_SETTLEMENT_SLOTS] {
-        &self.local_attempted
-    }
 
-    pub(crate) fn local_settlements(
-        &self,
-    ) -> &[Option<NativePendingChildSettlement>; NATIVE_OBSERVATION_SETTLEMENT_SLOTS] {
-        &self.local_settlements
-    }
 
-    pub(crate) fn local_errors(
-        &self,
-    ) -> &[Option<&'static str>; NATIVE_OBSERVATION_SETTLEMENT_SLOTS] {
-        &self.local_errors
-    }
 
     pub(crate) fn settle_local_children(
         &mut self,
@@ -426,9 +401,6 @@ impl<'root> NativeCommandEntry<'root> {
         self.error
     }
 
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
 }
 
 pub(crate) struct NativeCommandSupervisor<'root> {
@@ -523,9 +495,6 @@ impl<'root> NativeCommandSupervisor<'root> {
         false
     }
 
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
 
     pub(crate) fn run_selected(
         &mut self,

@@ -132,7 +132,7 @@ pub(crate) fn prepare(
     }
 
     // 3. Allocate fresh selected private clone via Prepared::open
-    let mut clone = Prepared::open(
+    let clone = Prepared::open(
         producer.source_project(),
         producer.sealed(),
         producer.policy(),

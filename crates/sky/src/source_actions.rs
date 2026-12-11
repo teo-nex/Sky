@@ -10,7 +10,6 @@ pub(crate) struct Outcome {
 status: String,
 rollback: String,
 error: Option<String>,
-revision: String,
 applied_paths: Vec<String>,
 compensated_paths: Vec<String>,
 indeterminate_paths: Vec<String>,
@@ -24,9 +23,6 @@ pub(crate) fn rollback(&self) -> &str {
 }
 pub(crate) fn error(&self) -> Option<&str> {
 self.error.as_deref()
-}
-pub(crate) fn revision(&self) -> &str {
-&self.revision
 }
 pub(crate) fn applied_paths(&self) -> &[String] {
 &self.applied_paths
@@ -86,13 +82,11 @@ Self::Deleted { path, .. } => path,
 }
 }
 pub(crate) fn execute(producer: &mut Prepared, plan: &mut Plan) -> Outcome {
-let revision = plan.revision().to_string();
 if let Err(e) = plan.verify_current(producer) {
 return Outcome {
 status: "failed".to_string(),
 rollback: "not-needed".to_string(),
 error: Some(e),
-revision,
 applied_paths: Vec::new(),
 compensated_paths: Vec::new(),
 indeterminate_paths: Vec::new(),
@@ -104,7 +98,6 @@ return Outcome {
 status: "applied".to_string(),
 rollback: "not-needed".to_string(),
 error: None,
-revision,
 applied_paths: Vec::new(),
 compensated_paths: Vec::new(),
 indeterminate_paths: Vec::new(),
@@ -122,13 +115,13 @@ for row in &rows {
             Ok(metadata)
         }) {
             Ok(metadata) => { deletion_metadata.insert(row.path().to_owned(), metadata); }
-            Err(error) => return compensate_and_fail(producer, plan, &revision, successful_actions, None, error),
+            Err(error) => return compensate_and_fail(producer, plan, successful_actions, None, error),
         }
     }
 }
 for row in rows {
 if let Err(e) = plan.verify_current(producer) {
-return compensate_and_fail(producer, plan, &revision, successful_actions, None, e);
+return compensate_and_fail(producer, plan, successful_actions, None, e);
 }
 let delete_attrs = deletion_metadata.remove(row.path());
 producer.ready = false;
@@ -139,7 +132,6 @@ Err(e) => {
 return compensate_and_fail(
 producer,
 plan,
-&revision,
 successful_actions,
 Some(row),
 e,
@@ -167,17 +159,16 @@ _ => unreachable!(),
 successful_actions.push(action);
 applied_paths.push(row.path().to_string());
 if let Err(e) = plan.record(producer, row.path(), own_snap) {
-return compensate_and_fail(producer, plan, &revision, successful_actions, None, e);
+return compensate_and_fail(producer, plan, successful_actions, None, e);
 }
 }
 if let Err(e) = plan.verify_current(producer) {
-return compensate_and_fail(producer, plan, &revision, successful_actions, None, e);
+return compensate_and_fail(producer, plan, successful_actions, None, e);
 }
 Outcome {
 status: "applied".to_string(),
 rollback: "not-needed".to_string(),
 error: None,
-revision,
 applied_paths,
 compensated_paths: Vec::new(),
 indeterminate_paths: Vec::new(),
@@ -186,7 +177,6 @@ indeterminate_paths: Vec::new(),
 fn compensate_and_fail(
 producer: &Prepared,
 plan: &Plan,
-revision: &str,
 mut successful_actions: Vec<AppliedAction>,
 failed_row: Option<Row>,
 error_msg: String,
@@ -379,7 +369,6 @@ Outcome {
 status: "failed".to_string(),
 rollback: rollback.to_string(),
 error: Some(error_msg),
-revision: revision.to_string(),
 applied_paths,
 compensated_paths,
 indeterminate_paths,

@@ -367,8 +367,14 @@ fn resolve_before(host: &str, port: u16, deadline: Instant) -> Result<Vec<std::n
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
     time_left(deadline).map_err(|e| io_failure(e, "DNS lookup"))?;
-    RESOLVING.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < 16).then_some(n + 1))
-        .map_err(|_| "DNS resolver is busy")?;
+    let mut active = RESOLVING.load(Ordering::Acquire);
+    loop {
+        if active >= 16 { return Err("DNS resolver is busy".into()); }
+        match RESOLVING.compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(actual) => active = actual,
+        }
+    }
     let (tx, rx) = sync_channel(1);
     let host = host.to_owned();
     if std::thread::Builder::new().name("sky-dns".into()).spawn(move || {

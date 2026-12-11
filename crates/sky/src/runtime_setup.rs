@@ -2,9 +2,7 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use std::fs::{File, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
@@ -278,11 +276,6 @@ fn is_empty_dir(p: &Path) -> Result<bool, &'static str> {
     Ok(rd.next().is_none())
 }
 
-fn is_empty_file(p: &Path) -> Result<bool, &'static str> {
-    let meta = get_file_metadata(p)?;
-    use std::os::unix::fs::MetadataExt;
-    Ok(meta.len() == 0 && meta.is_file())
-}
 
 fn generate_nonce_seed() -> Result<String, &'static str> {
     use std::io::Read;
@@ -428,10 +421,7 @@ pub fn run(cli_args: &[String]) -> i32 {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => return emit_failure("INVALID_PATH"),
     };
-    let journal_parent = match journal_path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => return emit_failure("INVALID_PATH"),
-    };
+    if journal_path.parent().is_none_or(|p| p.as_os_str().is_empty()) { return emit_failure("INVALID_PATH"); }
 
     if stage_path == home_path
         || stage_path == journal_path
@@ -541,10 +531,7 @@ pub fn run(cli_args: &[String]) -> i32 {
             Some(a) if a.len() == 1 => a,
             _ => return emit_failure("CONFIG_MISMATCH"),
         };
-        let mount_obj = match mounts_arr[0].as_object() {
-            Some(o) => o,
-            _ => return emit_failure("CONFIG_MISMATCH"),
-        };
+        if mounts_arr[0].as_object().is_none() { return emit_failure("CONFIG_MISMATCH"); }
 
         let source = match mounts_arr[0].get("Source").and_then(|v| v.as_str()) {
             Some(s) => s,

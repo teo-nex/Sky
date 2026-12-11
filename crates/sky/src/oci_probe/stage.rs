@@ -645,21 +645,9 @@ pub(crate) fn native_stage_prepare<'a>(
 }
 
 impl NativeStageSnapshot<'_> {
-    pub(crate) fn work_path(&self) -> &Path {
-        &self.work_root.path
-    }
 
-    pub(crate) fn run_path(&self) -> &Path {
-        &self.run_root.path
-    }
 
-    pub(crate) fn content_digest(&self) -> &str {
-        &self.content_digest
-    }
 
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
-    }
 
     pub(crate) fn verify_current(
         &self,
@@ -820,26 +808,14 @@ pub(crate) struct NativeStagedRunCapture<'a> {
 }
 
 impl<'a> NativeStagedRunCapture<'a> {
-    pub(crate) fn stage(&self) -> &NativeStageSnapshot<'a> {
-        &self.stage
-    }
     pub(crate) fn boot(&self) -> Option<&Capture> {
         self.boot.as_ref()
-    }
-    pub(crate) fn intent(&self) -> Option<&NativeCreationIntent> {
-        self.intent.as_ref()
-    }
-    pub(crate) fn attempt_record(&self) -> Option<&crate::native_fs::FileSnapshot> {
-        self.attempt_record.as_ref()
     }
     pub(crate) fn task(&self) -> Option<&NativeCreationTaskCapture> {
         self.task.as_ref()
     }
     pub(crate) fn error(&self) -> Option<&'static str> {
         self.error
-    }
-    pub(crate) fn execution_authority(&self) -> bool {
-        false
     }
 }
 

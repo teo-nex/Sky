@@ -1,6 +1,8 @@
 //! Offline regressions: actual session bytes, freshness, custody and history.
 use sky::{envelope, json::{self, JsonValue as J}, sealed, worker_tools::Tools, workspace::Prepared,
-    stream_turn::ToolCall, model_tool_result, model_history};
+    stream_turn::ToolCall, model_history};
+#[cfg(feature="study-atomic-edits")]
+use sky::model_tool_result;
 use std::{fs, path::PathBuf, sync::atomic::{AtomicBool, AtomicU64, Ordering}};
 static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Fixture { source: PathBuf, session: Tools<'static,'static>, next: u64 }

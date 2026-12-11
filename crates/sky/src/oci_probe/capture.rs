@@ -87,7 +87,7 @@ fn collect_child_with_max_timeout(
         let mut cleanup_deadline: Option<std::time::Instant> = None;
         let mut uncertain_ownership = false;
 
-        let mut poll_exit = |hc: &mut Option<std::process::Child>,
+        let poll_exit = |hc: &mut Option<std::process::Child>,
                              cr: &mut bool,
                              ec: &mut Option<i32>,
                              uo: &mut bool,
@@ -115,7 +115,7 @@ fn collect_child_with_max_timeout(
             }
         };
 
-        let mut kill_if_needed = |hc: &mut Option<std::process::Child>,
+        let kill_if_needed = |hc: &mut Option<std::process::Child>,
                                   cr: &mut bool,
                                   ec: &mut Option<i32>,
                                   uo: &mut bool,
@@ -342,27 +342,6 @@ fn collect_child_with_max_timeout(
             scope_cleanup_verified: false,
         }
     }
-}
-/// Native owned stdin-gate mechanics for gated child execution.
-///
-/// LIMITATION AND CALLER DUTY:
-/// `before_release` is a TRUSTED, independently reviewed, bounded, non-panicking
-/// native host barrier callback. This function cannot forcibly time-bound arbitrary
-/// Rust callbacks or interrupt them if they block indefinitely. The caller holds
-/// strict responsibility to ensure `before_release` completes within bounded time
-/// and does not panic or leak execution control.
-/// Ordinary-budget gated entry point; 55s cap.
-pub(crate) fn collect_gated_child<F>(
-    child: std::process::Child,
-    timeout: std::time::Duration,
-    nonce: &str,
-    cancel: &std::sync::atomic::AtomicBool,
-    before_release: F,
-) -> GateCapture
-where
-    F: FnOnce() -> Result<(), &'static str>,
-{
-    collect_gated_child_with_max_timeout(child, timeout, nonce, cancel, before_release, PROBE_LIMIT)
 }
 
 /// Extended-budget gated entry point; 3600s cap.

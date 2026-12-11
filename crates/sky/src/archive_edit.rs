@@ -1,7 +1,7 @@
 // Sky by NEXCORE · Created by Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::json::{self, JsonValue};
+use crate::json;
 use crate::patch_text::{ERR_SIZE_LIMIT, MAX_BYTES};
 use crate::session::{DENIED, FILE_NOT_FOUND, INTEGRITY_ERROR, INVALID_ARGUMENTS, Session};
 use std::collections::BTreeSet;

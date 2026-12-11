@@ -49,7 +49,6 @@ pub struct Decoder {
     body_limit: usize,
     chunk_state: ChunkState,
     chunk_rem: usize,
-    chunk_ext_buf: Vec<u8>,
     error: Option<String>,
 }
 
@@ -72,7 +71,6 @@ impl Decoder {
             body_limit,
             chunk_state: ChunkState::Size,
             chunk_rem: 0,
-            chunk_ext_buf: Vec::new(),
             error: None,
         }
     }

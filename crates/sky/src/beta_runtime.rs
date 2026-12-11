@@ -8,7 +8,9 @@ impl Runtime {
         #[cfg(all(test, target_os = "macos"))]
         if let Some(runtime) = testing::active() { runtime.verify()?; return Ok(runtime); }
         let exe=std::env::current_exe().map_err(|_| "BETA_EXECUTABLE_PATH")?;
-        let mut base=exe.parent().and_then(|p|p.parent()).ok_or("BETA_INSTALL_PATH")?.to_path_buf();
+        let base=exe.parent().and_then(|p|p.parent()).ok_or("BETA_INSTALL_PATH")?.to_path_buf();
+        #[cfg(target_os="windows")]
+        let mut base=base;
         #[cfg(target_os="windows")]
         { let s=base.to_str().ok_or("BETA_INSTALL_PATH")?; if let Some(v)=s.strip_prefix(r"\\?\") {base=PathBuf::from(v);} }
         let root=Root::open(&base.join("runtime"))?;

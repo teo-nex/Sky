@@ -44,7 +44,8 @@ jobs:
           python -B ../scripts/ci/release_paths.py verify --binary "$BINARY" "$archive"
           smoke="$RUNNER_TEMP/sky-native-smoke"
           mkdir "$smoke"
-          tar -xzf "$archive" -C "$smoke"
+          # Git Bash tar cannot reliably resolve the Windows drive in RUNNER_TEMP.
+          python -B -m tarfile -e "$archive" "$smoke"
           "$smoke/$BINARY" install --prefix "$smoke/installed" --sha256 "$(cut -d ' ' -f 1 SHA256SUMS)"
           "$smoke/installed/bin/$BINARY" verify --base "$smoke/installed"
           "$smoke/installed/bin/$BINARY" --version | python -c 'import json, os, sys; assert json.load(sys.stdin)["source_commit"] == os.environ["GITHUB_SHA"]'

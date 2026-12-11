@@ -1,0 +1,208 @@
+// Sky by NEXCORE · Created by Teo
+// Copyright (c) 2026 Teo
+// SPDX-License-Identifier: MPL-2.0
+
+//! Retry only recoverable turns. All attempts spend the original turn budget.
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Corrections {
+    json: usize,
+    invalid: usize,
+    incomplete: usize,
+    report_requests: Option<u8>,
+    pub(super) readonly_turn: Option<usize>,
+}
+
+impl Corrections {
+    pub(super) fn reserve_report_request(&mut self) -> Result<(), String> {
+        if let Some(left) = &mut self.report_requests {
+            *left = left.checked_sub(1).ok_or("INCOMPLETE_SUBMISSION")?;
+        }
+        Ok(())
+    }
+}
+
+impl Session<'_> {
+    pub(super) fn reject_batch(&mut self, turn: &one_turn::Outcome) -> Step {
+        let record = turn.rejected_tool_turn.as_ref().ok_or(PROTOCOL_ERROR)?;
+        self.used_calls = self.used_calls.saturating_add(record.call_count());
+        if self.corrections.json >= crate::tool_json_recovery::MAX_CORRECTIONS {
+            return Err(record.limit_code().into());
+        }
+        self.require_next_turn(self.turns.len() + 1)?;
+        if self.limits.max_tool_calls != usize::MAX && self.used_calls >= self.limits.max_tool_calls
+        {
+            return Err("TOOL_BUDGET_EXCEEDED".into());
+        }
+        self.messages =
+            append_rejected_json(&self.messages, record, self.limits.max_context_bytes)?;
+        self.corrections.json += 1;
+        Ok(Next::Retry)
+    }
+
+    pub(super) fn on_text(&mut self, turn: &one_turn::Outcome) -> Step {
+        let (reminder, limit) = match self.submission {
+            Submission::Optional => return Ok(Next::Complete),
+            Submission::Parent(_) => (PARENT_REMINDER, 2),
+            Submission::WorkspaceReport => (REPORT_REMINDER, 1),
+        };
+        if self.corrections.incomplete >= limit {
+            return Err("INCOMPLETE_SUBMISSION".into());
+        }
+        self.require_next_turn(self.turns.len() + 1)?;
+        self.messages = incomplete_completion(
+            &self.messages,
+            turn,
+            self.limits.max_context_bytes,
+            reminder,
+        )?;
+        if matches!(self.submission, Submission::WorkspaceReport) {
+            self.corrections.report_requests = Some(2);
+        }
+        self.corrections.incomplete += 1;
+        Ok(Next::Retry)
+    }
+
+    pub(super) fn correct_invalid(&mut self, previous: &one_turn::Outcome, error: &str) -> Step {
+        if self.corrections.invalid >= 2
+            || !previous.tool_calls.is_empty()
+            || !previous.tool_results.is_empty()
+        {
+            return Err(error.into());
+        }
+        let is_output_limit = match (error, previous.finish_reason.as_deref()) {
+            (INVALID_TURN, Some("tool_calls")) => false,
+            (OUTPUT_LIMIT, Some("length")) => true,
+            _ => return Err(error.into()),
+        };
+        self.require_next_turn(self.turns.len() + 1)?;
+        let feedback_text = if is_output_limit {
+            "The previous response exhausted the output budget before completing, and no tools were run. Continue from the committed state with a concise valid tool call. When the task is done, submit the current revision with code_verify complete:true."
+        } else {
+            "The previous tool-call turn was rejected before any tools ran. Return a valid call to an advertised tool using its exact schema. When the task is done, submit the current revision with code_verify complete:true."
+        };
+        let feedback_msg = JsonValue::Object(vec![
+            ("role".to_string(), JsonValue::String("user".to_string())),
+            (
+                "content".to_string(),
+                JsonValue::String(feedback_text.to_string()),
+            ),
+        ]);
+
+        // Build the optional truncated-turn partial without touching
+        // committed; error paths below still return it unmodified.
+        let partial_msg = if is_output_limit {
+            let mut partial = vec![
+                ("role".into(), JsonValue::String("assistant".into())),
+                (
+                    "content".into(),
+                    if previous.content.as_deref().is_none_or(str::is_empty)
+                        && previous
+                            .reasoning_content
+                            .as_deref()
+                            .is_some_and(|s| !s.is_empty())
+                    {
+                        JsonValue::Null
+                    } else {
+                        JsonValue::String(previous.content.clone().unwrap_or_default())
+                    },
+                ),
+            ];
+            if let Some(reasoning) = &previous.reasoning_content {
+                partial.push((
+                    "reasoning_content".into(),
+                    JsonValue::String(committed_reasoning(reasoning).into_owned()),
+                ));
+            }
+            Some(JsonValue::Object(partial))
+        } else {
+            None
+        };
+
+        self.append_feedback(partial_msg, feedback_msg)?;
+        self.corrections.invalid += 1;
+        Ok(Next::Retry)
+    }
+
+    // Validate both additions before changing the transcript. A rejected
+    // correction must leave committed messages byte-for-byte unchanged.
+    pub(super) fn append_feedback(
+        &mut self,
+        partial: Option<JsonValue>,
+        feedback: JsonValue,
+    ) -> Result<(), String> {
+        let budget = self.limits.max_context_bytes;
+        let (used, count) = correction_committed_len(&self.messages, partial.as_ref(), budget)?;
+        let needed = canonical_json_len(&feedback, 0, budget)?;
+        used.checked_add(usize::from(count > 0))
+            .and_then(|n| n.checked_add(needed))
+            .filter(|&n| n <= budget)
+            .ok_or(CONTEXT_LIMIT)?;
+        let JsonValue::Array(messages) = &mut self.messages else {
+            return Err(PROTOCOL_ERROR.into());
+        };
+        messages.extend(partial);
+        messages.push(feedback);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_retries_stop_exactly_at_the_limit() {
+        let mut state = Corrections {
+            report_requests: Some(2),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            state.reserve_report_request().unwrap();
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                state.reserve_report_request().unwrap_err(),
+                "INCOMPLETE_SUBMISSION"
+            );
+        }
+    }
+
+    #[test]
+    fn feedback_is_atomic_at_utf8_byte_boundary() {
+        let original = JsonValue::Array(vec![JsonValue::Null]);
+        let partial = JsonValue::String("я".into());
+        let feedback = JsonValue::String("retry".into());
+        let bytes = r#"[null,"я","retry"]"#.len();
+        let mut session = Session {
+            limits: Limits {
+                max_turns: 2,
+                max_tool_calls: 1,
+                max_context_bytes: bytes - 1,
+            },
+            submission: Submission::Optional,
+            messages: original.clone(),
+            turns: vec![],
+            used_calls: 0,
+            notice: BudgetNotices::default(),
+            corrections: Corrections::default(),
+            review_round: 0,
+        };
+        assert_eq!(
+            session
+                .append_feedback(Some(partial.clone()), feedback.clone())
+                .unwrap_err(),
+            CONTEXT_LIMIT
+        );
+        assert_eq!(session.messages, original);
+        session.limits.max_context_bytes = bytes;
+        session
+            .append_feedback(Some(partial.clone()), feedback.clone())
+            .unwrap();
+        assert_eq!(
+            session.messages,
+            JsonValue::Array(vec![JsonValue::Null, partial, feedback])
+        );
+    }
+}

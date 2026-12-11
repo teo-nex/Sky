@@ -1174,6 +1174,8 @@ pub fn validate_resume_arguments(
     }
 }
 
+mod rejected;
+
 pub fn validate_resume(
     messages: &JsonValue,
     max_bytes: usize,
@@ -1286,29 +1288,15 @@ pub fn validate_resume(
                     }
 
                     // Keep a rejected call in history so its arguments can be corrected.
-                    if matches!(fn_name, "code_write" | "code_compute")
-                        || (cfg!(feature = "study-atomic-edits") && fn_name == "code_change") {
-                        if let Some(res_msg) = arr.get(i + 1 + call_idx) {
-                            if res_msg.get("role").and_then(JsonValue::as_str) == Some("tool")
-                                && res_msg.get("tool_call_id").and_then(JsonValue::as_str) == Some(tc_id)
-                            {
-                                if let (Ok(arguments), Some(content)) = (
-                                    crate::json::parse(fn_args), res_msg.get("content").and_then(JsonValue::as_str))
-                                {
-                                    if let (Some(fields), Ok(result)) = (arguments.as_object(), crate::json::parse(content)) {
-                                        let call = crate::stream_turn::ToolCall { index: call_idx as u64,
-                                            id: tc_id.to_string(), name: fn_name.to_string(), arguments: arguments.clone() };
-                                        rejected_valid = crate::json::stringify(&arguments) == fn_args
-                                            && fields.windows(2).all(|pair| pair[0].0 < pair[1].0)
-                                            && crate::json::stringify(&result) == content
-                                            && result.get("ok") == Some(&JsonValue::Bool(false))
-                                            && result.get("code").and_then(JsonValue::as_str) == Some("INVALID_ARGUMENTS")
-                                            && crate::model_tool_result::ph_public_result(&call, &result, &[], max_bytes).is_ok();
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    rejected_valid = rejected_valid
+                        || rejected::rejected_call_kept(
+                            fn_name,
+                            fn_args,
+                            tc_id,
+                            call_idx,
+                            arr.get(i + 1 + call_idx),
+                            max_bytes,
+                        );
                     if !rejected_valid {
                         validate_resume_arguments(fn_name, fn_args, max_bytes)?;
                     }

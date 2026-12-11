@@ -498,7 +498,7 @@ pub(crate) fn tools(schema: &J, messages: &J) -> J {
     let Some(all) = schema.as_array() else {
         return schema.clone();
     };
-    let optional = ["code_search", "code_compute", "code_run", "code_browser", "code_computer"];
+    let optional = crate::tool_prefix::OPTIONAL;
     let available: Vec<String> = all
         .iter()
         .filter_map(|tool| {
@@ -509,7 +509,7 @@ pub(crate) fn tools(schema: &J, messages: &J) -> J {
         .filter(|name| optional.contains(name))
         .map(str::to_string)
         .collect();
-    let mut active = BTreeSet::new();
+    let mut active = Vec::new();
     // Only successful matching metadata receipts activate schemas, never task
     // text, a failed load, or a model's unsupported claim that a tool was loaded.
     let mut pending = BTreeMap::new();
@@ -561,7 +561,9 @@ pub(crate) fn tools(schema: &J, messages: &J) -> J {
                 {
                     if let Some(names) = result.get("loaded").and_then(J::as_array) {
                         for name in names.iter().filter_map(J::as_str) {
-                            active.insert(name.to_string());
+                            if available.iter().any(|n| n == name) && !active.iter().any(|n| n == name) {
+                                active.push(name.to_string());
+                            }
                         }
                     }
                 }
@@ -576,7 +578,7 @@ pub(crate) fn tools(schema: &J, messages: &J) -> J {
                 .and_then(|f| f.get("name"))
                 .and_then(J::as_str)
                 .unwrap_or("");
-            !optional.contains(&name) || active.contains(name)
+            !optional.contains(&name)
         })
         .cloned()
         .collect();
@@ -606,6 +608,7 @@ pub(crate) fn tools(schema: &J, messages: &J) -> J {
         }
         selected.push(discovery);
     }
+    crate::tool_prefix::append_loaded(&mut selected, all, &active);
     J::Array(selected)
 }
 
@@ -848,7 +851,9 @@ mod tests {
         assert!(crate::model_tool_result::validate(&call, &receipt, &[], 192000).is_ok());
         append(&mut history, "load1", "code_tools", args, receipt);
         assert!(crate::model_tool_result::validate_public_history(&history, &[], 192000).is_ok());
-        assert!(names(&tools(&schema, &history)).contains(&"code_search".into()));
+        let after = tools(&schema, &history);
+        assert!(after.as_array().unwrap().starts_with(before.as_array().unwrap()));
+        assert_eq!(names(&after).last().unwrap(), "code_search");
         assert!(!names(&tools(&schema, &history)).contains(&"code_browser".into()));
         for bad in [
             r#"{"names":["code_browser"]}"#,

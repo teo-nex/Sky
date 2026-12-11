@@ -168,6 +168,60 @@ fn chk_fs_rec(
     Ok(())
 }
 
+fn validate_stage_snapshot(
+    stg: &super::stage::NativeStageSnapshot<'_>,
+) -> Result<(), &'static str> {
+    let n_p = stg.selected_paths.len();
+    if !(1..=1023).contains(&n_p)
+        || stg.original_snapshots.len() != n_p
+        || stg.copied_snapshots.len() != n_p
+        || !hex64(&stg.content_digest)
+    {
+        return Err(NATIVE_ATTACH_BOUNDS);
+    }
+
+    let mut sum_o: usize = 0;
+    let mut sum_c: usize = 0;
+    let mut prev_p: Option<&str> = None;
+    for i in 0..n_p {
+        let p = &stg.selected_paths[i];
+        if p.is_empty() || p.len() > 1024 {
+            return Err(NATIVE_ATTACH_BOUNDS);
+        }
+        if let Some(pr) = prev_p
+            && pr >= p.as_str()
+        {
+            return Err(NATIVE_ATTACH_BOUNDS);
+        }
+        prev_p = Some(p.as_str());
+
+        let og = &stg.original_snapshots[i];
+        let cp = &stg.copied_snapshots[i];
+        if og.bytes.len() > 4194304 || cp.bytes.len() > 4194304 || og.mode > 0o777 {
+            return Err(NATIVE_ATTACH_BOUNDS);
+        }
+        sum_o = sum_o
+            .checked_add(og.bytes.len())
+            .ok_or(NATIVE_ATTACH_BOUNDS)?;
+        sum_c = sum_c
+            .checked_add(cp.bytes.len())
+            .ok_or(NATIVE_ATTACH_BOUNDS)?;
+    }
+    if sum_o > 16777216 || sum_c > 16777216 {
+        return Err(NATIVE_ATTACH_BOUNDS);
+    }
+
+    let files = stg
+        .selected_paths
+        .iter()
+        .map(String::as_str)
+        .zip(&stg.original_snapshots);
+    if super::stage::selected_stage_digest(files) != stg.content_digest {
+        return Err(INVALID_NATIVE_SCOPE);
+    }
+    Ok(())
+}
+
 pub(crate) fn native_command_receipt_from_capture(
     capture: &NativeStagedRunCapture<'_>,
     home: &std::path::Path,
@@ -197,34 +251,16 @@ pub(crate) fn native_command_receipt_from_capture(
         return Err(INVALID_NATIVE_SCOPE);
     }
 
-    let stored = match capture.stored.as_ref() {
-        Some(s) => s,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let connected = match capture.connected.as_ref() {
-        Some(c) => c,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let host = match capture.host.as_ref() {
-        Some(h) => h,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let boot_bs = match capture.boot.as_ref() {
-        Some(b) => b,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let intent = match capture.intent.as_ref() {
-        Some(i) => i,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let attempt_record = match capture.attempt_record.as_ref() {
-        Some(r) => r,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let outer = match capture.task.as_ref() {
-        Some(t) => t,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
+    let stored = capture.stored.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let connected = capture.connected.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let host = capture.host.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let boot_bs = capture.boot.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let intent = capture.intent.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let attempt_record = capture
+        .attempt_record
+        .as_ref()
+        .ok_or(INVALID_NATIVE_SCOPE)?;
+    let outer = capture.task.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
 
     if outer.creation.error.is_some()
         || outer.scope_error.is_some()
@@ -236,10 +272,7 @@ pub(crate) fn native_command_receipt_from_capture(
         return Err(INVALID_NATIVE_SCOPE);
     }
 
-    let task = match outer.task.as_ref() {
-        Some(t) => t,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
+    let task = outer.task.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
     if task.initialization_error.is_some()
         || task.attach_error.is_some()
         || task.cleanup_error.is_some()
@@ -247,54 +280,24 @@ pub(crate) fn native_command_receipt_from_capture(
         return Err(INVALID_NATIVE_SCOPE);
     }
 
-    let init = match task.initialization.as_ref() {
-        Some(i) => i,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let owned_att = match task.attach.as_ref() {
-        Some(a) => a,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let cleanup = match task.cleanup.as_ref() {
-        Some(c) => c,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
+    let init = task.initialization.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let owned_att = task.attach.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let cleanup = task.cleanup.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
 
     if !init.ready || init.error.is_some() {
         return Err(INVALID_NATIVE_SCOPE);
     }
-    let init_host = match init.fresh_host.as_ref() {
-        Some(h) => h,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let init_spec = match init.spec.as_ref() {
-        Some(s) => s,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let init_snap = match init.initialized.as_ref() {
-        Some(i) => i,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let init_cap = match init.init_capture.as_ref() {
-        Some(c) => c,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let init_img = match init.image_capture.as_ref() {
-        Some(c) => c,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let init_init = match init.initialized_capture.as_ref() {
-        Some(c) => c,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let init_spec_cap = match init.spec_capture.as_ref() {
-        Some(c) => c,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let init_boot_cap = match init.boot_capture.as_ref() {
-        Some(c) => c,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
+    let init_host = init.fresh_host.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let init_spec = init.spec.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let init_snap = init.initialized.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let init_cap = init.init_capture.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let init_img = init.image_capture.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let init_init = init
+        .initialized_capture
+        .as_ref()
+        .ok_or(INVALID_NATIVE_SCOPE)?;
+    let init_spec_cap = init.spec_capture.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let init_boot_cap = init.boot_capture.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
 
     let att = &owned_att.attach;
     if att.barrier_error.is_some()
@@ -304,68 +307,26 @@ pub(crate) fn native_command_receipt_from_capture(
     {
         return Err(INVALID_NATIVE_SCOPE);
     }
-    let att_run = match att.running.as_ref() {
-        Some(r) => r,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let att_spec = match att.spec_capture.as_ref() {
-        Some(s) => s,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let att_boot = match att.boot_capture.as_ref() {
-        Some(b) => b,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let sc_run = match owned_att.scope.as_ref() {
-        Some(s) => s,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let insp0 = match att.inspections[0].as_ref() {
-        Some(i) => i,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
+    let att_run = att.running.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let att_spec = att.spec_capture.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let att_boot = att.boot_capture.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let sc_run = owned_att.scope.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let insp0 = att.inspections[0].as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
 
     if !cleanup.cleanup_verified || cleanup.error.is_some() {
         return Err(INVALID_NATIVE_SCOPE);
     }
-    let cl_host = match cleanup.fresh_host.as_ref() {
-        Some(h) => h,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let cl_bb = match cleanup.boot_before.as_ref() {
-        Some(b) => b,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let cl_rm = match cleanup.remove.as_ref() {
-        Some(r) => r,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let cl_ex = match cleanup.exists.as_ref() {
-        Some(e) => e,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let cl_cg = match cleanup.cgroup_absent.as_ref() {
-        Some(c) => c,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let cl_ba = match cleanup.boot_after.as_ref() {
-        Some(b) => b,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
+    let cl_host = cleanup.fresh_host.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let cl_bb = cleanup.boot_before.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let cl_rm = cleanup.remove.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let cl_ex = cleanup.exists.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let cl_cg = cleanup.cgroup_absent.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let cl_ba = cleanup.boot_after.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
 
     let cr = &outer.creation;
-    let cr_boot = match cr.boot_capture.as_ref() {
-        Some(b) => b,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let cr_cap = match cr.create_capture.as_ref() {
-        Some(c) => c,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
-    let sc_cr = match cr.scope.as_ref() {
-        Some(s) => s,
-        None => return Err(INVALID_NATIVE_SCOPE),
-    };
+    let cr_boot = cr.boot_capture.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let cr_cap = cr.create_capture.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
+    let sc_cr = cr.scope.as_ref().ok_or(INVALID_NATIVE_SCOPE)?;
 
     for c in [
         boot_bs,
@@ -438,60 +399,7 @@ pub(crate) fn native_command_receipt_from_capture(
     )?;
 
     let stg = &capture.stage;
-    let n_p = stg.selected_paths.len();
-    if !(1..=1023).contains(&n_p)
-        || stg.original_snapshots.len() != n_p
-        || stg.copied_snapshots.len() != n_p
-        || !hex64(&stg.content_digest)
-    {
-        return Err(NATIVE_ATTACH_BOUNDS);
-    }
-
-    let mut sum_o: usize = 0;
-    let mut sum_c: usize = 0;
-    let mut prev_p: Option<&str> = None;
-    for i in 0..n_p {
-        let p = &stg.selected_paths[i];
-        if p.is_empty() || p.len() > 1024 {
-            return Err(NATIVE_ATTACH_BOUNDS);
-        }
-        if let Some(pr) = prev_p
-            && !(pr < p.as_str())
-        {
-            return Err(NATIVE_ATTACH_BOUNDS);
-        }
-        prev_p = Some(p.as_str());
-
-        let og = &stg.original_snapshots[i];
-        let cp = &stg.copied_snapshots[i];
-        if og.bytes.len() > 4194304 || cp.bytes.len() > 4194304 || og.mode > 0o777 {
-            return Err(NATIVE_ATTACH_BOUNDS);
-        }
-        sum_o = sum_o
-            .checked_add(og.bytes.len())
-            .ok_or(NATIVE_ATTACH_BOUNDS)?;
-        sum_c = sum_c
-            .checked_add(cp.bytes.len())
-            .ok_or(NATIVE_ATTACH_BOUNDS)?;
-    }
-    if sum_o > 16777216 || sum_c > 16777216 {
-        return Err(NATIVE_ATTACH_BOUNDS);
-    }
-
-    let mut buf = Vec::new();
-    buf.extend_from_slice(b"SKY_SELECTED_STAGE_V1");
-    for i in 0..n_p {
-        let pb = stg.selected_paths[i].as_bytes();
-        buf.extend_from_slice(&(pb.len() as u64).to_le_bytes());
-        buf.extend_from_slice(pb);
-        let og = &stg.original_snapshots[i];
-        buf.extend_from_slice(&(og.bytes.len() as u64).to_le_bytes());
-        buf.extend_from_slice(&og.bytes);
-        buf.extend_from_slice(&(og.mode).to_le_bytes());
-    }
-    if crate::sha256::hex(&buf) != stg.content_digest {
-        return Err(INVALID_NATIVE_SCOPE);
-    }
+    validate_stage_snapshot(stg)?;
 
     check_staged_run_currentness(
         stg,

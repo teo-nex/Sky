@@ -22,6 +22,61 @@ use std::fs::File;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
+/// Keep the v1 length prefixes and byte order shared by staging and receipt validation.
+/// Hash borrowed file contents directly instead of building a second copy of the stage.
+pub(super) fn selected_stage_digest<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a crate::native_fs::FileSnapshot)>,
+) -> String {
+    use std::fmt::Write;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    hash.update(b"SKY_SELECTED_STAGE_V1");
+    for (path, file) in files {
+        hash.update(&(path.len() as u64).to_le_bytes());
+        hash.update(path.as_bytes());
+        hash.update(&(file.bytes.len() as u64).to_le_bytes());
+        hash.update(&file.bytes);
+        hash.update(&file.mode.to_le_bytes());
+    }
+    let mut result = String::with_capacity(64);
+    for byte in hash.finish().as_ref() {
+        write!(result, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn selected_stage_digest_matches_v1_encoding() {
+    let a = crate::native_fs::FileSnapshot {
+        bytes: vec![0, 0xff, 42],
+        sha256: String::new(),
+        mode: 0o755,
+        dev: 1,
+        inode: 2,
+    };
+    let b = crate::native_fs::FileSnapshot {
+        bytes: Vec::new(),
+        sha256: String::new(),
+        mode: 0o600,
+        dev: 1,
+        inode: 3,
+    };
+    let files = [("a/тест", &a), ("z", &b)];
+    let mut legacy = b"SKY_SELECTED_STAGE_V1".to_vec();
+    for (path, file) in files {
+        legacy.extend_from_slice(&(path.len() as u64).to_le_bytes());
+        legacy.extend_from_slice(path.as_bytes());
+        legacy.extend_from_slice(&(file.bytes.len() as u64).to_le_bytes());
+        legacy.extend_from_slice(&file.bytes);
+        legacy.extend_from_slice(&file.mode.to_le_bytes());
+    }
+    assert_eq!(selected_stage_digest(files), crate::sha256::hex(&legacy));
+    assert_ne!(
+        selected_stage_digest(files),
+        selected_stage_digest(files.into_iter().rev())
+    );
+}
+
 pub(crate) struct NativeStageFile<'a> {
     pub(crate) path: &'a str,
     pub(crate) snapshot: &'a crate::native_fs::FileSnapshot,
@@ -367,18 +422,8 @@ pub(crate) fn native_stage_prepare<'a>(
         }
     }
 
-    let mut content_buf = Vec::new();
-    content_buf.extend_from_slice(b"SKY_SELECTED_STAGE_V1");
-    for entry in files {
-        let p_bytes = entry.path.as_bytes();
-        content_buf.extend_from_slice(&(p_bytes.len() as u64).to_le_bytes());
-        content_buf.extend_from_slice(p_bytes);
-        let snap_bytes = &entry.snapshot.bytes;
-        content_buf.extend_from_slice(&(snap_bytes.len() as u64).to_le_bytes());
-        content_buf.extend_from_slice(snap_bytes);
-        content_buf.extend_from_slice(&(entry.snapshot.mode).to_le_bytes());
-    }
-    let content_digest = crate::sha256::hex(&content_buf);
+    let content_digest =
+        selected_stage_digest(files.iter().map(|entry| (entry.path, entry.snapshot)));
 
     let selected_paths: Vec<String> = files.iter().map(|f| f.path.to_string()).collect();
     let original_snapshots: Vec<crate::native_fs::FileSnapshot> =

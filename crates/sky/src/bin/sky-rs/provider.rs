@@ -22,15 +22,25 @@ const MAX_TURNS: usize = 32;
 const TURN_TIMEOUT: Duration = Duration::from_secs(600);
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub fn endpoint(base: &str) -> Result<net::Url, String> {
-    let invalid = "Expected an HTTPS provider base URL without userinfo, query or fragment";
+pub const LOOPBACK_RESPONSES: &str = "loopback-responses";
+
+pub fn endpoint(base: &str, provider: &str) -> Result<net::Url, String> {
+    let invalid = if provider == LOOPBACK_RESPONSES {
+        "Expected a loopback gateway base URL without userinfo, query or fragment"
+    } else {
+        "Expected an HTTPS provider base URL without userinfo, query or fragment"
+    };
     // Python parity (beta/custom_provider.py:40-42): plain HTTP upstreams are
     // allowed only for loopback hosts; everything remote requires HTTPS.
     if base.contains('?') {
         return Err(invalid.into());
     }
-    let url = net::parse_url(&format!("{}/chat/completions", base.trim_end_matches('/')))
+    let suffix = if provider == LOOPBACK_RESPONSES { "responses" } else { "chat/completions" };
+    let url = net::parse_url(&format!("{}/{suffix}", base.trim_end_matches('/')))
         .map_err(|_| invalid)?;
+    if provider == LOOPBACK_RESPONSES && !url.is_loopback() {
+        return Err("loopback-responses requires a loopback gateway base URL".into());
+    }
     if !url.https && !url.is_loopback() {
         return Err(invalid.into());
     }
@@ -39,8 +49,13 @@ pub fn endpoint(base: &str) -> Result<net::Url, String> {
 
 enum Upstream {
     Remote(net::Url, String, Option<String>),
-    ChatGpt(PathBuf),
+    Responses(ResponsesEndpoint),
     Relay(super::relay::Relay),
+}
+
+enum ResponsesEndpoint {
+    ChatGpt(PathBuf),
+    Gateway(net::Url, String),
 }
 
 impl Upstream {
@@ -92,15 +107,20 @@ impl Bridge {
     }
 
     pub fn chatgpt(base: PathBuf, model: &str, seconds: u64) -> Result<Self, String> {
-        Self::listen(Upstream::ChatGpt(base), model, Duration::from_secs(seconds))
+        let route = ResponsesEndpoint::ChatGpt(base);
+        Self::listen(Upstream::Responses(route), model, Duration::from_secs(seconds))
     }
 
     pub fn start(base: &str, model: &str, key_env: &str, provider: &str) -> Result<Self, String> {
-        let upstream = endpoint(base)?;
+        let upstream = endpoint(base, provider)?;
         let secret = std::env::var(key_env).map_err(|_| "Missing provider credential")?;
         if secret.is_empty() || secret.len() > 4096 || !secret.bytes().all(|b| b.is_ascii_graphic())
         {
             return Err("Invalid provider credential".into());
+        }
+        if provider == LOOPBACK_RESPONSES {
+            let route = ResponsesEndpoint::Gateway(upstream, secret);
+            return Self::listen(Upstream::Responses(route), model, TURN_TIMEOUT);
         }
         let session = (provider == "opencode-go").then(open_code_session).flatten();
         Self::listen(Upstream::Remote(upstream, secret, session), model, TURN_TIMEOUT)
@@ -151,7 +171,7 @@ fn serve(
     stop: Arc<AtomicBool>,
     trace: Arc<std::sync::OnceLock<PathBuf>>,
 ) {
-    // The conversation and turn counter are shared: ChatGPT continuity is
+    // The conversation and turn counter are shared: Responses continuity is
     // per-bridge, and the turn budget is global. Connections themselves run
     // on their own threads so a stalled or idle peer cannot starve the worker.
     let shared = Arc::new(std::sync::Mutex::new((
@@ -234,7 +254,7 @@ fn serve_connection(
         Upstream::Remote(url, secret, session) => {
             let _ = forward(url, secret, session.as_deref(), body, &mut socket, deadline);
         }
-        Upstream::ChatGpt(base) => {
+        Upstream::Responses(endpoint) => {
             let result = {
                 let mut guard = match shared.lock() {
                     Ok(guard) => guard,
@@ -249,7 +269,12 @@ fn serve_connection(
                     return;
                 }
                 *turns += 1;
-                conversation.turn(base, &body, deadline, trace)
+                match endpoint {
+                    ResponsesEndpoint::ChatGpt(base) => conversation.turn(base, &body, deadline, trace),
+                    ResponsesEndpoint::Gateway(url, key) => {
+                        conversation.gateway_turn(url, key, &body, deadline, trace)
+                    }
+                }
             };
             match result {
                 Ok((status, wire)) => {
@@ -909,7 +934,7 @@ mod tests {
     #[test]
     fn worker_bridge_accepts_a_loopback_provider_with_a_path_prefix() {
         let base = "http://127.0.0.1:8123/team/v1";
-        let url = endpoint(base).unwrap();
+        let url = endpoint(base, "custom").unwrap();
         assert_eq!(url.path, "/team/v1/chat/completions");
         // A missing credential is checked after parsing the actual worker route.
         assert_eq!(
@@ -1074,8 +1099,9 @@ mod tests {
         peer.set_nonblocking(true).unwrap();
         let serving = thread::spawn(move || {
             let state = Mutex::new((Default::default(), 0));
-            super::serve_connection(peer, "Bearer fixture", "fixture", &super::Upstream::ChatGpt(
-                std::path::PathBuf::new()), Duration::from_secs(5), &state, None);
+            let route = super::ResponsesEndpoint::ChatGpt(std::path::PathBuf::new());
+            super::serve_connection(peer, "Bearer fixture", "fixture", &super::Upstream::Responses(route),
+                Duration::from_secs(5), &state, None);
         });
         thread::sleep(Duration::from_millis(50));
         client.write_all(b"Content-Length: 2\r\n\r\n{}").unwrap();

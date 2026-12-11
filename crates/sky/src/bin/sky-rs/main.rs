@@ -417,7 +417,8 @@ is the default, or use --native-sandbox.
 
 model options:
   --chatgpt                    use the installation ChatGPT session
-  --provider custom|opencode-go  use an HTTPS OpenAI-compatible provider
+  --provider custom|opencode-go  use an OpenAI-compatible Chat Completions provider
+  --provider loopback-responses  use a local streaming Responses gateway per worker
   --base-url URL               provider or local gateway URL
   --model MODEL                model name
   --key-env NAME               environment variable containing the API key

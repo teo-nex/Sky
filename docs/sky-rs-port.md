@@ -87,6 +87,40 @@ On Linux you can also use Podman, or connect the worker to an API provider. Supp
 
 On Windows, pull the pinned image in a PowerShell session that has access to Docker Desktop. Once `docker image inspect` finds it, pass the same image reference to `setup --engine docker --image … --chatgpt`. This also works for remote sessions where Docker's credential helper cannot open the interactive user's registry credentials.
 
+### Local Responses gateway
+
+Use a fresh installation built from this branch. Choose `loopback-responses` when the local gateway accepts streaming Responses requests, including function tools, at `POST /v1/responses`. Pass the base URL up to `/v1`. Sky accepts `127.0.0.1`, `localhost` and `[::1]` for this provider. The default gateway and `custom` continue to use Chat Completions.
+
+Set `MODEL` to the exact route on the gateway. Export `SKY_API_KEY` in the environment that launches the client. This example uses the macOS sandbox. For Linux and Windows use the engine and image options above in place of `--native-sandbox`.
+
+```sh
+"$SKY" setup --native-sandbox --provider loopback-responses \
+  --base-url http://127.0.0.1:20128/v1 --key-env SKY_API_KEY \
+  --model "$MODEL" --reasoning-effort medium
+"$SKY" doctor --check-model  # Sends one request that can consume quota
+```
+
+Register the installed binary once per client. Open a new session after merging the generated settings. Both shared `sky_delegate` and project-scoped `sky_run` read the saved worker configuration.
+
+| Parent | Registration |
+| --- | --- |
+| Codex | `agent-config --codex` updates the profile |
+| Pi, Oh My Pi, DSH, Hermes, OpenCode, Command Code | `agent-config --client pi --compact-replies` prints a fragment. Substitute `pi`, `omp`, `dsh`, `hermes`, `opencode` or `command-code` |
+
+`--compact-replies` limits the receipt sent to the parent. It has no effect on provider routing. Keep the parent on a stable model and tool set when comparing sessions. For Hermes profiles with a named Responses provider, select that provider in `model.provider` and set `api_mode: codex_responses` on its entry under `providers`. For OpenCode, a dedicated primary agent can keep instructions short and consistent across tasks. For example, add this entry under `agent` in `opencode.json` and select it with `opencode run --agent sky`. Keep your existing permissions.
+
+```json
+{
+  "sky": {
+    "mode": "primary",
+    "description": "Delegate scoped project work to Sky",
+    "prompt": "Use Sky within the requested scope. Report the terminal state and checks. A prepared candidate still needs review before application."
+  }
+}
+```
+
+Each worker generates an independent `prompt_cache_key` and uses it as the gateway `session_id`. If a completed response includes `x-codex-turn-state`, Sky can send it on the next extension of the same input. Changed instructions, user input, model, tools or reasoning settings invalidate the hint. Failed and truncated streams also clear it. After two consecutive reported zero reads on comparable warm requests, Sky stops sending the hint. There are no extra model calls to warm the cache. Use [cache diagnostics](#chatgpt-cache-diagnostics) to measure worker reads separately from the parent.
+
 ## Verifying that a check image has the tools a project needs
 
 `prepare-image` knows nothing about `policy.checks`: a policy belongs to a project and is created separately. A run therefore discovers a missing tool only through its pre-flight probe, after the task has been admitted. For a large project that can mean rebuilding an image, or fixing the engine marker, per attempt.
@@ -147,7 +181,7 @@ For a read-only input containing a NUL byte or invalid UTF-8, the worker's `code
 
 ## ChatGPT cache diagnostics
 
-With ChatGPT sign-in, read the run's `events.jsonl`. Each `responses_prefix` event reports the matching leading input items and their serialized size compared with the preceding request. Each `responses_usage` records the token counts the provider returned. Only the provider's cached-input count measures a cache hit. Compare the first and subsequent turns separately, and record the worker model and provider. In 4.8.7, `model_unchanged` in the prefix event identifies whether the model stayed the same. A change of model excludes model-specific response IDs and encrypted reasoning from local replay. Budget the first call to the new model at its uncached input rate until its receipt reports a hit. An absent count is unknown. The direct Responses adapter uses automatic cache routing by default. An operator can supply `SKY_PROMPT_CACHE_KEY` to group requests explicitly. Prefix diagnostics contain counts and flags and omit message bodies and key values.
+With ChatGPT sign-in or `loopback-responses`, read the run's `events.jsonl`. Each `responses_prefix` event reports the matching leading input items and their serialized size compared with the preceding request. Each `responses_usage` records the token counts the provider returned. Only the provider's cached-input count measures a cache hit. Compare the first and subsequent turns separately, and record the worker model and provider. In 4.8.7, `model_unchanged` in the prefix event identifies whether the model stayed the same. A change of model excludes model-specific response IDs and encrypted reasoning from local replay. Budget the first call to the new model at its uncached input rate until its receipt reports a hit. An absent count is unknown. The direct Responses adapter uses automatic cache routing by default. For direct ChatGPT only, an operator can supply `SKY_PROMPT_CACHE_KEY` to group requests explicitly. Prefix diagnostics contain counts and flags and omit message bodies and key values.
 
 For a ChatGPT worker with a stable prefix and at least 1,024 previously reported input tokens, two consecutive reported zero reads trigger a bounded recovery attempt if the server provided a turn-routing token. Sky echoes that token on the next ordinary tool round trips. Two further consecutive misses suppress the attempt for the rest of that user turn. A new task, model or credential resets routing state. No additional inference requests are made. `turn_state_sent` and `turn_state_available` are booleans. Use `previous_input_is_prefix` to distinguish a changed request from a provider miss on a reusable prefix.
 

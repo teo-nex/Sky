@@ -61,11 +61,22 @@ pub(super) fn try_guard(root: &Path, name: &str) -> Result<Option<File>, String>
     }
 }
 
+/// A concurrent fork may keep a duplicate until exec. Release ownership at
+/// the server boundary, independently of when the last descriptor closes.
+pub(super) struct ServerGuard(File);
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) fn open(
     root: &Path,
     policy_sha: &str,
-) -> Result<(File, BTreeMap<String, JobEntry>), String> {
-    let guard = try_guard(root, "SERVER.guard")?.ok_or("Cannot lock policy: already in use")?;
+) -> Result<(ServerGuard, BTreeMap<String, JobEntry>), String> {
+    let guard =
+        ServerGuard(try_guard(root, "SERVER.guard")?.ok_or("Cannot lock policy: already in use")?);
 
     let mut jobs = BTreeMap::new();
     for entry in fs::read_dir(root).map_err(|err| err.to_string())? {
@@ -161,6 +172,26 @@ pub(super) fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_does_not_wait_for_inherited_server_descriptor() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky-mcp-inherited-{}-{}",
+            std::process::id(),
+            crate::live_log::now_ms()
+        ));
+        fs::create_dir(&root).unwrap();
+        let (owner, _) = open(&root, "policy").unwrap();
+        // Like a concurrent fork before exec, a duplicate keeps the open file description alive.
+        let inherited = owner.0.try_clone().unwrap();
+        assert!(open(&root, "policy").is_err());
+        drop(owner);
+        let reopened = open(&root, "policy").map(|_| ());
+        drop(inherited);
+        fs::remove_dir_all(&root).unwrap();
+        reopened.unwrap();
+    }
 
     #[test]
     fn restart_preserves_jobs_and_cancels_unfinished_work() {

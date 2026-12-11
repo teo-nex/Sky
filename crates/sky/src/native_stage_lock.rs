@@ -51,20 +51,21 @@ impl Drop for StageLock {
     }
 }
 
-pub(crate) fn acquire(
-    shared: &Root,
-    cancel: &AtomicBool,
-) -> Result<StageLock, &'static str> {
+pub(crate) fn acquire(shared: &Root, cancel: &AtomicBool) -> Result<StageLock, &'static str> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         if cancel.load(Ordering::Relaxed) {
             return Err(CANCELLED);
         }
 
-        shared.verify_visible_root().map_err(|_| INVALID_NATIVE_SCOPE)?;
+        shared
+            .verify_visible_root()
+            .map_err(|_| INVALID_NATIVE_SCOPE)?;
 
         let independent_root = Root::open(&shared.path).map_err(|_| INVALID_NATIVE_SCOPE)?;
-        independent_root.verify_visible_root().map_err(|_| INVALID_NATIVE_SCOPE)?;
+        independent_root
+            .verify_visible_root()
+            .map_err(|_| INVALID_NATIVE_SCOPE)?;
 
         if independent_root.dev != shared.dev || independent_root.inode != shared.inode {
             return Err(INVALID_NATIVE_SCOPE);
@@ -100,8 +101,12 @@ pub(crate) fn acquire(
             return Err(CANCELLED);
         }
 
-        shared.verify_visible_root().map_err(|_| INVALID_NATIVE_SCOPE)?;
-        independent_root.verify_visible_root().map_err(|_| INVALID_NATIVE_SCOPE)?;
+        shared
+            .verify_visible_root()
+            .map_err(|_| INVALID_NATIVE_SCOPE)?;
+        independent_root
+            .verify_visible_root()
+            .map_err(|_| INVALID_NATIVE_SCOPE)?;
 
         if independent_root.dev != shared.dev || independent_root.inode != shared.inode {
             return Err(INVALID_NATIVE_SCOPE);

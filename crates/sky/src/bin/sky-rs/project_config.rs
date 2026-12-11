@@ -17,7 +17,11 @@ const CONFIG: &str = ".codex/config.toml";
 pub(super) fn instructions_target(project: &Path, codex: bool) -> Result<&'static str, String> {
     if codex {
         if let Some((bytes, _)) = util::read_operator_file(&project.join(OVERRIDE), 1_048_576)? {
-            if std::str::from_utf8(&bytes).map_err(|_| "AGENTS.override.md must be UTF-8")?.trim().is_empty() {
+            if std::str::from_utf8(&bytes)
+                .map_err(|_| "AGENTS.override.md must be UTF-8")?
+                .trim()
+                .is_empty()
+            {
                 return Err("AGENTS.override.md is empty; remove it or add project instructions before connecting Codex".into());
             }
             return Ok(OVERRIDE);
@@ -67,7 +71,10 @@ fn operator_write(
     expect_current_sha: Option<&str>,
 ) -> Result<(), String> {
     util::write_operator_file(
-        &project.join(name), bytes, expect_current_sha, MAX_MANAGED_BYTES,
+        &project.join(name),
+        bytes,
+        expect_current_sha,
+        MAX_MANAGED_BYTES,
         if name == CONFIG { 0o600 } else { 0o644 },
     )
 }
@@ -82,7 +89,10 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
     }
     let target = instructions_target(&project, opts.flag("codex"))?;
     let old = util::read_operator_file(&project.join(target), 1_048_576)?;
-    let original = old.as_ref().map(|(bytes, _)| bytes.as_slice()).unwrap_or_default();
+    let original = old
+        .as_ref()
+        .map(|(bytes, _)| bytes.as_slice())
+        .unwrap_or_default();
     let text = std::str::from_utf8(original).map_err(|_| format!("{target} must be UTF-8"))?;
     if text.contains(MARKER) || text.contains(END_MARKER) {
         return Err(format!("{target} already contains a Sky policy marker"));
@@ -101,9 +111,13 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
     } else if opts.flag("codex-handoff-only") {
         sky::mcp_server::codex_terminal_call("Use sky_run_plan and return its terminal receipt.")
     } else {
-        sky::mcp_server::codex_terminal_call("Use sky_run or sky_run_plan and return the terminal candidate for review.")
+        sky::mcp_server::codex_terminal_call(
+            "Use sky_run or sky_run_plan and return the terminal candidate for review.",
+        )
     };
-    let mut instructions = format!("{MARKER}\n## Sky delegation\n{workflow} {WORKFLOW_SUFFIX}\n{END_MARKER}\n\n").into_bytes();
+    let mut instructions =
+        format!("{MARKER}\n## Sky delegation\n{workflow} {WORKFLOW_SUFFIX}\n{END_MARKER}\n\n")
+            .into_bytes();
     instructions.extend_from_slice(original);
     let mut updates = vec![(target, old, instructions)];
     let codex = project.join(".codex");
@@ -114,7 +128,10 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
         } else {
             util::read_operator_file(&project.join(CONFIG), 1_048_576)?
         };
-        let bytes = old.as_ref().map(|(bytes, _)| bytes.as_slice()).unwrap_or(&[]);
+        let bytes = old
+            .as_ref()
+            .map(|(bytes, _)| bytes.as_slice())
+            .unwrap_or(&[]);
         let text = std::str::from_utf8(bytes).map_err(|_| "Invalid Codex config")?;
         let doc = super::registration::parse(text)?;
         let has = |name: &str| doc.contains_key(name);
@@ -181,7 +198,10 @@ pub fn attach(base: &Path, opts: &Opts, registration: &sky::json::JsonValue) -> 
     if document.len() > MAX_INTEGRATION_RECEIPT_BYTES {
         return Err("Integration receipt exceeds size limit".into());
     }
-    util::ensure_dir(record.parent().ok_or("Invalid integration directory")?, 0o700)?;
+    util::ensure_dir(
+        record.parent().ok_or("Invalid integration directory")?,
+        0o700,
+    )?;
     fs::create_dir(&record).map_err(|e| e.to_string())?;
     let receipt_path = record.join("integration.json");
     let mut wrote_receipt = false;
@@ -244,7 +264,9 @@ pub fn inspect(base: &Path, project: &str, remove: bool) -> Result<sky::json::Js
     let name = format!("{hash}.json");
     let mut installed = Vec::new();
     let targets = record.get("targets").ok_or("Missing integration targets")?;
-    if !remove && targets.get(CONFIG).is_some() && targets.get(AGENTS).is_some()
+    if !remove
+        && targets.get(CONFIG).is_some()
+        && targets.get(AGENTS).is_some()
         && instructions_target(&project, true)? != AGENTS
     {
         return Err("AGENTS.override.md now takes precedence over the registered AGENTS.md".into());
@@ -252,9 +274,14 @@ pub fn inspect(base: &Path, project: &str, remove: bool) -> Result<sky::json::Js
     for target in [AGENTS, OVERRIDE, CONFIG] {
         if let Some(row) = targets.get(target) {
             let current = util::read_operator_file(&project.join(target), MAX_MANAGED_BYTES)?;
-            let digest = row.get("installed").and_then(JsonValue::as_str)
+            let digest = row
+                .get("installed")
+                .and_then(JsonValue::as_str)
                 .ok_or("Invalid integration receipt")?;
-            if current.as_ref().is_some_and(|(bytes, _)| sky::sha256::hex(bytes) == digest) {
+            if current
+                .as_ref()
+                .is_some_and(|(bytes, _)| sky::sha256::hex(bytes) == digest)
+            {
                 installed.push((target, row));
                 continue;
             }
@@ -262,7 +289,7 @@ pub fn inspect(base: &Path, project: &str, remove: bool) -> Result<sky::json::Js
             let original = match row.get("before") {
                 Some(JsonValue::Null) => None,
                 Some(JsonValue::String(text)) => Some(
-                    sky::b64::decode_standard(text).map_err(|_| "Invalid integration backup")?
+                    sky::b64::decode_standard(text).map_err(|_| "Invalid integration backup")?,
                 ),
                 _ => return Err("Invalid integration receipt".into()),
             };
@@ -270,13 +297,21 @@ pub fn inspect(base: &Path, project: &str, remove: bool) -> Result<sky::json::Js
                 continue;
             }
             if remove && target != CONFIG {
-                if let Some(text) = current.as_ref().and_then(|(bytes, _)| std::str::from_utf8(bytes).ok()) {
-                    if !text.contains(MARKER) && !text.contains(END_MARKER) && !text.contains(WORKFLOW_SUFFIX) {
+                if let Some(text) = current
+                    .as_ref()
+                    .and_then(|(bytes, _)| std::str::from_utf8(bytes).ok())
+                {
+                    if !text.contains(MARKER)
+                        && !text.contains(END_MARKER)
+                        && !text.contains(WORKFLOW_SUFFIX)
+                    {
                         // The operator already removed the block. Keep their merged file verbatim.
                         continue;
                     }
                 }
-                return Err(format!("Managed {target} changed; remove the entire Sky policy block manually, keep your edits and run agent-remove --project again"));
+                return Err(format!(
+                    "Managed {target} changed; remove the entire Sky policy block manually, keep your edits and run agent-remove --project again"
+                ));
             }
             return Err(format!("Managed {target} changed; merge manually"));
         }
@@ -289,7 +324,9 @@ pub fn inspect(base: &Path, project: &str, remove: bool) -> Result<sky::json::Js
                 if sky::sha256::hex(&bytes) != hash {
                     return Err("Policy SHA mismatch; review it before removal".into());
                 }
-                sky::json::parse_control(std::str::from_utf8(&bytes).map_err(|_| "Invalid policy")?)?
+                sky::json::parse_control(
+                    std::str::from_utf8(&bytes).map_err(|_| "Invalid policy")?,
+                )?
             }
             None => JsonValue::Null, // The policy may already have been revoked.
         }
@@ -308,10 +345,16 @@ pub fn inspect(base: &Path, project: &str, remove: bool) -> Result<sky::json::Js
             let _ = fs::remove_dir(project.join(".codex"));
         }
         // Old receipts can refer to a manually issued policy with the same digest.
-        if policy != JsonValue::Null && record.get("owns_policy").and_then(JsonValue::as_bool) == Some(true) {
+        if policy != JsonValue::Null
+            && record.get("owns_policy").and_then(JsonValue::as_bool) == Some(true)
+        {
             util::remove_operator_file(&path, hash, sky::json::MAX_CONTROL_JSON_BYTES)?;
         }
-        util::remove_operator_file(&dir.join("integration.json"), &document.sha256, MAX_INTEGRATION_RECEIPT_BYTES)?;
+        util::remove_operator_file(
+            &dir.join("integration.json"),
+            &document.sha256,
+            MAX_INTEGRATION_RECEIPT_BYTES,
+        )?;
         fs::remove_dir(dir).map_err(|e| e.to_string())?;
     }
     Ok(util::obj(vec![

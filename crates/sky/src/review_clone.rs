@@ -31,7 +31,10 @@ pub(crate) fn prepare(
     }
 
     if run_str.ends_with('/') {
-        return Err(format!("run path '{}' must not contain trailing slash", run_str));
+        return Err(format!(
+            "run path '{}' must not contain trailing slash",
+            run_str
+        ));
     }
 
     let mut has_root = false;
@@ -87,7 +90,11 @@ pub(crate) fn prepare(
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            return Err(format!("failed to stat run path '{}': {}", run.display(), e));
+            return Err(format!(
+                "failed to stat run path '{}': {}",
+                run.display(),
+                e
+            ));
         }
     }
 
@@ -148,7 +155,9 @@ pub(crate) fn prepare(
     }
 
     if clone.state.originals != producer.state.originals {
-        return Err("clone state.originals snapshots do not match producer state.originals".to_string());
+        return Err(
+            "clone state.originals snapshots do not match producer state.originals".to_string(),
+        );
     }
 
     if clone.rules != producer.rules {
@@ -191,17 +200,19 @@ pub(crate) fn prepare(
         // Create after bytes/mode exclusively if absent; replace/remove using new captured native entry and clone current complete snapshot
         match (&change.before, &change.after) {
             (None, Some(after_snap)) => {
-                let _created = clone
-                    .workspace
-                    .create(&change.path, &after_snap.bytes, after_snap.mode)?;
+                let _created =
+                    clone
+                        .workspace
+                        .create(&change.path, &after_snap.bytes, after_snap.mode)?;
             }
             (Some(_), Some(after_snap)) => {
                 let curr = curr_snap
                     .as_ref()
                     .ok_or_else(|| format!("target file '{}' missing for replace", change.path))?;
-                let _replaced = clone
-                    .workspace
-                    .replace_captured(&change.path, curr, &after_snap.bytes)?;
+                let _replaced =
+                    clone
+                        .workspace
+                        .replace_captured(&change.path, curr, &after_snap.bytes)?;
             }
             (Some(_), None) => {
                 let curr = curr_snap
@@ -241,9 +252,10 @@ pub(crate) fn prepare(
     }
 
     for (key, pkg_snap_opt) in &package.captured {
-        let clone_snap_opt = clone_capture.files.get(key).ok_or_else(|| {
-            format!("clone capture missing expected file key '{}'", key)
-        })?;
+        let clone_snap_opt = clone_capture
+            .files
+            .get(key)
+            .ok_or_else(|| format!("clone capture missing expected file key '{}'", key))?;
 
         match (pkg_snap_opt, clone_snap_opt) {
             (None, None) => {}

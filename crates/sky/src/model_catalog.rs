@@ -10,7 +10,13 @@ pub struct Catalog {
 }
 
 fn is_valid_effort(effort: &str) -> bool {
-    effort == "none" || effort == "minimal" || effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh" || effort == "max"
+    effort == "none"
+        || effort == "minimal"
+        || effort == "low"
+        || effort == "medium"
+        || effort == "high"
+        || effort == "xhigh"
+        || effort == "max"
 }
 
 pub fn parse(text: &str) -> Result<Catalog, &'static str> {
@@ -132,22 +138,34 @@ pub fn parse(text: &str) -> Result<Catalog, &'static str> {
             }
         }
 
-        let id_str = id_val.ok_or(INVALID_CATALOG)?.as_str().ok_or(INVALID_CATALOG)?;
+        let id_str = id_val
+            .ok_or(INVALID_CATALOG)?
+            .as_str()
+            .ok_or(INVALID_CATALOG)?;
         if id_str.is_empty() || id_str.len() > 128 {
             return Err(INVALID_CATALOG);
         }
 
-        let base_url_str = base_url_val.ok_or(INVALID_CATALOG)?.as_str().ok_or(INVALID_CATALOG)?;
+        let base_url_str = base_url_val
+            .ok_or(INVALID_CATALOG)?
+            .as_str()
+            .ok_or(INVALID_CATALOG)?;
         if base_url_str.is_empty() || base_url_str.len() > 64 {
             return Err(INVALID_CATALOG);
         }
 
-        let api_key_str = api_key_env_val.ok_or(INVALID_CATALOG)?.as_str().ok_or(INVALID_CATALOG)?;
+        let api_key_str = api_key_env_val
+            .ok_or(INVALID_CATALOG)?
+            .as_str()
+            .ok_or(INVALID_CATALOG)?;
         if api_key_str.is_empty() || api_key_str.len() > 64 {
             return Err(INVALID_CATALOG);
         }
 
-        let max_tokens_lex = max_tokens_val.ok_or(INVALID_CATALOG)?.as_integer_lexeme().ok_or(INVALID_CATALOG)?;
+        let max_tokens_lex = max_tokens_val
+            .ok_or(INVALID_CATALOG)?
+            .as_integer_lexeme()
+            .ok_or(INVALID_CATALOG)?;
         let max_tokens_num = match max_tokens_lex.parse::<i64>() {
             Ok(n) => n,
             Err(_) => return Err(INVALID_CATALOG),
@@ -156,7 +174,10 @@ pub fn parse(text: &str) -> Result<Catalog, &'static str> {
             return Err(INVALID_CATALOG);
         }
 
-        let allowed_arr = allowed_reasoning_val.ok_or(INVALID_CATALOG)?.as_array().ok_or(INVALID_CATALOG)?;
+        let allowed_arr = allowed_reasoning_val
+            .ok_or(INVALID_CATALOG)?
+            .as_array()
+            .ok_or(INVALID_CATALOG)?;
         if allowed_arr.is_empty() || allowed_arr.len() > 7 {
             return Err(INVALID_CATALOG);
         }

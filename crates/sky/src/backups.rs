@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use std::collections::HashMap;
 use crate::contract::validate_path_syntax;
 use crate::native_fs::{FileSnapshot, Root};
 use crate::sha256;
+use std::collections::HashMap;
 
 pub const ERR_BACKUP_INTEGRITY: &str = "BACKUP_INTEGRITY";
 pub const ERR_INVALID_ARGUMENTS: &str = "INVALID_ARGUMENTS";
@@ -111,7 +111,9 @@ impl Backups {
                 }
                 (Some(bound_orig), Some(snap)) => {
                     // Compare supplied immutable original SHA/mode against trusted record
-                    if snap.sha256 != bound_orig.sha256 || (snap.mode & 0o777) != (bound_orig.mode & 0o777) {
+                    if snap.sha256 != bound_orig.sha256
+                        || (snap.mode & 0o777) != (bound_orig.mode & 0o777)
+                    {
                         return Err(ERR_BACKUP_INTEGRITY.to_string());
                     }
 

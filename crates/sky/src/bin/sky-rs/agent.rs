@@ -233,7 +233,10 @@ pub(super) fn registration(
                     }),
                 ),
                 ("startup_timeout_sec", n(20)),
-                ("tool_timeout_sec", n(sky::mcp_server::TERMINAL_TOOL_TIMEOUT_SECONDS)),
+                (
+                    "tool_timeout_sec",
+                    n(sky::mcp_server::TERMINAL_TOOL_TIMEOUT_SECONDS),
+                ),
             ]),
         ),
     ]))

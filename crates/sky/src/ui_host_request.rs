@@ -347,13 +347,7 @@ pub fn decode_request(
         "observe" => &["action", "kind", "host", "surface"],
         "click" => &["action", "kind", "host", "surface", "revision", "ref"],
         "set_value" => &[
-            "action",
-            "kind",
-            "host",
-            "surface",
-            "revision",
-            "ref",
-            "value",
+            "action", "kind", "host", "surface", "revision", "ref", "value",
         ],
         _ => return Err(UiHostError::Denied),
     };
@@ -361,7 +355,8 @@ pub fn decode_request(
         return Err(UiHostError::Denied);
     }
     for (index, (key, _)) in fields.iter().enumerate() {
-        if !required.contains(&key.as_str()) || fields[..index].iter().any(|(seen, _)| seen == key) {
+        if !required.contains(&key.as_str()) || fields[..index].iter().any(|(seen, _)| seen == key)
+        {
             return Err(UiHostError::Denied);
         }
     }
@@ -474,7 +469,23 @@ fn valid_header_name(name: &str) -> bool {
 
 fn is_header_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric()
-        || matches!(byte, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~')
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
 }
 
 fn valid_header_value(value: &str) -> bool {
@@ -586,7 +597,16 @@ mod tests {
     }
 
     fn run_with(body: &[u8], headers: &[(String, String)]) -> Result<UiHostRequest, UiHostError> {
-        decode_request("POST", UI_PATH, headers, body, TOKEN, &bindings(), NOW, EXPIRES)
+        decode_request(
+            "POST",
+            UI_PATH,
+            headers,
+            body,
+            TOKEN,
+            &bindings(),
+            NOW,
+            EXPIRES,
+        )
     }
 
     fn run(body: &str) -> Result<UiHostRequest, UiHostError> {
@@ -614,7 +634,10 @@ mod tests {
         let request = run(body).unwrap();
         assert_eq!(request.host, "box-1");
         match request.action {
-            UiAction::Click { revision, reference } => {
+            UiAction::Click {
+                revision,
+                reference,
+            } => {
                 assert_eq!(revision, MAX_SAFE_INTEGER);
                 assert_eq!(reference, "btn.ok");
             }
@@ -646,7 +669,10 @@ mod tests {
         let body = format!(
             r#"{{"action":"set_value","kind":"browser","host":"desk","surface":"main","revision":7,"ref":"field.name","value":"{accepted}"}}"#
         );
-        assert!(run(&body).is_ok(), "MAX_VALUE_BYTES of value text is accepted");
+        assert!(
+            run(&body).is_ok(),
+            "MAX_VALUE_BYTES of value text is accepted"
+        );
 
         let rejected = "b".repeat(MAX_VALUE_BYTES + 1);
         let body = format!(
@@ -708,11 +734,31 @@ mod tests {
         let headers = headers_for(body);
 
         assert_eq!(
-            decode_request("GET", UI_PATH, &headers, body.as_bytes(), TOKEN, &bindings(), NOW, EXPIRES).err(),
+            decode_request(
+                "GET",
+                UI_PATH,
+                &headers,
+                body.as_bytes(),
+                TOKEN,
+                &bindings(),
+                NOW,
+                EXPIRES
+            )
+            .err(),
             Some(UiHostError::Denied)
         );
         assert_eq!(
-            decode_request("POST", "/sky-ui/", &headers, body.as_bytes(), TOKEN, &bindings(), NOW, EXPIRES).err(),
+            decode_request(
+                "POST",
+                "/sky-ui/",
+                &headers,
+                body.as_bytes(),
+                TOKEN,
+                &bindings(),
+                NOW,
+                EXPIRES
+            )
+            .err(),
             Some(UiHostError::Denied)
         );
 
@@ -759,10 +805,17 @@ mod tests {
 
         let mut missing = headers_for(body);
         missing.retain(|(key, _)| key != "Content-Type");
-        assert_eq!(run_with(body.as_bytes(), &missing).err(), Some(UiHostError::Denied));
+        assert_eq!(
+            run_with(body.as_bytes(), &missing).err(),
+            Some(UiHostError::Denied)
+        );
 
         let mut wrong_type = headers_for(body);
-        set_header(&mut wrong_type, "Content-Type", "application/json; charset=utf-8");
+        set_header(
+            &mut wrong_type,
+            "Content-Type",
+            "application/json; charset=utf-8",
+        );
         assert_eq!(
             run_with(body.as_bytes(), &wrong_type).err(),
             Some(UiHostError::Denied)
@@ -800,14 +853,20 @@ mod tests {
         );
 
         headers.push(header("X-Over", "1"));
-        assert_eq!(run_with(body.as_bytes(), &headers).err(), Some(UiHostError::Denied));
+        assert_eq!(
+            run_with(body.as_bytes(), &headers).err(),
+            Some(UiHostError::Denied)
+        );
     }
 
     #[test]
     fn header_byte_budget_is_exact() {
         let body = observe_body();
         let mut headers = headers_for(body);
-        let used: usize = headers.iter().map(|(name, value)| name.len() + value.len()).sum();
+        let used: usize = headers
+            .iter()
+            .map(|(name, value)| name.len() + value.len())
+            .sum();
         let name = "X-Pad";
         let filler = MAX_HEADER_BYTES - used - name.len();
         headers.push(header(name, &"c".repeat(filler)));
@@ -817,7 +876,10 @@ mod tests {
         );
 
         headers.last_mut().unwrap().1.push('c');
-        assert_eq!(run_with(body.as_bytes(), &headers).err(), Some(UiHostError::Denied));
+        assert_eq!(
+            run_with(body.as_bytes(), &headers).err(),
+            Some(UiHostError::Denied)
+        );
     }
 
     #[test]
@@ -880,7 +942,8 @@ mod tests {
 
     #[test]
     fn accepts_escaped_known_schema_keys() {
-        let body = r#"{"act\u0069on":"observe","kind":"browser","host":"desk","surf\u0061ce":"main"}"#;
+        let body =
+            r#"{"act\u0069on":"observe","kind":"browser","host":"desk","surf\u0061ce":"main"}"#;
         let request = run(body).unwrap();
         assert!(matches!(request.action, UiAction::Observe));
     }
@@ -918,7 +981,10 @@ mod tests {
         let body = format!(
             r#"{{"action":"set_value","kind":"browser","host":"desk","surface":"main","revision":7,"ref":"field.name","value":"{at_limit}"}}"#
         );
-        assert!(run(&body).is_ok(), "MAX_VALUE_BYTES decoded UTF-8 is accepted");
+        assert!(
+            run(&body).is_ok(),
+            "MAX_VALUE_BYTES decoded UTF-8 is accepted"
+        );
 
         let over_limit = format!("{at_limit}x");
         let body = format!(
@@ -932,11 +998,28 @@ mod tests {
         let bytes: &[u8] = &[0x7b, 0xff, 0x7d];
         let headers = headers_len(bytes.len());
         assert_eq!(
-            decode_request("POST", UI_PATH, &headers, bytes, TOKEN, &bindings(), NOW, EXPIRES).err(),
+            decode_request(
+                "POST",
+                UI_PATH,
+                &headers,
+                bytes,
+                TOKEN,
+                &bindings(),
+                NOW,
+                EXPIRES
+            )
+            .err(),
             Some(UiHostError::Denied)
         );
 
-        for body in ["[]", "\"observe\"", "null", "42", "{}", "{\"action\":\"observe\"}"] {
+        for body in [
+            "[]",
+            "\"observe\"",
+            "null",
+            "42",
+            "{}",
+            "{\"action\":\"observe\"}",
+        ] {
             assert_eq!(run(body).err(), Some(UiHostError::Denied), "body {body}");
         }
     }
@@ -950,7 +1033,8 @@ mod tests {
         let duplicate = r#"{"action":"observe","kind":"browser","host":"desk","surface":"main","surface":"main"}"#;
         assert_eq!(run(duplicate).err(), Some(UiHostError::Denied));
 
-        let nested = r#"{"action":"observe","kind":"browser","host":"desk","surface":{"name":"main"}}"#;
+        let nested =
+            r#"{"action":"observe","kind":"browser","host":"desk","surface":{"name":"main"}}"#;
         assert_eq!(run(nested).err(), Some(UiHostError::Denied));
     }
 
@@ -983,14 +1067,22 @@ mod tests {
             let body = format!(
                 r#"{{"action":"click","kind":"browser","host":"desk","surface":"main","revision":{revision},"ref":"btn.ok"}}"#
             );
-            assert_eq!(run(&body).err(), Some(UiHostError::Denied), "revision {revision}");
+            assert_eq!(
+                run(&body).err(),
+                Some(UiHostError::Denied),
+                "revision {revision}"
+            );
         }
 
         for reference in ["", "btn ok", "btn/ok", "caf\u{e9}", "btn\"ok"] {
             let body = format!(
                 r#"{{"action":"click","kind":"browser","host":"desk","surface":"main","revision":1,"ref":"{reference}"}}"#
             );
-            assert_eq!(run(&body).err(), Some(UiHostError::Denied), "ref {reference}");
+            assert_eq!(
+                run(&body).err(),
+                Some(UiHostError::Denied),
+                "ref {reference}"
+            );
         }
 
         let long_ref = "d".repeat(IDENT_MAX_BYTES + 1);
@@ -999,8 +1091,7 @@ mod tests {
         );
         assert_eq!(run(&body).err(), Some(UiHostError::Denied));
 
-        let numeric_ref =
-            r#"{"action":"click","kind":"browser","host":"desk","surface":"main","revision":1,"ref":7}"#;
+        let numeric_ref = r#"{"action":"click","kind":"browser","host":"desk","surface":"main","revision":1,"ref":7}"#;
         assert_eq!(run(numeric_ref).err(), Some(UiHostError::Denied));
 
         let numeric_action = r#"{"action":7,"kind":"browser","host":"desk","surface":"main"}"#;
@@ -1013,18 +1104,45 @@ mod tests {
         let headers = headers_for(body);
 
         assert_eq!(
-            decode_request("POST", UI_PATH, &headers, body.as_bytes(), TOKEN, &bindings(), EXPIRES, EXPIRES)
-                .err(),
+            decode_request(
+                "POST",
+                UI_PATH,
+                &headers,
+                body.as_bytes(),
+                TOKEN,
+                &bindings(),
+                EXPIRES,
+                EXPIRES
+            )
+            .err(),
             Some(UiHostError::Expired)
         );
         assert_eq!(
-            decode_request("POST", UI_PATH, &headers, body.as_bytes(), TOKEN, &bindings(), EXPIRES + 1, EXPIRES)
-                .err(),
+            decode_request(
+                "POST",
+                UI_PATH,
+                &headers,
+                body.as_bytes(),
+                TOKEN,
+                &bindings(),
+                EXPIRES + 1,
+                EXPIRES
+            )
+            .err(),
             Some(UiHostError::Expired)
         );
         assert_eq!(
-            decode_request("POST", UI_PATH, &headers, body.as_bytes(), TOKEN, &bindings(), EXPIRES - 1, EXPIRES)
-                .err(),
+            decode_request(
+                "POST",
+                UI_PATH,
+                &headers,
+                body.as_bytes(),
+                TOKEN,
+                &bindings(),
+                EXPIRES - 1,
+                EXPIRES
+            )
+            .err(),
             None
         );
 
@@ -1046,7 +1164,17 @@ mod tests {
         );
 
         assert_eq!(
-            decode_request("POST", UI_PATH, &headers, body.as_bytes(), TOKEN, &bindings(), 0, 0).err(),
+            decode_request(
+                "POST",
+                UI_PATH,
+                &headers,
+                body.as_bytes(),
+                TOKEN,
+                &bindings(),
+                0,
+                0
+            )
+            .err(),
             Some(UiHostError::BackendUnavailable)
         );
         assert_eq!(
@@ -1072,8 +1200,17 @@ mod tests {
 
         for token in ["short", "0123456789abcde", "0123456789abcdef!"] {
             assert_eq!(
-                decode_request("POST", UI_PATH, &headers, body.as_bytes(), token, &bindings(), NOW, EXPIRES)
-                    .err(),
+                decode_request(
+                    "POST",
+                    UI_PATH,
+                    &headers,
+                    body.as_bytes(),
+                    token,
+                    &bindings(),
+                    NOW,
+                    EXPIRES
+                )
+                .err(),
                 Some(UiHostError::BackendUnavailable),
                 "token {token}"
             );
@@ -1096,7 +1233,17 @@ mod tests {
         );
 
         assert_eq!(
-            decode_request("POST", UI_PATH, &headers, body.as_bytes(), TOKEN, &[], NOW, EXPIRES).err(),
+            decode_request(
+                "POST",
+                UI_PATH,
+                &headers,
+                body.as_bytes(),
+                TOKEN,
+                &[],
+                NOW,
+                EXPIRES
+            )
+            .err(),
             Some(UiHostError::BackendUnavailable)
         );
 
@@ -1118,7 +1265,17 @@ mod tests {
             },
         ];
         assert_eq!(
-            decode_request("POST", UI_PATH, &headers, body.as_bytes(), TOKEN, &three, NOW, EXPIRES).err(),
+            decode_request(
+                "POST",
+                UI_PATH,
+                &headers,
+                body.as_bytes(),
+                TOKEN,
+                &three,
+                NOW,
+                EXPIRES
+            )
+            .err(),
             Some(UiHostError::BackendUnavailable)
         );
 
@@ -1135,8 +1292,17 @@ mod tests {
             },
         ];
         assert_eq!(
-            decode_request("POST", UI_PATH, &headers, body.as_bytes(), TOKEN, &two_browsers, NOW, EXPIRES)
-                .err(),
+            decode_request(
+                "POST",
+                UI_PATH,
+                &headers,
+                body.as_bytes(),
+                TOKEN,
+                &two_browsers,
+                NOW,
+                EXPIRES
+            )
+            .err(),
             Some(UiHostError::BackendUnavailable)
         );
 
@@ -1146,8 +1312,17 @@ mod tests {
             surface: "main".to_string(),
         }];
         assert_eq!(
-            decode_request("POST", UI_PATH, &headers, body.as_bytes(), TOKEN, &bad_identifier, NOW, EXPIRES)
-                .err(),
+            decode_request(
+                "POST",
+                UI_PATH,
+                &headers,
+                body.as_bytes(),
+                TOKEN,
+                &bad_identifier,
+                NOW,
+                EXPIRES
+            )
+            .err(),
             Some(UiHostError::BackendUnavailable)
         );
 
@@ -1160,7 +1335,10 @@ mod tests {
 
     #[test]
     fn error_surface_is_closed_and_fixed() {
-        assert_eq!(UiHostError::BackendUnavailable.code(), "UI_BACKEND_UNAVAILABLE");
+        assert_eq!(
+            UiHostError::BackendUnavailable.code(),
+            "UI_BACKEND_UNAVAILABLE"
+        );
         assert_eq!(UiHostError::BackendUnavailable.status(), 503);
         assert_eq!(UiHostError::PermissionDenied.code(), "UI_PERMISSION_DENIED");
         assert_eq!(UiHostError::PermissionDenied.status(), 403);

@@ -54,7 +54,8 @@ impl Fixture {
             "checks":["qa"],"commands":["build"],"context":{"summary":"Synthetic offline test."},
             "requirements":[{"source":"user","text":"Update selected text.","checks":["qa"]}],
             "budgets":{"model_calls":20,"tool_calls":64,"seconds":120,"context_chars":128000}
-        }"#.replace("new.txt", destination),
+        }"#
+            .replace("new.txt", destination),
         )
         .unwrap();
         if prior_output.is_some() {
@@ -68,7 +69,8 @@ impl Fixture {
             "checks":[{"id":"qa","argv":["python3","-B","-c","pass"],"cwd":".","timeout":10}],
             "commands":[{"id":"build","argv":["python3","-B","-c","pass"],"cwd":".","timeout":10}],
             "budgets":{"model_calls":20,"tool_calls":64,"seconds":120,"context_chars":128000}
-        }"#.replace("new.txt", destination),
+        }"#
+            .replace("new.txt", destination),
         )
         .unwrap();
         let sealed = envelope::seal(&source, &draft, &policy).unwrap();
@@ -124,17 +126,47 @@ fn args(fields: &[(&str, &str)]) -> J {
 fn rejected_replace_explains_zero_matches_without_consuming_read_or_mutating() {
     let mut f = Fixture::new();
     assert_eq!(f.read("a.txt").get("ok"), Some(&J::Bool(true)));
-    let result = f.call("code_change", args(&[("path", "a.txt"), ("action", "replace"), ("old", "missing"), ("new", "new")]));
-    assert_eq!(result.get("code").and_then(J::as_str), Some("PATCH_NOT_UNIQUE"));
-    assert!(result.get("message").unwrap().as_str().unwrap().contains("zero matches"));
+    let result = f.call(
+        "code_change",
+        args(&[
+            ("path", "a.txt"),
+            ("action", "replace"),
+            ("old", "missing"),
+            ("new", "new"),
+        ]),
+    );
+    assert_eq!(
+        result.get("code").and_then(J::as_str),
+        Some("PATCH_NOT_UNIQUE")
+    );
+    assert!(
+        result
+            .get("message")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("zero matches")
+    );
     assert_eq!(fs::read(f.source.join("a.txt")).unwrap(), b"OLD\n");
-    let call = sky::stream_turn::ToolCall { index:0, id:"test-2".into(), name:"code_change".into(),
-        arguments:args(&[("path", "a.txt"), ("action", "replace"), ("old", "missing"), ("new", "new")]) };
+    let call = sky::stream_turn::ToolCall {
+        index: 0,
+        id: "test-2".into(),
+        name: "code_change".into(),
+        arguments: args(&[
+            ("path", "a.txt"),
+            ("action", "replace"),
+            ("old", "missing"),
+            ("new", "new"),
+        ]),
+    };
     sky::model_tool_result::validate(&call, &result, &["qa".into()], 128000).unwrap();
     assert_eq!(f.write("a.txt", "NEW\n").get("ok"), Some(&J::Bool(true)));
     let next = f.write("a.txt", "OTHER\n");
-    if cfg!(feature = "study-post-write-receipt") { assert!(ok(&next)); }
-    else { assert_eq!(code(&next), Some("STALE_READ")); }
+    if cfg!(feature = "study-post-write-receipt") {
+        assert!(ok(&next));
+    } else {
+        assert_eq!(code(&next), Some("STALE_READ"));
+    }
 }
 fn object(fields: Vec<(&str, J)>) -> J {
     J::Object(
@@ -159,10 +191,20 @@ fn existing_write_requires_fresh_read_and_consumes_it() {
     assert!(ok(&f.read("a.txt")));
     assert!(ok(&f.write("a.txt", "NEW\n")));
     let next = f.write("a.txt", "BAD\n");
-    if cfg!(feature = "study-post-write-receipt") { assert!(ok(&next)); }
-    else { assert_eq!(code(&next), Some("STALE_READ")); }
-    let expected = if cfg!(feature = "study-post-write-receipt") { "BAD\n" } else { "NEW\n" };
-    assert_eq!(fs::read_to_string(f.source.join("a.txt")).unwrap(), expected);
+    if cfg!(feature = "study-post-write-receipt") {
+        assert!(ok(&next));
+    } else {
+        assert_eq!(code(&next), Some("STALE_READ"));
+    }
+    let expected = if cfg!(feature = "study-post-write-receipt") {
+        "BAD\n"
+    } else {
+        "NEW\n"
+    };
+    assert_eq!(
+        fs::read_to_string(f.source.join("a.txt")).unwrap(),
+        expected
+    );
     assert!(ok(&f.read("a.txt")));
     assert!(ok(&f.write("a.txt", "FINAL\n")));
 }
@@ -176,14 +218,28 @@ fn missing_write_creates_exact_bytes_then_requires_a_read() {
     assert_eq!(result.get("action").and_then(J::as_str), Some("write"));
     assert_eq!(fs::read(f.source.join("new.txt")).unwrap(), text.as_bytes());
     let next = f.write("new.txt", "other");
-    if cfg!(feature = "study-post-write-receipt") { assert!(ok(&next)); }
-    else { assert_eq!(code(&next), Some("STALE_READ")); }
+    if cfg!(feature = "study-post-write-receipt") {
+        assert!(ok(&next));
+    } else {
+        assert_eq!(code(&next), Some("STALE_READ"));
+    }
     assert!(ok(&f.read("new.txt")));
     let retained = fs::read_to_string(f.source.join("new.txt")).unwrap();
     let cleared = f.write("new.txt", "");
     assert_eq!(code(&cleared), Some("INVALID_ARGUMENTS"));
-    assert_eq!(fs::read(f.source.join("new.txt")).unwrap(), retained.as_bytes());
-    assert!(ok(&f.call("code_change", args(&[("path", "new.txt"), ("action", "replace"), ("old", &retained), ("new", "")]))));
+    assert_eq!(
+        fs::read(f.source.join("new.txt")).unwrap(),
+        retained.as_bytes()
+    );
+    assert!(ok(&f.call(
+        "code_change",
+        args(&[
+            ("path", "new.txt"),
+            ("action", "replace"),
+            ("old", &retained),
+            ("new", "")
+        ])
+    )));
     assert_eq!(fs::read(f.source.join("new.txt")).unwrap(), b"");
 }
 
@@ -196,10 +252,14 @@ fn accidental_empty_write_preserves_bytes_revision_freshness_and_same_session_re
     assert_eq!(code(&result), Some("INVALID_ARGUMENTS"));
     assert!(!f.session.is_terminal());
     assert_eq!(fs::read(f.source.join("a.txt")).unwrap(), b"OLD\n");
-    let call = sky::stream_turn::ToolCall { index: 0,
-        id: format!("test-{}", f.next), name: "code_write".into(),
-        arguments: args(&[("path", "a.txt"), ("content", "")]) };
-    let projected = sky::model_tool_result::project(&call, &result, &["qa".into()], 128000).unwrap();
+    let call = sky::stream_turn::ToolCall {
+        index: 0,
+        id: format!("test-{}", f.next),
+        name: "code_write".into(),
+        arguments: args(&[("path", "a.txt"), ("content", "")]),
+    };
+    let projected =
+        sky::model_tool_result::project(&call, &result, &["qa".into()], 128000).unwrap();
     let message = projected.get("message").and_then(J::as_str).unwrap();
     assert!(message.contains("Nothing changed"));
     assert!(message.contains("complete replacement content"));
@@ -231,7 +291,10 @@ fn explicit_empty_batch_replacement_remains_supported() {
         ("action", J::String("batch_replace".into())),
         ("path", J::String("a.txt".into())),
         ("sha256", J::String(hash.into())),
-        ("edits", J::Array(vec![args(&[("old", "OLD\n"), ("new", "")])])),
+        (
+            "edits",
+            J::Array(vec![args(&[("old", "OLD\n"), ("new", "")])]),
+        ),
     ]);
     let result = f.call("code_change", arguments);
     assert!(ok(&result), "{}", json::stringify(&result));
@@ -304,7 +367,10 @@ fn invalid_write_explains_required_fields_without_echoing_content_or_consuming_r
     let mut f = Fixture::new();
     assert!(ok(&f.read("a.txt")));
     for raw in ["null", "[]"] {
-        assert_eq!(code(&f.call("code_write", json::parse(raw).unwrap())), Some("INVALID_REQUEST"));
+        assert_eq!(
+            code(&f.call("code_write", json::parse(raw).unwrap())),
+            Some("INVALID_REQUEST")
+        );
     }
     for raw in [
         r#"{}"#,
@@ -323,17 +389,30 @@ fn invalid_write_explains_required_fields_without_echoing_content_or_consuming_r
         assert!(message.contains("Nothing was written"));
         assert!(message.contains("before verification"));
         assert!(!message.contains("PRIVATE_PAYLOAD"));
-        let call = sky::stream_turn::ToolCall { index: 0,
-            id: format!("test-{}", f.next), name: "code_write".into(), arguments };
+        let call = sky::stream_turn::ToolCall {
+            index: 0,
+            id: format!("test-{}", f.next),
+            name: "code_write".into(),
+            arguments,
+        };
         sky::model_tool_result::validate(&call, &result, &["qa".into()], 128000).unwrap();
-        let projected = sky::model_tool_result::project(&call, &result, &["qa".into()], 128000).unwrap();
+        let projected =
+            sky::model_tool_result::project(&call, &result, &["qa".into()], 128000).unwrap();
         assert_eq!(projected.get("message"), result.get("message"));
-        sky::model_tool_result::ph_public_result(&call, &projected, &["qa".into()], 128000).unwrap();
+        sky::model_tool_result::ph_public_result(&call, &projected, &["qa".into()], 128000)
+            .unwrap();
         let mut forged = projected.clone();
         if let J::Object(fields) = &mut forged {
-            fields.iter_mut().find(|(key, _)| key == "message").unwrap().1 = J::String("PRIVATE_PAYLOAD".into());
+            fields
+                .iter_mut()
+                .find(|(key, _)| key == "message")
+                .unwrap()
+                .1 = J::String("PRIVATE_PAYLOAD".into());
         }
-        assert!(sky::model_tool_result::ph_public_result(&call, &forged, &["qa".into()], 128000).is_err());
+        assert!(
+            sky::model_tool_result::ph_public_result(&call, &forged, &["qa".into()], 128000)
+                .is_err()
+        );
     }
     assert!(ok(&f.write("a.txt", "RECOVERED\n")));
 }
@@ -352,8 +431,11 @@ fn normal_edit_and_whole_write_share_the_same_freshness() {
         ])
     )));
     let next = f.write("a.txt", "BAD");
-    if cfg!(feature = "study-post-write-receipt") { assert!(ok(&next)); }
-    else { assert_eq!(code(&next), Some("STALE_READ")); }
+    if cfg!(feature = "study-post-write-receipt") {
+        assert!(ok(&next));
+    } else {
+        assert_eq!(code(&next), Some("STALE_READ"));
+    }
     assert!(ok(&f.read("a.txt")));
     assert!(ok(&f.write("a.txt", "WRITE")));
     assert_eq!(
@@ -366,7 +448,11 @@ fn normal_edit_and_whole_write_share_the_same_freshness() {
                 ("new", "BAD")
             ])
         )),
-        if cfg!(feature = "study-post-write-receipt") { None } else { Some("STALE_READ") }
+        if cfg!(feature = "study-post-write-receipt") {
+            None
+        } else {
+            Some("STALE_READ")
+        }
     );
 }
 
@@ -493,59 +579,108 @@ fn scoped_archive_edits_preserve_bytes_and_reject_invalid_members_before_writing
 
     let mut f = Fixture::new();
     let mut package = |action, members| {
-        f.call("code_change", args(&[("path", "new.txt"), ("action", action), ("new", members)]))
+        f.call(
+            "code_change",
+            args(&[("path", "new.txt"), ("action", action), ("new", members)]),
+        )
     };
     for (members, code) in [
         (r#"["a.txt","missing.txt"]"#, "DENIED"),
         (r#"["a.txt","a.txt"]"#, "INVALID_ARGUMENTS"),
         (r#"["new.txt"]"#, "INVALID_ARGUMENTS"),
     ] {
-        assert_eq!(package("zip", members).get("code").and_then(J::as_str), Some(code));
+        assert_eq!(
+            package("zip", members).get("code").and_then(J::as_str),
+            Some(code)
+        );
     }
-    assert_eq!(package("zip", r#"["a.txt","empty.txt"]"#).get("ok"), Some(&J::Bool(true)));
+    assert_eq!(
+        package("zip", r#"["a.txt","empty.txt"]"#).get("ok"),
+        Some(&J::Bool(true))
+    );
     let bytes = fs::read(f.source.join("new.txt")).unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
     assert_eq!(archive.len(), 2);
     let mut first = Vec::new();
-    archive.by_name("a.txt").unwrap().read_to_end(&mut first).unwrap();
+    archive
+        .by_name("a.txt")
+        .unwrap()
+        .read_to_end(&mut first)
+        .unwrap();
     assert_eq!(first, b"OLD\n");
     assert_eq!(archive.by_name("empty.txt").unwrap().size(), 0);
 
     // Hash the produced binary as well as a text member without round-tripping either through the model.
     assert_eq!(f.read("empty.txt").get("ok"), Some(&J::Bool(true)));
-    let sums = f.call("code_change", args(&[
-        ("path", "empty.txt"), ("action", "sha256sums"), ("new", r#"["new.txt","a.txt"]"#),
-    ]));
+    let sums = f.call(
+        "code_change",
+        args(&[
+            ("path", "empty.txt"),
+            ("action", "sha256sums"),
+            ("new", r#"["new.txt","a.txt"]"#),
+        ]),
+    );
     assert_eq!(sums.get("ok"), Some(&J::Bool(true)));
-    assert_eq!(fs::read_to_string(f.source.join("empty.txt")).unwrap(),
-        format!("{}  new.txt\n{}  a.txt\n", sky::sha256::hex(&bytes), sky::sha256::hex(b"OLD\n")));
+    assert_eq!(
+        fs::read_to_string(f.source.join("empty.txt")).unwrap(),
+        format!(
+            "{}  new.txt\n{}  a.txt\n",
+            sky::sha256::hex(&bytes),
+            sky::sha256::hex(b"OLD\n")
+        )
+    );
 }
 
 #[test]
 fn fresh_session_can_read_and_regenerate_an_existing_zip() {
     use std::io::{Cursor, Read};
 
-    let package = |f: &mut Fixture, members: &str| f.call("code_change", args(&[
-        ("path", "package.zip"), ("action", "zip"), ("new", members),
-    ]));
+    let package = |f: &mut Fixture, members: &str| {
+        f.call(
+            "code_change",
+            args(&[("path", "package.zip"), ("action", "zip"), ("new", members)]),
+        )
+    };
     let mut first = Fixture::with_destination("package.zip", None);
-    assert_eq!(package(&mut first, r#"["a.txt"]"#).get("ok"), Some(&J::Bool(true)));
+    assert_eq!(
+        package(&mut first, r#"["a.txt"]"#).get("ok"),
+        Some(&J::Bool(true))
+    );
     let previous = fs::read(first.source.join("package.zip")).unwrap();
     let mut second = Fixture::with_destination("package.zip", Some(&previous));
-    assert_eq!(package(&mut second, r#"["protected.txt"]"#).get("code").and_then(J::as_str), Some("STALE_READ"));
-    let receipt = second.call("code_read", J::Object(vec![
-        ("path".into(), J::String("package.zip".into())), ("start".into(), J::Number("1".into())),
-        ("end".into(), J::Number("1".into())),
-    ]));
-    assert_eq!(receipt.get("sha256").and_then(J::as_str), Some(sky::sha256::hex(&previous).as_str()));
+    assert_eq!(
+        package(&mut second, r#"["protected.txt"]"#)
+            .get("code")
+            .and_then(J::as_str),
+        Some("STALE_READ")
+    );
+    let receipt = second.call(
+        "code_read",
+        J::Object(vec![
+            ("path".into(), J::String("package.zip".into())),
+            ("start".into(), J::Number("1".into())),
+            ("end".into(), J::Number("1".into())),
+        ]),
+    );
+    assert_eq!(
+        receipt.get("sha256").and_then(J::as_str),
+        Some(sky::sha256::hex(&previous).as_str())
+    );
     let line = receipt.get("text").and_then(J::as_str).unwrap();
     assert!(line.contains("hex@00000000 50 4b"));
     assert_eq!(line.lines().count(), 1);
-    assert_eq!(package(&mut second, r#"["protected.txt"]"#).get("ok"), Some(&J::Bool(true)));
+    assert_eq!(
+        package(&mut second, r#"["protected.txt"]"#).get("ok"),
+        Some(&J::Bool(true))
+    );
     let bytes = fs::read(second.source.join("package.zip")).unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     assert_eq!(archive.len(), 1);
     let mut text = String::new();
-    archive.by_name("protected.txt").unwrap().read_to_string(&mut text).unwrap();
+    archive
+        .by_name("protected.txt")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
     assert_eq!(text, "KEEP\n");
 }

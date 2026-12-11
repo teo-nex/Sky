@@ -58,7 +58,12 @@ impl ConfigFile {
         let bridge = if self.chatgpt {
             Bridge::chatgpt(base.to_owned(), &self.model, self.turn_seconds)?
         } else {
-            Bridge::start(&self.base_url, &self.model, &self.api_key_env, &self.provider_name)?
+            Bridge::start(
+                &self.base_url,
+                &self.model,
+                &self.api_key_env,
+                &self.provider_name,
+            )?
         };
         let mut worker = self.clone();
         // Only the custom/gateway adapter treats "none" as an omitted field.
@@ -123,8 +128,15 @@ pub fn parse_text(text: &str) -> Result<ConfigFile, String> {
     // The core config parser is the single validator for routes, key names,
     // model names, token limits and reasoning effort.
     let config = ConfigFile {
-        provider_name: raw.get("provider").and_then(JsonValue::as_str)
-            .unwrap_or(if base_url.starts_with("https://") { "custom" } else { "gateway" }).to_owned(),
+        provider_name: raw
+            .get("provider")
+            .and_then(JsonValue::as_str)
+            .unwrap_or(if base_url.starts_with("https://") {
+                "custom"
+            } else {
+                "gateway"
+            })
+            .to_owned(),
         chatgpt: raw.get("provider").and_then(JsonValue::as_str) == Some("chatgpt"),
         turn_seconds: turn_budget(
             raw.get("model_turn_seconds")
@@ -189,7 +201,9 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
     let model = opts
         .one("model")
         .or(preset.then_some("deepseek-v4.1-flash"))
-        .or(opts.flag("chatgpt").then_some(super::oauth::PREFERRED_MODEL))
+        .or(opts
+            .flag("chatgpt")
+            .then_some(super::oauth::PREFERRED_MODEL))
         .ok_or("Use setup --model to select a provider model.")?
         .to_string();
     let api_key_env = opts
@@ -226,16 +240,23 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
         Some(_) if !opts.flag("chatgpt") => {
             return Err("--model-turn-seconds requires --chatgpt".into());
         }
-        Some(text) => turn_budget(Some(
-            text.parse()
-                .map_err(|_| "Model turn budget must be an integer between 30 and 900 seconds.")?,
-        ))?,
+        Some(text) => turn_budget(Some(text.parse().map_err(
+            |_| "Model turn budget must be an integer between 30 and 900 seconds.",
+        )?))?,
         None => turn_budget(None)?,
     };
     let config = ConfigFile {
-        provider_name: if opts.flag("chatgpt") { "chatgpt" } else {
-            opts.one("provider").unwrap_or(if base_url.starts_with("https://") { "custom" } else { "gateway" })
-        }.to_owned(),
+        provider_name: if opts.flag("chatgpt") {
+            "chatgpt"
+        } else {
+            opts.one("provider")
+                .unwrap_or(if base_url.starts_with("https://") {
+                    "custom"
+                } else {
+                    "gateway"
+                })
+        }
+        .to_owned(),
         chatgpt: opts.flag("chatgpt"),
         turn_seconds,
         base_url,
@@ -262,10 +283,7 @@ fn expected_image_architecture() -> &'static str {
 
 fn bounded_pipe(mut reader: impl Read) -> std::io::Result<Vec<u8>> {
     let mut data = Vec::new();
-    reader
-        .by_ref()
-        .take(1_048_577)
-        .read_to_end(&mut data)?;
+    reader.by_ref().take(1_048_577).read_to_end(&mut data)?;
     Ok(data)
 }
 
@@ -325,7 +343,9 @@ fn inspect_image_architecture(mut command: Command, image: &str) -> Result<(), S
         .ok_or("Invalid image inspection")?;
     let expected = expected_image_architecture();
     if architecture != expected {
-        return Err(format!("Expected volume-free linux/{expected} toolchain image"));
+        return Err(format!(
+            "Expected volume-free linux/{expected} toolchain image"
+        ));
     }
     Ok(())
 }
@@ -350,7 +370,10 @@ fn write_setup_item(path: &Path, bytes: &[u8], written: &mut Vec<PathBuf>) -> Re
 
 fn credentials_saved(base: &Path) -> Result<bool, String> {
     let doc = crate::oauth_store::Session::open(base)?.load()?;
-    Ok(doc.get("refresh_token").and_then(JsonValue::as_str).is_some_and(|s| !s.is_empty()))
+    Ok(doc
+        .get("refresh_token")
+        .and_then(JsonValue::as_str)
+        .is_some_and(|s| !s.is_empty()))
 }
 
 fn chatgpt_catalog(base: &Path) -> Result<Vec<String>, String> {
@@ -402,8 +425,12 @@ fn setup_with_catalog(
         );
     }
     let mut config = create_config(opts)?;
-    super::install::verify(base)
-        .map_err(|error| format!("Expected an installed Sky prefix at {}: {error}", base.display()))?;
+    super::install::verify(base).map_err(|error| {
+        format!(
+            "Expected an installed Sky prefix at {}: {error}",
+            base.display()
+        )
+    })?;
     let config_path = base.join("config.json");
     if config_path.exists() {
         return Err(
@@ -415,7 +442,8 @@ fn setup_with_catalog(
             if value.contains(['\r', '\n']) {
                 return Err("Python path must fit on one line".into());
             }
-            let path = std::path::absolute(value).map_err(|e| format!("Invalid Python path {value}: {e}"))?;
+            let path = std::path::absolute(value)
+                .map_err(|e| format!("Invalid Python path {value}: {e}"))?;
             if native && sky::command::is_virtualenv_python(&path) {
                 return Err("The native sandbox cannot access a virtual environment. Select a system interpreter or a pinned container image.".into());
             }
@@ -490,11 +518,19 @@ fn setup_with_catalog(
     let setup_result = (|| -> Result<(), String> {
         let mut engine_bytes = sky::json::stringify(&engine_doc).into_bytes();
         engine_bytes.push(b'\n');
-        write_setup_item(&base.join("runtime/engine.json"), &engine_bytes, &mut written)?;
+        write_setup_item(
+            &base.join("runtime/engine.json"),
+            &engine_bytes,
+            &mut written,
+        )?;
 
         if let Some(python) = python {
             let text = format!("{}\n", python.display());
-            write_setup_item(&base.join("runtime/python.path"), text.as_bytes(), &mut written)?;
+            write_setup_item(
+                &base.join("runtime/python.path"),
+                text.as_bytes(),
+                &mut written,
+            )?;
         }
 
         let mut stored = config.to_json_value();
@@ -680,11 +716,15 @@ pub fn doctor(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     if !key_available {
         ok = false;
         util::set_field(&mut out, "model_route", s("failed"));
-        util::set_field(&mut out, "model_error", s(if config.chatgpt {
-            "Missing ChatGPT session".to_string()
-        } else {
-            format!("Missing API key in {}", config.api_key_env)
-        }));
+        util::set_field(
+            &mut out,
+            "model_error",
+            s(if config.chatgpt {
+                "Missing ChatGPT session".to_string()
+            } else {
+                format!("Missing API key in {}", config.api_key_env)
+            }),
+        );
     } else if opts.flag("check-model") || config.chatgpt {
         match probe_model(base, &config) {
             Ok(()) => util::set_field(
@@ -745,8 +785,8 @@ pub fn set_output_tokens(base: &Path, opts: &Opts) -> Result<JsonValue, String> 
     }
 
     let path = base.join("config.json");
-    let current = util::read_text(&path, 1_048_576)
-        .map_err(|e| format!("Sky setup is incomplete: {e}"))?;
+    let current =
+        util::read_text(&path, 1_048_576).map_err(|e| format!("Sky setup is incomplete: {e}"))?;
     let mut doc = util::parse_json(&current)?;
     let previous = doc
         .get("max_output_tokens")
@@ -804,8 +844,12 @@ mod tests {
             let session = crate::oauth_store::Session::open(base)?;
             session.save(&obj(vec![("refresh_token", s("synthetic-test-only"))]))?;
             Ok(vec!["fixture".into()])
-        }).unwrap();
-        assert_eq!(result.get("credentials_saved").unwrap().as_bool(), Some(saved.is_file()));
+        })
+        .unwrap();
+        assert_eq!(
+            result.get("credentials_saved").unwrap().as_bool(),
+            Some(saved.is_file())
+        );
         assert!(saved.is_file());
     }
 
@@ -817,7 +861,8 @@ mod tests {
         let mut opts = Opts::default();
         opts.flags.insert("chatgpt".into());
         opts.values.insert("engine".into(), vec!["host".into()]);
-        opts.values.insert("model".into(), vec!["gpt-6.2-sol".into()]);
+        opts.values
+            .insert("model".into(), vec!["gpt-6.2-sol".into()]);
         setup_with_catalog(&base, &opts, |_| Ok(vec!["gpt-6.2-sol".into()])).unwrap();
         let old = std::fs::read(base.join("config.json")).unwrap();
         opts.values.remove("model");
@@ -893,9 +938,19 @@ mod audit_provider_tests {
     use super::*;
     #[test]
     fn explicit_custom_provider_keeps_its_identity_and_endpoint() {
-        for base_url in ["http://localhost:9000/v1/", "http://127.0.0.1:8080/nested/v2", "http://[::1]:9090/v1"] {
-            let raw = obj(vec![("provider",s("custom")), ("base_url",s("http://127.0.0.1:1/v1")),
-                ("upstream_url", s(base_url)), ("model",s("fixture")), ("api_key_env",s("SKY_API_KEY")), ("max_output_tokens",n(32))]);
+        for base_url in [
+            "http://localhost:9000/v1/",
+            "http://127.0.0.1:8080/nested/v2",
+            "http://[::1]:9090/v1",
+        ] {
+            let raw = obj(vec![
+                ("provider", s("custom")),
+                ("base_url", s("http://127.0.0.1:1/v1")),
+                ("upstream_url", s(base_url)),
+                ("model", s("fixture")),
+                ("api_key_env", s("SKY_API_KEY")),
+                ("max_output_tokens", n(32)),
+            ]);
             let config = parse_text(&raw.to_string()).unwrap();
             assert_eq!(config.provider_name, "custom");
             assert_eq!(config.base_url, base_url);

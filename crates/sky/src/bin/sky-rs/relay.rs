@@ -10,7 +10,12 @@ type Turn = (Vec<u8>, mpsc::Sender<Reply>);
 pub struct Relay(mpsc::SyncSender<Turn>);
 
 fn object(fields: Vec<(&str, JsonValue)>) -> JsonValue {
-    JsonValue::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    JsonValue::Object(
+        fields
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    )
 }
 
 fn next(input: &mut impl BufRead, n: u64) -> Result<JsonValue, String> {
@@ -57,7 +62,10 @@ fn turn(root: &Path, n: u64, raw: &[u8], input: &mut impl BufRead) -> Reply {
         ("v", JsonValue::Number("1".into())),
         ("type", JsonValue::String("request".into())),
         ("n", JsonValue::Number(n.to_string())),
-        ("body_b64", JsonValue::String(sky::b64::encode_standard(raw))),
+        (
+            "body_b64",
+            JsonValue::String(sky::b64::encode_standard(raw)),
+        ),
         ("sha256", JsonValue::String(hash)),
     ]);
     {
@@ -115,7 +123,9 @@ fn turn(root: &Path, n: u64, raw: &[u8], input: &mut impl BufRead) -> Reply {
             write("receipt.json", json::stringify(&receipt).as_bytes())?;
             return Ok((status, body));
         }
-        if kind != Some("chunk") || frame_number(&frame, "seq") != Some(seq) || !exactly_keys(&frame, 5)
+        if kind != Some("chunk")
+            || frame_number(&frame, "seq") != Some(seq)
+            || !exactly_keys(&frame, 5)
         {
             return Err("Invalid chunk sequence".into());
         }

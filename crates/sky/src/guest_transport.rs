@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use crate::native_fs::{FileSnapshot, IdentityExpected, IdentitySnapshot, Root};
-use crate::oci_probe::{collect_child, CaptureStatus};
+use crate::oci_probe::{CaptureStatus, collect_child};
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -150,8 +150,10 @@ fn transport_failed(capture: &crate::oci_probe::Capture) -> bool {
     // A cancelled read-only passenger is not a failed master. Its capture is
     // still rejected; only fresh, independently validated cleanup may continue.
     let cancelled_cleanly = capture.status == CaptureStatus::Cancelled
-        && capture.child_reaped && capture.pipes_closed
-        && capture.unreaped_child.is_none() && capture.signals_after_reap == 0
+        && capture.child_reaped
+        && capture.pipes_closed
+        && capture.unreaped_child.is_none()
+        && capture.signals_after_reap == 0
         && capture.signals_before_reap <= 1;
     (capture.status != CaptureStatus::Completed && !cancelled_cleanly)
         || capture.exit_code == Some(255)
@@ -167,8 +169,13 @@ pub(crate) fn podman_command(
     if cancel.load(Ordering::Acquire) {
         return Err("CANCELLED");
     }
-    if args.len() < 4 || args[..3] != ["--remote", "--connection", "sky-m3b"]
-        || !matches!(args[3], "create" | "init" | "image" | "container" | "rm" | "start" | "info" | "ps") {
+    if args.len() < 4
+        || args[..3] != ["--remote", "--connection", "sky-m3b"]
+        || !matches!(
+            args[3],
+            "create" | "init" | "image" | "container" | "rm" | "start" | "info" | "ps"
+        )
+    {
         return Err(FAILED);
     }
     ACTIVE.with(|slot| {
@@ -190,7 +197,11 @@ pub(crate) fn podman_command(
                 }
             }
         }
-        let result = active.session.as_mut().ok_or(FAILED)?.podman_command(&args[3..]);
+        let result = active
+            .session
+            .as_mut()
+            .ok_or(FAILED)?
+            .podman_command(&args[3..]);
         if result.is_err() {
             active.poisoned = true;
         }
@@ -365,7 +376,14 @@ fn startup_socket_pin(
     {
         return Err(FAILED);
     }
-    let ready = (info.dev(), info.ino(), info.mode(), info.uid(), info.gid(), 1);
+    let ready = (
+        info.dev(),
+        info.ino(),
+        info.mode(),
+        info.uid(),
+        info.gid(),
+        1,
+    );
     if seen.is_some_and(|expected| expected != ready) {
         return Err(FAILED);
     }
@@ -416,16 +434,24 @@ impl Session {
             return Err(FAILED);
         }
         let port = machine_port(&machine, home)?;
-        let connection = root.read_oci_connections().map_err(|_| FAILED)?.ok_or(FAILED)?;
+        let connection = root
+            .read_oci_connections()
+            .map_err(|_| FAILED)?
+            .ok_or(FAILED)?;
         if connection.mode & 0o022 != 0 {
             return Err(FAILED);
         }
-        crate::oci_vm::validate_named_connection(&connection.bytes, &crate::oci_vm::ConnectionExpected {
-            ssh_port: port,
-            host_uid: uid,
-            identity_path: home.join(".local/share/containers/podman/machine/machine")
-                .to_str().ok_or(FAILED)?,
-        })?;
+        crate::oci_vm::validate_named_connection(
+            &connection.bytes,
+            &crate::oci_vm::ConnectionExpected {
+                ssh_port: port,
+                host_uid: uid,
+                identity_path: home
+                    .join(".local/share/containers/podman/machine/machine")
+                    .to_str()
+                    .ok_or(FAILED)?,
+            },
+        )?;
         let mut read_public = Command::new(PODMAN);
         read_public.args([
             "machine",
@@ -498,8 +524,10 @@ impl Session {
                 "-o",
                 "StreamLocalBindUnlink=no",
             ]);
-            master.arg("-L").arg(format!("{}:/run/user/{uid}/podman/podman.sock",
-                session.api_socket.display()));
+            master.arg("-L").arg(format!(
+                "{}:/run/user/{uid}/podman/podman.sock",
+                session.api_socket.display()
+            ));
             master.arg("core@127.0.0.1");
             master
                 .env_clear()
@@ -536,7 +564,9 @@ impl Session {
                         }
                         session.api_pin = Some(pin);
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound && session.api_pin.is_none() => {}
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound
+                            && session.api_pin.is_none() => {}
                     Err(_) => return Err(FAILED),
                 }
                 if let Some(pin) = startup_socket_pin(&session.socket, uid, &mut pending_socket)? {
@@ -584,7 +614,12 @@ impl Session {
             .map_err(|_| FAILED)?
             .as_ref()
             != Some(&self.machine)
-            || self.home.read_oci_connections().map_err(|_| FAILED)?.as_ref() != Some(&self.connection)
+            || self
+                .home
+                .read_oci_connections()
+                .map_err(|_| FAILED)?
+                .as_ref()
+                != Some(&self.connection)
             || self.known.is_none()
             || self
                 .private
@@ -679,7 +714,8 @@ impl Session {
 
 fn api_command(socket: &Path, operation: &[&str]) -> Command {
     let mut command = Command::new(PODMAN);
-    command.args(["--remote", "--url"])
+    command
+        .args(["--remote", "--url"])
         .arg(format!("unix://{}", socket.display()))
         .args(operation);
     command
@@ -711,7 +747,11 @@ fn ssh_base(home: &Path, port: u16, private: &Path, socket: &Path, client: bool)
             "-o",
             "GlobalKnownHostsFile=/dev/null",
             "-o",
-            if client { "ClearAllForwardings=yes" } else { "ClearAllForwardings=no" },
+            if client {
+                "ClearAllForwardings=yes"
+            } else {
+                "ClearAllForwardings=no"
+            },
             "-o",
             "ForwardAgent=no",
             "-o",
@@ -752,7 +792,10 @@ mod tests {
             "/private/tmp/sky-mux-ready-{label}-{}-{suffix}",
             std::process::id()
         ));
-        fs::DirBuilder::new().mode(0o700).create(&directory).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
         let uid = fs::metadata(&directory).unwrap().uid();
         (directory, uid)
     }
@@ -772,7 +815,9 @@ mod tests {
             assert_eq!(startup_socket_pin(&socket, uid, &mut seen).unwrap(), None);
         }
         fs::remove_file(&temporary).unwrap();
-        let pinned = startup_socket_pin(&socket, uid, &mut seen).unwrap().unwrap();
+        let pinned = startup_socket_pin(&socket, uid, &mut seen)
+            .unwrap()
+            .unwrap();
         assert_eq!(pinned, socket_pin(&socket, uid).unwrap());
         assert_eq!(pinned.5, 1);
         fs::remove_file(socket).unwrap();
@@ -821,7 +866,9 @@ mod tests {
         fs::hard_link(&socket, &first).unwrap();
         fs::hard_link(&socket, &second).unwrap();
         assert!(startup_socket_pin(&socket, uid, &mut None).is_err());
-        for path in [&socket, &first, &second] { fs::remove_file(path).unwrap(); }
+        for path in [&socket, &first, &second] {
+            fs::remove_file(path).unwrap();
+        }
         drop(listener);
         fs::remove_dir(directory).unwrap();
     }
@@ -873,7 +920,14 @@ mod tests {
         });
         assert!(command(&home, &["id", "-u"], &cancel).is_err());
         assert!(command(&home, &["id", "-u"], &cancel).is_err());
-        assert!(podman_command(&home, &["--remote", "--connection", "sky-m3b", "info"], &cancel).is_err());
+        assert!(
+            podman_command(
+                &home,
+                &["--remote", "--connection", "sky-m3b", "info"],
+                &cancel
+            )
+            .is_err()
+        );
         scope.finish().unwrap();
         assert!(!directory.exists());
 
@@ -943,19 +997,37 @@ mod tests {
             command.get_args().collect::<Vec<_>>(),
             ["machine", "ssh", "sky-m3b", "id", "-u"]
         );
-        let args = ["--remote", "--connection", "sky-m3b", "container", "inspect", "test"];
-        let command = podman_command(Path::new("/synthetic/home"), &args, &AtomicBool::new(false)).unwrap();
+        let args = [
+            "--remote",
+            "--connection",
+            "sky-m3b",
+            "container",
+            "inspect",
+            "test",
+        ];
+        let command =
+            podman_command(Path::new("/synthetic/home"), &args, &AtomicBool::new(false)).unwrap();
         assert_eq!(command.get_program(), PODMAN);
         assert_eq!(command.get_args().collect::<Vec<_>>(), args);
     }
 
     #[test]
     fn api_transport_changes_only_the_connection_prefix() {
-        let args = ["create", "--network=none", "--read-only", "image", "--", "--url=untrusted-argument"];
+        let args = [
+            "create",
+            "--network=none",
+            "--read-only",
+            "image",
+            "--",
+            "--url=untrusted-argument",
+        ];
         let command = api_command(Path::new("/private/tmp/owned/podman"), &args);
         let actual = command.get_args().collect::<Vec<_>>();
         assert_eq!(command.get_program(), PODMAN);
-        assert_eq!(actual[..3], ["--remote", "--url", "unix:///private/tmp/owned/podman"]);
+        assert_eq!(
+            actual[..3],
+            ["--remote", "--url", "unix:///private/tmp/owned/podman"]
+        );
         assert_eq!(actual[3..], args);
     }
 
@@ -971,17 +1043,32 @@ mod tests {
         ] {
             assert!(podman_command(home, &args, &cancel).is_err());
         }
-        assert_eq!(podman_command(home, &["--remote", "--connection", "sky-m3b", "info"],
-            &AtomicBool::new(true)).err(), Some("CANCELLED"));
+        assert_eq!(
+            podman_command(
+                home,
+                &["--remote", "--connection", "sky-m3b", "info"],
+                &AtomicBool::new(true)
+            )
+            .err(),
+            Some("CANCELLED")
+        );
     }
 
     #[test]
     fn cancellation_reuse_requires_reaped_closed_passenger_and_never_accepts_transport_failure() {
         let mut capture = crate::oci_probe::Capture {
-            status: CaptureStatus::Cancelled, stdout: vec![], stderr: vec![], exit_code: None,
-            child_reaped: true, pipes_closed: true, output_complete: false,
-            signals_before_reap: 1, signals_after_reap: 0, wall_seconds: 0.0,
-            unreaped_child: None, scope_cleanup_verified: false,
+            status: CaptureStatus::Cancelled,
+            stdout: vec![],
+            stderr: vec![],
+            exit_code: None,
+            child_reaped: true,
+            pipes_closed: true,
+            output_complete: false,
+            signals_before_reap: 1,
+            signals_after_reap: 0,
+            wall_seconds: 0.0,
+            unreaped_child: None,
+            scope_cleanup_verified: false,
         };
         assert!(!transport_failed(&capture));
         capture.child_reaped = false;
@@ -999,7 +1086,12 @@ mod tests {
         capture.exit_code = Some(255);
         assert!(transport_failed(&capture));
         capture.exit_code = None;
-        for status in [CaptureStatus::TimedOut, CaptureStatus::IoError, CaptureStatus::OutputLimit, CaptureStatus::Uncertain] {
+        for status in [
+            CaptureStatus::TimedOut,
+            CaptureStatus::IoError,
+            CaptureStatus::OutputLimit,
+            CaptureStatus::Uncertain,
+        ] {
             capture.status = status;
             assert!(transport_failed(&capture));
         }
@@ -1014,8 +1106,23 @@ mod tests {
         let before = Root::open(&home).unwrap().read_oci_connections().unwrap();
         let cancel = AtomicBool::new(false);
         let scope = Scope::activate(&home, meta.uid(), meta.gid()).unwrap();
-        let args = ["--remote", "--connection", "sky-m3b", "info", "--format", "{{.Host.Security.Rootless}}"];
-        assert_eq!(captured(podman_command(&home, &args, &cancel).unwrap(), &home, &cancel).unwrap(), b"true\n");
+        let args = [
+            "--remote",
+            "--connection",
+            "sky-m3b",
+            "info",
+            "--format",
+            "{{.Host.Security.Rootless}}",
+        ];
+        assert_eq!(
+            captured(
+                podman_command(&home, &args, &cancel).unwrap(),
+                &home,
+                &cancel
+            )
+            .unwrap(),
+            b"true\n"
+        );
         let mut passenger = command(&home, &["sleep", "3"], &cancel).unwrap();
         configure(&mut passenger, &home);
         let child = passenger.spawn().unwrap();
@@ -1030,8 +1137,15 @@ mod tests {
         observe(&capture);
         let cleanup_cancel = AtomicBool::new(false);
         assert!(podman_command(&home, &args, &cancel).is_err());
-        assert_eq!(captured(podman_command(&home, &args, &cleanup_cancel).unwrap(), &home,
-            &cleanup_cancel).unwrap(), b"true\n");
+        assert_eq!(
+            captured(
+                podman_command(&home, &args, &cleanup_cancel).unwrap(),
+                &home,
+                &cleanup_cancel
+            )
+            .unwrap(),
+            b"true\n"
+        );
         cancel.store(false, Ordering::Release);
         let mut prepared = podman_command(&home, &args, &cancel).unwrap();
         let directory = ACTIVE.with(|slot| {
@@ -1048,7 +1162,10 @@ mod tests {
         assert!(command(&home, &["id", "-u"], &cancel).is_err());
         scope.finish().unwrap();
         assert!(!directory.exists());
-        assert_eq!(Root::open(&home).unwrap().read_oci_connections().unwrap(), before);
+        assert_eq!(
+            Root::open(&home).unwrap().read_oci_connections().unwrap(),
+            before
+        );
     }
 
     #[test]
@@ -1099,11 +1216,13 @@ mod tests {
             ("12345", "\"12345\""),
             ("/synthetic/home", "/different/home"),
         ] {
-            assert!(machine_port_bytes(
-                text.replace(from, to).as_bytes(),
-                Path::new("/synthetic/home")
-            )
-            .is_err());
+            assert!(
+                machine_port_bytes(
+                    text.replace(from, to).as_bytes(),
+                    Path::new("/synthetic/home")
+                )
+                .is_err()
+            );
         }
     }
 
@@ -1145,18 +1264,22 @@ mod tests {
             .unwrap_err(),
             "CANCELLED"
         );
-        assert!(command(
-            Path::new("/synthetic/home"),
-            &["id", "-u"],
-            &AtomicBool::new(false)
-        )
-        .is_err());
-        assert!(command(
-            Path::new("/synthetic/home"),
-            &["id", "-u"],
-            &AtomicBool::new(false)
-        )
-        .is_err());
+        assert!(
+            command(
+                Path::new("/synthetic/home"),
+                &["id", "-u"],
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
+        assert!(
+            command(
+                Path::new("/synthetic/home"),
+                &["id", "-u"],
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
         scope.finish().unwrap();
     }
 

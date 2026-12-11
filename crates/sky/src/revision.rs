@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use crate::contract::security_name_fold;
-use crate::sealed::{validate_draft_filesystem, Draft};
+use crate::sealed::{Draft, validate_draft_filesystem};
 
 /// Complete the core projection for the full-casefold sigma/compatibility
 /// class while contract.rs remains owned by another change. This helper never
@@ -74,14 +74,19 @@ struct SecureRootDescriptor {
 impl SecureRootDescriptor {
     fn open(project: &Path) -> Result<Self, String> {
         #[cfg(target_os = "windows")]
-        { return Ok(Self { root: crate::native_fs::Root::open(project)? }); }
+        {
+            return Ok(Self {
+                root: crate::native_fs::Root::open(project)?,
+            });
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            
-            const O_DIRECTORY: i32 = if cfg!(target_os = "linux") { 0o200000 } else { 0x0010_0000 };
+            const O_DIRECTORY: i32 = if cfg!(target_os = "linux") {
+                0o200000
+            } else {
+                0x0010_0000
+            };
             const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
-
-            
 
             let file = secure_open(project, O_DIRECTORY | O_NONBLOCK).map_err(|e| {
                 format!(
@@ -142,8 +147,10 @@ impl SecureRootDescriptor {
         #[cfg(target_os = "windows")]
         {
             self.root.verify_visible_root()?;
-            let current=crate::native_fs::Root::open(project)?;
-            if current.dev!=self.root.dev || current.inode!=self.root.inode{return Err("snapshot root drift".into());}
+            let current = crate::native_fs::Root::open(project)?;
+            if current.dev != self.root.dev || current.inode != self.root.inode {
+                return Err("snapshot root drift".into());
+            }
             return Ok(());
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -260,7 +267,6 @@ fn hash_cache_lookup(key: &HashCacheKey) -> Option<(String, u64)> {
     guard.get(key).cloned()
 }
 
-
 /// Borrowed equality probe for verifier callers that only check a cached
 /// digest against an expected value: no String clone on hits.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -339,9 +345,7 @@ fn log_content_read(path: &Path) {
     let mut guard = counts
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *guard
-        .entry(path.to_string_lossy().to_string())
-        .or_insert(0) += 1;
+    *guard.entry(path.to_string_lossy().to_string()).or_insert(0) += 1;
 }
 
 fn open_and_read_regular_file(
@@ -352,18 +356,23 @@ fn open_and_read_regular_file(
 ) -> Result<(Vec<u8>, FileMetaInfo), String> {
     #[cfg(target_os = "windows")]
     {
-        let value = _root.root.read(path_display, max_bytes as usize)?
+        let value = _root
+            .root
+            .read(path_display, max_bytes as usize)?
             .ok_or("snapshot leaf absent")?;
         let size = value.bytes.len() as u64;
-        return Ok((value.bytes, FileMetaInfo {
-            dev: value.dev,
-            ino: value.inode,
-            size,
-            mtime_sec: 0,
-            mtime_nsec: 0,
-            ctime_sec: 0,
-            ctime_nsec: 0,
-        }));
+        return Ok((
+            value.bytes,
+            FileMetaInfo {
+                dev: value.dev,
+                ino: value.inode,
+                size,
+                mtime_sec: 0,
+                mtime_nsec: 0,
+                ctime_sec: 0,
+                ctime_nsec: 0,
+            },
+        ));
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
@@ -448,10 +457,7 @@ fn verify_path_identity(
         || path_meta.ctime() != info.ctime_sec
         || path_meta.ctime_nsec() != info.ctime_nsec
     {
-        return Err(format!(
-            "file '{}' path identity changed",
-            path_display
-        ));
+        return Err(format!("file '{}' path identity changed", path_display));
     }
     Ok(())
 }
@@ -486,9 +492,12 @@ fn finish_verified_read(
         ));
     }
 
-    let meta_after = file
-        .metadata()
-        .map_err(|e| format!("cannot access metadata after read for '{}': {e}", path_display))?;
+    let meta_after = file.metadata().map_err(|e| {
+        format!(
+            "cannot access metadata after read for '{}': {e}",
+            path_display
+        )
+    })?;
 
     let after = FileMetaInfo::from_metadata(&meta_after);
 
@@ -537,7 +546,8 @@ fn read_baseline_file_content(
         return Ok((hash_hex, len, info, true));
     }
 
-    let (bytes, info) = finish_verified_read(file, info, full_path, path_str, MAX_SNAPSHOT_FILE_BYTES)?;
+    let (bytes, info) =
+        finish_verified_read(file, info, full_path, path_str, MAX_SNAPSHOT_FILE_BYTES)?;
     let len = bytes.len() as u64;
     let hash_hex = sha256::hex(&bytes);
     let settled = ctime_settled(&info, reference);
@@ -553,7 +563,8 @@ fn read_baseline_file_content(
     full_path: &Path,
     path_str: &str,
 ) -> Result<(String, u64, FileMetaInfo, bool), String> {
-    let (bytes, info) = open_and_read_regular_file(root, full_path, path_str, MAX_SNAPSHOT_FILE_BYTES)?;
+    let (bytes, info) =
+        open_and_read_regular_file(root, full_path, path_str, MAX_SNAPSHOT_FILE_BYTES)?;
     let len = bytes.len() as u64;
     let hash_hex = sha256::hex(&bytes);
     Ok((hash_hex, len, info, false))
@@ -641,42 +652,41 @@ where
             .unwrap_or(4)
             .clamp(1, 8);
         let chunk_size = union_paths.len().div_ceil(workers);
-        let chunk_results: Result<Vec<Vec<ScanEntry>>, String> =
-            std::thread::scope(|scope| {
-                let mut handles = Vec::new();
-                for chunk in union_paths.chunks(chunk_size) {
-                    let scan_one = &scan_one;
-                    handles.push(scope.spawn(move || {
-                        let mut out = Vec::with_capacity(chunk.len());
-                        for path_str in chunk {
-                            out.push(scan_one(path_str)?);
+        let chunk_results: Result<Vec<Vec<ScanEntry>>, String> = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for chunk in union_paths.chunks(chunk_size) {
+                let scan_one = &scan_one;
+                handles.push(scope.spawn(move || {
+                    let mut out = Vec::with_capacity(chunk.len());
+                    for path_str in chunk {
+                        out.push(scan_one(path_str)?);
+                    }
+                    Ok::<_, String>(out)
+                }));
+            }
+            let mut all = Vec::with_capacity(handles.len());
+            let mut first_err: Option<String> = None;
+            for handle in handles {
+                match handle.join() {
+                    Ok(Ok(part)) => all.push(part),
+                    Ok(Err(e)) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
                         }
-                        Ok::<_, String>(out)
-                    }));
-                }
-                let mut all = Vec::with_capacity(handles.len());
-                let mut first_err: Option<String> = None;
-                for handle in handles {
-                    match handle.join() {
-                        Ok(Ok(part)) => all.push(part),
-                        Ok(Err(e)) => {
-                            if first_err.is_none() {
-                                first_err = Some(e);
-                            }
-                        }
-                        Err(_) => {
-                            if first_err.is_none() {
-                                first_err = Some("snapshot worker panicked".to_string());
-                            }
+                    }
+                    Err(_) => {
+                        if first_err.is_none() {
+                            first_err = Some("snapshot worker panicked".to_string());
                         }
                     }
                 }
-                if let Some(e) = first_err {
-                    Err(e)
-                } else {
-                    Ok(all)
-                }
-            });
+            }
+            if let Some(e) = first_err {
+                Err(e)
+            } else {
+                Ok(all)
+            }
+        });
         for part in chunk_results? {
             scanned.extend(part);
         }
@@ -842,7 +852,10 @@ fn collect_snapshot_once(
 
                 let (hash_hex, len, meta_info, fastpath_ok) =
                     read_baseline_file_content(root, &full_path, path_str)?;
-                Ok((path_str.clone(), Some((hash_hex, len, meta_info, fastpath_ok))))
+                Ok((
+                    path_str.clone(),
+                    Some((hash_hex, len, meta_info, fastpath_ok)),
+                ))
             }
             Err(e) => {
                 if e.kind() == std::io::ErrorKind::NotFound {
@@ -854,10 +867,7 @@ fn collect_snapshot_once(
                     }
                     Ok((path_str.clone(), None))
                 } else {
-                    Err(format!(
-                        "error checking selected path '{}': {e}",
-                        path_str
-                    ))
+                    Err(format!("error checking selected path '{}': {e}", path_str))
                 }
             }
         }
@@ -878,12 +888,8 @@ fn collect_snapshot_once(
         let full_rule_path = project.join(rule_rel);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let reference = SystemTime::now();
-        let (bytes, meta_info) = open_and_read_regular_file(
-            root,
-            &full_rule_path,
-            rule_rel,
-            MAX_RULE_FILE_BYTES,
-        )?;
+        let (bytes, meta_info) =
+            open_and_read_regular_file(root, &full_rule_path, rule_rel, MAX_RULE_FILE_BYTES)?;
 
         if let Some(other_path) = seen_inodes.get(&(meta_info.dev, meta_info.ino)) {
             if other_path != rule_rel {
@@ -896,9 +902,8 @@ fn collect_snapshot_once(
             seen_inodes.insert((meta_info.dev, meta_info.ino), rule_rel.clone());
         }
 
-        let text = String::from_utf8(bytes.clone()).map_err(|e| {
-            format!("rule file '{}' is not valid strict UTF-8: {e}", rule_rel)
-        })?;
+        let text = String::from_utf8(bytes.clone())
+            .map_err(|e| format!("rule file '{}' is not valid strict UTF-8: {e}", rule_rel))?;
         let hash_hex = sha256::hex(&bytes);
 
         // Rule content is needed as bytes here, so it is always read; still
@@ -979,16 +984,11 @@ fn verify_snapshot_meta(
                     ));
                 }
 
-                let (file, info) = secure_open_stat_regular_file(
-                    &full_path,
-                    path_str,
-                    MAX_SNAPSHOT_FILE_BYTES,
-                )?;
+                let (file, info) =
+                    secure_open_stat_regular_file(&full_path, path_str, MAX_SNAPSHOT_FILE_BYTES)?;
 
                 match pass1.file_proofs.get(path_str) {
-                    Some(proof)
-                        if proof.fastpath_ok && proof.info.same_file_state(&info) =>
-                    {
+                    Some(proof) if proof.fastpath_ok && proof.info.same_file_state(&info) => {
                         verify_path_identity(&info, &full_path, path_str)?;
                         Ok((
                             path_str.clone(),
@@ -1028,10 +1028,7 @@ fn verify_snapshot_meta(
                     }
                     Ok((path_str.clone(), None))
                 } else {
-                    Err(format!(
-                        "error checking selected path '{}': {e}",
-                        path_str
-                    ))
+                    Err(format!("error checking selected path '{}': {e}", path_str))
                 }
             }
         }
@@ -1056,9 +1053,7 @@ fn verify_snapshot_meta(
             secure_open_stat_regular_file(&full_rule_path, rule_rel, MAX_RULE_FILE_BYTES)?;
 
         let reused_idx = match pass1.rule_proofs.get(rule_rel) {
-            Some((prev_info, fastpath_ok))
-                if *fastpath_ok && prev_info.same_file_state(&info) =>
-            {
+            Some((prev_info, fastpath_ok)) if *fastpath_ok && prev_info.same_file_state(&info) => {
                 verify_path_identity(&info, &full_rule_path, rule_rel)?;
                 pass1_rule_lookup.get(rule_rel.as_str()).copied()
             }
@@ -1167,7 +1162,7 @@ pub fn snapshot(project: &Path, draft: &Draft) -> Result<Snapshot, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sealed::{parse_draft, Draft};
+    use crate::sealed::{Draft, parse_draft};
     use std::fs;
 
     fn test_temp_dir() -> std::path::PathBuf {
@@ -1218,21 +1213,38 @@ mod tests {
         use std::borrow::Cow;
         use std::os::unix::fs::PermissionsExt;
 
-        let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
-        let project = test_temp_dir().join(format!("sky_snapshot_comparison_{}_{id}", std::process::id()));
+        let id = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let project = test_temp_dir().join(format!(
+            "sky_snapshot_comparison_{}_{id}",
+            std::process::id()
+        ));
         fs::create_dir(&project).unwrap();
         let path = project.join("file.txt");
         fs::write(&path, b"before").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         let root = crate::native_fs::Root::open(&project).unwrap();
         let expected = root.read("file.txt", 6).unwrap().unwrap();
-        let read = || root.read_with_expected("file.txt", 6, Some(&expected)).unwrap().unwrap();
+        let read = || {
+            root.read_with_expected("file.txt", 6, Some(&expected))
+                .unwrap()
+                .unwrap()
+        };
         assert!(matches!(read(), Cow::Owned(snapshot) if snapshot == expected));
 
         std::thread::sleep(std::time::Duration::from_millis(75));
-        snapshot(&project, &create_test_draft(vec!["file.txt"], vec!["file.txt"])).unwrap();
+        snapshot(
+            &project,
+            &create_test_draft(vec!["file.txt"], vec!["file.txt"]),
+        )
+        .unwrap();
         assert!(matches!(read(), Cow::Borrowed(snapshot) if std::ptr::eq(snapshot, &expected)));
-        assert!(root.read_with_expected("file.txt", 5, Some(&expected)).is_err());
+        assert!(
+            root.read_with_expected("file.txt", 5, Some(&expected))
+                .is_err()
+        );
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(read(), Cow::Owned(snapshot) if snapshot.mode == 0o644));
@@ -1291,10 +1303,7 @@ mod tests {
 
         fs::write(project.join("file.txt"), b"content").unwrap();
 
-        let draft = create_test_draft(
-            vec!["file.txt"],
-            vec!["FILE.TXT"],
-        );
+        let draft = create_test_draft(vec!["file.txt"], vec!["FILE.TXT"]);
 
         let res = snapshot(&project, &draft);
         assert!(res.is_err());
@@ -1311,20 +1320,19 @@ mod tests {
 
         fs::write(project.join("test_ſile.txt"), b"test").unwrap();
         // Collision between test_ſile.txt and test_sile.txt in selected paths
-        let draft_collision = create_test_draft(
-            vec!["test_ſile.txt"],
-            vec!["test_sile.txt"],
-        );
+        let draft_collision = create_test_draft(vec!["test_ſile.txt"], vec!["test_sile.txt"]);
         let res_collision = snapshot(&project, &draft_collision);
         assert!(res_collision.is_err());
-        assert!(res_collision.unwrap_err().contains("case alias conflict detected"));
+        assert!(
+            res_collision
+                .unwrap_err()
+                .contains("case alias conflict detected")
+        );
 
         // Generic Unicode non-conflicting path succeeds
         fs::write(project.join("документ.txt"), b"doc").unwrap();
-        let draft_valid = create_test_draft(
-            vec!["test_ſile.txt", "документ.txt"],
-            vec!["test_ſile.txt"],
-        );
+        let draft_valid =
+            create_test_draft(vec!["test_ſile.txt", "документ.txt"], vec!["test_ſile.txt"]);
         let res_valid = snapshot(&project, &draft_valid);
         assert!(res_valid.is_ok());
 
@@ -1475,7 +1483,9 @@ mod tests {
         assert!(res.is_err());
         let err = res.unwrap_err();
         assert!(
-            err.contains("link count") || err.contains("hardlink") || err.contains("hard link")
+            err.contains("link count")
+                || err.contains("hardlink")
+                || err.contains("hard link")
                 || err.contains("multi-link file rejected"),
             "expected hardlink denial, got: {err}"
         );
@@ -1499,7 +1509,8 @@ mod tests {
         let res = snapshot(&project, &draft);
         let err = res.unwrap_err();
         assert!(
-            err.contains("exceeds maximum allowed size") || err.contains("read byte limit exceeded"),
+            err.contains("exceeds maximum allowed size")
+                || err.contains("read byte limit exceeded"),
             "expected per-file size cap error, got: {err}"
         );
 
@@ -1556,10 +1567,7 @@ mod tests {
         // Settle ctimes beyond the fast-path safety margin so the verification
         // pass exercises the metadata path rather than the freshness fallback.
         std::thread::sleep(std::time::Duration::from_millis(75));
-        let draft = create_test_draft(
-            vec!["AGENTS.md", "a.txt", "b.txt"],
-            vec!["a.txt"],
-        );
+        let draft = create_test_draft(vec!["AGENTS.md", "a.txt", "b.txt"], vec!["a.txt"]);
 
         let root = SecureRootDescriptor::open(&project).expect("root descriptor");
         let pass1 = collect_snapshot_once(&project, &draft, &root).expect("pass 1");
@@ -1612,6 +1620,15 @@ mod tests {
 }
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn secure_open(path: &Path, flags: i32) -> std::io::Result<std::fs::File> {
-    #[cfg(target_os = "linux")] { crate::linux_posix::open_nofollow(path, flags) }
-    #[cfg(target_os = "macos")] { OpenOptions::new().read(true).custom_flags(0x2000_0000 | flags).open(path) }
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_posix::open_nofollow(path, flags)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(0x2000_0000 | flags)
+            .open(path)
+    }
 }

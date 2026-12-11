@@ -12,20 +12,30 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-pub use sky::candidate_delivery::{load, Receipt};
+pub use sky::candidate_delivery::{Receipt, load};
 use sky::json::JsonValue;
-use sky::source_metadata::{PublishedFile, SourceMetadata};
 use sky::native_fs::{FileSnapshot, Root};
 use sky::native_mutation::MutationError;
+use sky::source_metadata::{PublishedFile, SourceMetadata};
 
-use super::selection::{Selection, MAX_FILE};
+use super::selection::{MAX_FILE, Selection};
 use super::util::{ensure_dir, n, obj, s, save_json, strings, write_new};
 
 enum Written {
-    Deleted { name: String },
-    Created { name: String, published: PublishedFile },
-    Replaced { name: String, published: PublishedFile },
-    Unverified { name: String },
+    Deleted {
+        name: String,
+    },
+    Created {
+        name: String,
+        published: PublishedFile,
+    },
+    Replaced {
+        name: String,
+        published: PublishedFile,
+    },
+    Unverified {
+        name: String,
+    },
 }
 
 fn source_metadata(root: &Root, name: &str, snap: &FileSnapshot) -> Result<SourceMetadata, String> {
@@ -38,56 +48,91 @@ fn source_metadata(root: &Root, name: &str, snap: &FileSnapshot) -> Result<Sourc
     }
 }
 
-fn replace_bound(root: &Root, name: &str, expected: &FileSnapshot,
-    metadata: &SourceMetadata, bytes: &[u8]) -> Result<PublishedFile, MutationError> {
+fn replace_bound(
+    root: &Root,
+    name: &str,
+    expected: &FileSnapshot,
+    metadata: &SourceMetadata,
+    bytes: &[u8],
+) -> Result<PublishedFile, MutationError> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     return root.replace_with_metadata(name, expected, metadata, bytes);
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = metadata;
         check_snapshot(root, name, expected)?;
-        let snapshot = root.replace(name, &expected.sha256, bytes)
+        let snapshot = root
+            .replace(name, &expected.sha256, bytes)
             .map_err(|error| MutationError::left_mutated(error, None))?;
-        Ok(PublishedFile { snapshot, metadata: SourceMetadata::default() })
+        Ok(PublishedFile {
+            snapshot,
+            metadata: SourceMetadata::default(),
+        })
     }
 }
 
-fn remove_bound(root: &Root, name: &str, expected: &FileSnapshot,
-    metadata: &SourceMetadata) -> Result<(), MutationError> {
+fn remove_bound(
+    root: &Root,
+    name: &str,
+    expected: &FileSnapshot,
+    metadata: &SourceMetadata,
+) -> Result<(), MutationError> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     return root.remove_with_metadata(name, expected, metadata);
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = metadata;
         check_snapshot(root, name, expected)?;
-        root.remove(name, &expected.sha256).map_err(|error| MutationError::left_mutated(error, None))
+        root.remove(name, &expected.sha256)
+            .map_err(|error| MutationError::left_mutated(error, None))
     }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn check_snapshot(root: &Root, name: &str, expected: &FileSnapshot) -> Result<(), MutationError> {
-    let current = root.read(name, MAX_FILE as usize).map_err(MutationError::not_exchanged)?;
+    let current = root
+        .read(name, MAX_FILE as usize)
+        .map_err(MutationError::not_exchanged)?;
     if current.as_ref() != Some(expected) {
-        return Err(MutationError::not_exchanged(format!("Source file changed: {name}")));
+        return Err(MutationError::not_exchanged(format!(
+            "Source file changed: {name}"
+        )));
     }
     Ok(())
 }
 
-fn undo_write(root: &Root, item: &Written, original: Option<&FileSnapshot>,
-    original_access: Option<&SourceMetadata>) -> Result<(), MutationError> {
+fn undo_write(
+    root: &Root,
+    item: &Written,
+    original: Option<&FileSnapshot>,
+    original_access: Option<&SourceMetadata>,
+) -> Result<(), MutationError> {
     match item {
-        Written::Created { name, published } =>
-            remove_bound(root, name, &published.snapshot, &published.metadata),
-        Written::Replaced { name, published } =>
-            replace_bound(root, name, &published.snapshot, &published.metadata,
-                &original.expect("replacement backup").bytes).map(|_| ()),
+        Written::Created { name, published } => {
+            remove_bound(root, name, &published.snapshot, &published.metadata)
+        }
+        Written::Replaced { name, published } => replace_bound(
+            root,
+            name,
+            &published.snapshot,
+            &published.metadata,
+            &original.expect("replacement backup").bytes,
+        )
+        .map(|_| ()),
         Written::Deleted { name } => {
             let original = original.expect("deletion backup");
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let restored = root.create_preserving_metadata(name, &original.bytes, original.mode,
-                original_access.expect("deletion access metadata"));
+            let restored = root.create_preserving_metadata(
+                name,
+                &original.bytes,
+                original.mode,
+                original_access.expect("deletion access metadata"),
+            );
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            let restored = { let _ = original_access; root.create(name, &original.bytes, original.mode) };
+            let restored = {
+                let _ = original_access;
+                root.create(name, &original.bytes, original.mode)
+            };
             restored.map(|_| ()).map_err(MutationError::not_exchanged)
         }
         Written::Unverified { name } => Err(MutationError::not_exchanged(format!(
@@ -130,7 +175,10 @@ fn validate_candidate_workspace_mode(
 impl Written {
     fn name(&self) -> String {
         match self {
-            Self::Created { name, .. } | Self::Replaced { name, .. } | Self::Deleted { name } | Self::Unverified { name } => name.clone(),
+            Self::Created { name, .. }
+            | Self::Replaced { name, .. }
+            | Self::Deleted { name }
+            | Self::Unverified { name } => name.clone(),
         }
     }
 }
@@ -142,34 +190,45 @@ fn plan_document(
     writable: &[String],
     receipt: &Receipt,
 ) -> JsonValue {
-    let paths = obj(
-        writable
-            .iter()
-            .map(|name| {
-                let before = selection.files.get(name).map(|v| v.sha256.clone());
-                let entry = obj(vec![
-                    ("before_sha256", before.as_deref().map(s).unwrap_or(JsonValue::Null)),
-                    (
-                        "before_mode",
-                        selection
-                            .files
-                            .get(name)
-                            .map(|v| n((v.mode & 0o777) as u64))
-                            .unwrap_or(JsonValue::Null),
-                    ),
-                    (
-                        "candidate_sha256",
-                        receipt.files.get(name).map(|v| s(v.clone())).unwrap_or(JsonValue::Null),
-                    ),
-                ]);
-                (name.as_str(), entry)
-            })
-            .collect(),
-    );
-    let created: Vec<_> = creates.iter().filter(|name| receipt.files.contains_key(*name)).cloned().collect();
-    let deleted: Vec<_> = writable.iter()
+    let paths = obj(writable
+        .iter()
+        .map(|name| {
+            let before = selection.files.get(name).map(|v| v.sha256.clone());
+            let entry = obj(vec![
+                (
+                    "before_sha256",
+                    before.as_deref().map(s).unwrap_or(JsonValue::Null),
+                ),
+                (
+                    "before_mode",
+                    selection
+                        .files
+                        .get(name)
+                        .map(|v| n((v.mode & 0o777) as u64))
+                        .unwrap_or(JsonValue::Null),
+                ),
+                (
+                    "candidate_sha256",
+                    receipt
+                        .files
+                        .get(name)
+                        .map(|v| s(v.clone()))
+                        .unwrap_or(JsonValue::Null),
+                ),
+            ]);
+            (name.as_str(), entry)
+        })
+        .collect());
+    let created: Vec<_> = creates
+        .iter()
+        .filter(|name| receipt.files.contains_key(*name))
+        .cloned()
+        .collect();
+    let deleted: Vec<_> = writable
+        .iter()
         .filter(|name| selection.files.contains_key(*name) && !receipt.files.contains_key(*name))
-        .cloned().collect();
+        .cloned()
+        .collect();
     obj(vec![
         ("source", s(project.display().to_string())),
         ("created", strings(&created)),
@@ -198,9 +257,9 @@ fn revalidate_candidate_workspace(
     receipt: &Receipt,
     writable: &[String],
 ) -> Result<(), String> {
-    let fresh = receipt
-        .capture(workspace, writable)
-        .map_err(|e| format!("Candidate workspace changed since verification; refusing apply: {e}"))?;
+    let fresh = receipt.capture(workspace, writable).map_err(|e| {
+        format!("Candidate workspace changed since verification; refusing apply: {e}")
+    })?;
     if &fresh != candidate_snaps {
         return Err("Candidate workspace file changed since verification; refusing apply".into());
     }
@@ -225,7 +284,12 @@ pub fn apply(
 
     // BUG 3: the candidate was captured earlier (see `runner::validate_verified`);
     // re-validate the exact workspace before any mutation.
-    revalidate_candidate_workspace(&run.join("state/prepared/workspace"), candidate_snaps, receipt, writable)?;
+    revalidate_candidate_workspace(
+        &run.join("state/prepared/workspace"),
+        candidate_snaps,
+        receipt,
+        writable,
+    )?;
 
     let mut original_metadata = BTreeMap::new();
     // Preflight every destination before the first write.
@@ -251,7 +315,9 @@ pub fn apply(
                 .read(name, MAX_FILE as usize)?
                 .ok_or_else(|| format!("Source file missing during apply preparation: {name}"))?;
             if current.sha256 != original.sha256 || current.mode != original.mode {
-                return Err(format!("Source project changed during apply preparation: {name}"));
+                return Err(format!(
+                    "Source project changed during apply preparation: {name}"
+                ));
             }
             let backup = originals.join(name);
             if let Some(parent) = backup.parent() {
@@ -264,12 +330,20 @@ pub fn apply(
                     root.check_delete_restore(name, original.mode, &attrs)?;
                 }
                 let access_sidecar = run.join("original-access").join(name);
-                ensure_dir(access_sidecar.parent().ok_or("Invalid access metadata backup path")?, 0o700)?;
+                ensure_dir(
+                    access_sidecar
+                        .parent()
+                        .ok_or("Invalid access metadata backup path")?,
+                    0o700,
+                )?;
                 let access = obj(vec![
                     ("uid", n(attrs.uid.into())),
                     ("gid", n(attrs.gid.into())),
                     #[cfg(target_os = "macos")]
-                    ("macos_acl_external_base64", s(sky::b64::encode_standard(attrs.mac_acl.bytes()))),
+                    (
+                        "macos_acl_external_base64",
+                        s(sky::b64::encode_standard(attrs.mac_acl.bytes())),
+                    ),
                 ]);
                 save_json(&access_sidecar, &access)?;
             }
@@ -278,9 +352,17 @@ pub fn apply(
                 // any permissions to the private crash-recovery copies.
                 let sidecar = run.join("original-xattrs").join(name);
                 ensure_dir(sidecar.parent().ok_or("Invalid xattr backup path")?, 0o700)?;
-                let entries = attrs.attrs.0.iter().map(|(key, value)| {
-                    (sky::b64::encode_standard(key), s(sky::b64::encode_standard(value)))
-                }).collect();
+                let entries = attrs
+                    .attrs
+                    .0
+                    .iter()
+                    .map(|(key, value)| {
+                        (
+                            sky::b64::encode_standard(key),
+                            s(sky::b64::encode_standard(value)),
+                        )
+                    })
+                    .collect();
                 save_json(&sidecar, &JsonValue::Object(entries))?;
             }
             original_metadata.insert(name.clone(), attrs);
@@ -301,14 +383,23 @@ pub fn apply(
             for subdir in ["original-access", "original-xattrs", "originals"] {
                 let file = run.join(subdir).join(name);
                 if file.exists() {
-                    dirs.extend(file.ancestors().skip(1).take_while(|p| p.starts_with(run)).map(Path::to_owned));
+                    dirs.extend(
+                        file.ancestors()
+                            .skip(1)
+                            .take_while(|p| p.starts_with(run))
+                            .map(Path::to_owned),
+                    );
                 }
             }
         }
         dirs.insert(run.to_owned());
-        if let Some(parent) = run.parent() { dirs.insert(parent.to_owned()); }
+        if let Some(parent) = run.parent() {
+            dirs.insert(parent.to_owned());
+        }
         for dir in dirs.iter().rev() {
-            fs::File::open(dir).and_then(|f| f.sync_all()).map_err(|e| format!("Cannot sync recovery directory {}: {e}",dir.display()))?;
+            fs::File::open(dir)
+                .and_then(|f| f.sync_all())
+                .map_err(|e| format!("Cannot sync recovery directory {}: {e}", dir.display()))?;
         }
     }
 
@@ -326,7 +417,9 @@ pub fn apply(
             let Some(candidate) = candidate_snaps.get(name) else {
                 if let Some(original) = selection.files.get(name) {
                     let removal = remove_bound(&root, name, original, &original_metadata[name]);
-                    if removal.is_ok() || removal.as_ref().is_err_and(|error| error.is_left_mutated()) {
+                    if removal.is_ok()
+                        || removal.as_ref().is_err_and(|error| error.is_left_mutated())
+                    {
                         written.push(Written::Deleted { name: name.clone() });
                     }
                     if let Err(error) = removal {
@@ -344,17 +437,31 @@ pub fn apply(
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let published = root.create_recorded(name, &candidate.bytes, 0o644)?;
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                let published = PublishedFile { snapshot: root.create(name, &candidate.bytes, 0o644)?,
-                    metadata: SourceMetadata::default() };
-                written.push(Written::Created { name: name.clone(), published });
+                let published = PublishedFile {
+                    snapshot: root.create(name, &candidate.bytes, 0o644)?,
+                    metadata: SourceMetadata::default(),
+                };
+                written.push(Written::Created {
+                    name: name.clone(),
+                    published,
+                });
             } else {
                 let original = &selection.files[name];
                 if candidate.sha256 == original.sha256 {
                     continue;
                 }
-                match replace_bound(&root, name, original, &original_metadata[name], &candidate.bytes) {
+                match replace_bound(
+                    &root,
+                    name,
+                    original,
+                    &original_metadata[name],
+                    &candidate.bytes,
+                ) {
                     Ok(published) => {
-                        written.push(Written::Replaced { name: name.clone(), published });
+                        written.push(Written::Replaced {
+                            name: name.clone(),
+                            published,
+                        });
                     }
                     Err(err) => {
                         if err.is_left_mutated() {
@@ -375,7 +482,9 @@ pub fn apply(
 
         // Fresh readback of every applied path, including its permission bits.
         for name in writable {
-            let Some(candidate) = candidate_snaps.get(name) else { continue };
+            let Some(candidate) = candidate_snaps.get(name) else {
+                continue;
+            };
             let expected_mode = if creates.contains(name) {
                 0o644
             } else {
@@ -418,7 +527,12 @@ pub fn apply(
         let mut rollback_failures = Vec::new();
         for item in written.iter().rev() {
             let name = item.name();
-            let rollback = undo_write(&root, item, selection.files.get(&name), original_metadata.get(&name));
+            let rollback = undo_write(
+                &root,
+                item,
+                selection.files.get(&name),
+                original_metadata.get(&name),
+            );
             if let Err(rollback_error) = rollback {
                 rollback_failures.push(format!("{name}: {}", rollback_error.message));
                 if let Some(recovery) = &rollback_error.recovery {
@@ -444,8 +558,9 @@ pub fn apply(
             if creates.contains(name) {
                 let absent = matches!(root.read(name, MAX_FILE as usize), Ok(None));
                 if !absent {
-                    let mut conflict =
-                        format!("{name}: created file still present after rollback; remove it manually");
+                    let mut conflict = format!(
+                        "{name}: created file still present after rollback; remove it manually"
+                    );
                     if let Some(temp) = hidden_temps.get(name) {
                         conflict.push_str(&format!("; hidden recovery temp '{temp}'"));
                     }
@@ -457,9 +572,16 @@ pub fn apply(
                     .read(name, MAX_FILE as usize)
                     .ok()
                     .flatten()
-                    .is_some_and(|snap| snap.sha256 == original.sha256 && snap.mode == original.mode
-                        && source_metadata(&root, name, &snap).ok().zip(original_metadata.get(name))
-                            .is_some_and(|(restored, original)| original.matches_stage(&restored)));
+                    .is_some_and(|snap| {
+                        snap.sha256 == original.sha256
+                            && snap.mode == original.mode
+                            && source_metadata(&root, name, &snap)
+                                .ok()
+                                .zip(original_metadata.get(name))
+                                .is_some_and(|(restored, original)| {
+                                    original.matches_stage(&restored)
+                                })
+                    });
                 if !reversed {
                     let mut conflict = format!(
                         "{name}: original content, mode or extended attributes not restored; recover original from persistent backup '{}'",
@@ -473,7 +595,11 @@ pub fn apply(
             }
         }
 
-        let status = if conflicts.is_empty() { "rolled_back" } else { "rollback_incomplete" };
+        let status = if conflicts.is_empty() {
+            "rolled_back"
+        } else {
+            "rollback_incomplete"
+        };
         let names: Vec<String> = written.iter().map(Written::name).collect();
         let _ = save_json(
             &run.join("APPLY-STATUS.json"),
@@ -548,7 +674,10 @@ mod tests {
             r#"{"turns":[{"tool_results":[{"id":"v","ok":true,"checks":[{"id":"acceptance","passed":true}]}]}]}"#,
         )
         .unwrap();
-        assert_eq!(last_check_ids(&response).into_iter().collect::<Vec<_>>(), ["acceptance"]);
+        assert_eq!(
+            last_check_ids(&response).into_iter().collect::<Vec<_>>(),
+            ["acceptance"]
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -563,19 +692,37 @@ mod tests {
                 let name = "result".to_owned();
                 let item = if created {
                     let published = root.create_recorded(&name, b"published", 0o644).unwrap();
-                    Written::Created { name: name.clone(), published }
+                    Written::Created {
+                        name: name.clone(),
+                        published,
+                    }
                 } else {
                     let before = root.create_recorded(&name, b"original", 0o644).unwrap();
-                    let published = replace_bound(&root, &name, &before.snapshot, &before.metadata, b"published").unwrap();
+                    let published = replace_bound(
+                        &root,
+                        &name,
+                        &before.snapshot,
+                        &before.metadata,
+                        b"published",
+                    )
+                    .unwrap();
                     original = Some(before.snapshot);
-                    Written::Replaced { name: name.clone(), published }
+                    Written::Replaced {
+                        name: name.clone(),
+                        published,
+                    }
                 };
                 if new_inode {
                     root.create("saved", b"published", 0o644).unwrap();
                     fs::rename(project.join("saved"), project.join(&name)).unwrap();
                 } else {
-                    rustix::fs::setxattr(project.join(&name), "user.sky_saved", b"keep",
-                        rustix::fs::XattrFlags::empty()).unwrap();
+                    rustix::fs::setxattr(
+                        project.join(&name),
+                        "user.sky_saved",
+                        b"keep",
+                        rustix::fs::XattrFlags::empty(),
+                    )
+                    .unwrap();
                 }
                 let saved = root.read(&name, 64).unwrap().unwrap();
                 let access = root.read_source_metadata(&name, &saved).unwrap();
@@ -600,7 +747,10 @@ mod tests {
         #[cfg(target_os = "linux")]
         let protected = b"security.sky-test".to_vec();
         metadata.attrs.0.insert(protected, vec![1]);
-        assert!(root.check_delete_restore("source", original.mode, &metadata).is_err());
+        assert!(
+            root.check_delete_restore("source", original.mode, &metadata)
+                .is_err()
+        );
         assert_eq!(root.read("source", 64).unwrap(), Some(original));
         assert_eq!(fs::read_dir(&project).unwrap().count(), 1);
     }
@@ -648,24 +798,55 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         // Test a distinct group when the runner has one available (unprivileged macOS included).
         let initial_gid = source_file.metadata().unwrap().gid();
-        if let Some(group) = rustix::process::getgroups().unwrap().into_iter()
-            .find(|group| group.as_raw() != initial_gid) {
+        if let Some(group) = rustix::process::getgroups()
+            .unwrap()
+            .into_iter()
+            .find(|group| group.as_raw() != initial_gid)
+        {
             rustix::fs::fchown(&source_file, None, Some(group)).unwrap();
         }
         #[cfg(target_os = "macos")]
         {
-            let user = std::process::Command::new("/usr/bin/id").arg("-un").output().unwrap();
-            let ace = format!("user:{} allow readattr", std::str::from_utf8(&user.stdout).unwrap().trim());
-            assert!(std::process::Command::new("/bin/chmod").arg("+a").arg(ace).arg(project.join("a.sh")).status().unwrap().success());
+            let user = std::process::Command::new("/usr/bin/id")
+                .arg("-un")
+                .output()
+                .unwrap();
+            let ace = format!(
+                "user:{} allow readattr",
+                std::str::from_utf8(&user.stdout).unwrap().trim()
+            );
+            assert!(
+                std::process::Command::new("/bin/chmod")
+                    .arg("+a")
+                    .arg(ace)
+                    .arg(project.join("a.sh"))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         }
         #[cfg(target_os = "linux")]
         {
             // Linux's version-2 access ACL, containing an explicit named-user ACE.
             let mut acl = 2u32.to_le_bytes().to_vec();
-            for (tag, perm, id) in [(1u16,7u16,u32::MAX),(2,4,65534),(4,5,u32::MAX),(16,5,u32::MAX),(32,5,u32::MAX)] {
-                acl.extend(tag.to_le_bytes()); acl.extend(perm.to_le_bytes()); acl.extend(id.to_le_bytes());
+            for (tag, perm, id) in [
+                (1u16, 7u16, u32::MAX),
+                (2, 4, 65534),
+                (4, 5, u32::MAX),
+                (16, 5, u32::MAX),
+                (32, 5, u32::MAX),
+            ] {
+                acl.extend(tag.to_le_bytes());
+                acl.extend(perm.to_le_bytes());
+                acl.extend(id.to_le_bytes());
             }
-            rustix::fs::fsetxattr(&source_file, "system.posix_acl_access", acl.as_slice(), XattrFlags::empty()).unwrap();
+            rustix::fs::fsetxattr(
+                &source_file,
+                "system.posix_acl_access",
+                acl.as_slice(),
+                XattrFlags::empty(),
+            )
+            .unwrap();
         }
         let original_access = SourceMetadata::read(&source_file).unwrap();
         #[cfg(target_os = "macos")]
@@ -703,7 +884,15 @@ mod tests {
         if force_rollback {
             fs::write(run.join("APPLY-STATUS.json"), b"occupied").unwrap();
         }
-        let result = apply(&project, &run, &candidates, &selection, &receipt, &writable, &[]);
+        let result = apply(
+            &project,
+            &run,
+            &candidates,
+            &selection,
+            &receipt,
+            &writable,
+            &[],
+        );
         if force_rollback {
             assert!(result.unwrap_err().contains("source changes rolled back"));
             assert_eq!(fs::read(project.join("a.sh")).unwrap(), b"original a");
@@ -722,23 +911,53 @@ mod tests {
             assert!(original_access.matches_stage(&restored));
             let attrs = restored.attrs;
             assert_eq!(attrs.0.get(tag_name.as_bytes()).unwrap(), tag);
-            assert_eq!(fs::metadata(project.join("a.sh")).unwrap().permissions().mode() & 0o777, 0o755);
+            assert_eq!(
+                fs::metadata(project.join("a.sh"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o755
+            );
         }
-        let access_backup = crate::util::read_json(&run.join("original-access/a.sh"), 100_000).unwrap();
-        assert_eq!(access_backup.get("gid"), Some(&n(original_access.gid.into())));
+        let access_backup =
+            crate::util::read_json(&run.join("original-access/a.sh"), 100_000).unwrap();
+        assert_eq!(
+            access_backup.get("gid"),
+            Some(&n(original_access.gid.into()))
+        );
         #[cfg(target_os = "macos")]
-        assert_eq!(access_backup.get("macos_acl_external_base64"), Some(&s(sky::b64::encode_standard(original_access.mac_acl.bytes()))));
+        assert_eq!(
+            access_backup.get("macos_acl_external_base64"),
+            Some(&s(sky::b64::encode_standard(
+                original_access.mac_acl.bytes()
+            )))
+        );
         let sidecar = crate::util::read_json(&run.join("original-xattrs/a.sh"), 16_384).unwrap();
-        assert_eq!(sidecar.get(&sky::b64::encode_standard(tag_name.as_bytes())).unwrap().as_str(),
-                   Some(sky::b64::encode_standard(tag).as_str()));
-        assert_eq!(fs::metadata(project.join("b.txt")).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_eq!(
+            sidecar
+                .get(&sky::b64::encode_standard(tag_name.as_bytes()))
+                .unwrap()
+                .as_str(),
+            Some(sky::b64::encode_standard(tag).as_str())
+        );
+        assert_eq!(
+            fs::metadata(project.join("b.txt"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o644
+        );
         for name in ["a.sh", "b.txt"] {
             let backup = run.join("originals").join(name);
-            assert_eq!(fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
             assert!(backup.read_link().is_err());
         }
         assert_eq!(fs::read(run.join("originals/a.sh")).unwrap(), b"original a");
         assert!(run.join("originals").is_dir());
-
     }
 }

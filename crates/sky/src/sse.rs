@@ -120,7 +120,10 @@ impl Decoder {
                 }
             }
             let window = &bytes[idx..];
-            let end = window.iter().position(|&b| b == b'\n' || b == b'\r').unwrap_or(window.len());
+            let end = window
+                .iter()
+                .position(|&b| b == b'\n' || b == b'\r')
+                .unwrap_or(window.len());
             if end > self.line_limit - self.line_buf.len() {
                 self.poisoned = true;
                 return Err("LINE_LIMIT_EXCEEDED".into());
@@ -153,7 +156,11 @@ impl Decoder {
         result
     }
 
-    fn dispatch_line_bytes(&mut self, line_bytes: &[u8], events: &mut Vec<Event>) -> Result<(), String> {
+    fn dispatch_line_bytes(
+        &mut self,
+        line_bytes: &[u8],
+        events: &mut Vec<Event>,
+    ) -> Result<(), String> {
         let line_str = match std::str::from_utf8(line_bytes) {
             Ok(s) => s,
             Err(_) => return Err("INVALID_UTF8".to_string()),
@@ -264,7 +271,13 @@ mod tests {
                 let mut events = decoder.push(&bytes.as_bytes()[..i]).unwrap();
                 events.extend(decoder.push(&bytes.as_bytes()[i..]).unwrap());
                 decoder.finish().unwrap();
-                assert_eq!(events.iter().map(|event| event.data.as_str()).collect::<Vec<_>>(), ["a\nb", "c"]);
+                assert_eq!(
+                    events
+                        .iter()
+                        .map(|event| event.data.as_str())
+                        .collect::<Vec<_>>(),
+                    ["a\nb", "c"]
+                );
             }
         }
     }
@@ -282,7 +295,9 @@ mod tests {
     #[test]
     fn test_event_name_and_comments() {
         let mut decoder = Decoder::new();
-        let evs = decoder.push(b":comment\nevent: custom\ndata: payload\n\n").unwrap();
+        let evs = decoder
+            .push(b":comment\nevent: custom\ndata: payload\n\n")
+            .unwrap();
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].event, Some("custom".to_string()));
         assert_eq!(evs[0].data, "payload");
@@ -353,7 +368,10 @@ mod tests {
         let mut decoder = Decoder::new();
         decoder.push(b"data: ok\n\n").unwrap();
         assert!(decoder.finish().is_ok());
-        assert_eq!(decoder.push(b"data: next\n\n").unwrap_err(), "DECODER_FINISHED");
+        assert_eq!(
+            decoder.push(b"data: next\n\n").unwrap_err(),
+            "DECODER_FINISHED"
+        );
         assert!(decoder.finish().is_ok());
     }
 
@@ -401,7 +419,11 @@ mod tests {
             rng
         };
 
-        fn run(decoder: &mut Decoder, input: &[u8], chunking: &[usize]) -> (Vec<Event>, Option<String>, Result<(), String>) {
+        fn run(
+            decoder: &mut Decoder,
+            input: &[u8],
+            chunking: &[usize],
+        ) -> (Vec<Event>, Option<String>, Result<(), String>) {
             let mut events = Vec::new();
             let mut first_error = None;
             let mut idx = 0;
@@ -430,9 +452,13 @@ mod tests {
 
         fn chunkings(input_len: usize, rand: &mut dyn FnMut() -> u32) -> Vec<Vec<usize>> {
             let mut out = vec![
-                vec![1],          // byte at a time: the reference semantics
-                vec![input_len],  // single shot
-                vec![2], vec![3], vec![5], vec![7], vec![64],
+                vec![1],         // byte at a time: the reference semantics
+                vec![input_len], // single shot
+                vec![2],
+                vec![3],
+                vec![5],
+                vec![7],
+                vec![64],
             ];
             // deterministic random chunking
             let mut random = Vec::new();
@@ -453,7 +479,8 @@ mod tests {
                 let mut chunked = Decoder::new();
                 let chunked_out = run(&mut chunked, input, &chunking);
                 assert_eq!(
-                    reference_out, chunked_out,
+                    reference_out,
+                    chunked_out,
                     "chunking {:?} diverged on input {:?}",
                     chunking,
                     String::from_utf8_lossy(&input[..input.len().min(64)])

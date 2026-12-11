@@ -88,7 +88,10 @@ fn input_names(project: &Path) -> Result<Vec<String>, String> {
     util::reject_symlink_components(&inputs)?;
     let mut names = Vec::new();
     selection::walk(&inputs, "", &mut names, 0)?;
-    Ok(names.into_iter().map(|name| format!("Inputs/{name}")).collect())
+    Ok(names
+        .into_iter()
+        .map(|name| format!("Inputs/{name}"))
+        .collect())
 }
 
 #[cfg(test)]
@@ -97,7 +100,11 @@ mod tests {
 
     #[test]
     fn bare_and_dot_relative_workspaces_resolve_identically() {
-        let expected = std::env::current_dir().unwrap().canonicalize().unwrap().join("workspace");
+        let expected = std::env::current_dir()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join("workspace");
         for name in ["workspace", "./workspace"] {
             assert_eq!(workspace_path(Path::new(name)).unwrap(), expected);
         }

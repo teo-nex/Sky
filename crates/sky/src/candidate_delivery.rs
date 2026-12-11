@@ -28,22 +28,34 @@ pub struct Receipt {
 }
 
 fn field<'a>(object: &'a JsonValue, key: &str) -> Result<&'a str, String> {
-    object.get(key).and_then(JsonValue::as_str).ok_or_else(|| format!("Invalid delivery field: {key}"))
+    object
+        .get(key)
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| format!("Invalid delivery field: {key}"))
 }
 
 pub fn load(state: &Path) -> Result<Receipt, String> {
     let text = read_control_file(&state.join("VERIFIED-CANDIDATE.json"))?;
     let value = json::parse_control(&text)?;
-    let rows = value.get("files").and_then(JsonValue::as_object).ok_or("Missing receipt files")?;
+    let rows = value
+        .get("files")
+        .and_then(JsonValue::as_object)
+        .ok_or("Missing receipt files")?;
     if rows.len() > MAX_FILES {
         return Err("Candidate file-count limit exceeded".into());
     }
     let mut files = BTreeMap::new();
     for (name, digest) in rows {
-        files.insert(name.clone(), digest.as_str().ok_or("Invalid file digest")?.into());
+        files.insert(
+            name.clone(),
+            digest.as_str().ok_or("Invalid file digest")?.into(),
+        );
     }
     let mut directories = BTreeSet::new();
-    let dirs = value.get("directories").and_then(JsonValue::as_array).ok_or("Missing receipt directories")?;
+    let dirs = value
+        .get("directories")
+        .and_then(JsonValue::as_array)
+        .ok_or("Missing receipt directories")?;
     for dir in dirs {
         if !directories.insert(dir.as_str().ok_or("Invalid directory")?.to_owned()) {
             return Err("Duplicate candidate directory".into());
@@ -108,7 +120,11 @@ impl<'a> ScanState<'a> {
         Ok(())
     }
 
-    fn finish(mut self, root: &Root, writable: &[String]) -> Result<BTreeMap<String, FileSnapshot>, String> {
+    fn finish(
+        mut self,
+        root: &Root,
+        writable: &[String],
+    ) -> Result<BTreeMap<String, FileSnapshot>, String> {
         if !self.remaining_files.is_empty() || !self.remaining_dirs.is_empty() {
             return Err("Candidate files or directories are missing".into());
         }
@@ -121,7 +137,9 @@ impl<'a> ScanState<'a> {
             for (name, held) in entries {
                 let repeat = root.read(name, MAX_FILE as usize)?;
                 if repeat.as_ref() != Some(held) {
-                    return Err(format!("Candidate changed during delivery validation: {name}"));
+                    return Err(format!(
+                        "Candidate changed during delivery validation: {name}"
+                    ));
                 }
             }
         } else {
@@ -136,7 +154,9 @@ impl<'a> ScanState<'a> {
                         for (name, held) in chunk {
                             let repeat = root.read(name, MAX_FILE as usize)?;
                             if repeat.as_ref() != Some(*held) {
-                                return Err(format!("Candidate changed during delivery validation: {name}"));
+                                return Err(format!(
+                                    "Candidate changed during delivery validation: {name}"
+                                ));
                             }
                         }
                         Ok::<(), String>(())
@@ -153,7 +173,8 @@ impl<'a> ScanState<'a> {
                         }
                         Err(_) => {
                             if first_err.is_none() {
-                                first_err = Some("candidate validation worker panicked".to_string());
+                                first_err =
+                                    Some("candidate validation worker panicked".to_string());
                             }
                         }
                     }
@@ -182,9 +203,12 @@ impl<'a> ScanState<'a> {
             return Err("Candidate directory namespace changed during delivery validation".into());
         }
         if rescan.scanned != self.scanned {
-            return Err("Candidate file namespace or metadata changed during delivery validation".into());
+            return Err(
+                "Candidate file namespace or metadata changed during delivery validation".into(),
+            );
         }
-        self.scanned.retain(|name, _| writable.iter().any(|path| path == name));
+        self.scanned
+            .retain(|name, _| writable.iter().any(|path| path == name));
         Ok(self.scanned)
     }
 }
@@ -222,8 +246,14 @@ impl PinnedDirectory {
     }
 
     fn with_fd(fd: OwnedFd, relative: String, depth: usize) -> Result<Self, String> {
-        let dir = Dir::read_from(&fd).map_err(|e| format!("cannot enumerate pinned candidate directory: {e}"))?;
-        Ok(Self { relative, depth, fd, dir })
+        let dir = Dir::read_from(&fd)
+            .map_err(|e| format!("cannot enumerate pinned candidate directory: {e}"))?;
+        Ok(Self {
+            relative,
+            depth,
+            fd,
+            dir,
+        })
     }
 
     fn next_entry(&mut self) -> Result<PinnedEntry, String> {
@@ -231,13 +261,14 @@ impl PinnedDirectory {
             let Some(row) = self.dir.next() else {
                 return Ok(PinnedEntry::End);
             };
-            let row = row.map_err(|e| format!("cannot enumerate pinned candidate directory: {e}"))?;
+            let row =
+                row.map_err(|e| format!("cannot enumerate pinned candidate directory: {e}"))?;
             let leaf_c = row.file_name().to_owned();
             if leaf_c.to_bytes() == b"." || leaf_c.to_bytes() == b".." {
                 continue;
             }
-            let leaf = std::str::from_utf8(leaf_c.to_bytes())
-                .map_err(|_| "Non-Unicode candidate path")?;
+            let leaf =
+                std::str::from_utf8(leaf_c.to_bytes()).map_err(|_| "Non-Unicode candidate path")?;
             let name = if self.relative.is_empty() {
                 leaf.to_owned()
             } else {
@@ -258,15 +289,17 @@ impl PinnedDirectory {
             } else {
                 None
             };
-            return Ok(PinnedEntry::Entry { name, kind, child_fd, child_depth });
+            return Ok(PinnedEntry::Entry {
+                name,
+                kind,
+                child_fd,
+                child_depth,
+            });
         }
     }
 }
 
-fn reserve_total_bytes(
-    total: &std::sync::atomic::AtomicU64,
-    add: u64,
-) -> Result<(), String> {
+fn reserve_total_bytes(total: &std::sync::atomic::AtomicU64, add: u64) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     let mut current = total.load(Ordering::Relaxed);
     loop {
@@ -386,7 +419,12 @@ fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String>
             PinnedEntry::End => {
                 stack.pop();
             }
-            PinnedEntry::Entry { name, kind, child_fd, child_depth } => match kind {
+            PinnedEntry::Entry {
+                name,
+                kind,
+                child_fd,
+                child_depth,
+            } => match kind {
                 FileType::Directory => {
                     state.directory(&name)?;
                     let fd = child_fd.ok_or("pinned candidate directory missing descriptor")?;
@@ -418,8 +456,15 @@ fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String>
         let held = Root::open(&dir)?;
         for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
-            let leaf = entry.file_name().into_string().map_err(|_| "Non-Unicode candidate path")?;
-            let name = if parent.is_empty() { leaf } else { format!("{parent}/{leaf}") };
+            let leaf = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "Non-Unicode candidate path")?;
+            let name = if parent.is_empty() {
+                leaf
+            } else {
+                format!("{parent}/{leaf}")
+            };
             let kind = entry.file_type().map_err(|e| e.to_string())?;
             if kind.is_dir() {
                 state.directory(&name)?;
@@ -442,7 +487,11 @@ fn scan_candidate_tree(root: &Root, state: &mut ScanState) -> Result<(), String>
 
 impl Receipt {
     /// Validate every entry but hold bytes only for destinations that may be applied.
-    pub fn capture(&self, workspace: &Path, writable: &[String]) -> Result<BTreeMap<String, FileSnapshot>, String> {
+    pub fn capture(
+        &self,
+        workspace: &Path,
+        writable: &[String],
+    ) -> Result<BTreeMap<String, FileSnapshot>, String> {
         let root = Root::open(workspace)?;
         let mut state = ScanState::new(self);
         scan_candidate_tree(&root, &mut state)?;
@@ -459,7 +508,12 @@ pub(crate) fn verify_delivery(
 ) -> Result<Option<JsonValue>, String> {
     let run = Path::new(field(result, "artifacts")?);
     let runs = install.join("runs");
-    if run.parent() != Some(runs.as_path()) || !run.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("run-")) {
+    if run.parent() != Some(runs.as_path())
+        || !run
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("run-"))
+    {
         return Err("Invalid run reference".into());
     }
     let workspace = run.join("state/prepared/workspace");
@@ -468,10 +522,14 @@ pub(crate) fn verify_delivery(
     }
     let receipt = load(&run.join("state"))?;
     if receipt.sha256 != field(result, "candidate_receipt_sha256")?
-        || receipt.revision != field(result, "candidate_revision")? {
+        || receipt.revision != field(result, "candidate_revision")?
+    {
         return Err("Candidate receipt changed".into());
     }
-    let names = return_file.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let names = return_file
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
     let mut verified = receipt.capture(&workspace, &names)?;
     Ok(return_file.and_then(|name| {
         let file = verified.remove(name)?;
@@ -495,29 +553,56 @@ mod tests {
 
     #[test]
     fn inline_delivery_returns_only_eligible_verified_bytes() {
-        let temp = std::env::temp_dir().canonicalize().unwrap()
-            .join(format!("sky-inline-{}-{}", std::process::id(), std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let temp = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky-inline-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let run = temp.join("runs/run-sample");
         let state = run.join("state");
         let workspace = state.join("prepared/workspace");
         std::fs::create_dir_all(&workspace).unwrap();
         for (bytes, eligible) in [
-            (vec![b'a'; 4096], true), (vec![b'a'; 4097], false), (vec![0xff], false), (vec![0], false)
+            (vec![b'a'; 4096], true),
+            (vec![b'a'; 4097], false),
+            (vec![0xff], false),
+            (vec![0], false),
         ] {
             let hash = sha256::hex(&bytes);
             std::fs::write(workspace.join("out"), &bytes).unwrap();
-            let receipt = format!(r#"{{"revision":"rev","files":{{"out":"{hash}"}},"directories":[]}}"#);
+            let receipt =
+                format!(r#"{{"revision":"rev","files":{{"out":"{hash}"}},"directories":[]}}"#);
             std::fs::write(state.join("VERIFIED-CANDIDATE.json"), &receipt).unwrap();
             let details = JsonValue::Object(vec![
-                ("artifacts".into(), JsonValue::String(run.display().to_string())),
-                ("candidate".into(), JsonValue::String(workspace.display().to_string())),
-                ("candidate_receipt_sha256".into(), JsonValue::String(sha256::hex(receipt.as_bytes()))),
+                (
+                    "artifacts".into(),
+                    JsonValue::String(run.display().to_string()),
+                ),
+                (
+                    "candidate".into(),
+                    JsonValue::String(workspace.display().to_string()),
+                ),
+                (
+                    "candidate_receipt_sha256".into(),
+                    JsonValue::String(sha256::hex(receipt.as_bytes())),
+                ),
                 ("candidate_revision".into(), JsonValue::String("rev".into())),
             ]);
             assert!(verify_delivery(&temp, &details, None).unwrap().is_none());
-            assert!(verify_delivery(&temp, &details, Some("absent")).unwrap().is_none());
-            assert_eq!(verify_delivery(&temp, &details, Some("out")).unwrap().is_some(), eligible);
+            assert!(
+                verify_delivery(&temp, &details, Some("absent"))
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                verify_delivery(&temp, &details, Some("out"))
+                    .unwrap()
+                    .is_some(),
+                eligible
+            );
             std::fs::write(workspace.join("out"), b"modified").unwrap();
             assert!(verify_delivery(&temp, &details, Some("out")).is_err());
         }
@@ -531,10 +616,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let base = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("sky-candidate-delivery-{}-{id}", std::process::id()));
+        let base = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky-candidate-delivery-{}-{id}",
+            std::process::id()
+        ));
         let workspace = base.join("workspace");
         std::fs::create_dir_all(workspace.join("sub")).unwrap();
         std::fs::write(workspace.join("sub/ok.txt"), b"ok").unwrap();
@@ -659,10 +744,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let base = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("sky-candidate-parallel-{}-{id}", std::process::id()));
+        let base = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky-candidate-parallel-{}-{id}",
+            std::process::id()
+        ));
         let workspace = base.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
 

@@ -22,10 +22,10 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("sky-image-{}-{nonce}-{sequence}", std::process::id()));
+        let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky-image-{}-{nonce}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -80,12 +80,22 @@ fn fresh_installation_work_error_links_to_available_setup_help() {
     let work = installed(&["work", "--base", base_path]);
     assert_eq!(work.status.code(), Some(2), "{work:?}");
     let doc = json::parse(std::str::from_utf8(&work.stderr).unwrap()).unwrap();
-    assert!(doc.get("error").unwrap().as_str().unwrap().contains("Sky setup is incomplete"));
+    assert!(
+        doc.get("error")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("Sky setup is incomplete")
+    );
     let next = doc.get("next_step").unwrap().as_str().unwrap();
     assert!(next.contains("sky-rs setup --help"), "{next}");
     let help = installed(&["setup", "--help"]);
     assert!(help.status.success(), "{help:?}");
-    assert!(std::str::from_utf8(&help.stdout).unwrap().contains("usage: sky-rs setup"));
+    assert!(
+        std::str::from_utf8(&help.stdout)
+            .unwrap()
+            .contains("usage: sky-rs setup")
+    );
 }
 
 #[test]
@@ -159,13 +169,21 @@ fn docker_and_podman_ids_and_output_paths_support_prepare_and_build_diagnostics(
     fs::create_dir(&project).unwrap();
     fs::write(project.join("Cargo.toml"), "[workspace]\nmembers=[]\n").unwrap();
     fs::write(project.join("Cargo.lock"), "version = 3\n").unwrap();
-    fs::write(project.join("package.json"), r#"{"name":"fixture","version":"1.0.0"}"#).unwrap();
+    fs::write(
+        project.join("package.json"),
+        r#"{"name":"fixture","version":"1.0.0"}"#,
+    )
+    .unwrap();
     fs::write(project.join("package-lock.json"), "{}").unwrap();
 
     for engine in ["podman", "docker"] {
         let cli = dir.0.join(engine);
         let observed_id = if engine == "podman" { &digest } else { &id };
-        let observed_built = if engine == "podman" { &built_digest } else { &built_id };
+        let observed_built = if engine == "podman" {
+            &built_digest
+        } else {
+            &built_id
+        };
         // Accept both engines' global endpoint options before the subcommand.
         let script = format!(
             r#"#!/bin/sh
@@ -220,17 +238,70 @@ esac
         assert_eq!(cfg.get("image_id").unwrap().as_str(), Some(id.as_str()));
         // Both inspect representations must reach the same container-create
         // sentinel. The fixture never launches a container.
-        assert_eq!(error(dir.cli(&["verify-image", "--base", base, "--image",
-            "sky-verify:test", "--check", "node --version"])), "OCI create failed");
-        assert_eq!(error(dir.cli(&["verify-image", "--base", base, "--image",
-            &id, "--check", "/usr/bin/python3 -V"])), "Use a tool basename in the pinned image PATH");
-        let internal = success(dir.cli(&["verify-image", "--base", base, "--image", &id,
-            "--check", "sky-file-check markdown README.md"]));
-        assert_eq!(internal.get("executables").unwrap().as_array().unwrap().len(), 0);
-        assert_eq!(internal.get("built_in_checks").unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(
+            error(dir.cli(&[
+                "verify-image",
+                "--base",
+                base,
+                "--image",
+                "sky-verify:test",
+                "--check",
+                "node --version"
+            ])),
+            "OCI create failed"
+        );
+        assert_eq!(
+            error(dir.cli(&[
+                "verify-image",
+                "--base",
+                base,
+                "--image",
+                &id,
+                "--check",
+                "/usr/bin/python3 -V"
+            ])),
+            "Use a tool basename in the pinned image PATH"
+        );
+        let internal = success(dir.cli(&[
+            "verify-image",
+            "--base",
+            base,
+            "--image",
+            &id,
+            "--check",
+            "sky-file-check markdown README.md",
+        ]));
+        assert_eq!(
+            internal
+                .get("executables")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            internal
+                .get("built_in_checks")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         let unknown_id = format!("sha256:{}", "c".repeat(64));
-        assert!(error(dir.cli(&["verify-image", "--base", base, "--image", &unknown_id,
-            "--check", "sky-file-check markdown README.md"])).contains("does not match"));
+        assert!(
+            error(dir.cli(&[
+                "verify-image",
+                "--base",
+                base,
+                "--image",
+                &unknown_id,
+                "--check",
+                "sky-file-check markdown README.md"
+            ]))
+            .contains("does not match")
+        );
         let prepare = |output: &str, tag: &str| {
             dir.cli(&[
                 "prepare-image",
@@ -251,20 +322,35 @@ esac
             absolute.display().to_string(),
         ] {
             let result = success(prepare(&output, "sky-pass:test"));
-            assert_eq!(result.get("image").unwrap().as_str(), Some(built_id.as_str()));
+            assert_eq!(
+                result.get("image").unwrap().as_str(),
+                Some(built_id.as_str())
+            );
             assert!(dir.0.join(&output).join("IMAGE.json").is_file());
-            assert_eq!(fs::metadata(dir.0.join(&output).join("project.sha256")).unwrap()
-                .permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(dir.0.join(&output).join("project.sha256"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
             let recipe = fs::read_to_string(dir.0.join(&output).join("Dockerfile")).unwrap();
             assert!(recipe.contains("COPY project.sha256 /opt/sky/node-deps/project.sha256\nRUN chmod -R a+rX,go-w /opt/sky/node-deps"));
         }
         let published_path = dir.0.join("published");
         let published = fs::read_to_string(&published_path).unwrap();
-        assert!(published.lines().all(|line| line == format!("{built_id} sky-pass:test")));
+        assert!(
+            published
+                .lines()
+                .all(|line| line == format!("{built_id} sky-pass:test"))
+        );
         let invalid = dir.0.join("invalid-result");
         fs::write(&invalid, "").unwrap();
-        assert_eq!(error(prepare(&format!("{engine}-invalid"), "sky-pass:test")),
-            "Result image has implicit mounts");
+        assert_eq!(
+            error(prepare(&format!("{engine}-invalid"), "sky-pass:test")),
+            "Result image has implicit mounts"
+        );
         fs::remove_file(invalid).unwrap();
         assert_eq!(fs::read_to_string(&published_path).unwrap(), published);
         let failed = format!("{engine}-failed");

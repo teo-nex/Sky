@@ -59,8 +59,8 @@ pub fn host_check_supported(argv: &[String]) -> Result<(), String> {
 }
 
 pub fn uses_macos_sandbox() -> bool {
-    cfg!(target_os = "macos") && std::env::var_os("SKY_NATIVE_SANDBOX").as_deref()
-        == Some(std::ffi::OsStr::new("1"))
+    cfg!(target_os = "macos")
+        && std::env::var_os("SKY_NATIVE_SANDBOX").as_deref() == Some(std::ffi::OsStr::new("1"))
 }
 
 #[cfg(target_os = "macos")]
@@ -72,17 +72,25 @@ pub fn probe_macos_sandbox(root: &std::path::Path) -> Result<(), String> {
     };
     let row = crate::sealed::PolicyRow {
         id: "doctor".into(),
-        argv: vec!["bash".into(), "--noprofile".into(), "--norc".into(), "-c".into(),
+        argv: vec![
+            "bash".into(),
+            "--noprofile".into(),
+            "--norc".into(),
+            "-c".into(),
             r#"IFS= read -r -n 3 value < input && [[ $value == sky ]] || exit 1
 printf disposable > input || exit 2
 if printf forbidden > "$SKY_SEALED_WORKSPACE/input"; then exit 3; fi
 if exec 3<>/dev/udp/127.0.0.1/9; then exit 4; fi
-exit 0"#.into()],
+exit 0"#
+                .into(),
+        ],
         cwd: ".".into(),
         timeout: 15,
     };
     let result = study_impl::execute_until_macos_native(
-        &row, &paths, &std::sync::atomic::AtomicBool::new(false),
+        &row,
+        &paths,
+        &std::sync::atomic::AtomicBool::new(false),
         crate::model_client::Deadline::Unlimited,
     )?;
     if result.exit_code != Some(0) || result.timed_out || result.output_truncated {
@@ -92,7 +100,9 @@ exit 0"#.into()],
 }
 
 pub fn is_virtualenv_python(path: &std::path::Path) -> bool {
-    path.parent().and_then(std::path::Path::parent).is_some_and(|p| p.join("pyvenv.cfg").is_file())
+    path.parent()
+        .and_then(std::path::Path::parent)
+        .is_some_and(|p| p.join("pyvenv.cfg").is_file())
 }
 
 /// Validate an explicit interpreter without changing its spelling: resolving
@@ -105,18 +115,26 @@ pub fn checked_python(path: &std::path::Path) -> Result<&std::path::Path, String
             meta.is_file() && meta.permissions().mode() & 0o111 != 0
         }
         #[cfg(not(unix))]
-        { meta.is_file() }
+        {
+            meta.is_file()
+        }
     });
     if executable {
         Ok(path)
     } else {
-        Err(format!("Configured Python is missing or not executable: {}", path.display()))
+        Err(format!(
+            "Configured Python is missing or not executable: {}",
+            path.display()
+        ))
     }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-pub fn execute_until(_row: &PolicyRow, _paths: &CommandPaths,
-    _cancel: &std::sync::atomic::AtomicBool, _deadline: crate::model_client::Deadline,
+pub fn execute_until(
+    _row: &PolicyRow,
+    _paths: &CommandPaths,
+    _cancel: &std::sync::atomic::AtomicBool,
+    _deadline: crate::model_client::Deadline,
 ) -> Result<CommandReceipt, String> {
     Err(UNSUPPORTED_PLATFORM.to_string())
 }
@@ -191,7 +209,10 @@ mod study_impl {
             }
         }
 
-        fn stop_owned(&mut self, child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+        fn stop_owned(
+            &mut self,
+            child: &mut std::process::Child,
+        ) -> std::io::Result<std::process::ExitStatus> {
             match child.try_wait() {
                 Err(e) => {
                     self.kill_group();
@@ -217,7 +238,10 @@ mod study_impl {
                                     break Ok(status);
                                 }
                                 if Instant::now() >= cleanup_deadline {
-                                    break Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "owned child cleanup deadline"));
+                                    break Err(std::io::Error::new(
+                                        std::io::ErrorKind::TimedOut,
+                                        "owned child cleanup deadline",
+                                    ));
                                 }
                                 std::thread::sleep(Duration::from_millis(5));
                             }
@@ -248,12 +272,16 @@ mod study_impl {
     ) -> Result<std::process::ExitStatus, String> {
         group.kill_group();
         waiter.signal(Signal::KILL);
-        waiter.wait_within(Duration::from_secs(2), || {})
+        waiter
+            .wait_within(Duration::from_secs(2), || {})
             .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?
             .ok_or_else(|| format!("{COMMAND_FAILED}: owned child cleanup deadline"))
     }
 
-    fn create_exclusive_output_file(scratch_dir: &Path, prefix: &str) -> Result<(PathBuf, File), String> {
+    fn create_exclusive_output_file(
+        scratch_dir: &Path,
+        prefix: &str,
+    ) -> Result<(PathBuf, File), String> {
         let pid = std::process::id();
         for _ in 0..100 {
             let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -272,7 +300,10 @@ mod study_impl {
                 Err(e) => return Err(format!("{}: {}", COMMAND_FAILED, e)),
             }
         }
-        Err(format!("{}: cannot allocate unique scratch output file", COMMAND_FAILED))
+        Err(format!(
+            "{}: cannot allocate unique scratch output file",
+            COMMAND_FAILED
+        ))
     }
 
     fn remove_exclusive_output_file(
@@ -284,35 +315,59 @@ mod study_impl {
             .verify_visible_root()
             .map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
         use std::os::unix::fs::MetadataExt;
-        let held_meta = held.metadata().map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
-        let visible_meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
+        let held_meta = held
+            .metadata()
+            .map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
+        let visible_meta =
+            fs::symlink_metadata(path).map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
         if !held_meta.file_type().is_file()
             || visible_meta.file_type().is_symlink()
             || !visible_meta.file_type().is_file()
         {
-            return Err(format!("{}: invalid output file type on removal", COMMAND_FAILED));
+            return Err(format!(
+                "{}: invalid output file type on removal",
+                COMMAND_FAILED
+            ));
         }
         if held_meta.nlink() != 1 || visible_meta.nlink() != 1 {
-            return Err(format!("{}: invalid output file link count on removal", COMMAND_FAILED));
+            return Err(format!(
+                "{}: invalid output file link count on removal",
+                COMMAND_FAILED
+            ));
         }
         if held_meta.dev() != visible_meta.dev() || held_meta.ino() != visible_meta.ino() {
-            return Err(format!("{}: output file identity mismatch on removal", COMMAND_FAILED));
+            return Err(format!(
+                "{}: output file identity mismatch on removal",
+                COMMAND_FAILED
+            ));
         }
         if visible_meta.dev() != scratch_root.dev {
-            return Err(format!("{}: scratch device mismatch on removal", COMMAND_FAILED));
+            return Err(format!(
+                "{}: scratch device mismatch on removal",
+                COMMAND_FAILED
+            ));
         }
         fs::remove_file(path).map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
         Ok(())
     }
 
-    fn check_execution(cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline) -> Result<(), String> {
-        if cancel.load(Ordering::Relaxed) { return Err("CANCELLED".to_string()); }
-        if Instant::now() >= deadline { return Err("BUDGET_EXHAUSTED".to_string()); }
+    fn check_execution(
+        cancel: &std::sync::atomic::AtomicBool,
+        deadline: crate::model_client::Deadline,
+    ) -> Result<(), String> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("CANCELLED".to_string());
+        }
+        if Instant::now() >= deadline {
+            return Err("BUDGET_EXHAUSTED".to_string());
+        }
         Ok(())
     }
 
-    fn probe_sandbox_backend(plan: &crate::command_spec::Plan,
-        cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
+    fn probe_sandbox_backend(
+        plan: &crate::command_spec::Plan,
+        cancel: &std::sync::atomic::AtomicBool,
+        deadline: crate::model_client::Deadline,
     ) -> Result<(), String> {
         check_execution(cancel, deadline)?;
         let mut cmd = Command::new("/usr/bin/sandbox-exec");
@@ -391,7 +446,8 @@ mod study_impl {
 
     fn read_bounded_output(file: &mut File, max_bytes: usize) -> Result<(Vec<u8>, bool), String> {
         use std::io::Seek;
-        file.seek(std::io::SeekFrom::Start(0)).map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
+        file.seek(std::io::SeekFrom::Start(0))
+            .map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
 
         let mut buf = Vec::with_capacity(std::cmp::min(max_bytes, 65536));
         let mut chunk = [0u8; 8192];
@@ -401,13 +457,17 @@ mod study_impl {
         loop {
             let to_read = std::cmp::min(chunk.len(), max_bytes - total_read);
             if to_read == 0 {
-                let extra = file.read(&mut chunk[..1]).map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
+                let extra = file
+                    .read(&mut chunk[..1])
+                    .map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
                 if extra > 0 {
                     truncated = true;
                 }
                 break;
             }
-            let n = file.read(&mut chunk[..to_read]).map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
+            let n = file
+                .read(&mut chunk[..to_read])
+                .map_err(|e| format!("{}: {}", COMMAND_FAILED, e))?;
             if n == 0 {
                 break;
             }
@@ -448,15 +508,23 @@ mod study_impl {
     }
 
     pub fn execute(row: &PolicyRow, paths: &CommandPaths) -> Result<CommandReceipt, String> {
-        execute_until(row, paths, &std::sync::atomic::AtomicBool::new(false), crate::model_client::Deadline::Unlimited)
+        execute_until(
+            row,
+            paths,
+            &std::sync::atomic::AtomicBool::new(false),
+            crate::model_client::Deadline::Unlimited,
+        )
     }
 
-        // Select the operator-configured backend before creating any OCI state.
-    pub fn execute_until(row: &PolicyRow, paths: &CommandPaths,
-        cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
+    // Select the operator-configured backend before creating any OCI state.
+    pub fn execute_until(
+        row: &PolicyRow,
+        paths: &CommandPaths,
+        cancel: &std::sync::atomic::AtomicBool,
+        deadline: crate::model_client::Deadline,
     ) -> Result<CommandReceipt, String> {
         if crate::builtin_check::supported(&row.argv) {
-            check_execution(cancel,deadline)?;
+            check_execution(cancel, deadline)?;
             return crate::builtin_check::run(&row.argv, &row.cwd, paths);
         }
         if std::env::var_os("SKY_STANDALONE_OCI").is_some() {
@@ -470,7 +538,7 @@ mod study_impl {
         if std::env::var_os("SKY_HOST_CHECKS").as_deref() == Some(std::ffi::OsStr::new("1")) {
             return execute_until_host(row, paths, cancel, deadline);
         }
-        use crate::json::{JsonValue as J, stringify, parse};
+        use crate::json::{JsonValue as J, parse, stringify};
         use std::io::Write;
         let runtime = crate::beta_runtime::Runtime::open()?;
         let anchor = runtime.base.join("runs");
@@ -479,52 +547,110 @@ mod study_impl {
         check_execution(cancel, deadline)?;
         let started = Instant::now();
         let normalized = (row.argv.len() == 4 && row.argv[1] == "-I" && row.argv[2] == "-c")
-            || (row.argv.len() == 5 && row.argv[1] == "-I" && row.argv[2] == "-B" && row.argv[3] == "-c");
-        if !normalized || row.argv[0] != "python3" || row.argv.iter().any(|v| v.is_empty() || v.len() > 4000 || v.contains('\0'))
-            || row.cwd != "." || !(1..=120).contains(&row.timeout) || !paths.extra_read.is_empty() {
+            || (row.argv.len() == 5
+                && row.argv[1] == "-I"
+                && row.argv[2] == "-B"
+                && row.argv[3] == "-c");
+        if !normalized
+            || row.argv[0] != "python3"
+            || row
+                .argv
+                .iter()
+                .any(|v| v.is_empty() || v.len() > 4000 || v.contains('\0'))
+            || row.cwd != "."
+            || !(1..=120).contains(&row.timeout)
+            || !paths.extra_read.is_empty()
+        {
             return Err(crate::command_spec::INVALID_COMMAND.to_string());
         }
         for path in [&paths.workspace, &paths.scratch] {
-            if !path.starts_with(&anchor) || fs::canonicalize(path).map_err(|_| COMMAND_FAILED.to_string())? != *path {
+            if !path.starts_with(&anchor)
+                || fs::canonicalize(path).map_err(|_| COMMAND_FAILED.to_string())? != *path
+            {
                 return Err(crate::command_spec::INVALID_PATH.to_string());
             }
         }
-        if paths.workspace.starts_with(&paths.scratch) || paths.scratch.starts_with(&paths.workspace) {
+        if paths.workspace.starts_with(&paths.scratch)
+            || paths.scratch.starts_with(&paths.workspace)
+        {
             return Err(crate::command_spec::INVALID_PATH.to_string());
         }
-        let workspace_root = crate::native_fs::Root::open(&paths.workspace).map_err(|_| COMMAND_FAILED.to_string())?;
-        let scratch_root = crate::native_fs::Root::open(&paths.scratch).map_err(|_| COMMAND_FAILED.to_string())?;
-        let verify = || runtime.verify().and_then(|_| workspace_root.verify_visible_root()).and_then(|_| scratch_root.verify_visible_root());
+        let workspace_root = crate::native_fs::Root::open(&paths.workspace)
+            .map_err(|_| COMMAND_FAILED.to_string())?;
+        let scratch_root =
+            crate::native_fs::Root::open(&paths.scratch).map_err(|_| COMMAND_FAILED.to_string())?;
+        let verify = || {
+            runtime
+                .verify()
+                .and_then(|_| workspace_root.verify_visible_root())
+                .and_then(|_| scratch_root.verify_visible_root())
+        };
         verify().map_err(|_| COMMAND_FAILED.to_string())?;
         let hard_end = match deadline {
             crate::model_client::Deadline::At(end) => end,
-            crate::model_client::Deadline::Unlimited => started + Duration::from_secs(row.timeout) + CLEANUP,
+            crate::model_client::Deadline::Unlimited => {
+                started + Duration::from_secs(row.timeout) + CLEANUP
+            }
         };
-        let work_end = std::cmp::min(started + Duration::from_secs(row.timeout),
-            hard_end.checked_sub(CLEANUP).ok_or_else(|| "BUDGET_EXHAUSTED".to_string())?);
-        let remaining = work_end.saturating_duration_since(Instant::now()).as_secs_f64();
-        if remaining <= 0.0 { return Err("BUDGET_EXHAUSTED".to_string()); }
+        let work_end = std::cmp::min(
+            started + Duration::from_secs(row.timeout),
+            hard_end
+                .checked_sub(CLEANUP)
+                .ok_or_else(|| "BUDGET_EXHAUSTED".to_string())?,
+        );
+        let remaining = work_end
+            .saturating_duration_since(Instant::now())
+            .as_secs_f64();
+        if remaining <= 0.0 {
+            return Err("BUDGET_EXHAUSTED".to_string());
+        }
         let request = stringify(&J::Object(vec![
             ("schema".into(), J::Number("1".into())),
-            ("argv".into(), J::Array(row.argv.iter().cloned().map(J::String).collect())),
+            (
+                "argv".into(),
+                J::Array(row.argv.iter().cloned().map(J::String).collect()),
+            ),
             ("cwd".into(), J::String(row.cwd.clone())),
-            ("workspace".into(), J::String(paths.workspace.to_str().ok_or(COMMAND_FAILED)?.into())),
-            ("scratch".into(), J::String(paths.scratch.to_str().ok_or(COMMAND_FAILED)?.into())),
+            (
+                "workspace".into(),
+                J::String(paths.workspace.to_str().ok_or(COMMAND_FAILED)?.into()),
+            ),
+            (
+                "scratch".into(),
+                J::String(paths.scratch.to_str().ok_or(COMMAND_FAILED)?.into()),
+            ),
             ("timeout".into(), J::Number(remaining.to_string())),
         ]));
         let (out_path, mut out_file) = create_exclusive_output_file(&paths.scratch, "oci_stdout")?;
-        let (err_path, mut err_file) = match create_exclusive_output_file(&paths.scratch, "oci_stderr") {
-            Ok(pair) => pair,
-            Err(e) => { let _ = remove_exclusive_output_file(&scratch_root, &out_path, &out_file); return Err(e); }
-        };
+        let (err_path, mut err_file) =
+            match create_exclusive_output_file(&paths.scratch, "oci_stderr") {
+                Ok(pair) => pair,
+                Err(e) => {
+                    let _ = remove_exclusive_output_file(&scratch_root, &out_path, &out_file);
+                    return Err(e);
+                }
+            };
         let result = (|| -> Result<CommandReceipt, String> {
             let mut cmd = Command::new(&runtime.python);
-            cmd.arg("-B").arg(&runtime.helper).env_clear()
-                .env("PATH", &paths.scratch).env("HOME", &paths.scratch).env("TMPDIR", &paths.scratch)
-                .env("PYTHONDONTWRITEBYTECODE", "1").current_dir(&paths.scratch)
+            cmd.arg("-B")
+                .arg(&runtime.helper)
+                .env_clear()
+                .env("PATH", &paths.scratch)
+                .env("HOME", &paths.scratch)
+                .env("TMPDIR", &paths.scratch)
+                .env("PYTHONDONTWRITEBYTECODE", "1")
+                .current_dir(&paths.scratch)
                 .stdin(Stdio::piped())
-                .stdout(Stdio::from(out_file.try_clone().map_err(|_| COMMAND_FAILED.to_string())?))
-                .stderr(Stdio::from(err_file.try_clone().map_err(|_| COMMAND_FAILED.to_string())?))
+                .stdout(Stdio::from(
+                    out_file
+                        .try_clone()
+                        .map_err(|_| COMMAND_FAILED.to_string())?,
+                ))
+                .stderr(Stdio::from(
+                    err_file
+                        .try_clone()
+                        .map_err(|_| COMMAND_FAILED.to_string())?,
+                ))
                 .process_group(0);
             verify().map_err(|_| COMMAND_FAILED.to_string())?;
             check_execution(cancel, deadline)?;
@@ -539,24 +665,47 @@ mod study_impl {
             let mut stopped: Option<(String, Instant)> = None;
             let mut forced = false;
             let status = loop {
-                if let Some(status) = waiter.wait_within(Duration::ZERO, || guard.disarm())
+                if let Some(status) = waiter
+                    .wait_within(Duration::ZERO, || guard.disarm())
                     .map_err(|_| COMMAND_FAILED.to_string())?
                 {
                     break status;
                 }
                 let now = Instant::now();
                 if stopped.is_none() {
-                    let reason = if cancel.load(Ordering::Relaxed) { Some("CANCELLED") }
-                        else if now >= work_end {
-                            Some(if work_end < started + Duration::from_secs(row.timeout) { "BUDGET_EXHAUSTED" } else { "ROW_TIMEOUT" })
-                        } else { None };
-                    let out_size = out_file.metadata().map_err(|_| COMMAND_FAILED.to_string())?.len();
-                    let err_size = err_file.metadata().map_err(|_| COMMAND_FAILED.to_string())?.len();
-                    let reason = if out_size > PROTOCOL_LIMIT as u64 || err_size > 65536 { Some(OUTPUT_LIMIT) } else { reason };
+                    let reason = if cancel.load(Ordering::Relaxed) {
+                        Some("CANCELLED")
+                    } else if now >= work_end {
+                        Some(if work_end < started + Duration::from_secs(row.timeout) {
+                            "BUDGET_EXHAUSTED"
+                        } else {
+                            "ROW_TIMEOUT"
+                        })
+                    } else {
+                        None
+                    };
+                    let out_size = out_file
+                        .metadata()
+                        .map_err(|_| COMMAND_FAILED.to_string())?
+                        .len();
+                    let err_size = err_file
+                        .metadata()
+                        .map_err(|_| COMMAND_FAILED.to_string())?
+                        .len();
+                    let reason = if out_size > PROTOCOL_LIMIT as u64 || err_size > 65536 {
+                        Some(OUTPUT_LIMIT)
+                    } else {
+                        reason
+                    };
                     if let Some(reason) = reason {
                         // Parent/helper own container cleanup; terminate Python gracefully first.
                         waiter.signal(Signal::TERM);
-                        let grace = std::cmp::min(now + CLEANUP, hard_end.checked_sub(Duration::from_millis(100)).unwrap_or(hard_end));
+                        let grace = std::cmp::min(
+                            now + CLEANUP,
+                            hard_end
+                                .checked_sub(Duration::from_millis(100))
+                                .unwrap_or(hard_end),
+                        );
                         stopped = Some((reason.into(), grace));
                     }
                 }
@@ -574,7 +723,10 @@ mod study_impl {
                 }
                 if let Some(status) = waiter
                     .wait_within(
-                        std::cmp::min(Duration::from_millis(20), hard_end.saturating_duration_since(now)),
+                        std::cmp::min(
+                            Duration::from_millis(20),
+                            hard_end.saturating_duration_since(now),
+                        ),
                         || guard.disarm(),
                     )
                     .map_err(|_| COMMAND_FAILED.to_string())?
@@ -583,41 +735,84 @@ mod study_impl {
                 }
             };
             verify().map_err(|_| COMMAND_FAILED.to_string())?;
-            if forced { return Err(COMMAND_FAILED.to_string()); }
+            if forced {
+                return Err(COMMAND_FAILED.to_string());
+            }
             if let Some((reason, _)) = stopped {
                 return match reason.as_str() {
-                    "ROW_TIMEOUT" => Ok(CommandReceipt { exit_code: None, timed_out: true,
-                        wall_seconds: started.elapsed().as_secs_f64(), stdout: String::new(), stderr: String::new(), output_truncated: false }),
+                    "ROW_TIMEOUT" => Ok(CommandReceipt {
+                        exit_code: None,
+                        timed_out: true,
+                        wall_seconds: started.elapsed().as_secs_f64(),
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        output_truncated: false,
+                    }),
                     _ => Err(reason),
                 };
             }
             check_execution(cancel, deadline)?;
-            if !status.success() { return Err(COMMAND_FAILED.to_string()); }
+            if !status.success() {
+                return Err(COMMAND_FAILED.to_string());
+            }
             let (raw, truncated) = read_bounded_output(&mut out_file, PROTOCOL_LIMIT)?;
             let (_, stderr_truncated) = read_bounded_output(&mut err_file, 65536)?;
-            if truncated || stderr_truncated { return Err(OUTPUT_LIMIT.to_string()); }
+            if truncated || stderr_truncated {
+                return Err(OUTPUT_LIMIT.to_string());
+            }
             let text = std::str::from_utf8(&raw).map_err(|_| COMMAND_FAILED.to_string())?;
             let value = parse(text).map_err(|_| COMMAND_FAILED.to_string())?;
-            if value.as_object().ok_or(COMMAND_FAILED)?.len() != 6 { return Err(COMMAND_FAILED.to_string()); }
+            if value.as_object().ok_or(COMMAND_FAILED)?.len() != 6 {
+                return Err(COMMAND_FAILED.to_string());
+            }
             let exit_code = match value.get("exit_code").ok_or(COMMAND_FAILED)? {
                 J::Null => None,
-                v => Some(i32::try_from(v.as_i64().ok_or(COMMAND_FAILED)?).map_err(|_| COMMAND_FAILED.to_string())?),
+                v => Some(
+                    i32::try_from(v.as_i64().ok_or(COMMAND_FAILED)?)
+                        .map_err(|_| COMMAND_FAILED.to_string())?,
+                ),
             };
-            let timed_out = value.get("timed_out").and_then(J::as_bool).ok_or(COMMAND_FAILED)?;
-            let wall_seconds = value.get("wall_seconds").and_then(J::as_f64).ok_or(COMMAND_FAILED)?;
-            if !wall_seconds.is_finite() || wall_seconds < 0.0 { return Err(COMMAND_FAILED.to_string()); }
-            let stdout = value.get("stdout").and_then(J::as_str).ok_or(COMMAND_FAILED)?;
-            let stderr = value.get("stderr").and_then(J::as_str).ok_or(COMMAND_FAILED)?;
-            let output_truncated = value.get("output_truncated").and_then(J::as_bool).ok_or(COMMAND_FAILED)?;
-            if stdout.len().saturating_add(stderr.len()) > MAX_TOTAL_OUTPUT_BYTES as usize { return Err(OUTPUT_LIMIT.to_string()); }
+            let timed_out = value
+                .get("timed_out")
+                .and_then(J::as_bool)
+                .ok_or(COMMAND_FAILED)?;
+            let wall_seconds = value
+                .get("wall_seconds")
+                .and_then(J::as_f64)
+                .ok_or(COMMAND_FAILED)?;
+            if !wall_seconds.is_finite() || wall_seconds < 0.0 {
+                return Err(COMMAND_FAILED.to_string());
+            }
+            let stdout = value
+                .get("stdout")
+                .and_then(J::as_str)
+                .ok_or(COMMAND_FAILED)?;
+            let stderr = value
+                .get("stderr")
+                .and_then(J::as_str)
+                .ok_or(COMMAND_FAILED)?;
+            let output_truncated = value
+                .get("output_truncated")
+                .and_then(J::as_bool)
+                .ok_or(COMMAND_FAILED)?;
+            if stdout.len().saturating_add(stderr.len()) > MAX_TOTAL_OUTPUT_BYTES as usize {
+                return Err(OUTPUT_LIMIT.to_string());
+            }
             let (stdout, _) = truncate_unicode_lossy(stdout.as_bytes(), MAX_UNICODE_CHARS);
             let (stderr, _) = truncate_unicode_lossy(stderr.as_bytes(), MAX_UNICODE_CHARS);
-            Ok(CommandReceipt { exit_code, timed_out, wall_seconds: started.elapsed().as_secs_f64(), stdout, stderr,
-                output_truncated })
+            Ok(CommandReceipt {
+                exit_code,
+                timed_out,
+                wall_seconds: started.elapsed().as_secs_f64(),
+                stdout,
+                stderr,
+                output_truncated,
+            })
         })();
         let cleanup_out = remove_exclusive_output_file(&scratch_root, &out_path, &out_file);
         let cleanup_err = remove_exclusive_output_file(&scratch_root, &err_path, &err_file);
-        cleanup_out?; cleanup_err?;
+        cleanup_out?;
+        cleanup_err?;
         result
     }
 
@@ -649,7 +844,9 @@ mod study_impl {
     }
 
     fn capture_clone_source_metadata(
-        leaf_name: &str, meta: &fs::Metadata, max_bytes: usize,
+        leaf_name: &str,
+        meta: &fs::Metadata,
+        max_bytes: usize,
     ) -> Result<CloneSourceMeta, String> {
         use std::os::unix::fs::MetadataExt;
         if !meta.is_file() {
@@ -675,7 +872,8 @@ mod study_impl {
         if meta.size() > max_bytes as u64 {
             return Err(format!(
                 "file size {} exceeds maximum requested bytes {}",
-                meta.size(), max_bytes
+                meta.size(),
+                max_bytes
             ));
         }
         Ok(CloneSourceMeta {
@@ -692,7 +890,9 @@ mod study_impl {
     }
 
     fn open_clone_source(
-        root: &crate::native_fs::Root, relative: &str, max_bytes: usize,
+        root: &crate::native_fs::Root,
+        relative: &str,
+        max_bytes: usize,
     ) -> Result<Option<CloneSource>, String> {
         use std::os::fd::AsFd;
         crate::contract::validate_path_syntax(relative, false)?;
@@ -715,7 +915,12 @@ mod study_impl {
         let mut current: Option<File> = None;
         for segment in ancestors {
             let parent_fd = current.as_ref().map_or(root.fd.as_fd(), File::as_fd);
-            let next = match rustix::fs::openat(parent_fd, *segment, directory_flags, rustix::fs::Mode::empty()) {
+            let next = match rustix::fs::openat(
+                parent_fd,
+                *segment,
+                directory_flags,
+                rustix::fs::Mode::empty(),
+            ) {
                 Ok(fd) => fd,
                 Err(error) if error == rustix::io::Errno::NOENT => return Ok(None),
                 Err(error) => {
@@ -726,7 +931,8 @@ mod study_impl {
                 }
             };
             let file = File::from(next);
-            let meta = file.metadata()
+            let meta = file
+                .metadata()
                 .map_err(|error| format!("failed to stat ancestor '{}': {}", segment, error))?;
             if !meta.is_dir() {
                 return Err(format!("ancestor '{}' is not a directory", segment));
@@ -735,18 +941,20 @@ mod study_impl {
         }
 
         let parent_fd = current.as_ref().map_or(root.fd.as_fd(), File::as_fd);
-        let leaf = match rustix::fs::openat(parent_fd, leaf_name, leaf_flags, rustix::fs::Mode::empty()) {
-            Ok(fd) => fd,
-            Err(error) if error == rustix::io::Errno::NOENT => return Ok(None),
-            Err(error) => {
-                return Err(format!(
-                    "failed to open leaf '{}' in '{}': {}",
-                    leaf_name, relative, error
-                ));
-            }
-        };
+        let leaf =
+            match rustix::fs::openat(parent_fd, leaf_name, leaf_flags, rustix::fs::Mode::empty()) {
+                Ok(fd) => fd,
+                Err(error) if error == rustix::io::Errno::NOENT => return Ok(None),
+                Err(error) => {
+                    return Err(format!(
+                        "failed to open leaf '{}' in '{}': {}",
+                        leaf_name, relative, error
+                    ));
+                }
+            };
         let file = File::from(leaf);
-        let pre_meta = file.metadata()
+        let pre_meta = file
+            .metadata()
             .map_err(|error| format!("failed to stat leaf '{}': {}", leaf_name, error))?;
         let meta = capture_clone_source_metadata(leaf_name, &pre_meta, max_bytes)?;
         Ok(Some(CloneSource {
@@ -770,7 +978,8 @@ mod study_impl {
     }
 
     fn verify_clone_source(
-        root: &crate::native_fs::Root, source: &CloneSource,
+        root: &crate::native_fs::Root,
+        source: &CloneSource,
     ) -> Result<(), String> {
         use std::os::fd::AsFd;
         use std::os::unix::fs::MetadataExt;
@@ -779,14 +988,25 @@ mod study_impl {
             | rustix::fs::OFlags::NONBLOCK
             | rustix::fs::OFlags::CLOEXEC;
         let parent_fd = source.parent.as_ref().map_or(root.fd.as_fd(), File::as_fd);
-        let reopened = rustix::fs::openat(parent_fd, source.leaf_name.as_str(), leaf_flags, rustix::fs::Mode::empty())
-            .map_err(|error| format!(
+        let reopened = rustix::fs::openat(
+            parent_fd,
+            source.leaf_name.as_str(),
+            leaf_flags,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|error| {
+            format!(
                 "mandatory leaf reopen check failed for '{}': {}",
                 source.leaf_name, error
-            ))?;
+            )
+        })?;
         let reopened_file = File::from(reopened);
-        let reopen_meta = reopened_file.metadata()
-            .map_err(|error| format!("failed to stat reopened leaf '{}': {}", source.leaf_name, error))?;
+        let reopen_meta = reopened_file.metadata().map_err(|error| {
+            format!(
+                "failed to stat reopened leaf '{}': {}",
+                source.leaf_name, error
+            )
+        })?;
         if !reopen_meta.is_file() || reopen_meta.nlink() != 1 {
             return Err(format!(
                 "reopened leaf '{}' is not regular file with nlink==1",
@@ -794,7 +1014,9 @@ mod study_impl {
             ));
         }
 
-        let post_meta = source.file.metadata()
+        let post_meta = source
+            .file
+            .metadata()
             .map_err(|error| format!("failed to restat original leaf descriptor: {}", error))?;
         if !clone_source_metadata_matches(&post_meta, &source.meta) {
             return Err(format!(
@@ -815,7 +1037,8 @@ mod study_impl {
         let input = &source.file;
         let mut handle = input.take((max_bytes as u64) + 1);
         let mut buf = Vec::with_capacity(std::cmp::min(source.meta.size as usize, max_bytes) + 1);
-        handle.read_to_end(&mut buf)
+        handle
+            .read_to_end(&mut buf)
             .map_err(|error| format!("failed to read leaf '{}': {}", source.leaf_name, error))?;
         if buf.len() > max_bytes {
             return Err(format!(
@@ -833,7 +1056,9 @@ mod study_impl {
     }
 
     fn copy_source_bytes(
-        source: &CloneSource, output: &mut File, max_bytes: usize,
+        source: &CloneSource,
+        output: &mut File,
+        max_bytes: usize,
     ) -> Result<Option<String>, String> {
         use std::io::Write;
         let buf = read_source_bytes(source, max_bytes)?;
@@ -863,21 +1088,28 @@ mod study_impl {
             match copy(&source.file, &mut start, output, &mut end, len) {
                 Ok(0) if remaining == 0 => return Ok(None),
                 Ok(n) if n > 0 && remaining != 0 => continue,
-                Ok(_) => return Err(format!(
-                    "leaf '{}' metadata drifted during read on original descriptor",
-                    source.leaf_name
-                )),
+                Ok(_) => {
+                    return Err(format!(
+                        "leaf '{}' metadata drifted during read on original descriptor",
+                        source.leaf_name
+                    ));
+                }
                 Err(rustix::io::Errno::INTR) => continue,
                 Err(_) => {
                     output.set_len(0).map_err(|_| COMMAND_FAILED)?;
-                    output.seek(std::io::SeekFrom::Start(0)).map_err(|_| COMMAND_FAILED)?;
+                    output
+                        .seek(std::io::SeekFrom::Start(0))
+                        .map_err(|_| COMMAND_FAILED)?;
                     return copy_source_bytes(source, output, max_bytes);
                 }
             }
         }
     }
 
-    fn pinned_source_digest(source: &CloneSource, max_bytes: usize) -> Result<Option<String>, String> {
+    fn pinned_source_digest(
+        source: &CloneSource,
+        max_bytes: usize,
+    ) -> Result<Option<String>, String> {
         #[cfg(feature = "study-public-inputs")]
         {
             let bytes = read_source_bytes(source, max_bytes)?;
@@ -906,14 +1138,24 @@ mod study_impl {
 
     #[cfg(target_os = "linux")]
     fn copy_source_data(
-        source: &CloneSource, target: &Path, mode: u32, max_bytes: usize,
+        source: &CloneSource,
+        target: &Path,
+        mode: u32,
+        max_bytes: usize,
     ) -> Result<(bool, Option<String>), String> {
         use std::io::Seek;
         use std::os::unix::fs::PermissionsExt;
-        let mut output = OpenOptions::new().write(true).create_new(true)
-            .mode(mode).open(target).map_err(|_| COMMAND_FAILED)?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(target)
+            .map_err(|_| COMMAND_FAILED)?;
         let cloned = reflink_clone_linux(&source.file, &output).is_ok()
-            && output.metadata().map(|meta| meta.len() == source.meta.size).unwrap_or(false);
+            && output
+                .metadata()
+                .map(|meta| meta.len() == source.meta.size)
+                .unwrap_or(false);
         // Every clone failure, expected or unexpected, falls back to the
         // regular byte copy for this file: clone support must never narrow
         // the set of trees that copy_check_tree can copy.
@@ -921,29 +1163,44 @@ mod study_impl {
             pinned_source_digest(source, max_bytes)?
         } else {
             output.set_len(0).map_err(|_| COMMAND_FAILED)?;
-            output.seek(std::io::SeekFrom::Start(0)).map_err(|_| COMMAND_FAILED)?;
+            output
+                .seek(std::io::SeekFrom::Start(0))
+                .map_err(|_| COMMAND_FAILED)?;
             #[cfg(feature = "study-public-inputs")]
             {
                 copy_source_bytes(source, &mut output, max_bytes)?
             }
             #[cfg(not(feature = "study-public-inputs"))]
             {
-                copy_source_via_kernel(source, &mut output, max_bytes,
-                    |input, start, dest, end, len|
-                        rustix::fs::copy_file_range(input, Some(start), dest, Some(end), len))?
+                copy_source_via_kernel(
+                    source,
+                    &mut output,
+                    max_bytes,
+                    |input, start, dest, end, len| {
+                        rustix::fs::copy_file_range(input, Some(start), dest, Some(end), len)
+                    },
+                )?
             }
         };
-        output.set_permissions(fs::Permissions::from_mode(mode)).map_err(|_| COMMAND_FAILED)?;
+        output
+            .set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|_| COMMAND_FAILED)?;
         Ok((cloned, digest))
     }
 
     #[cfg(target_os = "macos")]
     fn copy_source_data(
-        source: &CloneSource, target: &Path, mode: u32, max_bytes: usize,
+        source: &CloneSource,
+        target: &Path,
+        mode: u32,
+        max_bytes: usize,
     ) -> Result<(bool, Option<String>), String> {
         use std::os::unix::fs::PermissionsExt;
         let parent_path = target.parent().ok_or(COMMAND_FAILED)?;
-        let leaf = target.file_name().and_then(|name| name.to_str()).ok_or(COMMAND_FAILED)?;
+        let leaf = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(COMMAND_FAILED)?;
         let parent_flags = rustix::fs::OFlags::RDONLY
             | rustix::fs::OFlags::DIRECTORY
             | rustix::fs::OFlags::CLOEXEC;
@@ -958,14 +1215,22 @@ mod study_impl {
                 &parent,
                 leaf,
                 rustix::fs::CloneFlags::empty(),
-            ).is_ok() {
+            )
+            .is_ok()
+            {
                 clone_created = true;
                 let open_flags = rustix::fs::OFlags::RDONLY
                     | rustix::fs::OFlags::NOFOLLOW
                     | rustix::fs::OFlags::CLOEXEC;
-                if let Ok(fd) = rustix::fs::openat(&parent, leaf, open_flags, rustix::fs::Mode::empty()) {
+                if let Ok(fd) =
+                    rustix::fs::openat(&parent, leaf, open_flags, rustix::fs::Mode::empty())
+                {
                     let file = File::from(fd);
-                    if file.metadata().map(|meta| meta.len() == source.meta.size).unwrap_or(false) {
+                    if file
+                        .metadata()
+                        .map(|meta| meta.len() == source.meta.size)
+                        .unwrap_or(false)
+                    {
                         cloned_file = Some(file);
                     }
                 }
@@ -976,19 +1241,30 @@ mod study_impl {
         }
         if let Some(output) = cloned_file {
             let digest = pinned_source_digest(source, max_bytes)?;
-            output.set_permissions(fs::Permissions::from_mode(mode)).map_err(|_| COMMAND_FAILED)?;
+            output
+                .set_permissions(fs::Permissions::from_mode(mode))
+                .map_err(|_| COMMAND_FAILED)?;
             return Ok((true, digest));
         }
 
-        let mut output = OpenOptions::new().write(true).create_new(true)
-            .mode(mode).open(target).map_err(|_| COMMAND_FAILED)?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(target)
+            .map_err(|_| COMMAND_FAILED)?;
         let digest = copy_source_bytes(source, &mut output, max_bytes)?;
-        output.set_permissions(fs::Permissions::from_mode(mode)).map_err(|_| COMMAND_FAILED)?;
+        output
+            .set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|_| COMMAND_FAILED)?;
         Ok((false, digest))
     }
 
     fn copy_check_file(
-        root: &crate::native_fs::Root, relative: &str, target: &Path, bytes: &mut usize,
+        root: &crate::native_fs::Root,
+        relative: &str,
+        target: &Path,
+        bytes: &mut usize,
     ) -> Result<bool, String> {
         const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
         root.verify_visible_root()?;
@@ -997,7 +1273,11 @@ mod study_impl {
         if *bytes > 32 * 1024 * 1024 {
             return Err(COMMAND_FAILED.into());
         }
-        let mode = if source.meta.permission_mode & 0o111 == 0 { 0o600 } else { 0o700 };
+        let mode = if source.meta.permission_mode & 0o111 == 0 {
+            0o600
+        } else {
+            0o700
+        };
         let (cloned, digest) = copy_source_data(&source, target, mode, MAX_FILE_BYTES)?;
         verify_clone_source(root, &source)?;
         root.verify_visible_root()?;
@@ -1009,8 +1289,12 @@ mod study_impl {
     }
 
     fn copy_check_tree(
-        root: &crate::native_fs::Root, source: &Path, destination: &Path, bytes: &mut usize,
-        entries: &mut usize, cancel: &std::sync::atomic::AtomicBool,
+        root: &crate::native_fs::Root,
+        source: &Path,
+        destination: &Path,
+        bytes: &mut usize,
+        entries: &mut usize,
+        cancel: &std::sync::atomic::AtomicBool,
         deadline: crate::model_client::Deadline,
     ) -> Result<(), String> {
         use std::os::unix::fs::DirBuilderExt;
@@ -1026,8 +1310,19 @@ mod study_impl {
             }
             if kind.is_dir() {
                 let held = crate::native_fs::Root::open(&root.path.join(&relative))?;
-                fs::DirBuilder::new().mode(0o700).create(target).map_err(|_| COMMAND_FAILED)?;
-                copy_check_tree(root, &relative, destination, bytes, entries, cancel, deadline)?;
+                fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(target)
+                    .map_err(|_| COMMAND_FAILED)?;
+                copy_check_tree(
+                    root,
+                    &relative,
+                    destination,
+                    bytes,
+                    entries,
+                    cancel,
+                    deadline,
+                )?;
                 held.verify_visible_root()?;
             } else if kind.is_file() {
                 let name = relative.to_str().ok_or(COMMAND_FAILED)?;
@@ -1042,8 +1337,11 @@ mod study_impl {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn execute_until_macos_native(row: &PolicyRow, paths: &CommandPaths,
-        cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
+    pub(super) fn execute_until_macos_native(
+        row: &PolicyRow,
+        paths: &CommandPaths,
+        cancel: &std::sync::atomic::AtomicBool,
+        deadline: crate::model_client::Deadline,
     ) -> Result<CommandReceipt, String> {
         check_execution(cancel, deadline)?;
         let mut plan = crate::command_spec::prepare(row, paths)?;
@@ -1051,7 +1349,9 @@ mod study_impl {
         if plan.profile.matches("(allow process-fork)").count() != 1 {
             return Err(crate::command_spec::INVALID_COMMAND.to_string());
         }
-        plan.profile = plan.profile.replacen("(allow process-fork)", "(deny process-fork)", 1);
+        plan.profile = plan
+            .profile
+            .replacen("(allow process-fork)", "(deny process-fork)", 1);
 
         // Roots verified before probe
         plan.verify_roots()?;
@@ -1065,29 +1365,54 @@ mod study_impl {
 
         use std::os::unix::fs::DirBuilderExt;
         let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let copy_path = plan.scratch.join(format!(".check-{}-{sequence}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&copy_path).map_err(|_| COMMAND_FAILED)?;
+        let copy_path = plan
+            .scratch
+            .join(format!(".check-{}-{sequence}", std::process::id()));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&copy_path)
+            .map_err(|_| COMMAND_FAILED)?;
         let copy = DisposableCheckTree(copy_path);
         let (mut bytes, mut entries) = (0, 0);
-        copy_check_tree(&plan.workspace_root, Path::new(""), &copy.0, &mut bytes, &mut entries, cancel, deadline)?;
-        let cwd = crate::native_fs::Root::open(&copy.0.join(&row.cwd).canonicalize()
-            .map_err(|_| COMMAND_FAILED)?)?;
+        copy_check_tree(
+            &plan.workspace_root,
+            Path::new(""),
+            &copy.0,
+            &mut bytes,
+            &mut entries,
+            cancel,
+            deadline,
+        )?;
+        let cwd = crate::native_fs::Root::open(
+            &copy
+                .0
+                .join(&row.cwd)
+                .canonicalize()
+                .map_err(|_| COMMAND_FAILED)?,
+        )?;
 
         // Create exclusive scratch output files
         let (stdout_path, mut stdout_file) = create_exclusive_output_file(&plan.scratch, "stdout")?;
-        let (stderr_path, mut stderr_file) = match create_exclusive_output_file(&plan.scratch, "stderr") {
-            Ok(pair) => pair,
-            Err(e) => {
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                return Err(e);
-            }
-        };
+        let (stderr_path, mut stderr_file) =
+            match create_exclusive_output_file(&plan.scratch, "stderr") {
+                Ok(pair) => pair,
+                Err(e) => {
+                    let _ = remove_exclusive_output_file(
+                        &plan.scratch_root,
+                        &stdout_path,
+                        &stdout_file,
+                    );
+                    return Err(e);
+                }
+            };
 
         let stdout_write_handle = match stdout_file.try_clone() {
             Ok(h) => h,
             Err(e) => {
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                let _ =
+                    remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                let _ =
+                    remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
                 return Err(format!("{}: {}", COMMAND_FAILED, e));
             }
         };
@@ -1095,8 +1420,10 @@ mod study_impl {
         let stderr_write_handle = match stderr_file.try_clone() {
             Ok(h) => h,
             Err(e) => {
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                let _ =
+                    remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                let _ =
+                    remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
                 return Err(format!("{}: {}", COMMAND_FAILED, e));
             }
         };
@@ -1109,7 +1436,14 @@ mod study_impl {
             .args(&plan.arguments);
         cmd.env_clear();
         for (k, v) in &plan.environment {
-            cmd.env(k, if k == "PYTHONPATH" { copy.0.as_os_str() } else { v.as_ref() });
+            cmd.env(
+                k,
+                if k == "PYTHONPATH" {
+                    copy.0.as_os_str()
+                } else {
+                    v.as_ref()
+                },
+            );
         }
         cmd.env("SKY_SEALED_WORKSPACE", &paths.workspace);
         cmd.stdin(Stdio::null());
@@ -1133,8 +1467,11 @@ mod study_impl {
         }
 
         // Roots verified before spawn
-        if let Err(e) = plan.verify_roots().and_then(|_| cwd.verify_visible_root())
-            .and_then(|_| check_execution(cancel, deadline)) {
+        if let Err(e) = plan
+            .verify_roots()
+            .and_then(|_| cwd.verify_visible_root())
+            .and_then(|_| check_execution(cancel, deadline))
+        {
             let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
             let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
             return Err(e);
@@ -1143,8 +1480,10 @@ mod study_impl {
         let child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                let _ =
+                    remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                let _ =
+                    remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
                 return Err(format!("{}: {}", COMMAND_FAILED, e));
             }
         };
@@ -1177,8 +1516,16 @@ mod study_impl {
                         Ok(m) => m,
                         Err(e) => {
                             let _ = stop_watched_child(&mut guard, &mut waiter);
-                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                            let _ = remove_exclusive_output_file(
+                                &plan.scratch_root,
+                                &stdout_path,
+                                &stdout_file,
+                            );
+                            let _ = remove_exclusive_output_file(
+                                &plan.scratch_root,
+                                &stderr_path,
+                                &stderr_file,
+                            );
                             return Err(format!("{}: {}", COMMAND_FAILED, e));
                         }
                     };
@@ -1186,31 +1533,66 @@ mod study_impl {
                         Ok(m) => m,
                         Err(e) => {
                             let _ = stop_watched_child(&mut guard, &mut waiter);
-                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                            let _ = remove_exclusive_output_file(
+                                &plan.scratch_root,
+                                &stdout_path,
+                                &stdout_file,
+                            );
+                            let _ = remove_exclusive_output_file(
+                                &plan.scratch_root,
+                                &stderr_path,
+                                &stderr_file,
+                            );
                             return Err(format!("{}: {}", COMMAND_FAILED, e));
                         }
                     };
-                    if !meta_out.file_type().is_file() || meta_out.nlink() != 1
-                        || !meta_err.file_type().is_file() || meta_err.nlink() != 1 {
+                    if !meta_out.file_type().is_file()
+                        || meta_out.nlink() != 1
+                        || !meta_err.file_type().is_file()
+                        || meta_err.nlink() != 1
+                    {
                         let _ = stop_watched_child(&mut guard, &mut waiter);
-                        let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                        let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                        let _ = remove_exclusive_output_file(
+                            &plan.scratch_root,
+                            &stdout_path,
+                            &stdout_file,
+                        );
+                        let _ = remove_exclusive_output_file(
+                            &plan.scratch_root,
+                            &stderr_path,
+                            &stderr_file,
+                        );
                         return Err(format!("{}: invalid output metadata", COMMAND_FAILED));
                     }
                     let total_bytes = match meta_out.len().checked_add(meta_err.len()) {
                         Some(sum) => sum,
                         None => {
                             let _ = stop_watched_child(&mut guard, &mut waiter);
-                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                            let _ = remove_exclusive_output_file(
+                                &plan.scratch_root,
+                                &stdout_path,
+                                &stdout_file,
+                            );
+                            let _ = remove_exclusive_output_file(
+                                &plan.scratch_root,
+                                &stderr_path,
+                                &stderr_file,
+                            );
                             return Err(OUTPUT_LIMIT.to_string());
                         }
                     };
                     if total_bytes > MAX_TOTAL_OUTPUT_BYTES {
                         let _ = stop_watched_child(&mut guard, &mut waiter);
-                        let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                        let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                        let _ = remove_exclusive_output_file(
+                            &plan.scratch_root,
+                            &stdout_path,
+                            &stdout_file,
+                        );
+                        let _ = remove_exclusive_output_file(
+                            &plan.scratch_root,
+                            &stderr_path,
+                            &stderr_file,
+                        );
                         return Err(OUTPUT_LIMIT.to_string());
                     }
                     // Exit-aware wait replacing the 20 ms poll sleep: same
@@ -1223,16 +1605,32 @@ mod study_impl {
                         Ok(None) => {}
                         Err(e) => {
                             let _ = stop_watched_child(&mut guard, &mut waiter);
-                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                            let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                            let _ = remove_exclusive_output_file(
+                                &plan.scratch_root,
+                                &stdout_path,
+                                &stdout_file,
+                            );
+                            let _ = remove_exclusive_output_file(
+                                &plan.scratch_root,
+                                &stderr_path,
+                                &stderr_file,
+                            );
                             return Err(format!("{}: {}", COMMAND_FAILED, e));
                         }
                     }
                 }
                 Err(e) => {
                     let _ = stop_watched_child(&mut guard, &mut waiter);
-                    let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                    let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                    let _ = remove_exclusive_output_file(
+                        &plan.scratch_root,
+                        &stdout_path,
+                        &stdout_file,
+                    );
+                    let _ = remove_exclusive_output_file(
+                        &plan.scratch_root,
+                        &stderr_path,
+                        &stderr_file,
+                    );
                     return Err(format!("{}: {}", COMMAND_FAILED, e));
                 }
             }
@@ -1244,8 +1642,16 @@ mod study_impl {
             match stop_watched_child(&mut guard, &mut waiter) {
                 Ok(s) => exit_status = Some(s),
                 Err(e) => {
-                    let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                    let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                    let _ = remove_exclusive_output_file(
+                        &plan.scratch_root,
+                        &stdout_path,
+                        &stdout_file,
+                    );
+                    let _ = remove_exclusive_output_file(
+                        &plan.scratch_root,
+                        &stderr_path,
+                        &stderr_file,
+                    );
                     return Err(format!("{}: {}", COMMAND_FAILED, e));
                 }
             }
@@ -1265,22 +1671,29 @@ mod study_impl {
         let meta_out = match stdout_file.metadata() {
             Ok(m) => m,
             Err(e) => {
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                let _ =
+                    remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                let _ =
+                    remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
                 return Err(format!("{}: {}", COMMAND_FAILED, e));
             }
         };
         let meta_err = match stderr_file.metadata() {
             Ok(m) => m,
             Err(e) => {
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
+                let _ =
+                    remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
+                let _ =
+                    remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
                 return Err(format!("{}: {}", COMMAND_FAILED, e));
             }
         };
 
-        if !meta_out.file_type().is_file() || meta_out.nlink() != 1
-            || !meta_err.file_type().is_file() || meta_err.nlink() != 1 {
+        if !meta_out.file_type().is_file()
+            || meta_out.nlink() != 1
+            || !meta_err.file_type().is_file()
+            || meta_err.nlink() != 1
+        {
             let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
             let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
             return Err(format!("{}: invalid output metadata", COMMAND_FAILED));
@@ -1293,24 +1706,42 @@ mod study_impl {
         }
 
         // Read bounded bytes
-        let (raw_stdout, trunc_out_bytes) = match read_bounded_output(&mut stdout_file, MAX_TOTAL_OUTPUT_BYTES as usize) {
-            Ok(res) => res,
-            Err(e) => {
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
-                return Err(e);
-            }
-        };
+        let (raw_stdout, trunc_out_bytes) =
+            match read_bounded_output(&mut stdout_file, MAX_TOTAL_OUTPUT_BYTES as usize) {
+                Ok(res) => res,
+                Err(e) => {
+                    let _ = remove_exclusive_output_file(
+                        &plan.scratch_root,
+                        &stdout_path,
+                        &stdout_file,
+                    );
+                    let _ = remove_exclusive_output_file(
+                        &plan.scratch_root,
+                        &stderr_path,
+                        &stderr_file,
+                    );
+                    return Err(e);
+                }
+            };
 
         let remaining_limit = (MAX_TOTAL_OUTPUT_BYTES as usize).saturating_sub(raw_stdout.len());
-        let (raw_stderr, trunc_err_bytes) = match read_bounded_output(&mut stderr_file, remaining_limit) {
-            Ok(res) => res,
-            Err(e) => {
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
-                let _ = remove_exclusive_output_file(&plan.scratch_root, &stderr_path, &stderr_file);
-                return Err(e);
-            }
-        };
+        let (raw_stderr, trunc_err_bytes) =
+            match read_bounded_output(&mut stderr_file, remaining_limit) {
+                Ok(res) => res,
+                Err(e) => {
+                    let _ = remove_exclusive_output_file(
+                        &plan.scratch_root,
+                        &stdout_path,
+                        &stdout_file,
+                    );
+                    let _ = remove_exclusive_output_file(
+                        &plan.scratch_root,
+                        &stderr_path,
+                        &stderr_file,
+                    );
+                    return Err(e);
+                }
+            };
 
         // Cleanup output files after child group stopped, root identity checks; failclosed static error
         let rm_out = remove_exclusive_output_file(&plan.scratch_root, &stdout_path, &stdout_file);
@@ -1323,7 +1754,9 @@ mod study_impl {
             return Err(e);
         }
 
-        if let Some(error) = interrupted { return Err(error); }
+        if let Some(error) = interrupted {
+            return Err(error);
+        }
         check_execution(cancel, deadline)?;
 
         let (stdout_str, _) = truncate_unicode_lossy(&raw_stdout, MAX_UNICODE_CHARS);
@@ -1349,28 +1782,54 @@ mod study_impl {
     /// host checks without Docker or Podman. This is an unsandboxed draft path;
     /// macOS can opt into the core Seatbelt path instead.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(super) fn execute_until_host(row: &PolicyRow, paths: &CommandPaths,
-        cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
+    pub(super) fn execute_until_host(
+        row: &PolicyRow,
+        paths: &CommandPaths,
+        cancel: &std::sync::atomic::AtomicBool,
+        deadline: crate::model_client::Deadline,
     ) -> Result<CommandReceipt, String> {
         check_execution(cancel, deadline)?;
         let workspace_root = crate::native_fs::Root::open(&paths.workspace)
             .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
-        workspace_root.verify_visible_root().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        workspace_root
+            .verify_visible_root()
+            .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
         let scratch_root = crate::native_fs::Root::open(&paths.scratch)
             .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
-        scratch_root.verify_visible_root().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        scratch_root
+            .verify_visible_root()
+            .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
 
         let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
         use std::os::unix::fs::DirBuilderExt;
-        let dir = paths.scratch.join(format!(".sky_host_{}_{}", std::process::id(), seq));
-        fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| e.to_string())?;
+        let dir = paths
+            .scratch
+            .join(format!(".sky_host_{}_{}", std::process::id(), seq));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| e.to_string())?;
         let scratch = DisposableCheckTree(dir);
         let work_copy = scratch.0.join("work");
         fs::create_dir(&work_copy).map_err(|e| e.to_string())?;
         let (mut bytes, mut entries) = (0, 0);
-        copy_check_tree(&workspace_root, Path::new(""), &work_copy, &mut bytes, &mut entries, cancel, deadline)?;
-        let cwd = if row.cwd == "." { work_copy.clone() } else { work_copy.join(&row.cwd) };
-        if !cwd.is_dir() { return Err(format!("{COMMAND_FAILED}: check cwd does not exist")); }
+        copy_check_tree(
+            &workspace_root,
+            Path::new(""),
+            &work_copy,
+            &mut bytes,
+            &mut entries,
+            cancel,
+            deadline,
+        )?;
+        let cwd = if row.cwd == "." {
+            work_copy.clone()
+        } else {
+            work_copy.join(&row.cwd)
+        };
+        if !cwd.is_dir() {
+            return Err(format!("{COMMAND_FAILED}: check cwd does not exist"));
+        }
 
         let home = scratch.0.join("home");
         fs::create_dir_all(&home).map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
@@ -1379,15 +1838,25 @@ mod study_impl {
 
         let python = match std::env::var_os("SKY_NATIVE_PYTHON") {
             Some(path) => checked_python(Path::new(&path))?.to_owned(),
-            None => ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
-                .into_iter().map(PathBuf::from).find(|path| checked_python(path).is_ok())
-                .ok_or_else(|| format!("{COMMAND_FAILED}: python3 not found for host check"))?,
+            None => [
+                "/opt/homebrew/bin/python3",
+                "/usr/local/bin/python3",
+                "/usr/bin/python3",
+            ]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|path| checked_python(path).is_ok())
+            .ok_or_else(|| format!("{COMMAND_FAILED}: python3 not found for host check"))?,
         };
 
         let (_, stdout_file) = create_exclusive_output_file(&scratch.0, "stdout")?;
         let (_, stderr_file) = create_exclusive_output_file(&scratch.0, "stderr")?;
-        let mut stdout_read = stdout_file.try_clone().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
-        let mut stderr_read = stderr_file.try_clone().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        let mut stdout_read = stdout_file
+            .try_clone()
+            .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
+        let mut stderr_read = stderr_file
+            .try_clone()
+            .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?;
 
         let mut cmd = Command::new(python);
         cmd.args(&row.argv[1..])
@@ -1425,16 +1894,26 @@ mod study_impl {
             // stdout and stderr share one combined cap, exactly like
             // the macOS native path: a runaway writer is stopped while
             // it runs, not just measured after the fact.
-            let out_len = stdout_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
-            let err_len = stderr_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
-            if out_len.checked_add(err_len).is_none_or(|total| total > MAX_TOTAL_OUTPUT_BYTES) {
+            let out_len = stdout_read
+                .metadata()
+                .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?
+                .len();
+            let err_len = stderr_read
+                .metadata()
+                .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?
+                .len();
+            if out_len
+                .checked_add(err_len)
+                .is_none_or(|total| total > MAX_TOTAL_OUTPUT_BYTES)
+            {
                 let _ = stop_watched_child(&mut group, &mut waiter);
                 return Err(OUTPUT_LIMIT.to_string());
             }
             // Exit-aware wait in place of the 20 ms poll sleep: the output
             // monitoring cadence is unchanged. Stop descendants before
             // releasing the group leader's PID even on a normal exit.
-            if let Some(status) = waiter.wait_within(Duration::from_millis(20), || group.kill_group())
+            if let Some(status) = waiter
+                .wait_within(Duration::from_millis(20), || group.kill_group())
                 .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?
             {
                 break Some(status);
@@ -1445,13 +1924,23 @@ mod study_impl {
         // before the 20 ms poll could notice. Timeout classification takes
         // precedence, matching the Python runtime's reason ordering.
         if !timed_out {
-            let final_out = stdout_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
-            let final_err = stderr_read.metadata().map_err(|e| format!("{COMMAND_FAILED}: {e}"))?.len();
-            if final_out.checked_add(final_err).is_none_or(|total| total > MAX_TOTAL_OUTPUT_BYTES) {
+            let final_out = stdout_read
+                .metadata()
+                .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?
+                .len();
+            let final_err = stderr_read
+                .metadata()
+                .map_err(|e| format!("{COMMAND_FAILED}: {e}"))?
+                .len();
+            if final_out
+                .checked_add(final_err)
+                .is_none_or(|total| total > MAX_TOTAL_OUTPUT_BYTES)
+            {
                 return Err(OUTPUT_LIMIT.to_string());
             }
         }
-        let (stdout_bytes, out_truncated) = read_bounded_output(&mut stdout_read, MAX_TOTAL_OUTPUT_BYTES as usize)?;
+        let (stdout_bytes, out_truncated) =
+            read_bounded_output(&mut stdout_read, MAX_TOTAL_OUTPUT_BYTES as usize)?;
         let remaining_limit = (MAX_TOTAL_OUTPUT_BYTES as usize).saturating_sub(stdout_bytes.len());
         let (stderr_bytes, err_truncated) = read_bounded_output(&mut stderr_read, remaining_limit)?;
         let (stdout, _) = truncate_unicode_lossy(&stdout_bytes, MAX_UNICODE_CHARS);
@@ -1509,23 +1998,31 @@ mod study_impl {
             let original = b"complete check input";
             fs::write(base.0.join("input.txt"), original).unwrap();
             let root = crate::native_fs::Root::open(&base.0.canonicalize().unwrap()).unwrap();
-            let source = open_clone_source(&root, "input.txt", original.len()).unwrap().unwrap();
+            let source = open_clone_source(&root, "input.txt", original.len())
+                .unwrap()
+                .unwrap();
             let target = base.0.join("output.txt");
             let mut output = File::create(&target).unwrap();
             let mut calls = 0;
-            copy_source_via_kernel(&source, &mut output, original.len(), |input, start, dest, end, _| {
-                calls += 1;
-                if calls == 2 {
-                    assert_eq!((*start, *end), (4, 4));
-                    return Err(rustix::io::Errno::IO);
-                }
-                let mut prefix = [0; 4];
-                input.read_exact_at(&mut prefix, *start).unwrap();
-                dest.write_all_at(&prefix, *end).unwrap();
-                *start += prefix.len() as u64;
-                *end += prefix.len() as u64;
-                Ok(prefix.len())
-            }).unwrap();
+            copy_source_via_kernel(
+                &source,
+                &mut output,
+                original.len(),
+                |input, start, dest, end, _| {
+                    calls += 1;
+                    if calls == 2 {
+                        assert_eq!((*start, *end), (4, 4));
+                        return Err(rustix::io::Errno::IO);
+                    }
+                    let mut prefix = [0; 4];
+                    input.read_exact_at(&mut prefix, *start).unwrap();
+                    dest.write_all_at(&prefix, *end).unwrap();
+                    *start += prefix.len() as u64;
+                    *end += prefix.len() as u64;
+                    Ok(prefix.len())
+                },
+            )
+            .unwrap();
             assert_eq!(calls, 2);
             assert_eq!(fs::read(target).unwrap(), original);
         }
@@ -1539,7 +2036,11 @@ mod study_impl {
             fs::create_dir_all(&nested).unwrap();
             let original = vec![b'm'; 4096];
             fs::write(nested.join("inplace.bin"), &original).unwrap();
-            fs::set_permissions(nested.join("inplace.bin"), fs::Permissions::from_mode(0o751)).unwrap();
+            fs::set_permissions(
+                nested.join("inplace.bin"),
+                fs::Permissions::from_mode(0o751),
+            )
+            .unwrap();
             fs::write(master.join("plain.txt"), b"plain").unwrap();
             fs::write(master.join("empty.bin"), b"").unwrap();
 
@@ -1549,15 +2050,35 @@ mod study_impl {
             assert_eq!(fs::read(copy.join("nested/inplace.bin")).unwrap(), original);
             assert_eq!(fs::read(copy.join("plain.txt")).unwrap(), b"plain");
             assert_eq!(fs::read(copy.join("empty.bin")).unwrap(), b"");
-            assert_eq!(fs::metadata(copy.join("nested/inplace.bin")).unwrap().permissions().mode() & 0o777, 0o700);
-            assert_eq!(fs::metadata(copy.join("plain.txt")).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(copy.join("nested/inplace.bin"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(copy.join("plain.txt"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
 
             let replacement = vec![b'x'; original.len()];
-            let mut copied = OpenOptions::new().write(true).open(copy.join("nested/inplace.bin")).unwrap();
+            let mut copied = OpenOptions::new()
+                .write(true)
+                .open(copy.join("nested/inplace.bin"))
+                .unwrap();
             copied.write_all(&replacement).unwrap();
             drop(copied);
             assert_eq!(fs::read(nested.join("inplace.bin")).unwrap(), original);
-            assert_eq!(fs::read(copy.join("nested/inplace.bin")).unwrap(), replacement);
+            assert_eq!(
+                fs::read(copy.join("nested/inplace.bin")).unwrap(),
+                replacement
+            );
 
             let reflinked = COW_CLONES.load(Ordering::Relaxed) > before;
             eprintln!("copy_check_tree reflink exercised on this machine: {reflinked}");
@@ -1572,7 +2093,11 @@ mod study_impl {
             let target_path = base.join("target.bin");
             fs::write(&source_path, b"probe-data").unwrap();
             let source = File::open(&source_path).unwrap();
-            let target = OpenOptions::new().write(true).create_new(true).open(&target_path).unwrap();
+            let target = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target_path)
+                .unwrap();
             match reflink_clone_linux(&source, &target) {
                 Ok(()) => assert_eq!(fs::read(&target_path).unwrap(), b"probe-data"),
                 Err(error) => {
@@ -1758,7 +2283,7 @@ mod truncate_unicode_lossy_tests {
 }
 
 #[cfg(target_os = "windows")]
-#[path="command_windows.rs"]
+#[path = "command_windows.rs"]
 mod windows_impl;
 #[cfg(target_os = "windows")]
-pub use windows_impl::{execute,execute_until};
+pub use windows_impl::{execute, execute_until};

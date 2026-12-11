@@ -9,9 +9,11 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crate::json::{self, JsonValue};
-use crate::native_fs::{read_stage_constraints, Root, StageExpected};
-use crate::oci_probe::{collect_child_with_budget, guest_probe, valid_home, CaptureStatus, GuestRole};
-use crate::oci_vm::{read_connected_constraints, Expected};
+use crate::native_fs::{Root, StageExpected, read_stage_constraints};
+use crate::oci_probe::{
+    CaptureStatus, GuestRole, collect_child_with_budget, guest_probe, valid_home,
+};
+use crate::oci_vm::{Expected, read_connected_constraints};
 use crate::worker_tools::NativeProfile;
 
 const SECCOMP_CANONICAL_DIGEST: &str =
@@ -50,8 +52,14 @@ fn emit_success(profile_path: &Path, language: &str) -> i32 {
         "profile".to_string(),
         JsonValue::String(profile_path.to_string_lossy().into_owned()),
     ));
-    obj.push(("machine".to_string(), JsonValue::String(MACHINE_NAME.to_string())));
-    obj.push(("language".to_string(), JsonValue::String(language.to_string())));
+    obj.push((
+        "machine".to_string(),
+        JsonValue::String(MACHINE_NAME.to_string()),
+    ));
+    obj.push((
+        "language".to_string(),
+        JsonValue::String(language.to_string()),
+    ));
     obj.push(("runtime_ready".to_string(), JsonValue::Bool(true)));
     obj.push((
         "command_isolation".to_string(),
@@ -261,7 +269,10 @@ fn run_command_with_budget(
         let _ = retained.wait();
         return Err("CHILD_TIMEOUT_OR_UNREAPED");
     }
-    if !capture.child_reaped || !capture.output_complete || capture.status != CaptureStatus::Completed {
+    if !capture.child_reaped
+        || !capture.output_complete
+        || capture.status != CaptureStatus::Completed
+    {
         return Err("COMMAND_INCOMPLETE");
     }
     Ok(capture)
@@ -276,7 +287,6 @@ fn is_empty_dir(p: &Path) -> Result<bool, &'static str> {
     Ok(rd.next().is_none())
 }
 
-
 fn generate_nonce_seed() -> Result<String, &'static str> {
     use std::io::Read;
     let mut f = File::open("/dev/urandom").map_err(|_| "RNG_ERROR")?;
@@ -290,7 +300,11 @@ fn generate_nonce_seed() -> Result<String, &'static str> {
     Ok(s)
 }
 
-fn checked_guest_probe(home: &Path, role: GuestRole, cancel: &AtomicBool) -> Result<crate::oci_probe::Capture, &'static str> {
+fn checked_guest_probe(
+    home: &Path,
+    role: GuestRole,
+    cancel: &AtomicBool,
+) -> Result<crate::oci_probe::Capture, &'static str> {
     let mut cap = guest_probe(home, role, cancel).map_err(|_| "GUEST_PROBE_FAILED")?;
     if let Some(mut child) = cap.unreaped_child.take() {
         let _ = child.kill();
@@ -332,25 +346,49 @@ enum ImageOperation {
 
 fn image_command_args(image: &str, operation: ImageOperation) -> [&str; 6] {
     match operation {
-        ImageOperation::Inspect => ["--remote", "--connection", MACHINE_NAME, "image", "inspect", image],
-        ImageOperation::Pull => ["--remote", "--connection", MACHINE_NAME, "pull", "--quiet", image],
+        ImageOperation::Inspect => [
+            "--remote",
+            "--connection",
+            MACHINE_NAME,
+            "image",
+            "inspect",
+            image,
+        ],
+        ImageOperation::Pull => [
+            "--remote",
+            "--connection",
+            MACHINE_NAME,
+            "pull",
+            "--quiet",
+            image,
+        ],
     }
 }
 
 pub fn run(cli_args: &[String]) -> i32 {
     if cli_args.len() >= 2 && cli_args[0] == "runtime" {
-        if cli_args.len() == 2 && (cli_args[1] == "--help" || cli_args[1] == "-h" || cli_args[1] == "help") {
-            println!("Usage: sky runtime init --home ABS --stage ABS --journal ABS --language python|node|rust --output ABS [--allow-download]");
+        if cli_args.len() == 2
+            && (cli_args[1] == "--help" || cli_args[1] == "-h" || cli_args[1] == "help")
+        {
+            println!(
+                "Usage: sky runtime init --home ABS --stage ABS --journal ABS --language python|node|rust --output ABS [--allow-download]"
+            );
             return 0;
         }
         if cli_args.len() >= 2 && cli_args[1] == "init" {
-            if cli_args.len() == 3 && (cli_args[2] == "--help" || cli_args[2] == "-h" || cli_args[2] == "help") {
-                println!("Usage: sky runtime init --home ABS --stage ABS --journal ABS --language python|node|rust --output ABS [--allow-download]");
+            if cli_args.len() == 3
+                && (cli_args[2] == "--help" || cli_args[2] == "-h" || cli_args[2] == "help")
+            {
+                println!(
+                    "Usage: sky runtime init --home ABS --stage ABS --journal ABS --language python|node|rust --output ABS [--allow-download]"
+                );
                 println!();
                 println!("Required flags:");
                 println!("  --home ABS        Absolute path to home directory");
                 println!("  --stage ABS       Absolute path to stage directory (mode 0700)");
-                println!("  --journal ABS     Absolute path to empty journal directory (mode 0700)");
+                println!(
+                    "  --journal ABS     Absolute path to empty journal directory (mode 0700)"
+                );
                 println!("  --language LANG   Target language runtime (python|node|rust)");
                 println!("  --output ABS      Absolute path to target profile file to create");
                 println!("Optional flags:");
@@ -421,7 +459,12 @@ pub fn run(cli_args: &[String]) -> i32 {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => return emit_failure("INVALID_PATH"),
     };
-    if journal_path.parent().is_none_or(|p| p.as_os_str().is_empty()) { return emit_failure("INVALID_PATH"); }
+    if journal_path
+        .parent()
+        .is_none_or(|p| p.as_os_str().is_empty())
+    {
+        return emit_failure("INVALID_PATH");
+    }
 
     if stage_path == home_path
         || stage_path == journal_path
@@ -455,7 +498,10 @@ pub fn run(cli_args: &[String]) -> i32 {
         Ok(m) => m,
         Err(_) => return emit_failure("PRECONDITION_FAILED"),
     };
-    if !stage_meta.is_dir() || stage_meta.uid() != current_uid || (stage_meta.mode() & 0o7777) != 0o700 {
+    if !stage_meta.is_dir()
+        || stage_meta.uid() != current_uid
+        || (stage_meta.mode() & 0o7777) != 0o700
+    {
         return emit_failure("PRECONDITION_FAILED");
     }
 
@@ -463,7 +509,11 @@ pub fn run(cli_args: &[String]) -> i32 {
         Ok(m) => m,
         Err(_) => return emit_failure("PRECONDITION_FAILED"),
     };
-    if !journal_meta.is_dir() || journal_meta.uid() != current_uid || journal_meta.gid() != current_gid || (journal_meta.mode() & 0o7777) != 0o700 {
+    if !journal_meta.is_dir()
+        || journal_meta.uid() != current_uid
+        || journal_meta.gid() != current_gid
+        || (journal_meta.mode() & 0o7777) != 0o700
+    {
         return emit_failure("PRECONDITION_FAILED");
     }
     match is_empty_dir(&journal_path) {
@@ -475,7 +525,10 @@ pub fn run(cli_args: &[String]) -> i32 {
         Ok(m) => m,
         Err(_) => return emit_failure("PRECONDITION_FAILED"),
     };
-    if !out_parent_meta.is_dir() || out_parent_meta.uid() != current_uid || (out_parent_meta.mode() & 0o7777) != 0o700 {
+    if !out_parent_meta.is_dir()
+        || out_parent_meta.uid() != current_uid
+        || (out_parent_meta.mode() & 0o7777) != 0o700
+    {
         return emit_failure("PRECONDITION_FAILED");
     }
 
@@ -531,7 +584,9 @@ pub fn run(cli_args: &[String]) -> i32 {
             Some(a) if a.len() == 1 => a,
             _ => return emit_failure("CONFIG_MISMATCH"),
         };
-        if mounts_arr[0].as_object().is_none() { return emit_failure("CONFIG_MISMATCH"); }
+        if mounts_arr[0].as_object().is_none() {
+            return emit_failure("CONFIG_MISMATCH");
+        }
 
         let source = match mounts_arr[0].get("Source").and_then(|v| v.as_str()) {
             Some(s) => s,
@@ -567,7 +622,13 @@ pub fn run(cli_args: &[String]) -> i32 {
             Ok(true) => {}
             _ => return emit_failure("STAGE_NOT_EMPTY"),
         }
-        if home_path.join(".podman/sky-m3b-ignition.sock").as_os_str().as_encoded_bytes().len() > 103 {
+        if home_path
+            .join(".podman/sky-m3b-ignition.sock")
+            .as_os_str()
+            .as_encoded_bytes()
+            .len()
+            > 103
+        {
             return emit_failure("RUNTIME_HOME_PATH_TOO_LONG");
         }
 
@@ -588,7 +649,12 @@ pub fn run(cli_args: &[String]) -> i32 {
             &format!("--volume={}", volume_arg),
         ];
 
-        let cap = match run_command_with_budget(PODMAN_PATH, &init_args, &home_path, Duration::from_secs(600)) {
+        let cap = match run_command_with_budget(
+            PODMAN_PATH,
+            &init_args,
+            &home_path,
+            Duration::from_secs(600),
+        ) {
             Ok(c) => c,
             Err(_) => return emit_failure("MACHINE_INIT_FAILED"),
         };
@@ -698,7 +764,11 @@ pub fn run(cli_args: &[String]) -> i32 {
         }
     };
     let guest_uid = if final_result.is_ok() {
-        match uid_cap.as_ref().and_then(|c| std::str::from_utf8(&c.stdout).ok()).map(|s| s.trim().parse::<u32>()) {
+        match uid_cap
+            .as_ref()
+            .and_then(|c| std::str::from_utf8(&c.stdout).ok())
+            .map(|s| s.trim().parse::<u32>())
+        {
             Some(Ok(u)) if u == current_uid => u,
             _ => {
                 final_result = Err("GUEST_UID_MISMATCH");
@@ -721,7 +791,11 @@ pub fn run(cli_args: &[String]) -> i32 {
         None
     };
     let guest_gid = if final_result.is_ok() {
-        match gid_cap.as_ref().and_then(|c| std::str::from_utf8(&c.stdout).ok()).map(|s| s.trim().parse::<u32>()) {
+        match gid_cap
+            .as_ref()
+            .and_then(|c| std::str::from_utf8(&c.stdout).ok())
+            .map(|s| s.trim().parse::<u32>())
+        {
             Some(Ok(g)) if g > 0 => g,
             _ => {
                 final_result = Err("GUEST_GID_INVALID");
@@ -750,7 +824,10 @@ pub fn run(cli_args: &[String]) -> i32 {
                 let mut tag_found = false;
                 for line in out.lines() {
                     let parts: Vec<&str> = line.split_whitespace().collect();
-                    if parts.len() >= 2 && parts[0] == share_tag && parts[1] == "/var/home/core/sky-stage" {
+                    if parts.len() >= 2
+                        && parts[0] == share_tag
+                        && parts[1] == "/var/home/core/sky-stage"
+                    {
                         tag_found = true;
                         break;
                     }
@@ -764,7 +841,11 @@ pub fn run(cli_args: &[String]) -> i32 {
     }
 
     if final_result.is_ok() {
-        for role in [GuestRole::NoUsers, GuestRole::NoPrivate, GuestRole::NoVarFolders] {
+        for role in [
+            GuestRole::NoUsers,
+            GuestRole::NoPrivate,
+            GuestRole::NoVarFolders,
+        ] {
             match checked_guest_probe(&home_path, role, &cancel) {
                 Ok(c) if c.exit_code == Some(0) => {}
                 _ => {
@@ -853,9 +934,12 @@ pub fn run(cli_args: &[String]) -> i32 {
                         if os != Some("linux") || arch != Some("arm64") {
                             final_result = Err("IMAGE_ARCHITECTURE_MISMATCH");
                         } else {
-                            let repo_digests = img_obj.get("RepoDigests").and_then(|v| v.as_array());
+                            let repo_digests =
+                                img_obj.get("RepoDigests").and_then(|v| v.as_array());
                             let has_exact_digest = match repo_digests {
-                                Some(digests) => digests.iter().any(|d| d.as_str() == Some(image_ref)),
+                                Some(digests) => {
+                                    digests.iter().any(|d| d.as_str() == Some(image_ref))
+                                }
                                 None => false,
                             };
                             if !has_exact_digest {
@@ -869,7 +953,8 @@ pub fn run(cli_args: &[String]) -> i32 {
                 final_result = Err("IMAGE_INSPECT_FAILED");
             }
         }
-    }    if final_result.is_ok() {
+    }
+    if final_result.is_ok() {
         let stage_exp = StageExpected {
             host_stage: &stage_path,
             host_uid: current_uid,
@@ -913,24 +998,75 @@ pub fn run(cli_args: &[String]) -> i32 {
     }
 
     let mut profile_obj = Vec::new();
-    profile_obj.push(("schema_version".to_string(), JsonValue::Number(schema_version.to_string())));
-    profile_obj.push(("podman".to_string(), JsonValue::String(PODMAN_PATH.to_string())));
-    profile_obj.push(("machine".to_string(), JsonValue::String(MACHINE_NAME.to_string())));
-    profile_obj.push(("connection".to_string(), JsonValue::String(MACHINE_NAME.to_string())));
-    profile_obj.push(("image".to_string(), JsonValue::String(image_ref.to_string())));
-    profile_obj.push(("platform_digest".to_string(), JsonValue::String(platform_digest.to_string())));
-    profile_obj.push(("home".to_string(), JsonValue::String(home_path.to_string_lossy().into_owned())));
-    profile_obj.push(("host_stage".to_string(), JsonValue::String(stage_str.to_string())));
-    profile_obj.push(("configured_stage".to_string(), JsonValue::String(GUEST_STAGE_TARGET.to_string())));
-    profile_obj.push(("canonical_stage".to_string(), JsonValue::String("/var/home/core/sky-stage".to_string())));
+    profile_obj.push((
+        "schema_version".to_string(),
+        JsonValue::Number(schema_version.to_string()),
+    ));
+    profile_obj.push((
+        "podman".to_string(),
+        JsonValue::String(PODMAN_PATH.to_string()),
+    ));
+    profile_obj.push((
+        "machine".to_string(),
+        JsonValue::String(MACHINE_NAME.to_string()),
+    ));
+    profile_obj.push((
+        "connection".to_string(),
+        JsonValue::String(MACHINE_NAME.to_string()),
+    ));
+    profile_obj.push((
+        "image".to_string(),
+        JsonValue::String(image_ref.to_string()),
+    ));
+    profile_obj.push((
+        "platform_digest".to_string(),
+        JsonValue::String(platform_digest.to_string()),
+    ));
+    profile_obj.push((
+        "home".to_string(),
+        JsonValue::String(home_path.to_string_lossy().into_owned()),
+    ));
+    profile_obj.push((
+        "host_stage".to_string(),
+        JsonValue::String(stage_str.to_string()),
+    ));
+    profile_obj.push((
+        "configured_stage".to_string(),
+        JsonValue::String(GUEST_STAGE_TARGET.to_string()),
+    ));
+    profile_obj.push((
+        "canonical_stage".to_string(),
+        JsonValue::String("/var/home/core/sky-stage".to_string()),
+    ));
     profile_obj.push(("share_tag".to_string(), JsonValue::String(share_tag)));
-    profile_obj.push(("journal".to_string(), JsonValue::String(journal_path.to_string_lossy().into_owned())));
-    profile_obj.push(("host_uid".to_string(), JsonValue::Number(current_uid.to_string())));
-    profile_obj.push(("host_gid".to_string(), JsonValue::Number(current_gid.to_string())));
-    profile_obj.push(("guest_uid".to_string(), JsonValue::Number(guest_uid.to_string())));
-    profile_obj.push(("guest_gid".to_string(), JsonValue::Number(guest_gid.to_string())));
-    profile_obj.push(("container_gid".to_string(), JsonValue::Number(current_uid.to_string())));
-    profile_obj.push(("seccomp_digest".to_string(), JsonValue::String(SECCOMP_CANONICAL_DIGEST.to_string())));
+    profile_obj.push((
+        "journal".to_string(),
+        JsonValue::String(journal_path.to_string_lossy().into_owned()),
+    ));
+    profile_obj.push((
+        "host_uid".to_string(),
+        JsonValue::Number(current_uid.to_string()),
+    ));
+    profile_obj.push((
+        "host_gid".to_string(),
+        JsonValue::Number(current_gid.to_string()),
+    ));
+    profile_obj.push((
+        "guest_uid".to_string(),
+        JsonValue::Number(guest_uid.to_string()),
+    ));
+    profile_obj.push((
+        "guest_gid".to_string(),
+        JsonValue::Number(guest_gid.to_string()),
+    ));
+    profile_obj.push((
+        "container_gid".to_string(),
+        JsonValue::Number(current_uid.to_string()),
+    ));
+    profile_obj.push((
+        "seccomp_digest".to_string(),
+        JsonValue::String(SECCOMP_CANONICAL_DIGEST.to_string()),
+    ));
     profile_obj.push(("nonce_seed".to_string(), JsonValue::String(nonce_seed)));
     profile_obj.push(("capacity".to_string(), JsonValue::Null));
 
@@ -960,23 +1096,34 @@ pub fn run(cli_args: &[String]) -> i32 {
         return emit_failure("OUTPUT_WRITE_FAILED");
     }
 
-    if output_root.create(output_basename, profile_json_str.as_bytes(), 0o600).is_err() {
+    if output_root
+        .create(output_basename, profile_json_str.as_bytes(), 0o600)
+        .is_err()
+    {
         if created_machine_in_this_run || started_machine_in_this_run {
             let _ = stop_machine(&home_path);
         }
         return emit_failure("OUTPUT_WRITE_FAILED");
-    }    emit_success(&output_path, &parsed_args.language)
+    }
+    emit_success(&output_path, &parsed_args.language)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{image_command_args, ImageOperation};
+    use super::{ImageOperation, image_command_args};
 
     #[test]
     fn image_inspection_binds_the_named_remote_connection() {
         assert_eq!(
             image_command_args("synthetic-image@sha256:fixture", ImageOperation::Inspect),
-            ["--remote", "--connection", "sky-m3b", "image", "inspect", "synthetic-image@sha256:fixture"]
+            [
+                "--remote",
+                "--connection",
+                "sky-m3b",
+                "image",
+                "inspect",
+                "synthetic-image@sha256:fixture"
+            ]
         );
     }
 
@@ -984,7 +1131,14 @@ mod tests {
     fn image_pull_binds_the_named_remote_connection() {
         assert_eq!(
             image_command_args("synthetic-image@sha256:fixture", ImageOperation::Pull),
-            ["--remote", "--connection", "sky-m3b", "pull", "--quiet", "synthetic-image@sha256:fixture"]
+            [
+                "--remote",
+                "--connection",
+                "sky-m3b",
+                "pull",
+                "--quiet",
+                "synthetic-image@sha256:fixture"
+            ]
         );
     }
 }

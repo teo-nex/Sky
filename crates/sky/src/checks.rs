@@ -19,10 +19,10 @@ pub const CHECK_DENIED: &str = "CHECK_DENIED";
 pub const UNSUPPORTED_CHECK_CAPABILITY: &str = "UNSUPPORTED_CHECK_CAPABILITY";
 pub const CHECK_MUTATED_WORKSPACE: &str = "CHECK_MUTATED_WORKSPACE";
 
-#[cfg(target_os="windows")]
-pub const LOCAL_CHECK_CAPABILITY:&str="windows-native-agent-linux-oci";
-#[cfg(not(target_os="windows"))]
-pub const LOCAL_CHECK_CAPABILITY:&str="single-process";
+#[cfg(target_os = "windows")]
+pub const LOCAL_CHECK_CAPABILITY: &str = "windows-native-agent-linux-oci";
+#[cfg(not(target_os = "windows"))]
+pub const LOCAL_CHECK_CAPABILITY: &str = "single-process";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckReceipt {
@@ -55,9 +55,16 @@ impl CheckReceipt {
         expected_revision: &str,
     ) -> Result<(), String> {
         let authority = prepared.authority();
-        let rows: Vec<_> = prepared.policy().checks.iter().filter(|r| r.id == self.id).collect();
-        if !self.passed || self.command.exit_code != Some(0)
-            || self.command.timed_out || self.command.output_truncated
+        let rows: Vec<_> = prepared
+            .policy()
+            .checks
+            .iter()
+            .filter(|r| r.id == self.id)
+            .collect();
+        if !self.passed
+            || self.command.exit_code != Some(0)
+            || self.command.timed_out
+            || self.command.output_truncated
             || self.capability != "native-rootless-oci"
             || self.revision != expected_revision
             || self.contract_digest != authority.digest
@@ -71,13 +78,16 @@ impl CheckReceipt {
         let mapped = match row.argv.first().map(String::as_str) {
             Some("cargo" | "/usr/local/cargo/bin/cargo") => "/usr/local/cargo/bin/cargo",
             Some("rustc" | "/usr/local/cargo/bin/rustc") => "/usr/local/cargo/bin/rustc",
-            Some("python3" | "/usr/bin/python3" | "/usr/local/bin/python3") => "/usr/local/bin/python3",
+            Some("python3" | "/usr/bin/python3" | "/usr/local/bin/python3") => {
+                "/usr/local/bin/python3"
+            }
             Some("node" | "/usr/bin/node" | "/usr/local/bin/node") => "/usr/local/bin/node",
             _ => return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string()),
         };
         if self.effective_argv.first().map(String::as_str) != Some(mapped)
             || self.effective_argv[1..] != row.argv[1..]
-            || row.cwd != "." || !(40..=120).contains(&row.timeout)
+            || row.cwd != "."
+            || !(40..=120).contains(&row.timeout)
         {
             return Err("held native acceptance command mismatch".to_string());
         }
@@ -92,16 +102,37 @@ impl CheckReceipt {
 
         let command_val = JsonValue::Object(vec![
             ("exit_code".to_string(), exit_code_val),
-            ("timed_out".to_string(), JsonValue::Bool(self.command.timed_out)),
-            ("wall_seconds".to_string(), JsonValue::Number(self.command.wall_seconds.to_string())),
-            ("stdout".to_string(), JsonValue::String(self.command.stdout.clone())),
-            ("stderr".to_string(), JsonValue::String(self.command.stderr.clone())),
-            ("output_truncated".to_string(), JsonValue::Bool(self.command.output_truncated)),
+            (
+                "timed_out".to_string(),
+                JsonValue::Bool(self.command.timed_out),
+            ),
+            (
+                "wall_seconds".to_string(),
+                JsonValue::Number(self.command.wall_seconds.to_string()),
+            ),
+            (
+                "stdout".to_string(),
+                JsonValue::String(self.command.stdout.clone()),
+            ),
+            (
+                "stderr".to_string(),
+                JsonValue::String(self.command.stderr.clone()),
+            ),
+            (
+                "output_truncated".to_string(),
+                JsonValue::Bool(self.command.output_truncated),
+            ),
         ]);
 
         JsonValue::Object(vec![
-            ("contract_digest".to_string(), JsonValue::String(self.contract_digest.clone())),
-            ("operator_sha256".to_string(), JsonValue::String(self.operator_sha256.clone())),
+            (
+                "contract_digest".to_string(),
+                JsonValue::String(self.contract_digest.clone()),
+            ),
+            (
+                "operator_sha256".to_string(),
+                JsonValue::String(self.operator_sha256.clone()),
+            ),
             ("id".to_string(), JsonValue::String(self.id.clone())),
             (
                 "effective_argv".to_string(),
@@ -112,8 +143,14 @@ impl CheckReceipt {
                         .collect(),
                 ),
             ),
-            ("revision".to_string(), JsonValue::String(self.revision.clone())),
-            ("capability".to_string(), JsonValue::String(self.capability.clone())),
+            (
+                "revision".to_string(),
+                JsonValue::String(self.revision.clone()),
+            ),
+            (
+                "capability".to_string(),
+                JsonValue::String(self.capability.clone()),
+            ),
             ("command".to_string(), command_val),
             ("passed".to_string(), JsonValue::Bool(self.passed)),
         ])
@@ -198,7 +235,9 @@ pub(crate) fn workspace_revision_snapshot(
     let snap = current_snapshot(prepared)?;
 
     // Require baseline and full rules same across both snapshots
-    if snap.baseline != before_snapshot.baseline || snap.project_rules != before_snapshot.project_rules {
+    if snap.baseline != before_snapshot.baseline
+        || snap.project_rules != before_snapshot.project_rules
+    {
         return Err("baseline or rules drifted during revision computation".to_string());
     }
 
@@ -276,7 +315,9 @@ fn current_snapshot(prepared: &Prepared) -> Result<revision::Snapshot, String> {
 }
 
 pub(crate) fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>, String> {
-    if crate::builtin_check::supported(argv) { return Ok(argv.to_vec()); }
+    if crate::builtin_check::supported(argv) {
+        return Ok(argv.to_vec());
+    }
     if argv.is_empty() {
         return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
     }
@@ -286,7 +327,13 @@ pub(crate) fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>
             return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
         }
         let bin = &argv[0];
-        if bin.is_empty() || bin.contains('/') || bin.contains('\\') || bin == "." || bin == ".." || bin.contains('\0') {
+        if bin.is_empty()
+            || bin.contains('/')
+            || bin.contains('\\')
+            || bin == "."
+            || bin == ".."
+            || bin.contains('\0')
+        {
             return Err(UNSUPPORTED_CHECK_CAPABILITY.to_string());
         }
         for arg in argv {
@@ -352,11 +399,19 @@ pub const CHECK_BACKEND_FAILED: &str = "CHECK_BACKEND_FAILED";
 pub const CHECK_EXECUTABLE_MISSING: &str = "CHECK_EXECUTABLE_MISSING";
 
 pub fn run_check(prepared: &Prepared, id: &str) -> Result<CheckReceipt, String> {
-    run_check_until(prepared, id, &std::sync::atomic::AtomicBool::new(false), crate::model_client::Deadline::Unlimited)
+    run_check_until(
+        prepared,
+        id,
+        &std::sync::atomic::AtomicBool::new(false),
+        crate::model_client::Deadline::Unlimited,
+    )
 }
 
-pub fn run_check_until(prepared: &Prepared, id: &str,
-    cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
+pub fn run_check_until(
+    prepared: &Prepared,
+    id: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    deadline: crate::model_client::Deadline,
 ) -> Result<CheckReceipt, String> {
     run_check_until_with(prepared, id, cancel, deadline, None)
 }
@@ -364,8 +419,11 @@ pub fn run_check_until(prepared: &Prepared, id: &str,
 /// Same as run_check_until, but a caller that already holds a revision proof
 /// for the current workspace can skip the initial full revision scan. The
 /// post-check revision is still computed and must equal this value.
-pub fn run_check_until_with(prepared: &Prepared, id: &str,
-    cancel: &std::sync::atomic::AtomicBool, deadline: crate::model_client::Deadline,
+pub fn run_check_until_with(
+    prepared: &Prepared,
+    id: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    deadline: crate::model_client::Deadline,
     known_revision: Option<&str>,
 ) -> Result<CheckReceipt, String> {
     if !prepared.is_ready() {
@@ -423,7 +481,10 @@ pub fn run_check_until_with(prepared: &Prepared, id: &str,
         ("event".into(), JsonValue::String("check_start".into())),
         ("id".into(), JsonValue::String(id.to_string())),
         ("backend".into(), JsonValue::String(backend.into())),
-        ("timeout_s".into(), JsonValue::Number(policy_row.timeout.to_string())),
+        (
+            "timeout_s".into(),
+            JsonValue::Number(policy_row.timeout.to_string()),
+        ),
     ]);
     crate::live_log::update_status(vec![
         ("phase".into(), JsonValue::String("check_running".into())),
@@ -444,7 +505,10 @@ pub fn run_check_until_with(prepared: &Prepared, id: &str,
                 ("backend".into(), JsonValue::String(backend.into())),
                 ("exit_code".into(), exit_val),
                 ("timed_out".into(), JsonValue::Bool(receipt.timed_out)),
-                ("wall_ms".into(), JsonValue::Number(((receipt.wall_seconds * 1000.0) as u64).to_string())),
+                (
+                    "wall_ms".into(),
+                    JsonValue::Number(((receipt.wall_seconds * 1000.0) as u64).to_string()),
+                ),
             ]);
         }
         Err(err) => {
@@ -467,18 +531,37 @@ pub fn run_check_until_with(prepared: &Prepared, id: &str,
         Err(_) => false,
     };
     let command = exec_res.as_ref().ok();
-    crate::telemetry::emit("check_done", &[
-        ("check", check),
-        ("elapsed_ms", crate::telemetry::elapsed(check_started.elapsed())),
-        ("exit_code", command.and_then(|receipt| receipt.exit_code)
-            .map(crate::telemetry::number).unwrap_or(JsonValue::Null)),
-        ("timed_out", command.map(|receipt| JsonValue::Bool(receipt.timed_out))
-            .unwrap_or(JsonValue::Null)),
-        ("output_truncated", command.map(|receipt| JsonValue::Bool(receipt.output_truncated))
-            .unwrap_or(JsonValue::Null)),
-        ("integrity_ok", JsonValue::Bool(integrity_ok)),
-        ("backend_ok", JsonValue::Bool(exec_res.is_ok())),
-    ]);
+    crate::telemetry::emit(
+        "check_done",
+        &[
+            ("check", check),
+            (
+                "elapsed_ms",
+                crate::telemetry::elapsed(check_started.elapsed()),
+            ),
+            (
+                "exit_code",
+                command
+                    .and_then(|receipt| receipt.exit_code)
+                    .map(crate::telemetry::number)
+                    .unwrap_or(JsonValue::Null),
+            ),
+            (
+                "timed_out",
+                command
+                    .map(|receipt| JsonValue::Bool(receipt.timed_out))
+                    .unwrap_or(JsonValue::Null),
+            ),
+            (
+                "output_truncated",
+                command
+                    .map(|receipt| JsonValue::Bool(receipt.output_truncated))
+                    .unwrap_or(JsonValue::Null),
+            ),
+            ("integrity_ok", JsonValue::Bool(integrity_ok)),
+            ("backend_ok", JsonValue::Bool(exec_res.is_ok())),
+        ],
+    );
 
     if !integrity_ok {
         return Err(CHECK_MUTATED_WORKSPACE.to_string());
@@ -491,24 +574,30 @@ pub fn run_check_until_with(prepared: &Prepared, id: &str,
 
     // A shell, script or application can itself return 127. Only a separate
     // lookup of this mandatory command in the pinned image proves its absence.
-    if cmd_receipt.exit_code == Some(127) && !cmd_receipt.timed_out
+    if cmd_receipt.exit_code == Some(127)
+        && !cmd_receipt.timed_out
         && let Some(profile) = std::env::var_os("SKY_STANDALONE_OCI")
         && let Ok(Some(row)) = crate::container_engine::missing_check_executable(
-            std::slice::from_ref(&execution_row), &command_paths, cancel, deadline,
+            std::slice::from_ref(&execution_row),
+            &command_paths,
+            cancel,
+            deadline,
             std::path::Path::new(&profile),
         )
     {
         crate::live_log::emit(vec![
-            ("event".into(), JsonValue::String("check_executable_missing".into())),
+            (
+                "event".into(),
+                JsonValue::String("check_executable_missing".into()),
+            ),
             ("check_id".into(), JsonValue::String(row.id.clone())),
             ("executable".into(), JsonValue::String(row.argv[0].clone())),
         ]);
         return Err(CHECK_EXECUTABLE_MISSING.into());
     }
 
-    let passed = cmd_receipt.exit_code == Some(0)
-        && !cmd_receipt.timed_out
-        && !cmd_receipt.output_truncated;
+    let passed =
+        cmd_receipt.exit_code == Some(0) && !cmd_receipt.timed_out && !cmd_receipt.output_truncated;
 
     Ok(CheckReceipt {
         contract_digest: authority.digest.clone(),
@@ -537,13 +626,6 @@ impl NativeCommandResult {
     pub(crate) fn command(&self) -> &crate::command::CommandReceipt {
         &self.command
     }
-
-
-
-
-
-
-
 }
 
 enum TargetSelector {

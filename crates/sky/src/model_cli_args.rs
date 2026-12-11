@@ -160,7 +160,15 @@ pub fn parse_native<'a>(args: &'a [String]) -> Result<NativeOptions<'a>, &'stati
                 model = Some(val);
             }
             "--reasoning" => {
-                if reasoning.is_some() || (val != "none" && val != "minimal" && val != "low" && val != "medium" && val != "high" && val != "xhigh" && val != "max") {
+                if reasoning.is_some()
+                    || (val != "none"
+                        && val != "minimal"
+                        && val != "low"
+                        && val != "medium"
+                        && val != "high"
+                        && val != "xhigh"
+                        && val != "max")
+                {
                     return Err("INVALID_ARGUMENT");
                 }
                 reasoning = Some(val);
@@ -181,7 +189,14 @@ pub fn parse_native<'a>(args: &'a [String]) -> Result<NativeOptions<'a>, &'stati
             if model.is_some() || reasoning.is_some() {
                 return Err("INVALID_ARGUMENT");
             }
-            Ok(NativeOptions { contract, project, operator, state, request, route: Route::Config(cfg) })
+            Ok(NativeOptions {
+                contract,
+                project,
+                operator,
+                state,
+                request,
+                route: Route::Config(cfg),
+            })
         }
         (None, Some(cat)) => Ok(NativeOptions {
             contract,
@@ -189,7 +204,11 @@ pub fn parse_native<'a>(args: &'a [String]) -> Result<NativeOptions<'a>, &'stati
             operator,
             state,
             request,
-            route: Route::Catalog { path: cat, model, reasoning },
+            route: Route::Catalog {
+                path: cat,
+                model,
+                reasoning,
+            },
         }),
         _ => Err("INVALID_ARGUMENT"),
     }

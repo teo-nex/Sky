@@ -35,11 +35,7 @@ pub struct Review {
 pub(crate) mod native_snapshot_tests;
 
 impl Review {
-    pub fn run(
-        producer: &Prepared,
-        package: &Package,
-        run: &Path,
-    ) -> Result<Self, String> {
+    pub fn run(producer: &Prepared, package: &Package, run: &Path) -> Result<Self, String> {
         let clone = review_clone::prepare(producer, package, run)?;
 
         let reviewer_capture = artifact_capture::capture(&clone)?;
@@ -61,17 +57,42 @@ impl Review {
         private_tree::verify(&clone.artifacts, &empty_files, &empty_dirs)?;
 
         let authority = producer.authority();
-        let receipt_checks: Vec<JsonValue> = fresh_receipts.iter().map(|r| r.to_json_value()).collect();
+        let receipt_checks: Vec<JsonValue> =
+            fresh_receipts.iter().map(|r| r.to_json_value()).collect();
 
         let receipt_value = JsonValue::Object(vec![
-            ("schema_version".to_string(), JsonValue::Number("1".to_string())),
-            ("status".to_string(), JsonValue::String("verified".to_string())),
-            ("capability".to_string(), JsonValue::String(crate::checks::LOCAL_CHECK_CAPABILITY.to_string())),
-            ("stage".to_string(), JsonValue::String("independent-review".to_string())),
-            ("package_digest".to_string(), JsonValue::String(package.digest().to_string())),
-            ("contract_digest".to_string(), JsonValue::String(authority.digest.clone())),
-            ("operator_sha256".to_string(), JsonValue::String(authority.operator_sha256.clone())),
-            ("revision".to_string(), JsonValue::String(package.revision().to_string())),
+            (
+                "schema_version".to_string(),
+                JsonValue::Number("1".to_string()),
+            ),
+            (
+                "status".to_string(),
+                JsonValue::String("verified".to_string()),
+            ),
+            (
+                "capability".to_string(),
+                JsonValue::String(crate::checks::LOCAL_CHECK_CAPABILITY.to_string()),
+            ),
+            (
+                "stage".to_string(),
+                JsonValue::String("independent-review".to_string()),
+            ),
+            (
+                "package_digest".to_string(),
+                JsonValue::String(package.digest().to_string()),
+            ),
+            (
+                "contract_digest".to_string(),
+                JsonValue::String(authority.digest.clone()),
+            ),
+            (
+                "operator_sha256".to_string(),
+                JsonValue::String(authority.operator_sha256.clone()),
+            ),
+            (
+                "revision".to_string(),
+                JsonValue::String(package.revision().to_string()),
+            ),
             ("checks".to_string(), JsonValue::Array(receipt_checks)),
         ]);
 
@@ -81,7 +102,9 @@ impl Review {
         }
 
         let receipt_digest = sha256::hex(&canonical_bytes);
-        let receipt_snapshot = clone.artifacts.create("review.json", &canonical_bytes, 0o400)?;
+        let receipt_snapshot = clone
+            .artifacts
+            .create("review.json", &canonical_bytes, 0o400)?;
 
         let mut expected_files = BTreeSet::new();
         expected_files.insert("review.json".to_string());
@@ -130,10 +153,13 @@ impl Review {
 
         let producer_auth = producer.authority();
         let clone_auth = self.clone.authority();
-        if producer_auth.digest != self.contract_digest || clone_auth.digest != self.contract_digest {
+        if producer_auth.digest != self.contract_digest || clone_auth.digest != self.contract_digest
+        {
             return Err("contract digest mismatch".to_string());
         }
-        if producer_auth.operator_sha256 != self.operator_sha256 || clone_auth.operator_sha256 != self.operator_sha256 {
+        if producer_auth.operator_sha256 != self.operator_sha256
+            || clone_auth.operator_sha256 != self.operator_sha256
+        {
             return Err("operator sha256 mismatch".to_string());
         }
         if self.clone.sealed() != producer.sealed() {
@@ -146,10 +172,14 @@ impl Review {
             || self.clone.state.source.inode != producer.state.source.inode
             || self.clone.state.source.path != producer.state.source.path
         {
-            return Err("source root identity mismatch between reviewer clone and producer".to_string());
+            return Err(
+                "source root identity mismatch between reviewer clone and producer".to_string(),
+            );
         }
         if self.clone.state.originals != producer.state.originals {
-            return Err("source originals mismatch between reviewer clone and producer".to_string());
+            return Err(
+                "source originals mismatch between reviewer clone and producer".to_string(),
+            );
         }
         if self.clone.rules != producer.rules {
             return Err("rules mismatch between reviewer clone and producer".to_string());
@@ -179,7 +209,9 @@ impl Review {
         }
         let canonical_bytes = json::stringify(&self.receipt_value).into_bytes();
         if receipt_read.bytes != canonical_bytes {
-            return Err("review.json read bytes do not match canonical held receipt bytes".to_string());
+            return Err(
+                "review.json read bytes do not match canonical held receipt bytes".to_string(),
+            );
         }
         if receipt_read.sha256 != self.receipt_digest {
             return Err("review.json read sha256 does not match held receipt digest".to_string());
@@ -231,8 +263,6 @@ impl Review {
     }
 }
 
-
-
 impl Review {
     #[cfg(all(test, unix))]
     pub(crate) fn run_native(
@@ -274,27 +304,76 @@ impl Review {
         }
 
         package.verify(producer)?;
-        if let Some(proof) = &verified { proof.receipts_for(producer)?; }
+        if let Some(proof) = &verified {
+            proof.receipts_for(producer)?;
+        }
 
         let empty_files = BTreeSet::new();
         let empty_dirs = BTreeSet::new();
         private_tree::verify(&clone.artifacts, &empty_files, &empty_dirs)?;
 
         let authority = producer.authority();
-        let receipt_checks: Vec<JsonValue> = fresh_receipts.iter().map(|r| r.to_json_value()).collect();
+        let receipt_checks: Vec<JsonValue> =
+            fresh_receipts.iter().map(|r| r.to_json_value()).collect();
 
         let receipt_value = JsonValue::Object(vec![
-            ("schema_version".to_string(), JsonValue::Number("1".to_string())),
-            ("status".to_string(), JsonValue::String("verified".to_string())),
-            ("capability".to_string(), JsonValue::String("native-rootless-oci".to_string())),
-            ("stage".to_string(), JsonValue::String(if verified.is_some() { "snapshot-review" } else { "independent-review" }.to_string())),
-            ("verification_origin".to_string(), JsonValue::String(if verified.is_some() { "model-code-verify" } else { "independent-review" }.to_string())),
-            ("execution_profile_sha256".to_string(), verified.as_ref().map(|proof|
-                JsonValue::String(proof.execution_profile_digest().to_string())).unwrap_or(JsonValue::Null)),
-            ("package_digest".to_string(), JsonValue::String(package.digest().to_string())),
-            ("contract_digest".to_string(), JsonValue::String(authority.digest.clone())),
-            ("operator_sha256".to_string(), JsonValue::String(authority.operator_sha256.clone())),
-            ("revision".to_string(), JsonValue::String(package.revision().to_string())),
+            (
+                "schema_version".to_string(),
+                JsonValue::Number("1".to_string()),
+            ),
+            (
+                "status".to_string(),
+                JsonValue::String("verified".to_string()),
+            ),
+            (
+                "capability".to_string(),
+                JsonValue::String("native-rootless-oci".to_string()),
+            ),
+            (
+                "stage".to_string(),
+                JsonValue::String(
+                    if verified.is_some() {
+                        "snapshot-review"
+                    } else {
+                        "independent-review"
+                    }
+                    .to_string(),
+                ),
+            ),
+            (
+                "verification_origin".to_string(),
+                JsonValue::String(
+                    if verified.is_some() {
+                        "model-code-verify"
+                    } else {
+                        "independent-review"
+                    }
+                    .to_string(),
+                ),
+            ),
+            (
+                "execution_profile_sha256".to_string(),
+                verified
+                    .as_ref()
+                    .map(|proof| JsonValue::String(proof.execution_profile_digest().to_string()))
+                    .unwrap_or(JsonValue::Null),
+            ),
+            (
+                "package_digest".to_string(),
+                JsonValue::String(package.digest().to_string()),
+            ),
+            (
+                "contract_digest".to_string(),
+                JsonValue::String(authority.digest.clone()),
+            ),
+            (
+                "operator_sha256".to_string(),
+                JsonValue::String(authority.operator_sha256.clone()),
+            ),
+            (
+                "revision".to_string(),
+                JsonValue::String(package.revision().to_string()),
+            ),
             ("checks".to_string(), JsonValue::Array(receipt_checks)),
         ]);
 
@@ -304,7 +383,9 @@ impl Review {
         }
 
         let receipt_digest = sha256::hex(&canonical_bytes);
-        let receipt_snapshot = clone.artifacts.create("review.json", &canonical_bytes, 0o400)?;
+        let receipt_snapshot = clone
+            .artifacts
+            .create("review.json", &canonical_bytes, 0o400)?;
 
         let mut expected_files = BTreeSet::new();
         expected_files.insert("review.json".to_string());
@@ -328,7 +409,6 @@ impl Review {
         Ok(review)
     }
 
-
     pub(crate) fn accept_verified_native(
         &self,
         producer: &Prepared,
@@ -341,7 +421,9 @@ impl Review {
         self.verify(producer, package)?;
         // Only in-process receipts from the completed, cleaned-up native review qualify.
         // JSON, model verification, and single-process reviews cannot create this proof.
-        let receipts = self.native_receipts.as_ref()
+        let receipts = self
+            .native_receipts
+            .as_ref()
             .ok_or_else(|| "missing typed native review receipts".to_string())?;
         let selected = &producer.authority().draft.checks;
         if selected.is_empty() || receipts.len() != selected.len() {

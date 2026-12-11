@@ -37,15 +37,27 @@ pub struct MutationError {
 
 impl MutationError {
     pub fn not_exchanged(message: String) -> Self {
-        Self { message, progress: MutationProgress::NotExchanged, recovery: None }
+        Self {
+            message,
+            progress: MutationProgress::NotExchanged,
+            recovery: None,
+        }
     }
 
     pub fn reversed(message: String) -> Self {
-        Self { message, progress: MutationProgress::Reversed, recovery: None }
+        Self {
+            message,
+            progress: MutationProgress::Reversed,
+            recovery: None,
+        }
     }
 
     pub fn left_mutated(message: String, recovery: Option<String>) -> Self {
-        Self { message, progress: MutationProgress::LeftMutated, recovery }
+        Self {
+            message,
+            progress: MutationProgress::LeftMutated,
+            recovery,
+        }
     }
 
     /// True when the destination is left mutated and requires manual recovery.

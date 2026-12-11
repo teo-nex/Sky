@@ -145,7 +145,12 @@ struct McpClient {
 }
 
 impl McpClient {
-    fn start(base: &Path, registration: &JsonValue, project: &Path, log: PathBuf) -> Result<Self, String> {
+    fn start(
+        base: &Path,
+        registration: &JsonValue,
+        project: &Path,
+        log: PathBuf,
+    ) -> Result<Self, String> {
         let policy = util::require_str(registration, "policy")?;
         let sha = util::require_str(registration, "policy_sha256")?;
         let stderr = OpenOptions::new()
@@ -209,7 +214,10 @@ impl McpClient {
     }
 
     fn invalid(&self) -> String {
-        format!("Sky MCP returned an invalid reply. See {}", self.log.display())
+        format!(
+            "Sky MCP returned an invalid reply. See {}",
+            self.log.display()
+        )
     }
 
     fn write_message(&mut self, message: &JsonValue) -> Result<(), String> {
@@ -221,10 +229,7 @@ impl McpClient {
     }
 
     fn notify(&mut self, method: &str) -> Result<(), String> {
-        self.write_message(&obj(vec![
-            ("jsonrpc", s("2.0")),
-            ("method", s(method)),
-        ]))
+        self.write_message(&obj(vec![("jsonrpc", s("2.0")), ("method", s(method))]))
     }
 
     fn send(&mut self, method: &str, params: JsonValue, timeout: u64) -> Result<JsonValue, String> {
@@ -255,7 +260,12 @@ impl McpClient {
             .ok_or_else(|| self.invalid())
     }
 
-    fn call_tool(&mut self, name: &str, timeout: u64, arguments: JsonValue) -> Result<JsonValue, String> {
+    fn call_tool(
+        &mut self,
+        name: &str,
+        timeout: u64,
+        arguments: JsonValue,
+    ) -> Result<JsonValue, String> {
         let result = self.send(
             "tools/call",
             obj(vec![("name", s(name)), ("arguments", arguments)]),
@@ -352,7 +362,10 @@ impl Console<'_> {
     }
 
     fn confirm(&mut self, prompt: &str) -> Result<bool, PromptError> {
-        Ok(matches!(self.ask(prompt)?.to_lowercase().as_str(), "y" | "yes"))
+        Ok(matches!(
+            self.ask(prompt)?.to_lowercase().as_str(),
+            "y" | "yes"
+        ))
     }
 
     fn line(&mut self, text: &str) -> Result<(), String> {
@@ -374,10 +387,7 @@ fn comma_paths(text: &str) -> Vec<String> {
 
 fn strip_outer_quotes(text: &str) -> &str {
     let bytes = text.as_bytes();
-    if bytes.len() >= 2
-        && bytes[0] == bytes[bytes.len() - 1]
-        && matches!(bytes[0], b'\'' | b'"')
-    {
+    if bytes.len() >= 2 && bytes[0] == bytes[bytes.len() - 1] && matches!(bytes[0], b'\'' | b'"') {
         &text[1..text.len() - 1]
     } else {
         text
@@ -427,8 +437,15 @@ fn verify_registration(
     let log = runs.join(format!("connect-{}.log", unique_id()));
     let mut client = McpClient::start(base, registration, project, log)?;
     let list = client.send("tools/list", obj(vec![]), MCP_TIMEOUT_SECONDS)?;
-    let tools = list.get("tools").and_then(JsonValue::as_array).ok_or("Missing MCP tools")?;
-    let has = |name| tools.iter().any(|tool| tool.get("name").and_then(JsonValue::as_str) == Some(name));
+    let tools = list
+        .get("tools")
+        .and_then(JsonValue::as_array)
+        .ok_or("Missing MCP tools")?;
+    let has = |name| {
+        tools
+            .iter()
+            .any(|tool| tool.get("name").and_then(JsonValue::as_str) == Some(name))
+    };
     if expected.get("handoff_only").and_then(JsonValue::as_bool) == Some(true) {
         let allowed = ["sky_run_plan", "sky_status", "sky_result", "sky_cancel"];
         if tools.len() != allowed.len() || !allowed.into_iter().all(has) {
@@ -440,7 +457,9 @@ fn verify_registration(
         } else {
             "sky_run"
         };
-        if !has(run) || client.call_tool("sky_policy", MCP_TIMEOUT_SECONDS, obj(vec![]))? != *expected {
+        if !has(run)
+            || client.call_tool("sky_policy", MCP_TIMEOUT_SECONDS, obj(vec![]))? != *expected
+        {
             return Err("Sky MCP did not return the expected project policy or tool".into());
         }
     }
@@ -467,9 +486,15 @@ fn attach_verify(base: &Path, scope: &Opts) -> Result<VerifiedConnection, String
     let project_text = project.to_str().ok_or("Non-Unicode project path")?;
     let inspected = project_config::inspect(base, project_text, false)?;
     if inspected.get("policy_sha256") != registration.get("policy_sha256") {
-        return Err("Project registration changed during setup; reconnect to verify the current policy".into());
+        return Err(
+            "Project registration changed during setup; reconnect to verify the current policy"
+                .into(),
+        );
     }
-    let policy = inspected.get("policy").cloned().ok_or("Missing inspected policy")?;
+    let policy = inspected
+        .get("policy")
+        .cloned()
+        .ok_or("Missing inspected policy")?;
     verify_registration(base, &project, &registration, &policy)?;
     Ok(VerifiedConnection {
         registration,
@@ -479,10 +504,7 @@ fn attach_verify(base: &Path, scope: &Opts) -> Result<VerifiedConnection, String
     })
 }
 
-fn existing_verify(
-    base: &Path,
-    project: &Path,
-) -> Result<VerifiedConnection, String> {
+fn existing_verify(base: &Path, project: &Path) -> Result<VerifiedConnection, String> {
     let project_text = project.to_str().ok_or("Non-Unicode project path")?;
     let inspected = project_config::inspect(base, project_text, false)?;
     let sha = inspected
@@ -498,8 +520,14 @@ fn existing_verify(
         &exe,
         if cfg.chatgpt { "" } else { &cfg.api_key_env },
     )?;
-    let codex = inspected.get("codex").and_then(JsonValue::as_bool).ok_or("Missing project client")?;
-    let policy = inspected.get("policy").cloned().ok_or("Missing inspected policy")?;
+    let codex = inspected
+        .get("codex")
+        .and_then(JsonValue::as_bool)
+        .ok_or("Missing project client")?;
+    let policy = inspected
+        .get("policy")
+        .cloned()
+        .ok_or("Missing inspected policy")?;
     verify_registration(base, project, &registration, &policy)?;
     Ok(VerifiedConnection {
         registration,
@@ -672,19 +700,32 @@ fn explicit_scope(opts: &Opts) -> bool {
 }
 
 fn check_requested_limits(base: &Path, opts: &Opts, policy: &JsonValue) -> Result<(), String> {
-    for (flag, field) in [("max-jobs", "max_jobs"), ("max-parallel", "max_parallel"), ("check-timeout", "check_timeout")] {
+    for (flag, field) in [
+        ("max-jobs", "max_jobs"),
+        ("max-parallel", "max_parallel"),
+        ("check-timeout", "check_timeout"),
+    ] {
         if let Some(requested) = opts.one(flag) {
-            let actual = policy.get(field).and_then(JsonValue::as_u64).ok_or("Missing policy limit")?;
+            let actual = policy
+                .get(field)
+                .and_then(JsonValue::as_u64)
+                .ok_or("Missing policy limit")?;
             if requested.parse::<u64>().ok() != Some(actual) {
-                return Err(format!("Existing policy sets --{flag} to {actual}; requested {requested}. Create a new policy to change its limits"));
+                return Err(format!(
+                    "Existing policy sets --{flag} to {actual}; requested {requested}. Create a new policy to change its limits"
+                ));
             }
         }
     }
     if opts.one("max-context-bytes").is_some() {
-        let effective = policy.get("max_context_bytes").and_then(JsonValue::as_u64)
+        let effective = policy
+            .get("max_context_bytes")
+            .and_then(JsonValue::as_u64)
             .unwrap_or(sky::sealed::DEFAULT_CONTEXT_BUDGET);
         if super::runner::parse_max_context_bytes(opts)? != effective {
-            return Err(format!("Existing policy sets --max-context-bytes to {effective}. Create a new policy to change it"));
+            return Err(format!(
+                "Existing policy sets --max-context-bytes to {effective}. Create a new policy to change it"
+            ));
         }
     }
     if let Some(requested) = opts.one("model") {
@@ -693,26 +734,40 @@ fn check_requested_limits(base: &Path, opts: &Opts, policy: &JsonValue) -> Resul
             None => config::load(base)?.model,
         };
         if requested != effective {
-            return Err(format!("Existing policy uses model {effective}. Create a new policy to change it"));
+            return Err(format!(
+                "Existing policy uses model {effective}. Create a new policy to change it"
+            ));
         }
     }
     Ok(())
 }
 
-fn print_next_steps(console: &mut Console<'_>, connection: &VerifiedConnection) -> Result<(), String> {
+fn print_next_steps(
+    console: &mut Console<'_>,
+    connection: &VerifiedConnection,
+) -> Result<(), String> {
     if connection.codex {
         console.line("Reload this folder as a trusted project in Codex.")?;
     } else {
         console.line("Add the stdio command and args above to your MCP client, then reload it.")?;
     }
-    if connection.policy.get("handoff_only").and_then(JsonValue::as_bool) == Some(true) {
+    if connection
+        .policy
+        .get("handoff_only")
+        .and_then(JsonValue::as_bool)
+        == Some(true)
+    {
         console.line("Ask your agent to use sky_run_plan and return its terminal receipt.")
     } else {
         console.line("Ask your agent to call sky_policy, then delegate a small task inside the approved scope.")
     }
 }
 
-fn connect_interactive(base: &Path, opts: &Opts, console: &mut Console<'_>) -> Result<JsonValue, FlowError> {
+fn connect_interactive(
+    base: &Path,
+    opts: &Opts,
+    console: &mut Console<'_>,
+) -> Result<JsonValue, FlowError> {
     let supplied = match opts.one("project") {
         Some(path) => path.to_owned(),
         None => console.ask("Project folder (enter its full path, or press Enter to quit): ")?,
@@ -733,32 +788,45 @@ fn connect_interactive(base: &Path, opts: &Opts, console: &mut Console<'_>) -> R
     } else {
         console.ask("Parent client [1] Codex (default)  [2] Other stdio MCP: ")?
     };
-    let client = if answer.is_empty() { "1".into() } else { answer };
+    let client = if answer.is_empty() {
+        "1".into()
+    } else {
+        answer
+    };
     if client != "1" && client != "2" {
         return Err("Choose 1 for Codex or 2 for manual MCP".into());
     }
     let codex = client == "1";
 
-    let write = comma_paths(&console.ask("Writable existing files, comma separated (relative paths): ")?);
+    let write =
+        comma_paths(&console.ask("Writable existing files, comma separated (relative paths): ")?);
     let create = comma_paths(&console.ask("New files allowed, comma separated (optional): ")?);
     if write.is_empty() && create.is_empty() {
         return Err("Specify at least one writable or new file".into());
     }
-    let check = console.ask("Acceptance command, run in the Linux worker (e.g. python3 -B tests.py): ")?;
+    let check =
+        console.ask("Acceptance command, run in the Linux worker (e.g. python3 -B tests.py): ")?;
     if check.is_empty() {
         return Err("An acceptance command is required".into());
     }
     let mut inputs = opts.all("check-input");
-    inputs.extend(comma_paths(&console.ask("Pin read-only acceptance files, comma separated (optional): ")?));
-    let scoped = opts.flag("scoped") || console.confirm("Use only declared files in the worker snapshot? [y/N] ")?;
+    inputs.extend(comma_paths(&console.ask(
+        "Pin read-only acceptance files, comma separated (optional): ",
+    )?));
+    let scoped = opts.flag("scoped")
+        || console.confirm("Use only declared files in the worker snapshot? [y/N] ")?;
     let mut reads = opts.all("read");
     if scoped {
-        reads.extend(comma_paths(&console.ask("Additional input files, comma separated (optional): ")?));
+        reads.extend(comma_paths(
+            &console.ask("Additional input files, comma separated (optional): ")?,
+        ));
     }
 
     console.line(&format!(
         "\nSky will update {} and create integration metadata in {}.",
-        project.join(project_config::instructions_target(&project, codex)?).display(),
+        project
+            .join(project_config::instructions_target(&project, codex)?)
+            .display(),
         base.join("integrations").display()
     ))?;
     if codex {
@@ -806,7 +874,9 @@ fn connect_interactive(base: &Path, opts: &Opts, console: &mut Console<'_>) -> R
 
 fn connect_policy(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let path = Path::new(opts.one("policy").ok_or("--policy is required")?);
-    let sha = opts.one("policy-sha256").ok_or("--policy-sha256 is required")?;
+    let sha = opts
+        .one("policy-sha256")
+        .ok_or("--policy-sha256 is required")?;
     let exe = super::install::installed_executable(base)?;
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
     let policy = sky::mcp_server::verify_standalone(&path, sha, exe.clone())?;
@@ -825,7 +895,11 @@ fn connect_policy(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     )?;
     let project = PathBuf::from(util::require_str(&policy, "project")?);
     verify_registration(install_path, &project, &registration, &policy)?;
-    util::set_field(&mut registration, "project", s(util::require_str(&policy, "project")?));
+    util::set_field(
+        &mut registration,
+        "project",
+        s(util::require_str(&policy, "project")?),
+    );
     util::set_field(&mut registration, "mcp_stdio", s("verified"));
     util::set_field(&mut registration, "model_calls", n(0));
     Ok(registration)
@@ -844,10 +918,20 @@ fn connect_direct_scope(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     Ok(registration)
 }
 
-fn connect_impl(base: &Path, opts: &Opts, console: &mut Console<'_>) -> Result<JsonValue, FlowError> {
+fn connect_impl(
+    base: &Path,
+    opts: &Opts,
+    console: &mut Console<'_>,
+) -> Result<JsonValue, FlowError> {
     if opts.one("policy").is_some() {
-        if opts.one("project").is_some() || explicit_scope(opts) || !opts.all("read").is_empty() || !opts.all("check-input").is_empty() {
-            return Err(FlowError::Failed("Choose either --policy or a project scope".into()));
+        if opts.one("project").is_some()
+            || explicit_scope(opts)
+            || !opts.all("read").is_empty()
+            || !opts.all("check-input").is_empty()
+        {
+            return Err(FlowError::Failed(
+                "Choose either --policy or a project scope".into(),
+            ));
         }
         return connect_policy(base, opts).map_err(FlowError::Failed);
     }
@@ -857,7 +941,11 @@ fn connect_impl(base: &Path, opts: &Opts, console: &mut Console<'_>) -> Result<J
     connect_interactive(base, opts, console)
 }
 
-fn connect_or_cancel(base: &Path, opts: &Opts, console: &mut Console<'_>) -> Result<JsonValue, String> {
+fn connect_or_cancel(
+    base: &Path,
+    opts: &Opts,
+    console: &mut Console<'_>,
+) -> Result<JsonValue, String> {
     match connect_impl(base, opts, console) {
         Ok(value) => Ok(value),
         Err(FlowError::Failed(error)) => Err(error),
@@ -1011,13 +1099,19 @@ fn terminal_result(reply: &JsonValue) -> Result<JsonValue, String> {
 fn ordinary_file_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!("Expected an ordinary single-link file: {}", path.display()));
+        return Err(format!(
+            "Expected an ordinary single-link file: {}",
+            path.display()
+        ));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if meta.nlink() != 1 {
-            return Err(format!("Expected an ordinary single-link file: {}", path.display()));
+            return Err(format!(
+                "Expected an ordinary single-link file: {}",
+                path.display()
+            ));
         }
     }
     fs::read(path).map_err(|e| e.to_string())
@@ -1083,7 +1177,8 @@ fn sky_candidate_accepted(project: &Path, result: &JsonValue) -> Result<bool, St
 pub fn demo(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     if !opts.flag("allow-model-calls") {
         return Err(
-            "Demo uses one Sky job and may consume model quota. Rerun with --allow-model-calls.".into(),
+            "Demo uses one Sky job and may consume model quota. Rerun with --allow-model-calls."
+                .into(),
         );
     }
     let started = Instant::now();
@@ -1140,7 +1235,10 @@ pub fn demo(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         ("result", result),
         ("independent_acceptance", JsonValue::Bool(ok)),
         ("parent_client", s("built-in MCP test client")),
-        ("duration_seconds", JsonValue::Number(format!("{duration:.3}"))),
+        (
+            "duration_seconds",
+            JsonValue::Number(format!("{duration:.3}")),
+        ),
     ]);
     util::save_json(&root.join("DEMO.json"), &saved)?;
     let mut printed = saved;
@@ -1156,7 +1254,11 @@ fn menu_impl(base: &Path, opts: &Opts, console: &mut Console<'_>) -> Result<Json
     let choice = console.ask(
         "\n[1] Connect a project (default)\n[2] Run a sample task with Sky\n[3] Finish for now\nChoose: ",
     )?;
-    let choice = if choice.is_empty() { "1".into() } else { choice };
+    let choice = if choice.is_empty() {
+        "1".into()
+    } else {
+        choice
+    };
     if choice == "1" {
         let mut connect_opts = Opts::default();
         copy_engine(opts, &mut connect_opts);
@@ -1206,16 +1308,22 @@ mod tests {
         std::fs::write(base.path().join("config.json"), r#"{"base_url":"http://127.0.0.1:1/v1","model":"configured","api_key_env":"SKY_KEY","max_output_tokens":32}"#).unwrap();
         let empty = obj(vec![]);
         let mut opts = Opts::default();
-        opts.values.insert("model".into(), vec!["configured".into()]);
-        opts.values.insert("max-context-bytes".into(), vec!["192000".into()]);
+        opts.values
+            .insert("model".into(), vec!["configured".into()]);
+        opts.values
+            .insert("max-context-bytes".into(), vec!["192000".into()]);
         assert!(check_requested_limits(base.path(), &opts, &empty).is_ok());
         let model = obj(vec![("model", s("granted"))]);
         assert!(check_requested_limits(base.path(), &opts, &model).is_err());
         opts.values.insert("model".into(), vec!["granted".into()]);
         assert!(check_requested_limits(base.path(), &opts, &model).is_ok());
-        opts.values.insert("max-context-bytes".into(), vec!["300000".into()]);
+        opts.values
+            .insert("max-context-bytes".into(), vec!["300000".into()]);
         assert!(check_requested_limits(base.path(), &opts, &model).is_err());
-        let full = obj(vec![("model", s("granted")), ("max_context_bytes", n(300000))]);
+        let full = obj(vec![
+            ("model", s("granted")),
+            ("max_context_bytes", n(300000)),
+        ]);
         assert!(check_requested_limits(base.path(), &opts, &full).is_ok());
     }
 
@@ -1289,7 +1397,10 @@ mod tests {
             };
             menu_impl(Path::new("/tmp"), &Opts::default(), &mut console).unwrap()
         };
-        assert_eq!(value.get("cancelled").and_then(JsonValue::as_bool), Some(true));
+        assert_eq!(
+            value.get("cancelled").and_then(JsonValue::as_bool),
+            Some(true)
+        );
         let text = String::from_utf8(output).unwrap();
         assert!(text.contains("[1] Connect a project (default)"));
         assert!(text.contains("Project folder (enter its full path, or press Enter to quit): "));
@@ -1318,8 +1429,14 @@ mod tests {
     fn guided_terminal_projection_keeps_last_failed_check_with_terminal_error() {
         let reply = sky::json::parse(r#"{"final":{"state":"FAILED","result":{"error":"SESSION_TERMINAL","last_failed_check":{"id":"acceptance","exit_code":127,"stderr":"private"}}}}"#).unwrap();
         let summary = terminal_result(&reply).unwrap();
-        assert_eq!(summary.get("error").and_then(JsonValue::as_str), Some("SESSION_TERMINAL"));
-        assert_eq!(summary.get("last_failed_check"), Some(&obj(vec![("id", s("acceptance")), ("exit_code", n(127))])));
+        assert_eq!(
+            summary.get("error").and_then(JsonValue::as_str),
+            Some("SESSION_TERMINAL")
+        );
+        assert_eq!(
+            summary.get("last_failed_check"),
+            Some(&obj(vec![("id", s("acceptance")), ("exit_code", n(127))]))
+        );
     }
 
     #[test]
@@ -1344,9 +1461,20 @@ mod tests {
             ),
         ]);
         let result = terminal_result(&reply).unwrap();
-        assert_eq!(result.get("state").and_then(JsonValue::as_str), Some("SUCCEEDED"));
-        assert_eq!(result.get("candidate").and_then(JsonValue::as_str), Some("/tmp/candidate"));
-        assert!(result.get("summary_json_bytes").and_then(JsonValue::as_u64).is_some());
+        assert_eq!(
+            result.get("state").and_then(JsonValue::as_str),
+            Some("SUCCEEDED")
+        );
+        assert_eq!(
+            result.get("candidate").and_then(JsonValue::as_str),
+            Some("/tmp/candidate")
+        );
+        assert!(
+            result
+                .get("summary_json_bytes")
+                .and_then(JsonValue::as_u64)
+                .is_some()
+        );
         assert!(result.get("final").is_none());
     }
 }

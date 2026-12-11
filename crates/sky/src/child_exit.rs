@@ -28,7 +28,10 @@ impl ChildExit {
         let (status_tx, reaped) = mpsc::channel();
         std::thread::spawn(move || {
             let exited = loop {
-                match waitid(WaitId::Pid(pid), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT) {
+                match waitid(
+                    WaitId::Pid(pid),
+                    WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+                ) {
                     Err(Errno::INTR) => continue,
                     result => break result.map(|_| ()),
                 }
@@ -39,7 +42,13 @@ impl ChildExit {
             let _ = permission.recv();
             let _ = status_tx.send(child.wait());
         });
-        Self { pid, ready, allow_reap: Some(allow_reap), reaped, status: None }
+        Self {
+            pid,
+            ready,
+            allow_reap: Some(allow_reap),
+            reaped,
+            status: None,
+        }
     }
 
     pub fn id(&self) -> u32 {
@@ -47,7 +56,9 @@ impl ChildExit {
     }
 
     pub fn wait_within(
-        &mut self, duration: Duration, before_reap: impl FnOnce(),
+        &mut self,
+        duration: Duration,
+        before_reap: impl FnOnce(),
     ) -> io::Result<Option<ExitStatus>> {
         if let Some(status) = self.status {
             return Ok(Some(status));
@@ -59,7 +70,9 @@ impl ChildExit {
             }
             Ok(Err(error)) => Err(error.into()),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("child exit observer lost")),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(io::Error::other("child exit observer lost"))
+            }
         }
     }
 
@@ -68,7 +81,9 @@ impl ChildExit {
             return Ok(status);
         }
         drop(self.allow_reap.take());
-        let status = self.reaped.recv()
+        let status = self
+            .reaped
+            .recv()
             .map_err(|_| io::Error::other("child reaper lost"))??;
         self.status = Some(status);
         Ok(status)
@@ -95,16 +110,23 @@ mod tests {
 
     #[test]
     fn exit_is_observable_before_the_pid_is_released() {
-        let child = Command::new("/bin/sh").args(["-c", "exit 7"]).spawn().unwrap();
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 7"])
+            .spawn()
+            .unwrap();
         let pid = Pid::from_child(&child);
         let mut waiter = ChildExit::start(child);
-        let status = waiter.wait_within(Duration::from_secs(3), || {
-            let result = waitid(
-                WaitId::Pid(pid),
-                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
-            ).unwrap();
-            assert!(result.is_some());
-        }).unwrap().unwrap();
+        let status = waiter
+            .wait_within(Duration::from_secs(3), || {
+                let result = waitid(
+                    WaitId::Pid(pid),
+                    WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
+                )
+                .unwrap();
+                assert!(result.is_some());
+            })
+            .unwrap()
+            .unwrap();
         assert_eq!(status.code(), Some(7));
         assert!(waiter.allow_reap.is_none());
         assert_eq!(waiter.reap().unwrap(), status);

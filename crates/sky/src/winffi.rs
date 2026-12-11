@@ -27,7 +27,13 @@ pub fn available_space(path: &Path) -> Result<u64, String> {
                 total_free: *mut u64,
             ) -> i32;
         }
-        if GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) == 0 {
+        if GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        ) == 0
+        {
             return Err("cannot measure volume".into());
         }
     }

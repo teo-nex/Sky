@@ -14,21 +14,28 @@ pub fn supported(argv: &[String]) -> bool {
     }
 }
 
-pub(crate) fn run(argv: &[String], cwd: &str, paths: &CommandPaths) -> Result<CommandReceipt, String> {
+pub(crate) fn run(
+    argv: &[String],
+    cwd: &str,
+    paths: &CommandPaths,
+) -> Result<CommandReceipt, String> {
     let start = Instant::now();
     if !supported(argv) {
         return Err("Invalid built-in file check".into());
     }
-    let relative = if cwd == "." { argv[2].clone() } else { format!("{cwd}/{}", argv[2]) };
+    let relative = if cwd == "." {
+        argv[2].clone()
+    } else {
+        format!("{cwd}/{}", argv[2])
+    };
     let snap = Root::open(&paths.workspace)?
         .read(&relative, crate::candidate_delivery::MAX_FILE as usize)?;
     let ok = snap.is_some_and(|file| {
         if argv[1] == "markdown" {
-            std::str::from_utf8(&file.bytes)
-                .is_ok_and(|text| {
-                    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-                    !text.trim().is_empty() && !text.contains('\0')
-                })
+            std::str::from_utf8(&file.bytes).is_ok_and(|text| {
+                let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+                !text.trim().is_empty() && !text.contains('\0')
+            })
         } else {
             file.sha256.eq_ignore_ascii_case(&argv[3])
         }

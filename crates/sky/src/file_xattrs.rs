@@ -31,7 +31,10 @@ impl FileXattrs {
         let mut names = vec![0; size.max(1)];
         let len = flistxattr(file, names.as_mut_slice()).map_err(err)?;
         let mut attrs = BTreeMap::new();
-        for name in names[..len].split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+        for name in names[..len]
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+        {
             let key = OsStr::from_bytes(name);
             let len = fgetxattr_query(file, key).map_err(err)?;
             size = size.saturating_add(len);
@@ -54,7 +57,9 @@ impl FileXattrs {
         {
             // macOS may assign provenance to the new inode even when the source
             // has none. Keep that label. Every original attribute must still match.
-            self.0.iter().all(|(name, value)| staged.0.get(name) == Some(value))
+            self.0
+                .iter()
+                .all(|(name, value)| staged.0.get(name) == Some(value))
                 && staged.0.keys().all(|name| {
                     self.0.contains_key(name) || name.as_slice() == b"com.apple.provenance"
                 })
@@ -95,17 +100,27 @@ impl FileXattrs {
             #[cfg(target_os = "macos")]
             let protected = name.starts_with(b"com.apple.")
                 && !name.starts_with(b"com.apple.metadata:")
-                && !matches!(name.as_slice(), b"com.apple.FinderInfo" | b"com.apple.ResourceFork"
-                    | b"com.apple.TextEncoding" | b"com.apple.quarantine" | b"com.apple.lastuseddate#PS");
+                && !matches!(
+                    name.as_slice(),
+                    b"com.apple.FinderInfo"
+                        | b"com.apple.ResourceFork"
+                        | b"com.apple.TextEncoding"
+                        | b"com.apple.quarantine"
+                        | b"com.apple.lastuseddate#PS"
+                );
             if protected {
-                return Err(format!("Cannot preserve system-managed extended attribute {key:?}"));
+                return Err(format!(
+                    "Cannot preserve system-managed extended attribute {key:?}"
+                ));
             }
             fsetxattr(file, key, value, XattrFlags::empty())
                 .map_err(|error| format!("Cannot preserve extended attribute {key:?}: {error}"))?;
         }
         #[cfg(target_os = "linux")]
-        if _preserve_access_acl && staged.0.contains_key(b"system.posix_acl_access".as_slice())
-            && !self.0.contains_key(b"system.posix_acl_access".as_slice()) {
+        if _preserve_access_acl
+            && staged.0.contains_key(b"system.posix_acl_access".as_slice())
+            && !self.0.contains_key(b"system.posix_acl_access".as_slice())
+        {
             rustix::fs::fremovexattr(file, "system.posix_acl_access")
                 .map_err(|e| format!("Cannot remove inherited source-incompatible ACL: {e}"))?;
         }
@@ -118,9 +133,15 @@ impl FileXattrs {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl FileXattrs {
-    pub fn matches_stage(&self, staged: &Self) -> bool { self == staged }
-    pub fn read(_: &File) -> Result<Self, String> { Ok(Self::default()) }
-    pub fn copy_to_stage(&self, _: &File) -> Result<(), String> { Ok(()) }
+    pub fn matches_stage(&self, staged: &Self) -> bool {
+        self == staged
+    }
+    pub fn read(_: &File) -> Result<Self, String> {
+        Ok(Self::default())
+    }
+    pub fn copy_to_stage(&self, _: &File) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -129,7 +150,8 @@ mod tests {
 
     #[test]
     fn only_a_new_provenance_label_is_permitted() {
-        let attr = |name: &[u8], value: u8| FileXattrs(BTreeMap::from([(name.to_vec(), vec![value])]));
+        let attr =
+            |name: &[u8], value: u8| FileXattrs(BTreeMap::from([(name.to_vec(), vec![value])]));
         let empty = FileXattrs::default();
         let provenance = attr(b"com.apple.provenance", 1);
         assert!(empty.matches_stage(&provenance));

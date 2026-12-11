@@ -66,9 +66,15 @@ pub fn dispatch(id: &str, args: &crate::json::JsonValue) -> crate::json::JsonVal
                 crate::json::JsonValue::String("compatibility".to_string()),
             ];
             let fields = vec![
-                ("source".to_string(), crate::json::JsonValue::String("bundled".to_string())),
+                (
+                    "source".to_string(),
+                    crate::json::JsonValue::String("bundled".to_string()),
+                ),
                 ("advisory".to_string(), crate::json::JsonValue::Bool(true)),
-                ("skills".to_string(), crate::json::JsonValue::Array(families)),
+                (
+                    "skills".to_string(),
+                    crate::json::JsonValue::Array(families),
+                ),
             ];
             crate::tool_protocol::ok_response(id, fields)
         }
@@ -107,10 +113,19 @@ pub fn dispatch(id: &str, args: &crate::json::JsonValue) -> crate::json::JsonVal
             };
 
             let fields = vec![
-                ("source".to_string(), crate::json::JsonValue::String("bundled".to_string())),
+                (
+                    "source".to_string(),
+                    crate::json::JsonValue::String("bundled".to_string()),
+                ),
                 ("advisory".to_string(), crate::json::JsonValue::Bool(true)),
-                ("family".to_string(), crate::json::JsonValue::String(family_str.to_string())),
-                ("text".to_string(), crate::json::JsonValue::String(text.to_string())),
+                (
+                    "family".to_string(),
+                    crate::json::JsonValue::String(family_str.to_string()),
+                ),
+                (
+                    "text".to_string(),
+                    crate::json::JsonValue::String(text.to_string()),
+                ),
             ];
             crate::tool_protocol::ok_response(id, fields)
         }

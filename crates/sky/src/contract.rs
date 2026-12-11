@@ -33,25 +33,30 @@ pub struct OperatorCaps {
 pub fn read_control_file(path: &Path) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
-        let parent=path.parent().ok_or("control file has no parent")?;
-        let leaf=path.file_name().and_then(|s|s.to_str()).ok_or("control file has no Unicode leaf")?;
-        let root=crate::native_fs::Root::open(parent)?;
-        let snapshot=root.read(leaf, MAX_CONTROL_FILE_BYTES as usize)?.ok_or("control file absent")?;
-        return String::from_utf8(snapshot.bytes).map_err(|_|"control file must be UTF-8".into());
+        let parent = path.parent().ok_or("control file has no parent")?;
+        let leaf = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("control file has no Unicode leaf")?;
+        let root = crate::native_fs::Root::open(parent)?;
+        let snapshot = root
+            .read(leaf, MAX_CONTROL_FILE_BYTES as usize)?
+            .ok_or("control file absent")?;
+        return String::from_utf8(snapshot.bytes).map_err(|_| "control file must be UTF-8".into());
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        
         const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
-
-        
 
         let mut file = secure_open(path, O_NONBLOCK)
             .map_err(|e| format!("cannot open control file '{}': {e}", path.display()))?;
 
-        let meta_before = file
-            .metadata()
-            .map_err(|e| format!("cannot access control file metadata '{}': {e}", path.display()))?;
+        let meta_before = file.metadata().map_err(|e| {
+            format!(
+                "cannot access control file metadata '{}': {e}",
+                path.display()
+            )
+        })?;
 
         if !meta_before.file_type().is_file() {
             return Err(format!(
@@ -90,9 +95,12 @@ pub fn read_control_file(path: &Path) -> Result<String, String> {
             ));
         }
 
-        let meta_after = file
-            .metadata()
-            .map_err(|e| format!("cannot access control file metadata after read '{}': {e}", path.display()))?;
+        let meta_after = file.metadata().map_err(|e| {
+            format!(
+                "cannot access control file metadata after read '{}': {e}",
+                path.display()
+            )
+        })?;
 
         if meta_before.dev() != meta_after.dev()
             || meta_before.ino() != meta_after.ino()
@@ -129,10 +137,15 @@ pub fn read_control_file(path: &Path) -> Result<String, String> {
             ));
         }
 
-        let _ = secure_open(path, O_NONBLOCK)
-            .map_err(|e| format!("cannot re-verify control file path '{}': {e}", path.display()))?;
+        let _ = secure_open(path, O_NONBLOCK).map_err(|e| {
+            format!(
+                "cannot re-verify control file path '{}': {e}",
+                path.display()
+            )
+        })?;
 
-        String::from_utf8(buf).map_err(|e| format!("control file '{}' is not valid UTF-8: {e}", path.display()))
+        String::from_utf8(buf)
+            .map_err(|e| format!("control file '{}' is not valid UTF-8: {e}", path.display()))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
@@ -199,7 +212,9 @@ fn study_public_input_pins(path: &str) -> Option<&'static Vec<&'static str>> {
 pub(crate) fn verify_study_public_input(path: &str, sha256: &str) -> Result<(), String> {
     if let Some(hashes) = study_public_input_pins(path) {
         if !hashes.contains(&sha256) {
-            return Err(format!("study public input '{path}' differs from pinned bytes"));
+            return Err(format!(
+                "study public input '{path}' differs from pinned bytes"
+            ));
         }
     }
     Ok(())
@@ -214,7 +229,10 @@ pub(crate) fn validate_private_directory_path(path: &str) -> Result<(), String> 
 }
 
 fn literal_next_route_segment(segment: &str) -> bool {
-    let parameter = if let Some(optional) = segment.strip_prefix("[[...").and_then(|s| s.strip_suffix("]]")) {
+    let parameter = if let Some(optional) = segment
+        .strip_prefix("[[...")
+        .and_then(|s| s.strip_suffix("]]"))
+    {
         optional
     } else if let Some(dynamic) = segment.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         dynamic.strip_prefix("...").unwrap_or(dynamic)
@@ -222,7 +240,9 @@ fn literal_next_route_segment(segment: &str) -> bool {
         return false;
     };
     let mut bytes = parameter.bytes();
-    bytes.next().is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
         && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
@@ -274,13 +294,29 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
             return Err(format!("path '{}' contains dot/traversal component", p));
         }
         if seg.contains(['[', ']'])
-            && (is_write || !next_app_parent.is_some_and(|parent| idx >= parent)
+            && (is_write
+                || !next_app_parent.is_some_and(|parent| idx >= parent)
                 || (idx + 1 == num_segments && !_is_private_directory)
                 || !literal_next_route_segment(seg))
         {
             return Err(format!("path '{}' contains unsupported bracket syntax", p));
         }
-        if seg.starts_with('.') && !matches!(seg, ".github" | ".cargo" | ".gitignore" | ".gitattributes" | ".editorconfig" | ".clippy.toml" | ".eslintrc.json" | ".eslintrc" | ".prettierrc" | ".prettierrc.json" | ".npmignore") {
+        if seg.starts_with('.')
+            && !matches!(
+                seg,
+                ".github"
+                    | ".cargo"
+                    | ".gitignore"
+                    | ".gitattributes"
+                    | ".editorconfig"
+                    | ".clippy.toml"
+                    | ".eslintrc.json"
+                    | ".eslintrc"
+                    | ".prettierrc"
+                    | ".prettierrc.json"
+                    | ".npmignore"
+            )
+        {
             return Err(format!("path '{}' contains hidden component '{}'", p, seg));
         }
 
@@ -298,9 +334,28 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
         let reserved_stem = seg_lower.split('.').next().unwrap_or("");
         if matches!(
             reserved_stem,
-            "con" | "prn" | "aux" | "nul" | "com1" | "com2" | "com3" | "com4" | "com5" | "com6"
-                | "com7" | "com8" | "com9" | "lpt1" | "lpt2" | "lpt3" | "lpt4" | "lpt5" | "lpt6"
-                | "lpt7" | "lpt8" | "lpt9"
+            "con"
+                | "prn"
+                | "aux"
+                | "nul"
+                | "com1"
+                | "com2"
+                | "com3"
+                | "com4"
+                | "com5"
+                | "com6"
+                | "com7"
+                | "com8"
+                | "com9"
+                | "lpt1"
+                | "lpt2"
+                | "lpt3"
+                | "lpt4"
+                | "lpt5"
+                | "lpt6"
+                | "lpt7"
+                | "lpt8"
+                | "lpt9"
         ) {
             return Err(format!(
                 "path '{}' contains reserved device name '{}'",
@@ -314,48 +369,59 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
             || seg_lower.ends_with(".p12")
             || seg_lower.ends_with(".pfx")
         {
-            return Err(format!(
-                "path '{}' refers to private key material",
-                p
-            ));
+            return Err(format!("path '{}' refers to private key material", p));
         }
         if seg_lower == "auth.json" {
             return Err(format!("path '{}' refers to credential file auth.json", p));
         }
         const SOURCE_EXTS: &[&str] = &[
-            "rs", "py", "js", "mjs", "cjs", "ts", "tsx", "jsx", "go", "java",
-            "kt", "kts", "swift", "c", "cc", "cpp", "h", "hpp", "cs", "rb",
-            "php", "lua",
+            "rs", "py", "js", "mjs", "cjs", "ts", "tsx", "jsx", "go", "java", "kt", "kts", "swift",
+            "c", "cc", "cpp", "h", "hpp", "cs", "rb", "php", "lua",
         ];
         let is_terminal = idx + 1 == num_segments;
         // Exact lexical source names are ordinary code, not bearer-token files.
         // Keep the exception terminal, ASCII and source-only: credential aliases,
         // token directories and data files retain the previous rejection policy.
-        let is_lexical_source = is_terminal && seg.is_ascii()
+        let is_lexical_source = is_terminal
+            && seg.is_ascii()
             && seg_lower.rsplit_once('.').map_or(false, |(stem, ext)| {
                 (matches!(stem, "tokenize" | "tokenizer" | "tokenization")
-                    || matches!(stem.strip_prefix('_').unwrap_or(stem),
-                        "option_tokens" | "syntax_tokens" | "grammar_tokens" | "lexer_tokens" | "parser_tokens"))
+                    || matches!(
+                        stem.strip_prefix('_').unwrap_or(stem),
+                        "option_tokens"
+                            | "syntax_tokens"
+                            | "grammar_tokens"
+                            | "lexer_tokens"
+                            | "parser_tokens"
+                    ))
                     && SOURCE_EXTS.contains(&ext)
             });
         // An exact Python source name for validation logic is a read-only input.
         // Arbitrary password-bearing paths and data remain forbidden.
-        let is_password_validation_source = !is_write && is_terminal
-            && seg.is_ascii() && seg.eq_ignore_ascii_case("password_validation.py");
+        let is_password_validation_source = !is_write
+            && is_terminal
+            && seg.is_ascii()
+            && seg.eq_ignore_ascii_case("password_validation.py");
         // A read-only React password component is ordinary UI source, not a
         // credential file. Keep the exception narrow: PascalCase component,
         // tsx/jsx, read-only. Writes and lowercase/data secret-looking names
         // retain the lexical policy (token.py, secrets.ts, tokenizer-password.ts).
-        let is_component_password_source = !is_write && is_terminal && seg.is_ascii()
+        let is_component_password_source = !is_write
+            && is_terminal
+            && seg.is_ascii()
             && seg.rsplit_once('.').map_or(false, |(stem, ext)| {
                 matches!(ext, "tsx" | "jsx")
-                    && stem.as_bytes().first().is_some_and(|c| c.is_ascii_uppercase())
+                    && stem
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|c| c.is_ascii_uppercase())
                     && stem.contains("Password")
             });
         let is_forbidden_keyword = seg_lower.contains("secret")
             || seg_lower.contains("credential")
             || (seg_lower.contains("password")
-                && !is_password_validation_source && !is_component_password_source)
+                && !is_password_validation_source
+                && !is_component_password_source)
             || (seg_lower.contains("token") && !is_lexical_source);
 
         let has_config = seg_lower.contains("config");
@@ -403,7 +469,9 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
 
 pub fn parse_contract(json_str: &str) -> Result<Contract, String> {
     let val = parse(json_str)?;
-    let obj = val.as_object().ok_or_else(|| "contract root must be a JSON object".to_string())?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| "contract root must be a JSON object".to_string())?;
 
     let allowed_keys: HashSet<&str> = ["schema_version", "task_id", "goal", "inputs", "scope"]
         .iter()
@@ -416,14 +484,25 @@ pub fn parse_contract(json_str: &str) -> Result<Contract, String> {
         }
     }
 
-    let schema_val = val.get("schema_version").ok_or_else(|| "missing 'schema_version' in contract".to_string())?;
+    let schema_val = val
+        .get("schema_version")
+        .ok_or_else(|| "missing 'schema_version' in contract".to_string())?;
     match schema_val.as_integer_lexeme() {
         Some("1") => {}
-        _ => return Err("schema_version must be integer lexeme 1 (not float, bool or other integer)".to_string()),
+        _ => {
+            return Err(
+                "schema_version must be integer lexeme 1 (not float, bool or other integer)"
+                    .to_string(),
+            );
+        }
     }
 
-    let task_id_val = val.get("task_id").ok_or_else(|| "missing 'task_id' in contract".to_string())?;
-    let task_id = task_id_val.as_str().ok_or_else(|| "'task_id' must be a string".to_string())?;
+    let task_id_val = val
+        .get("task_id")
+        .ok_or_else(|| "missing 'task_id' in contract".to_string())?;
+    let task_id = task_id_val
+        .as_str()
+        .ok_or_else(|| "'task_id' must be a string".to_string())?;
     if task_id.is_empty() || task_id.len() > 64 {
         return Err("'task_id' length must be between 1 and 64 characters".to_string());
     }
@@ -437,8 +516,12 @@ pub fn parse_contract(json_str: &str) -> Result<Contract, String> {
         }
     }
 
-    let goal_val = val.get("goal").ok_or_else(|| "missing 'goal' in contract".to_string())?;
-    let goal = goal_val.as_str().ok_or_else(|| "'goal' must be a string".to_string())?;
+    let goal_val = val
+        .get("goal")
+        .ok_or_else(|| "missing 'goal' in contract".to_string())?;
+    let goal = goal_val
+        .as_str()
+        .ok_or_else(|| "'goal' must be a string".to_string())?;
     if goal.trim().is_empty() {
         return Err("'goal' cannot be blank".to_string());
     }
@@ -446,15 +529,21 @@ pub fn parse_contract(json_str: &str) -> Result<Contract, String> {
         return Err("'goal' exceeds maximum length of 4000 characters".to_string());
     }
 
-    let inputs_val = val.get("inputs").ok_or_else(|| "missing 'inputs' in contract".to_string())?;
-    let inputs_arr = inputs_val.as_array().ok_or_else(|| "'inputs' must be an array".to_string())?;
+    let inputs_val = val
+        .get("inputs")
+        .ok_or_else(|| "missing 'inputs' in contract".to_string())?;
+    let inputs_arr = inputs_val
+        .as_array()
+        .ok_or_else(|| "'inputs' must be an array".to_string())?;
     if inputs_arr.len() > 2048 {
         return Err("'inputs' exceeds maximum count of 2048".to_string());
     }
     let mut inputs = Vec::new();
     let mut seen_inputs = HashSet::new();
     for item in inputs_arr {
-        let p = item.as_str().ok_or_else(|| "each item in 'inputs' must be a string".to_string())?;
+        let p = item
+            .as_str()
+            .ok_or_else(|| "each item in 'inputs' must be a string".to_string())?;
         validate_path_syntax(p, false)?;
         if !seen_inputs.insert(p.to_string()) {
             return Err(format!("duplicate path in 'inputs': '{}'", p));
@@ -462,22 +551,32 @@ pub fn parse_contract(json_str: &str) -> Result<Contract, String> {
         inputs.push(p.to_string());
     }
 
-    let scope_val = val.get("scope").ok_or_else(|| "missing 'scope' in contract".to_string())?;
-    let scope_obj = scope_val.as_object().ok_or_else(|| "'scope' must be a JSON object".to_string())?;
+    let scope_val = val
+        .get("scope")
+        .ok_or_else(|| "missing 'scope' in contract".to_string())?;
+    let scope_obj = scope_val
+        .as_object()
+        .ok_or_else(|| "'scope' must be a JSON object".to_string())?;
     for (k, _) in scope_obj {
         if k != "write" {
             return Err(format!("unknown key in 'scope': '{}'", k));
         }
     }
-    let write_val = scope_val.get("write").ok_or_else(|| "missing 'write' in 'scope'".to_string())?;
-    let write_arr = write_val.as_array().ok_or_else(|| "'scope.write' must be an array".to_string())?;
+    let write_val = scope_val
+        .get("write")
+        .ok_or_else(|| "missing 'write' in 'scope'".to_string())?;
+    let write_arr = write_val
+        .as_array()
+        .ok_or_else(|| "'scope.write' must be an array".to_string())?;
     if write_arr.is_empty() || write_arr.len() > 64 {
         return Err("'scope.write' count must be between 1 and 64".to_string());
     }
     let mut write_scope = Vec::new();
     let mut seen_writes = HashSet::new();
     for item in write_arr {
-        let p = item.as_str().ok_or_else(|| "each item in 'scope.write' must be a string".to_string())?;
+        let p = item
+            .as_str()
+            .ok_or_else(|| "each item in 'scope.write' must be a string".to_string())?;
         validate_path_syntax(p, true)?;
         if !seen_writes.insert(p.to_string()) {
             return Err(format!("duplicate path in 'scope.write': '{}'", p));
@@ -506,7 +605,9 @@ pub fn parse_contract(json_str: &str) -> Result<Contract, String> {
 
 pub fn parse_operator(json_str: &str) -> Result<OperatorCaps, String> {
     let val = parse(json_str)?;
-    let obj = val.as_object().ok_or_else(|| "operator root must be a JSON object".to_string())?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| "operator root must be a JSON object".to_string())?;
 
     for (k, _) in obj {
         if k != "read" && k != "write" {
@@ -514,12 +615,18 @@ pub fn parse_operator(json_str: &str) -> Result<OperatorCaps, String> {
         }
     }
 
-    let read_val = val.get("read").ok_or_else(|| "missing 'read' in operator".to_string())?;
-    let read_arr = read_val.as_array().ok_or_else(|| "'read' in operator must be an array".to_string())?;
+    let read_val = val
+        .get("read")
+        .ok_or_else(|| "missing 'read' in operator".to_string())?;
+    let read_arr = read_val
+        .as_array()
+        .ok_or_else(|| "'read' in operator must be an array".to_string())?;
     let mut read = Vec::new();
     let mut seen_read = HashSet::new();
     for item in read_arr {
-        let p = item.as_str().ok_or_else(|| "each item in operator 'read' must be a string".to_string())?;
+        let p = item
+            .as_str()
+            .ok_or_else(|| "each item in operator 'read' must be a string".to_string())?;
         validate_path_syntax(p, false)?;
         if !seen_read.insert(p.to_string()) {
             return Err(format!("duplicate path in operator 'read': '{}'", p));
@@ -527,12 +634,18 @@ pub fn parse_operator(json_str: &str) -> Result<OperatorCaps, String> {
         read.push(p.to_string());
     }
 
-    let write_val = val.get("write").ok_or_else(|| "missing 'write' in operator".to_string())?;
-    let write_arr = write_val.as_array().ok_or_else(|| "'write' in operator must be an array".to_string())?;
+    let write_val = val
+        .get("write")
+        .ok_or_else(|| "missing 'write' in operator".to_string())?;
+    let write_arr = write_val
+        .as_array()
+        .ok_or_else(|| "'write' in operator must be an array".to_string())?;
     let mut write = Vec::new();
     let mut seen_write = HashSet::new();
     for item in write_arr {
-        let p = item.as_str().ok_or_else(|| "each item in operator 'write' must be a string".to_string())?;
+        let p = item
+            .as_str()
+            .ok_or_else(|| "each item in operator 'write' must be a string".to_string())?;
         validate_path_syntax(p, true)?;
         if !seen_write.insert(p.to_string()) {
             return Err(format!("duplicate path in operator 'write': '{}'", p));
@@ -583,7 +696,10 @@ pub(crate) fn check_file_parent_conflicts(paths: &[String]) -> Result<(), String
         }
     }
     if let Some((parent, child)) = first {
-        return Err(format!("file-parent conflict between '{}' and '{}'", paths[parent], paths[child]));
+        return Err(format!(
+            "file-parent conflict between '{}' and '{}'",
+            paths[parent], paths[child]
+        ));
     }
     Ok(())
 }
@@ -591,7 +707,12 @@ pub(crate) fn check_file_parent_conflicts(paths: &[String]) -> Result<(), String
 #[cfg(test)]
 #[test]
 fn file_parent_conflicts_preserve_path_boundaries_and_input_order() {
-    let paths = |items: &[&str]| items.iter().map(|path| path.to_string()).collect::<Vec<_>>();
+    let paths = |items: &[&str]| {
+        items
+            .iter()
+            .map(|path| path.to_string())
+            .collect::<Vec<_>>()
+    };
     assert!(check_file_parent_conflicts(&paths(&["a", "a-b/c", "ab/c"])).is_ok());
     assert_eq!(
         check_file_parent_conflicts(&paths(&["z", "a/leaf", "a", "z/deep/first", "z/second"])),
@@ -602,19 +723,27 @@ fn file_parent_conflicts_preserve_path_boundaries_and_input_order() {
 pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let root=crate::native_fs::Root::open(project_dir)?;
+        let root = crate::native_fs::Root::open(project_dir)?;
         for input in &contract.inputs {
-            if root.read(input,4_194_304)?.is_none(){return Err(format!("input '{input}' absent"));}
+            if root.read(input, 4_194_304)?.is_none() {
+                return Err(format!("input '{input}' absent"));
+            }
         }
         for write in &contract.write_scope {
-            if root.read(write,4_194_304)?.is_some() && !contract.inputs.contains(write){
-                return Err(format!("existing writable file '{write}' must also be input"));
+            if root.read(write, 4_194_304)?.is_some() && !contract.inputs.contains(write) {
+                return Err(format!(
+                    "existing writable file '{write}' must also be input"
+                ));
             }
         }
         return root.verify_visible_root();
     }
-    let root_meta = fs::symlink_metadata(project_dir)
-        .map_err(|e| format!("project directory '{}' does not exist or inaccessible: {e}", project_dir.display()))?;
+    let root_meta = fs::symlink_metadata(project_dir).map_err(|e| {
+        format!(
+            "project directory '{}' does not exist or inaccessible: {e}",
+            project_dir.display()
+        )
+    })?;
 
     if root_meta.file_type().is_symlink() {
         return Err(format!(
@@ -672,7 +801,10 @@ pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<()
     // Validate public snapshots on Unix during sealing as well as at read time.
     #[cfg(all(feature = "study-public-inputs", unix))]
     {
-        let mut pinned = contract.inputs.iter().filter(|p| study_public_input_pins(p).is_some());
+        let mut pinned = contract
+            .inputs
+            .iter()
+            .filter(|p| study_public_input_pins(p).is_some());
         if let Some(first) = pinned.next() {
             let root = crate::native_fs::Root::open(project_dir)?;
             for input in std::iter::once(first).chain(pinned) {
@@ -705,7 +837,10 @@ pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<()
                     return Err(format!("write path '{}' is a symlink", wr));
                 }
                 if !meta.file_type().is_file() {
-                    return Err(format!("write path '{}' exists but is not a regular file", wr));
+                    return Err(format!(
+                        "write path '{}' exists but is not a regular file",
+                        wr
+                    ));
                 }
                 if !contract.inputs.contains(wr) {
                     return Err(format!(
@@ -737,26 +872,62 @@ mod tests {
     #[test]
     fn next_route_segments_and_editorconfig_are_literal_read_inputs() {
         for path in [
-            ".editorconfig", "web/.editorconfig", "app/[lang]/page.tsx",
-            "app/[[...slug]]/page.tsx", "src/app/docs/[...segments]/route.ts",
-            "Inputs/app/[lang]/page.tsx", "Inputs/src/app/docs/[[...rest]]/route.ts",
+            ".editorconfig",
+            "web/.editorconfig",
+            "app/[lang]/page.tsx",
+            "app/[[...slug]]/page.tsx",
+            "src/app/docs/[...segments]/route.ts",
+            "Inputs/app/[lang]/page.tsx",
+            "Inputs/src/app/docs/[[...rest]]/route.ts",
         ] {
             assert!(validate_path_syntax(path, false).is_ok(), "{path}");
             assert!(validate_path_syntax(path, true).is_err(), "{path}");
         }
-        for directory in ["app/[lang]", "Inputs/app/[lang]", "src/app/docs/[...slug]", "app/[[...rest]]"] {
-            assert!(validate_private_directory_path(directory).is_ok(), "{directory}");
-            assert!(validate_path_syntax(directory, false).is_err(), "{directory}");
-            assert!(validate_path_syntax(directory, true).is_err(), "{directory}");
+        for directory in [
+            "app/[lang]",
+            "Inputs/app/[lang]",
+            "src/app/docs/[...slug]",
+            "app/[[...rest]]",
+        ] {
+            assert!(
+                validate_private_directory_path(directory).is_ok(),
+                "{directory}"
+            );
+            assert!(
+                validate_path_syntax(directory, false).is_err(),
+                "{directory}"
+            );
+            assert!(
+                validate_path_syntax(directory, true).is_err(),
+                "{directory}"
+            );
         }
-        for directory in ["docs/[lang]", "app/[secret]", "app/[l*]", "app/[[lang]]", "app/[lang]/.."] {
-            assert!(validate_private_directory_path(directory).is_err(), "{directory}");
+        for directory in [
+            "docs/[lang]",
+            "app/[secret]",
+            "app/[l*]",
+            "app/[[lang]]",
+            "app/[lang]/..",
+        ] {
+            assert!(
+                validate_private_directory_path(directory).is_err(),
+                "{directory}"
+            );
         }
         for path in [
-            ".editorconfig/auth.json", "app/[lang]/auth.json", "app/[secret]/page.tsx",
-            "app/[lang]/../page.tsx", "app/[lang]suffix/page.tsx", "app/[[lang]]/page.tsx",
-            "app/[lang]/page?.tsx", "app/[l*]/page.tsx", "app/[]/page.tsx", "docs/[lang]/page.tsx",
-            "Inputs/docs/[lang]/page.tsx", "Inputs/app/[lang]/auth.json", "Inputs/app/[[lang]]/page.tsx",
+            ".editorconfig/auth.json",
+            "app/[lang]/auth.json",
+            "app/[secret]/page.tsx",
+            "app/[lang]/../page.tsx",
+            "app/[lang]suffix/page.tsx",
+            "app/[[lang]]/page.tsx",
+            "app/[lang]/page?.tsx",
+            "app/[l*]/page.tsx",
+            "app/[]/page.tsx",
+            "docs/[lang]/page.tsx",
+            "Inputs/docs/[lang]/page.tsx",
+            "Inputs/app/[lang]/auth.json",
+            "Inputs/app/[[lang]]/page.tsx",
         ] {
             assert!(validate_path_syntax(path, false).is_err(), "{path}");
         }
@@ -774,10 +945,17 @@ mod tests {
             assert!(validate_path_syntax(path, true).is_err(), "{path}");
         }
         for path in [
-            "secrets.ts", "src/token-store.ts", "src/credential-helper.py",
-            "tokenizer-password.ts", "password.txt", "secrets.json", "passwordForm.tsx",
-            "src/SecretPasswordForm.tsx", "src/CredentialPasswordForm.jsx",
-            "src/TokenPasswordForm.tsx", "src/PasswordComponents/Form.tsx",
+            "secrets.ts",
+            "src/token-store.ts",
+            "src/credential-helper.py",
+            "tokenizer-password.ts",
+            "password.txt",
+            "secrets.json",
+            "passwordForm.tsx",
+            "src/SecretPasswordForm.tsx",
+            "src/CredentialPasswordForm.jsx",
+            "src/TokenPasswordForm.tsx",
+            "src/PasswordComponents/Form.tsx",
         ] {
             assert!(validate_path_syntax(path, false).is_err(), "{path}");
         }
@@ -786,10 +964,19 @@ mod tests {
     #[test]
     fn lexical_modules_remain_scoped_source_files() {
         for write in [false, true] {
-            for path in ["cli/_option_tokens.py", "src/grammar_tokens.rs", "syntax_tokens.ts"] {
+            for path in [
+                "cli/_option_tokens.py",
+                "src/grammar_tokens.rs",
+                "syntax_tokens.ts",
+            ] {
                 assert!(validate_path_syntax(path, write).is_ok(), "{path}");
             }
-            for path in ["cli/api_tokens.py", "cli/_option_tokens.json", "lexer_tokens/config.py", "secret/grammar_tokens.rs"] {
+            for path in [
+                "cli/api_tokens.py",
+                "cli/_option_tokens.json",
+                "lexer_tokens/config.py",
+                "secret/grammar_tokens.rs",
+            ] {
                 assert!(validate_path_syntax(path, write).is_err(), "{path}");
             }
         }
@@ -815,12 +1002,23 @@ mod tests {
 
     #[test]
     fn selected_config_specifications_are_read_only() {
-        for path in ["docs/CURRENT-CONFIG.md", "docs/configuration.rst", "CONFIG.MD"] {
+        for path in [
+            "docs/CURRENT-CONFIG.md",
+            "docs/configuration.rst",
+            "CONFIG.MD",
+        ] {
             assert!(validate_path_syntax(path, false).is_ok(), "{path}");
             assert!(validate_path_syntax(path, true).is_err(), "{path}");
         }
-        for path in ["config/passwords.md", "docs/config-secrets.md", "docs/config-token.rst",
-                     ".config/spec.md", "docs/../config.md", "config/spec.md", "docs/config.txt"] {
+        for path in [
+            "config/passwords.md",
+            "docs/config-secrets.md",
+            "docs/config-token.rst",
+            ".config/spec.md",
+            "docs/../config.md",
+            "config/spec.md",
+            "docs/config.txt",
+        ] {
             assert!(validate_path_syntax(path, false).is_err(), "{path}");
         }
         assert!(validate_path_syntax("src/config.rs", true).is_ok());
@@ -830,14 +1028,30 @@ mod tests {
 
     #[test]
     fn exact_lexical_source_names_do_not_imply_credentials() {
-        for path in ["src/tokenizer.rs", "tokenize.py", "lib/tokenization.ts", "TOKENIZER.PY"] {
+        for path in [
+            "src/tokenizer.rs",
+            "tokenize.py",
+            "lib/tokenization.ts",
+            "TOKENIZER.PY",
+        ] {
             assert!(validate_path_syntax(path, false).is_ok(), "{path}");
             assert!(validate_path_syntax(path, true).is_ok(), "{path}");
         }
-        for path in ["token.py", "token.json", "tokenizer.json", "tokenizer.env", "tokenizer.txt",
-                     "tokenizer.py.bak", "tokenizer/tokenizer.py", "tokenizer-secret.py",
-                     "tokenizer_credentials.rs", "tokenizer-password.ts", "toKenizer.rs",
-                     ".tokenizer.py", "src/../tokenizer.py"] {
+        for path in [
+            "token.py",
+            "token.json",
+            "tokenizer.json",
+            "tokenizer.env",
+            "tokenizer.txt",
+            "tokenizer.py.bak",
+            "tokenizer/tokenizer.py",
+            "tokenizer-secret.py",
+            "tokenizer_credentials.rs",
+            "tokenizer-password.ts",
+            "toKenizer.rs",
+            ".tokenizer.py",
+            "src/../tokenizer.py",
+        ] {
             assert!(validate_path_syntax(path, false).is_err(), "{path}");
             assert!(validate_path_syntax(path, true).is_err(), "{path}");
         }
@@ -856,13 +1070,18 @@ mod tests {
         let root = base.join(format!(
             "sky-profile-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         fs::create_dir(&root).unwrap();
         let target = root.join(path);
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::write(&target, b"def validate(value): return len(value) > 23\n").unwrap();
-        let result = crate::native_fs::Root::open(&root).unwrap().read(path, 4096);
+        let result = crate::native_fs::Root::open(&root)
+            .unwrap()
+            .read(path, 4096);
         fs::remove_dir_all(root).unwrap();
         #[cfg(not(feature = "study-public-inputs"))]
         assert!(result.unwrap().is_some());
@@ -933,7 +1152,13 @@ mod tests {
     #[test]
     fn test_filesystem_symlink_rejection() {
         use std::env::temp_dir;
-        let dir = temp_dir().join(format!("sky_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = temp_dir().join(format!(
+            "sky_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("target.txt");
         fs::write(&target, "data").unwrap();
@@ -958,10 +1183,13 @@ mod tests {
 
     #[test]
     fn test_read_control_file_valid() {
-        let dir = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("sky_ctrl_valid_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky_ctrl_valid_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         fs::create_dir_all(&dir).unwrap();
         let file_path = dir.join("valid.json");
         fs::write(&file_path, "{\"test\": 123}").unwrap();
@@ -978,10 +1206,13 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn test_read_control_file_symlinks() {
-        let dir = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("sky_ctrl_sym_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky_ctrl_sym_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("target.json");
         fs::write(&target, "{\"test\": 123}").unwrap();
@@ -1004,10 +1235,13 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn test_read_control_file_hardlinks() {
-        let dir = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("sky_ctrl_hl_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky_ctrl_hl_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("target.json");
         fs::write(&target, "{\"test\": 123}").unwrap();
@@ -1022,10 +1256,13 @@ mod tests {
 
     #[test]
     fn test_read_control_file_bounds_and_invalid() {
-        let dir = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("sky_ctrl_bounds_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky_ctrl_bounds_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         fs::create_dir_all(&dir).unwrap();
 
         let big = dir.join("big.json");
@@ -1047,23 +1284,58 @@ mod tests {
 }
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn secure_open(path: &Path, flags: i32) -> std::io::Result<std::fs::File> {
-    #[cfg(target_os = "linux")] { crate::linux_posix::open_nofollow(path, flags) }
-    #[cfg(target_os = "macos")] { OpenOptions::new().read(true).custom_flags(0x2000_0000 | flags).open(path) }
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_posix::open_nofollow(path, flags)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(0x2000_0000 | flags)
+            .open(path)
+    }
 }
 
 #[cfg(test)]
 mod repository_boundary_tests {
     use super::*;
-    #[test] fn public_repository_configs_keep_credential_denials() {
-        for p in [".gitignore", ".cargo/config.toml", ".github/workflows/ci.yml", ".clippy.toml", "src/main.ts"] { assert!(validate_path_syntax(p,false).is_ok(), "{p}"); }
-        assert!(validate_path_syntax("tsconfig.json",true).is_ok());
-        for p in [".env", ".ssh/id_ed25519", ".aws/credentials", ".git/config", "secret.json", "auth.json", "src/../x.rs"] { assert!(validate_path_syntax(p,false).is_err(), "{p}"); }
+    #[test]
+    fn public_repository_configs_keep_credential_denials() {
+        for p in [
+            ".gitignore",
+            ".cargo/config.toml",
+            ".github/workflows/ci.yml",
+            ".clippy.toml",
+            "src/main.ts",
+        ] {
+            assert!(validate_path_syntax(p, false).is_ok(), "{p}");
+        }
+        assert!(validate_path_syntax("tsconfig.json", true).is_ok());
+        for p in [
+            ".env",
+            ".ssh/id_ed25519",
+            ".aws/credentials",
+            ".git/config",
+            "secret.json",
+            "auth.json",
+            "src/../x.rs",
+        ] {
+            assert!(validate_path_syntax(p, false).is_err(), "{p}");
+        }
     }
-    #[test] fn repository_input_count_is_bounded() {
-        let inputs=(0..2048).map(|i|format!("\"src/f{i}.rs\"")).collect::<Vec<_>>().join(",");
-        let text=format!(r#"{{"schema_version":1,"task_id":"repo","goal":"test","inputs":[{}],"scope":{{"write":["src/f0.rs"]}}}}"#,inputs);
+    #[test]
+    fn repository_input_count_is_bounded() {
+        let inputs = (0..2048)
+            .map(|i| format!("\"src/f{i}.rs\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let text = format!(
+            r#"{{"schema_version":1,"task_id":"repo","goal":"test","inputs":[{}],"scope":{{"write":["src/f0.rs"]}}}}"#,
+            inputs
+        );
         assert!(parse_contract(&text).is_ok());
-        let too_many=text.replace("src/f2047.rs\"", "src/f2047.rs\",\"src/f2048.rs\"");
+        let too_many = text.replace("src/f2047.rs\"", "src/f2047.rs\",\"src/f2048.rs\"");
         assert!(parse_contract(&too_many).is_err());
     }
 }

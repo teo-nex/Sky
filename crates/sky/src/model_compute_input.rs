@@ -145,5 +145,8 @@ pub(super) fn table(text: &str, separator: char, budget: &mut Budget) -> R<Table
         }
     }
     budget.cells(rows.len())?;
-    Ok(Table { headers: headers.ok_or(INPUT)?, rows })
+    Ok(Table {
+        headers: headers.ok_or(INPUT)?,
+        rows,
+    })
 }

@@ -67,7 +67,10 @@ fn is_valid_code(s: &str) -> bool {
     true
 }
 
-pub fn validate(text: &str, expected: &Binding<'_>) -> Result<crate::json::JsonValue, &'static str> {
+pub fn validate(
+    text: &str,
+    expected: &Binding<'_>,
+) -> Result<crate::json::JsonValue, &'static str> {
     if text.is_empty() || text.len() > 32768 {
         return Err(INVALID_REVIEW);
     }
@@ -271,13 +274,22 @@ pub fn validate(text: &str, expected: &Binding<'_>) -> Result<crate::json::JsonV
     }
 
     let mut out = Vec::with_capacity(4);
-    out.push(("verdict".to_string(), crate::json::JsonValue::String(verdict.to_string())));
-    out.push(("summary".to_string(), crate::json::JsonValue::String(summary.to_string())));
+    out.push((
+        "verdict".to_string(),
+        crate::json::JsonValue::String(verdict.to_string()),
+    ));
+    out.push((
+        "summary".to_string(),
+        crate::json::JsonValue::String(summary.to_string()),
+    ));
     out.push((
         "issue_count".to_string(),
         crate::json::JsonValue::Number(issues.len().to_string()),
     ));
-    out.push(("advisory_only".to_string(), crate::json::JsonValue::Bool(true)));
+    out.push((
+        "advisory_only".to_string(),
+        crate::json::JsonValue::Bool(true),
+    ));
 
     Ok(crate::json::JsonValue::Object(out))
 }
@@ -292,7 +304,9 @@ pub fn validate_verified(
         return Err(INVALID_REVIEW);
     }
 
-    review.verify(producer, package).map_err(|_| INVALID_REVIEW)?;
+    review
+        .verify(producer, package)
+        .map_err(|_| INVALID_REVIEW)?;
 
     let contract_digest = review
         .receipt()

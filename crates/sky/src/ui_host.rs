@@ -67,8 +67,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ui_guard::{Snapshot, UiKind};
 use crate::ui_host_request::{
-    decode_request, SurfaceBinding, SurfaceKind, UiAction, UiHostError, UiHostRequest,
-    MAX_BODY_BYTES, MAX_HEADER_PAIRS, MAX_SAFE_INTEGER,
+    MAX_BODY_BYTES, MAX_HEADER_PAIRS, MAX_SAFE_INTEGER, SurfaceBinding, SurfaceKind, UiAction,
+    UiHostError, UiHostRequest, decode_request,
 };
 
 /// Largest number of simultaneously admitted connection handlers.
@@ -231,10 +231,7 @@ struct Shared {
 
 impl Shared {
     fn notify(&self) {
-        let _guard = self
-            .wait_mutex
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = self.wait_mutex.lock().unwrap_or_else(|e| e.into_inner());
         self.wait_cv.notify_all();
     }
 
@@ -796,8 +793,7 @@ fn dispatch(
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
         Err(ref e)
-            if e.kind() == io::ErrorKind::WouldBlock
-                || e.kind() == io::ErrorKind::Interrupted => {}
+            if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::Interrupted => {}
         Err(_) => {
             cancel.store(true, Ordering::Release);
             let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -1014,11 +1010,7 @@ fn read_some(
     }
 }
 
-fn write_all_deadline(
-    mut stream: &TcpStream,
-    data: &[u8],
-    deadline: Instant,
-) -> io::Result<()> {
+fn write_all_deadline(mut stream: &TcpStream, data: &[u8], deadline: Instant) -> io::Result<()> {
     let mut written = 0usize;
     while written < data.len() {
         if Instant::now() >= deadline {
@@ -1104,9 +1096,7 @@ fn action_body(acted: bool, code: &str) -> String {
 
 fn build_http(status: u16, body: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len() + 128);
-    out.extend_from_slice(
-        format!("HTTP/1.1 {} {}\r\n", status, reason_phrase(status)).as_bytes(),
-    );
+    out.extend_from_slice(format!("HTTP/1.1 {} {}\r\n", status, reason_phrase(status)).as_bytes());
     out.extend_from_slice(b"Content-Type: application/json\r\n");
     out.extend_from_slice(format!("Content-Length: {}\r\n", body.len()).as_bytes());
     out.extend_from_slice(b"Connection: close\r\n\r\n");
@@ -1312,13 +1302,10 @@ fn canonical_browser_url(url: &str) -> bool {
                 return false;
             }
             if let Some(last) = host.rsplit('.').next() {
-                let decimal = !last.is_empty()
-                    && last.bytes().all(|b| b.is_ascii_digit());
-                let hex = last
-                    .strip_prefix("0x")
-                    .map_or(false, |tail| {
-                        !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_hexdigit())
-                    });
+                let decimal = !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit());
+                let hex = last.strip_prefix("0x").map_or(false, |tail| {
+                    !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_hexdigit())
+                });
                 if decimal || hex {
                     return false;
                 }

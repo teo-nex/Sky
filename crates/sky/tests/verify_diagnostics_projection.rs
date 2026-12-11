@@ -11,7 +11,12 @@ fn object(fields: Vec<(&str, J)>) -> J {
 }
 
 fn call() -> ToolCall {
-    ToolCall { index: 0, id: "verify_1".into(), name: "code_verify".into(), arguments: object(vec![]) }
+    ToolCall {
+        index: 0,
+        id: "verify_1".into(),
+        name: "code_verify".into(),
+        arguments: object(vec![]),
+    }
 }
 
 fn receipt(id: &str, passed: bool, stdout: &str, stderr: &str) -> J {
@@ -21,17 +26,26 @@ fn receipt(id: &str, passed: bool, stdout: &str, stderr: &str) -> J {
         ("operator_sha256", J::String(hash.clone())),
         ("revision", J::String(hash)),
         ("id", J::String(id.into())),
-        ("capability", J::String(sky::checks::LOCAL_CHECK_CAPABILITY.into())),
+        (
+            "capability",
+            J::String(sky::checks::LOCAL_CHECK_CAPABILITY.into()),
+        ),
         ("passed", J::Bool(passed)),
         ("effective_argv", J::Array(vec![J::String("check".into())])),
-        ("command", object(vec![
-            ("exit_code", J::Number(if passed { "0" } else { "1" }.into())),
-            ("timed_out", J::Bool(false)),
-            ("wall_seconds", J::Number("0.01".into())),
-            ("stdout", J::String(stdout.into())),
-            ("stderr", J::String(stderr.into())),
-            ("output_truncated", J::Bool(false)),
-        ])),
+        (
+            "command",
+            object(vec![
+                (
+                    "exit_code",
+                    J::Number(if passed { "0" } else { "1" }.into()),
+                ),
+                ("timed_out", J::Bool(false)),
+                ("wall_seconds", J::Number("0.01".into())),
+                ("stdout", J::String(stdout.into())),
+                ("stderr", J::String(stderr.into())),
+                ("output_truncated", J::Bool(false)),
+            ]),
+        ),
     ])
 }
 
@@ -41,12 +55,21 @@ fn raw(receipts: Vec<J>) -> J {
         ("ok", J::Bool(true)),
         ("checks", J::Array(receipts)),
         ("revision", J::String("a".repeat(64))),
-        ("capability", J::String(sky::checks::LOCAL_CHECK_CAPABILITY.into())),
+        (
+            "capability",
+            J::String(sky::checks::LOCAL_CHECK_CAPABILITY.into()),
+        ),
     ])
 }
 
 fn project(value: &J, ids: &[&str]) -> J {
-    results::project(&call(), value, &ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(), MAX).unwrap()
+    results::project(
+        &call(),
+        value,
+        &ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+        MAX,
+    )
+    .unwrap()
 }
 
 fn check(value: &J, index: usize) -> &J {
@@ -58,37 +81,54 @@ fn diagnostic(value: &J, index: usize) -> &J {
 }
 
 fn set(value: &mut J, key: &str, replacement: J) {
-    let J::Object(fields) = value else { panic!("object required") };
+    let J::Object(fields) = value else {
+        panic!("object required")
+    };
     fields.iter_mut().find(|(k, _)| k == key).unwrap().1 = replacement;
 }
 
 fn mutate_check(value: &mut J, f: impl FnOnce(&mut J)) {
     let J::Object(fields) = value else { panic!() };
-    let J::Array(checks) = &mut fields.iter_mut().find(|(k, _)| k == "checks").unwrap().1 else { panic!() };
+    let J::Array(checks) = &mut fields.iter_mut().find(|(k, _)| k == "checks").unwrap().1 else {
+        panic!()
+    };
     f(&mut checks[0]);
 }
 
 fn mutate_diag(value: &mut J, f: impl FnOnce(&mut J)) {
     mutate_check(value, |check| {
         let J::Object(fields) = check else { panic!() };
-        f(&mut fields.iter_mut().find(|(k, _)| k == "diagnostic").unwrap().1);
+        f(&mut fields
+            .iter_mut()
+            .find(|(k, _)| k == "diagnostic")
+            .unwrap()
+            .1);
     });
 }
 
 fn history(result: &J) -> J {
     J::Array(vec![
-        object(vec![("role", J::String("user".into())), ("content", J::String("Run qa.".into()))]),
+        object(vec![
+            ("role", J::String("user".into())),
+            ("content", J::String("Run qa.".into())),
+        ]),
         object(vec![
             ("role", J::String("assistant".into())),
             ("content", J::Null),
-            ("tool_calls", J::Array(vec![object(vec![
-                ("id", J::String("verify_1".into())),
-                ("type", J::String("function".into())),
-                ("function", object(vec![
-                    ("name", J::String("code_verify".into())),
-                    ("arguments", J::String("{}".into())),
-                ])),
-            ])])),
+            (
+                "tool_calls",
+                J::Array(vec![object(vec![
+                    ("id", J::String("verify_1".into())),
+                    ("type", J::String("function".into())),
+                    (
+                        "function",
+                        object(vec![
+                            ("name", J::String("code_verify".into())),
+                            ("arguments", J::String("{}".into())),
+                        ]),
+                    ),
+                ])]),
+            ),
         ]),
         object(vec![
             ("role", J::String("tool".into())),
@@ -105,19 +145,44 @@ fn assert_public(value: &J) {
 
 #[test]
 fn failed_diagnostics_survive_projection_and_history() {
-    let input = raw(vec![receipt("qa", false, "expected 42, got 7", "assertion at line 9")]);
+    let input = raw(vec![receipt(
+        "qa",
+        false,
+        "expected 42, got 7",
+        "assertion at line 9",
+    )]);
     results::validate(&call(), &input, &["qa".into()], MAX).unwrap();
     let out = project(&input, &["qa"]);
-    assert_eq!(diagnostic(&out, 0).get("stdout").unwrap().as_str(), Some("expected 42, got 7"));
-    assert_eq!(diagnostic(&out, 0).get("stderr").unwrap().as_str(), Some("assertion at line 9"));
-    assert_eq!(diagnostic(&out, 0).get("untrusted").unwrap().as_bool(), Some(true));
-    assert_eq!(diagnostic(&out, 0).get("truncated").unwrap().as_bool(), Some(false));
+    assert_eq!(
+        diagnostic(&out, 0).get("stdout").unwrap().as_str(),
+        Some("expected 42, got 7")
+    );
+    assert_eq!(
+        diagnostic(&out, 0).get("stderr").unwrap().as_str(),
+        Some("assertion at line 9")
+    );
+    assert_eq!(
+        diagnostic(&out, 0).get("untrusted").unwrap().as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        diagnostic(&out, 0).get("truncated").unwrap().as_bool(),
+        Some(false)
+    );
     assert_public(&out);
 }
 
 #[test]
 fn successful_checks_never_project_output() {
-    let out = project(&raw(vec![receipt("qa", true, "PRIVATE_SUCCESS_CANARY", "PRIVATE_SUCCESS_ERROR")]), &["qa"]);
+    let out = project(
+        &raw(vec![receipt(
+            "qa",
+            true,
+            "PRIVATE_SUCCESS_CANARY",
+            "PRIVATE_SUCCESS_ERROR",
+        )]),
+        &["qa"],
+    );
     assert!(check(&out, 0).get("diagnostic").is_none());
     assert!(!json::stringify(&out).contains("PRIVATE_SUCCESS"));
     assert_public(&out);
@@ -126,10 +191,13 @@ fn successful_checks_never_project_output() {
 #[test]
 fn utf8_tails_respect_stream_and_aggregate_limits() {
     let text = format!("{}\nlast assertion", "\u{1f680}".repeat(1000));
-    let out = project(&raw(vec![
-        receipt("qa", false, &text, &text),
-        receipt("qb", false, &text, &text),
-    ]), &["qa", "qb"]);
+    let out = project(
+        &raw(vec![
+            receipt("qa", false, &text, &text),
+            receipt("qb", false, &text, &text),
+        ]),
+        &["qa", "qb"],
+    );
     let mut total = 0;
     for index in 0..2 {
         let d = diagnostic(&out, index);
@@ -141,23 +209,51 @@ fn utf8_tails_respect_stream_and_aggregate_limits() {
         assert_eq!(d.get("truncated").unwrap().as_bool(), Some(true));
     }
     assert!(total <= 4096);
-    assert!(diagnostic(&out, 0).get("stdout").unwrap().as_str().unwrap().ends_with("last assertion"));
+    assert!(
+        diagnostic(&out, 0)
+            .get("stdout")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .ends_with("last assertion")
+    );
     results::ph_public_result(&call(), &out, &["qa".into(), "qb".into()], MAX).unwrap();
     results::validate_public_history(&history(&out), &["qa".into(), "qb".into()], MAX).unwrap();
 }
 
 #[test]
 fn sensitive_lines_removed_before_suffix_truncation() {
-    let secret = format!("Authorization: Bearer {}\nassertion: expected 42", "CREDENTIAL_CANARY".repeat(250));
-    let out = project(&raw(vec![receipt("qa", false, &secret,
-        "File \"/Users/private-user/private/project.py\"\npath=/custom/private/location\nC:\\private\\file\napi_key=CANARY_B\nsk-CANARY_C\nvalue\u{1b}[31mCANARY_D\nordinary failure")]), &["qa"]);
+    let secret = format!(
+        "Authorization: Bearer {}\nassertion: expected 42",
+        "CREDENTIAL_CANARY".repeat(250)
+    );
+    let out = project(
+        &raw(vec![receipt(
+            "qa",
+            false,
+            &secret,
+            "File \"/Users/private-user/private/project.py\"\npath=/custom/private/location\nC:\\private\\file\napi_key=CANARY_B\nsk-CANARY_C\nvalue\u{1b}[31mCANARY_D\nordinary failure",
+        )]),
+        &["qa"],
+    );
     let encoded = json::stringify(&out);
-    for sensitive in ["CREDENTIAL_CANARY", "/Users/", "/custom/", "C:\\", "CANARY_B", "CANARY_C", "CANARY_D"] {
+    for sensitive in [
+        "CREDENTIAL_CANARY",
+        "/Users/",
+        "/custom/",
+        "C:\\",
+        "CANARY_B",
+        "CANARY_C",
+        "CANARY_D",
+    ] {
         assert!(!encoded.contains(sensitive), "{sensitive}");
     }
     assert!(encoded.contains("expected 42"));
     assert!(encoded.contains("ordinary failure"));
-    assert_eq!(diagnostic(&out, 0).get("redacted").unwrap().as_bool(), Some(true));
+    assert_eq!(
+        diagnostic(&out, 0).get("redacted").unwrap().as_bool(),
+        Some(true)
+    );
     assert_public(&out);
 }
 
@@ -170,10 +266,22 @@ fn public_diagnostics_reject_unknown_duplicate_and_malformed_fields() {
         Box::new(|d| set(d, "redacted", J::Null)),
         Box::new(|d| set(d, "stdout", J::String("x".repeat(2049)))),
         Box::new(|d| set(d, "stderr", J::String("path=/private/CANARY".into()))),
-        Box::new(|d| set(d, "stdout", J::String("Authorization: Bearer CANARY".into()))),
+        Box::new(|d| {
+            set(
+                d,
+                "stdout",
+                J::String("Authorization: Bearer CANARY".into()),
+            )
+        }),
         Box::new(|d| set(d, "stdout", J::String("text\u{0}CANARY".into()))),
-        Box::new(|d| { let J::Object(f) = d else { panic!() }; f.push(("extra".into(), J::Null)); }),
-        Box::new(|d| { let J::Object(f) = d else { panic!() }; f.push(("stdout".into(), J::String("duplicate".into()))); }),
+        Box::new(|d| {
+            let J::Object(f) = d else { panic!() };
+            f.push(("extra".into(), J::Null));
+        }),
+        Box::new(|d| {
+            let J::Object(f) = d else { panic!() };
+            f.push(("stdout".into(), J::String("duplicate".into())));
+        }),
     ];
     for mutate in mutations {
         let mut out = valid.clone();
@@ -194,14 +302,23 @@ fn successful_diagnostic_and_invalid_exit_semantics_rejected() {
     let valid = project(&raw(vec![receipt("qa", false, "failure", "")]), &["qa"]);
     let mut out = valid.clone();
     mutate_check(&mut out, |c| set(c, "passed", J::Bool(true)));
-    assert_eq!(results::ph_public_result(&call(), &out, &["qa".into()], MAX), Err(PROTOCOL_ERROR));
-    for exit in [J::String("1".into()), J::Number("1.5".into()), J::Number("2147483648".into())] {
+    assert_eq!(
+        results::ph_public_result(&call(), &out, &["qa".into()], MAX),
+        Err(PROTOCOL_ERROR)
+    );
+    for exit in [
+        J::String("1".into()),
+        J::Number("1.5".into()),
+        J::Number("2147483648".into()),
+    ] {
         let mut out = valid.clone();
         mutate_check(&mut out, |c| set(c, "exit_code", exit));
         assert!(results::ph_public_result(&call(), &out, &["qa".into()], MAX).is_err());
     }
     let mut successful = project(&raw(vec![receipt("qa", true, "", "")]), &["qa"]);
-    mutate_check(&mut successful, |c| set(c, "exit_code", J::Number("1".into())));
+    mutate_check(&mut successful, |c| {
+        set(c, "exit_code", J::Number("1".into()))
+    });
     assert!(results::ph_public_result(&call(), &successful, &["qa".into()], MAX).is_err());
 }
 
@@ -223,7 +340,10 @@ fn aggregate_limit_and_old_history_compatibility() {
     set(&mut second, "id", J::String("qb".into()));
     let first = check(&too_large, 0).clone();
     set(&mut too_large, "checks", J::Array(vec![first, second]));
-    assert_eq!(results::ph_public_result(&call(), &too_large, &["qa".into(), "qb".into()], MAX), Err(PROTOCOL_ERROR));
+    assert_eq!(
+        results::ph_public_result(&call(), &too_large, &["qa".into(), "qb".into()], MAX),
+        Err(PROTOCOL_ERROR)
+    );
 }
 
 #[test]
@@ -231,11 +351,18 @@ fn native_truncation_and_context_budget_remain_enforced() {
     let mut input = raw(vec![receipt("qa", false, "partial error", "")]);
     mutate_check(&mut input, |c| {
         let J::Object(fields) = c else { panic!() };
-        let command = &mut fields.iter_mut().find(|(key, _)| key == "command").unwrap().1;
+        let command = &mut fields
+            .iter_mut()
+            .find(|(key, _)| key == "command")
+            .unwrap()
+            .1;
         set(command, "output_truncated", J::Bool(true));
     });
     let out = project(&input, &["qa"]);
-    assert_eq!(diagnostic(&out, 0).get("truncated").unwrap().as_bool(), Some(true));
+    assert_eq!(
+        diagnostic(&out, 0).get("truncated").unwrap().as_bool(),
+        Some(true)
+    );
     assert_public(&out);
     assert!(results::project(&call(), &input, &["qa".into()], 64).is_err());
     assert!(results::validate_public_history(&history(&out), &["qa".into()], 64).is_err());

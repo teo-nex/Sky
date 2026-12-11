@@ -132,20 +132,34 @@ impl Policy {
     /// the sealed contract remains the sole source of read permissions.
     pub(crate) fn input_catalog(&self, paths: &[String]) -> (J, bool) {
         let literal = J::Array(paths.iter().cloned().map(J::String).collect());
-        if !self.compact_inputs { return (literal, false); }
+        if !self.compact_inputs {
+            return (literal, false);
+        }
         let mut groups: BTreeMap<String, Vec<J>> = BTreeMap::new();
         for path in paths {
             let (prefix, name) = match path.rfind('/') {
-                Some(index) => (&path[..=index], &path[index+1..]),
+                Some(index) => (&path[..=index], &path[index + 1..]),
                 None => ("", path.as_str()),
             };
-            groups.entry(prefix.into()).or_default().push(J::String(name.into()));
+            groups
+                .entry(prefix.into())
+                .or_default()
+                .push(J::String(name.into()));
         }
-        let grouped = J::Object(groups.into_iter().map(|(prefix,names)| (prefix,J::Array(names))).collect());
+        let grouped = J::Object(
+            groups
+                .into_iter()
+                .map(|(prefix, names)| (prefix, J::Array(names)))
+                .collect(),
+        );
         // Cover the extra decoding instruction before changing the wire shape.
-        if json::stringify(&grouped).len()+INPUT_CATALOG_GUIDANCE.len() < json::stringify(&literal).len() {
+        if json::stringify(&grouped).len() + INPUT_CATALOG_GUIDANCE.len()
+            < json::stringify(&literal).len()
+        {
             (grouped, true)
-        } else { (literal, false) }
+        } else {
+            (literal, false)
+        }
     }
 
     pub(crate) fn workflow(&self, duplicate_run: bool) -> Option<String> {
@@ -273,9 +287,14 @@ impl Policy {
                 *reads += 1;
                 // Deduplication may have already substituted a pointer for the second
                 // read. Restore the original literal in the model-facing view.
-                if result.get("text").and_then(J::as_str)
-                    .is_some_and(|s| s.starts_with(crate::model_loop::REPEATED_READ_PREFIX)) {
-                    if let Some(first) = compressed.remove(path) { projected[first] = original[first].clone(); }
+                if result
+                    .get("text")
+                    .and_then(J::as_str)
+                    .is_some_and(|s| s.starts_with(crate::model_loop::REPEATED_READ_PREFIX))
+                {
+                    if let Some(first) = compressed.remove(path) {
+                        projected[first] = original[first].clone();
+                    }
                 }
                 if let Some(hash) = result.get("sha256").and_then(J::as_str) {
                     current_reads.insert(path.into(), (hash.into(), index));
@@ -498,7 +517,13 @@ pub(crate) fn tools(schema: &J, messages: &J) -> J {
     let Some(all) = schema.as_array() else {
         return schema.clone();
     };
-    let optional = ["code_search", "code_compute", "code_run", "code_browser", "code_computer"];
+    let optional = [
+        "code_search",
+        "code_compute",
+        "code_run",
+        "code_browser",
+        "code_computer",
+    ];
     let available: Vec<String> = all
         .iter()
         .filter_map(|tool| {
@@ -860,7 +885,10 @@ mod tests {
             // Resume validates syntax/catalog; the live worker separately
             // rejects UI tools absent from this session's original grants.
             if bad != r#"{"names":["code_browser"]}"# {
-                assert!(crate::model_history::validate_resume_arguments("code_tools", bad, 192000).is_err());
+                assert!(
+                    crate::model_history::validate_resume_arguments("code_tools", bad, 192000)
+                        .is_err()
+                );
             }
             assert_eq!(
                 load("bad", &parse(bad), &catalog_names(false, false, false)).get("ok"),
@@ -898,43 +926,65 @@ mod tests {
     #[test]
     fn grouped_input_catalog_roundtrips_every_path_without_changing_grants() {
         let policy = Policy::parse(&parse(r#"{"compact_inputs":true}"#)).unwrap();
-        let mut paths=vec!["TASK.md".into(), "src/main.rs".into()];
-        for i in 0..100 {paths.push(format!("archive/references/previous-release/notes-{i}.md"));}
-        paths.push("archive/references/previous-release/quote-\"-世界.md".into());
-        let (catalog, grouped)=policy.input_catalog(&paths); assert!(grouped);
-        let mut recovered=Vec::new();
-        for (prefix, names) in catalog.as_object().unwrap() {
-            for name in names.as_array().unwrap() { recovered.push(format!("{prefix}{}",name.as_str().unwrap())); }
+        let mut paths = vec!["TASK.md".into(), "src/main.rs".into()];
+        for i in 0..100 {
+            paths.push(format!("archive/references/previous-release/notes-{i}.md"));
         }
-        let mut expected=paths.clone(); expected.sort(); recovered.sort(); assert_eq!(expected,recovered);
-        assert!(json::stringify(&catalog).len()+INPUT_CATALOG_GUIDANCE.len()<json::stringify(&J::Array(paths.iter().cloned().map(J::String).collect())).len());
-        let (plain, grouped)=Policy::default().input_catalog(&paths); assert!(!grouped);
-        assert_eq!(plain,J::Array(paths.into_iter().map(J::String).collect()));
-        assert!(!policy.input_catalog(&["TASK.md".into(),"src/main.rs".into()]).1);
-        for bad in [r#"{"compact_inputs":1}"#,r#"{"compact_inputs":null}"#] {
+        paths.push("archive/references/previous-release/quote-\"-世界.md".into());
+        let (catalog, grouped) = policy.input_catalog(&paths);
+        assert!(grouped);
+        let mut recovered = Vec::new();
+        for (prefix, names) in catalog.as_object().unwrap() {
+            for name in names.as_array().unwrap() {
+                recovered.push(format!("{prefix}{}", name.as_str().unwrap()));
+            }
+        }
+        let mut expected = paths.clone();
+        expected.sort();
+        recovered.sort();
+        assert_eq!(expected, recovered);
+        assert!(
+            json::stringify(&catalog).len() + INPUT_CATALOG_GUIDANCE.len()
+                < json::stringify(&J::Array(paths.iter().cloned().map(J::String).collect())).len()
+        );
+        let (plain, grouped) = Policy::default().input_catalog(&paths);
+        assert!(!grouped);
+        assert_eq!(plain, J::Array(paths.into_iter().map(J::String).collect()));
+        assert!(
+            !policy
+                .input_catalog(&["TASK.md".into(), "src/main.rs".into()])
+                .1
+        );
+        for bad in [r#"{"compact_inputs":1}"#, r#"{"compact_inputs":null}"#] {
             assert!(Policy::parse(&parse(bad)).is_err());
         }
         assert!(json::parse(r#"{"compact_inputs":true,"compact_inputs":false}"#).is_err());
     }
 }
-    #[test]
-    fn reference_prefill_is_explicit_and_requires_compiled_support() {
-        assert!(!Policy::default().prefill_references);
-        assert!(!Policy::parse(&json::parse(r#"{"prefill_references":false}"#).unwrap()).unwrap().prefill_references);
-        let enabled=Policy::parse(&json::parse(r#"{"prefill_references":true}"#).unwrap());
-        assert_eq!(enabled.is_ok(),cfg!(feature="study-prefill-references"));
-        assert!(Policy::parse(&json::parse(r#"{"prefill_references":"true"}"#).unwrap()).is_err());
+#[test]
+fn reference_prefill_is_explicit_and_requires_compiled_support() {
+    assert!(!Policy::default().prefill_references);
+    assert!(
+        !Policy::parse(&json::parse(r#"{"prefill_references":false}"#).unwrap())
+            .unwrap()
+            .prefill_references
+    );
+    let enabled = Policy::parse(&json::parse(r#"{"prefill_references":true}"#).unwrap());
+    assert_eq!(enabled.is_ok(), cfg!(feature = "study-prefill-references"));
+    assert!(Policy::parse(&json::parse(r#"{"prefill_references":"true"}"#).unwrap()).is_err());
+}
+#[test]
+fn bounded_input_config_is_explicit_and_feature_checked() {
+    let policy = Policy::parse(&json::parse("{}").unwrap()).unwrap();
+    assert!(!policy.selective_inputs && !policy.prefill_sources && !policy.prefill_references);
+    let policy = Policy::parse(
+        &json::parse(r#"{"selective_inputs":true,"prefill_sources":false}"#).unwrap(),
+    )
+    .unwrap();
+    assert!(policy.selective_inputs && !policy.prefill_sources);
+    for value in [r#"{"selective_inputs":1}"#, r#"{"prefill_sources":"true"}"#] {
+        assert!(Policy::parse(&json::parse(value).unwrap()).is_err());
     }
-    #[test]
-    fn bounded_input_config_is_explicit_and_feature_checked() {
-        let policy = Policy::parse(&json::parse("{}").unwrap()).unwrap();
-        assert!(!policy.selective_inputs && !policy.prefill_sources && !policy.prefill_references);
-        let policy = Policy::parse(&json::parse(r#"{"selective_inputs":true,"prefill_sources":false}"#).unwrap()).unwrap();
-        assert!(policy.selective_inputs && !policy.prefill_sources);
-        for value in [r#"{"selective_inputs":1}"#, r#"{"prefill_sources":"true"}"#] {
-            assert!(Policy::parse(&json::parse(value).unwrap()).is_err());
-        }
-        let enabled = Policy::parse(&json::parse(r#"{"prefill_sources":true}"#).unwrap());
-        assert_eq!(enabled.is_ok(), cfg!(feature = "study-source-prefill-core"));
-    }
-
+    let enabled = Policy::parse(&json::parse(r#"{"prefill_sources":true}"#).unwrap());
+    assert_eq!(enabled.is_ok(), cfg!(feature = "study-source-prefill-core"));
+}

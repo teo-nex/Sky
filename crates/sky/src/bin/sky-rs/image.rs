@@ -6,7 +6,10 @@ use std::fs;
 use std::path::Path;
 use std::process::Stdio;
 
-pub(super) fn inspect(cli: &sky::container_engine::Engine, name: &str) -> Result<JsonValue, String> {
+pub(super) fn inspect(
+    cli: &sky::container_engine::Engine,
+    name: &str,
+) -> Result<JsonValue, String> {
     let out = cli
         .command()
         .args(["image", "inspect", name])
@@ -93,10 +96,7 @@ struct ManifestPlan {
     python_file: Option<&'static str>,
 }
 
-fn plan_manifests(
-    has_file: impl Fn(&str) -> bool,
-    unlocked: bool,
-) -> Result<ManifestPlan, String> {
+fn plan_manifests(has_file: impl Fn(&str) -> bool, unlocked: bool) -> Result<ManifestPlan, String> {
     let node = has_file("package.json");
     let rust = has_file("Cargo.toml");
     let rust_locked = has_file("Cargo.lock");
@@ -257,17 +257,30 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
         util::ensure_dir(&manifest_dir, 0o700)?;
         let mut digests = String::new();
         for (name, snap) in files {
-            if name != lock && name != "package.json" && !name.ends_with("/package.json") { continue; }
+            if name != lock && name != "package.json" && !name.ends_with("/package.json") {
+                continue;
+            }
             let destination = manifest_dir.join(name);
-            util::ensure_dir(destination.parent().ok_or("Invalid manifest location")?, 0o700)?;
+            util::ensure_dir(
+                destination.parent().ok_or("Invalid manifest location")?,
+                0o700,
+            )?;
             util::write_new(&destination, &snap.bytes, 0o644)?;
             digests.push_str(&format!("{}  {name}\n", snap.sha256));
         }
-        let manifest = std::str::from_utf8(&files["package.json"].bytes).map_err(|_| "Invalid package.json")?;
-        let workspaces = sky::json::parse(manifest).map_err(|_| "Invalid package.json")?.get("workspaces").is_some();
+        let manifest = std::str::from_utf8(&files["package.json"].bytes)
+            .map_err(|_| "Invalid package.json")?;
+        let workspaces = sky::json::parse(manifest)
+            .map_err(|_| "Invalid package.json")?
+            .get("workspaces")
+            .is_some();
         util::write_new(&out.join("project.sha256"), digests.as_bytes(), 0o600)?;
-        dockerfile.push_str("COPY node-manifests /opt/sky/node-deps/project\nWORKDIR /opt/sky/node-deps/project\n");
-        if workspaces { dockerfile.push_str("RUN touch /opt/sky/node-deps/workspaces\n"); }
+        dockerfile.push_str(
+            "COPY node-manifests /opt/sky/node-deps/project\nWORKDIR /opt/sky/node-deps/project\n",
+        );
+        if workspaces {
+            dockerfile.push_str("RUN touch /opt/sky/node-deps/workspaces\n");
+        }
         let install = if lock == "package.json" {
             "npm install --package-lock=true"
         } else {
@@ -335,7 +348,10 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
             cleanup.keep = true;
             log_path
         };
-        return Err(format!("Build failed ({status}); inspect {}", saved.display()));
+        return Err(format!(
+            "Build failed ({status}); inspect {}",
+            saved.display()
+        ));
     }
     if Some(inspected_digest(&inspect(&cli, &reference)?)?) != image_digest(image_id) {
         return Err("Pinned base image changed during build".into());
@@ -361,8 +377,12 @@ pub fn prepare(base: &Path, opts: &Opts) -> Result<i32, String> {
     fs::remove_file(&iid_file).map_err(|e| e.to_string())?;
     // The operator's existing tag may only change after validation and
     // evidence writes succeed. Publish the exact inspected image.
-    if !cli.command().args(["tag", &result_id, tag]).status()
-        .map_err(|_| "Cannot publish prepared image tag")?.success()
+    if !cli
+        .command()
+        .args(["tag", &result_id, tag])
+        .status()
+        .map_err(|_| "Cannot publish prepared image tag")?
+        .success()
     {
         return Err("Cannot publish prepared image tag".into());
     }

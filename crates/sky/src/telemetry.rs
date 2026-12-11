@@ -18,14 +18,29 @@ pub(crate) fn elapsed(duration: Duration) -> J {
 }
 
 pub(crate) fn emit(event: &str, fields: &[(&str, J)]) {
-    let Some(path) = std::env::var_os("SKY_RUN_EVENTS") else { return };
-    let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path) else { return };
+    let Some(path) = std::env::var_os("SKY_RUN_EVENTS") else {
+        return;
+    };
+    let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path) else {
+        return;
+    };
     let mut row = vec![
         ("schema".into(), number(1)),
         ("event".into(), J::String(event.into())),
-        ("ts_ms".into(), elapsed(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default())),
+        (
+            "ts_ms".into(),
+            elapsed(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default(),
+            ),
+        ),
     ];
-    row.extend(fields.iter().map(|(key, value)| ((*key).into(), value.clone())));
+    row.extend(
+        fields
+            .iter()
+            .map(|(key, value)| ((*key).into(), value.clone())),
+    );
     let line = json::stringify(&J::Object(row)) + "\n";
     let _ = file.write_all(line.as_bytes());
 }
@@ -35,7 +50,9 @@ pub(crate) fn value(input: Option<u64>) -> J {
 }
 
 pub(crate) fn usage(raw: Option<&J>) -> J {
-    let counts = raw.map(crate::usage::Counts::from_provider).unwrap_or_default();
+    let counts = raw
+        .map(crate::usage::Counts::from_provider)
+        .unwrap_or_default();
     J::Object(vec![
         ("input_tokens".into(), value(counts.input)),
         ("cached_input_tokens".into(), value(counts.cached)),
@@ -55,11 +72,22 @@ pub(crate) fn tool(call: &crate::stream_turn::ToolCall, result: &J) {
     }
     let mut fields = vec![
         ("tool", J::String(call.name.clone())),
-        ("ok", result.get("ok").and_then(J::as_bool).map(J::Bool).unwrap_or(J::Null)),
+        (
+            "ok",
+            result
+                .get("ok")
+                .and_then(J::as_bool)
+                .map(J::Bool)
+                .unwrap_or(J::Null),
+        ),
         ("result_bytes", number(json::stringify(result).len())),
     ];
     if result.get("ok").and_then(J::as_bool) == Some(false) {
-        if let Some(code) = result.get("code").and_then(J::as_str).filter(|code| crate::model_tool_result::rv_code(code)) {
+        if let Some(code) = result
+            .get("code")
+            .and_then(J::as_str)
+            .filter(|code| crate::model_tool_result::rv_code(code))
+        {
             fields.push(("error_code", J::String(code.into())));
         }
     }
@@ -67,9 +95,17 @@ pub(crate) fn tool(call: &crate::stream_turn::ToolCall, result: &J) {
         if let Some(path) = result.get("path").and_then(J::as_str) {
             // Correlate reads within the run without retaining project names.
             let salt = std::env::var("SKY_RUN_EVENTS").unwrap_or_default();
-            fields.push(("path_id", J::String(crate::sha256::hex(format!("{salt}\0{path}").as_bytes()))));
+            fields.push((
+                "path_id",
+                J::String(crate::sha256::hex(format!("{salt}\0{path}").as_bytes())),
+            ));
             if let Some(text) = result.get("text").and_then(J::as_str) {
-                fields.push(("page_id", J::String(crate::sha256::hex(format!("{salt}\0{path}\0{text}").as_bytes()))));
+                fields.push((
+                    "page_id",
+                    J::String(crate::sha256::hex(
+                        format!("{salt}\0{path}\0{text}").as_bytes(),
+                    )),
+                ));
                 fields.push(("text_bytes", number(text.len())));
             }
         }

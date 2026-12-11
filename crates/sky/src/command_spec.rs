@@ -6,7 +6,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::json::{stringify, JsonValue};
+use crate::json::{JsonValue, stringify};
 use crate::native_fs::Root;
 use crate::sealed::PolicyRow;
 
@@ -178,32 +178,34 @@ struct RustToolchain {
 
 fn validate_toolchain_file(path: &Path) -> Result<(), ()> {
     #[cfg(not(target_os = "macos"))]
-    { Err(()) }
+    {
+        Err(())
+    }
     #[cfg(target_os = "macos")]
     {
-    let s = validate_raw_path_string(path).map_err(|_| ())?;
-    if s.is_empty() || s.contains('\0') || !path.is_absolute() {
-        return Err(());
-    }
-    let meta = std::fs::symlink_metadata(path).map_err(|_| ())?;
-    if !meta.file_type().is_file() {
-        return Err(());
-    }
-    if meta.nlink() != 1 {
-        return Err(());
-    }
-    // Executable bits check (must be executable by user/group/other)
-    #[cfg(unix)]
-    {
-        if (meta.mode() & 0o111) == 0 {
+        let s = validate_raw_path_string(path).map_err(|_| ())?;
+        if s.is_empty() || s.contains('\0') || !path.is_absolute() {
             return Err(());
         }
-    }
-    let canon = std::fs::canonicalize(path).map_err(|_| ())?;
-    if canon != path {
-        return Err(());
-    }
-    Ok(())
+        let meta = std::fs::symlink_metadata(path).map_err(|_| ())?;
+        if !meta.file_type().is_file() {
+            return Err(());
+        }
+        if meta.nlink() != 1 {
+            return Err(());
+        }
+        // Executable bits check (must be executable by user/group/other)
+        #[cfg(unix)]
+        {
+            if (meta.mode() & 0o111) == 0 {
+                return Err(());
+            }
+        }
+        let canon = std::fs::canonicalize(path).map_err(|_| ())?;
+        if canon != path {
+            return Err(());
+        }
+        Ok(())
     }
 }
 
@@ -221,7 +223,10 @@ fn find_rust_toolchain() -> Option<RustToolchain> {
         return None;
     }
 
-    let tc_root = p_home.join(".rustup").join("toolchains").join(&expected_chain);
+    let tc_root = p_home
+        .join(".rustup")
+        .join("toolchains")
+        .join(&expected_chain);
     // Raw absolute valid path
     let _tc_str = validate_raw_path_string(&tc_root).ok()?;
 
@@ -260,76 +265,84 @@ fn resolve_executable(
     toolchain: Option<&RustToolchain>,
 ) -> Result<(PathBuf, bool), String> {
     #[cfg(not(target_os = "macos"))]
-    { Err(UNSUPPORTED_PLATFORM.to_string()) }
+    {
+        Err(UNSUPPORTED_PLATFORM.to_string())
+    }
     #[cfg(target_os = "macos")]
     {
-    if argv0 == "cargo" || argv0 == "rustc" || argv0 == "rustdoc" {
-        if let Some(tc) = toolchain {
-            let p = match argv0 {
-                "cargo" => &tc.cargo,
-                "rustc" => &tc.rustc,
-                "rustdoc" => &tc.rustdoc,
-                _ => unreachable!(),
-            };
-            if validate_toolchain_file(p).is_ok() {
-                return Ok((p.clone(), true));
+        if argv0 == "cargo" || argv0 == "rustc" || argv0 == "rustdoc" {
+            if let Some(tc) = toolchain {
+                let p = match argv0 {
+                    "cargo" => &tc.cargo,
+                    "rustc" => &tc.rustc,
+                    "rustdoc" => &tc.rustdoc,
+                    _ => unreachable!(),
+                };
+                if validate_toolchain_file(p).is_ok() {
+                    return Ok((p.clone(), true));
+                }
             }
         }
-    }
 
-    if argv0 == "python3" {
-        if let Some(path) = std::env::var_os("SKY_NATIVE_PYTHON") {
-            let chosen = crate::command::checked_python(Path::new(&path))?;
-            return Ok((chosen.canonicalize().map_err(|e| format!("{}: {e}", chosen.display()))?, false));
+        if argv0 == "python3" {
+            if let Some(path) = std::env::var_os("SKY_NATIVE_PYTHON") {
+                let chosen = crate::command::checked_python(Path::new(&path))?;
+                return Ok((
+                    chosen
+                        .canonicalize()
+                        .map_err(|e| format!("{}: {e}", chosen.display()))?,
+                    false,
+                ));
+            }
         }
-    }
 
-    for dir in FIXED_PATH_DIRS {
-        let candidate = Path::new(dir).join(argv0);
-        if std::fs::symlink_metadata(&candidate).is_ok() {
-            if let Ok(canonical) = std::fs::canonicalize(&candidate) {
-                if let Ok(canon_meta) = std::fs::symlink_metadata(&canonical) {
-                    let single_or_root_shim = canon_meta.nlink() == 1
-                        || (canon_meta.uid() == 0
-                            && (is_component_aware_under(&canonical, Path::new("/usr/bin"))
-                                || is_component_aware_under(&canonical, Path::new("/bin"))
-                                || is_component_aware_under(&canonical, Path::new("/sbin"))));
-                    if canon_meta.file_type().is_file() && single_or_root_shim {
-                        #[cfg(unix)]
-                        let is_exec = (canon_meta.mode() & 0o111) != 0;
-                        #[cfg(not(unix))]
-                        let is_exec = true;
+        for dir in FIXED_PATH_DIRS {
+            let candidate = Path::new(dir).join(argv0);
+            if std::fs::symlink_metadata(&candidate).is_ok() {
+                if let Ok(canonical) = std::fs::canonicalize(&candidate) {
+                    if let Ok(canon_meta) = std::fs::symlink_metadata(&canonical) {
+                        let single_or_root_shim = canon_meta.nlink() == 1
+                            || (canon_meta.uid() == 0
+                                && (is_component_aware_under(&canonical, Path::new("/usr/bin"))
+                                    || is_component_aware_under(&canonical, Path::new("/bin"))
+                                    || is_component_aware_under(&canonical, Path::new("/sbin"))));
+                        if canon_meta.file_type().is_file() && single_or_root_shim {
+                            #[cfg(unix)]
+                            let is_exec = (canon_meta.mode() & 0o111) != 0;
+                            #[cfg(not(unix))]
+                            let is_exec = true;
 
-                        if is_exec {
-                            let in_trusted = TRUSTED_BIN_PREFIXES.iter().any(|prefix| {
-                                let prefix_path = Path::new(prefix);
-                                is_component_aware_under(&canonical, prefix_path)
-                            });
+                            if is_exec {
+                                let in_trusted = TRUSTED_BIN_PREFIXES.iter().any(|prefix| {
+                                    let prefix_path = Path::new(prefix);
+                                    is_component_aware_under(&canonical, prefix_path)
+                                });
 
-                            if in_trusted {
-                                let is_rust = argv0 == "cargo" || argv0 == "rustc" || argv0 == "rustdoc";
-                                return Ok((canonical, is_rust));
+                                if in_trusted {
+                                    let is_rust =
+                                        argv0 == "cargo" || argv0 == "rustc" || argv0 == "rustdoc";
+                                    return Ok((canonical, is_rust));
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
 
-    if let Some(tc) = toolchain {
-        let p = match argv0 {
-            "cargo" => &tc.cargo,
-            "rustc" => &tc.rustc,
-            "rustdoc" => &tc.rustdoc,
-            _ => return Err(INVALID_COMMAND.to_string()),
-        };
-        if validate_toolchain_file(p).is_ok() {
-            return Ok((p.clone(), true));
+        if let Some(tc) = toolchain {
+            let p = match argv0 {
+                "cargo" => &tc.cargo,
+                "rustc" => &tc.rustc,
+                "rustdoc" => &tc.rustdoc,
+                _ => return Err(INVALID_COMMAND.to_string()),
+            };
+            if validate_toolchain_file(p).is_ok() {
+                return Ok((p.clone(), true));
+            }
         }
-    }
 
-    Err(INVALID_COMMAND.to_string())
+        Err(INVALID_COMMAND.to_string())
     }
 }
 
@@ -414,7 +427,8 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
 
         for extra in &paths.extra_read {
             let extra_str = validate_raw_path_string(extra)?;
-            let sym_meta = std::fs::symlink_metadata(extra).map_err(|_| INVALID_PATH.to_string())?;
+            let sym_meta =
+                std::fs::symlink_metadata(extra).map_err(|_| INVALID_PATH.to_string())?;
             if sym_meta.file_type().is_symlink() {
                 return Err(INVALID_PATH.to_string());
             }
@@ -458,17 +472,25 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
         }
 
         let standalone_python = std::env::var_os("SKY_STANDALONE_PYTHON");
-        let (executable, is_rust) = if row.argv[0] == "python3" && crate::command::uses_macos_sandbox()
+        let (executable, is_rust) = if row.argv[0] == "python3"
+            && crate::command::uses_macos_sandbox()
             && let Some(path) = standalone_python
         {
             // The standalone launcher has no bundled runtime. Never expand the
             // Seatbelt read policy to accommodate its configured interpreter.
             let chosen = crate::command::checked_python(Path::new(&path))?;
             if crate::command::is_virtualenv_python(chosen) {
-                return Err("The native sandbox cannot access the configured virtual environment".into());
+                return Err(
+                    "The native sandbox cannot access the configured virtual environment".into(),
+                );
             }
-            let python = chosen.canonicalize().map_err(|e| format!("{}: {e}", chosen.display()))?;
-            if !TRUSTED_BIN_PREFIXES.iter().any(|prefix| python.starts_with(prefix)) {
+            let python = chosen
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", chosen.display()))?;
+            if !TRUSTED_BIN_PREFIXES
+                .iter()
+                .any(|prefix| python.starts_with(prefix))
+            {
                 return Err(INVALID_COMMAND.into());
             }
             let meta = std::fs::metadata(&python).map_err(|_| INVALID_COMMAND)?;
@@ -483,7 +505,8 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
             let prefix = bin.parent().and_then(Path::parent).ok_or(INVALID_COMMAND)?;
             let runtime = prefix.join("python");
             let python = runtime.join("bin/python3");
-            let meta = std::fs::symlink_metadata(&python).map_err(|_| INVALID_COMMAND.to_string())?;
+            let meta =
+                std::fs::symlink_metadata(&python).map_err(|_| INVALID_COMMAND.to_string())?;
             if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o111 == 0 {
                 return Err(INVALID_COMMAND.into());
             }
@@ -575,10 +598,7 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
         if is_rust {
             if let Some(tc) = &rust_toolchain {
                 if let Some(s) = tc.root.to_str() {
-                    profile.push_str(&format!(
-                        "(allow file-read* (subpath {}))\n",
-                        json_quote(s)
-                    ));
+                    profile.push_str(&format!("(allow file-read* (subpath {}))\n", json_quote(s)));
                 }
             }
         }
@@ -715,7 +735,10 @@ mod tests {
     fn test_prefix_boundary() {
         let root = Path::new("/opt/homebrew");
         assert!(is_component_aware_under(Path::new("/opt/homebrew"), root));
-        assert!(is_component_aware_under(Path::new("/opt/homebrew/bin"), root));
+        assert!(is_component_aware_under(
+            Path::new("/opt/homebrew/bin"),
+            root
+        ));
         assert!(is_component_aware_under(
             Path::new("/opt/homebrew/Cellar/python/bin"),
             root
@@ -812,7 +835,11 @@ mod tests {
     #[test]
     fn test_device_profile_bounds() {
         assert!(!TRUSTED_READ_DIRS.contains(&"/dev"));
-        assert!(!TRUSTED_READ_DIRS.iter().any(|d| *d == "/dev" || d.starts_with("/dev/")));
+        assert!(
+            !TRUSTED_READ_DIRS
+                .iter()
+                .any(|d| *d == "/dev" || d.starts_with("/dev/"))
+        );
 
         #[cfg(target_os = "macos")]
         {

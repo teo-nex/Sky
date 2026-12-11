@@ -31,10 +31,17 @@ fn header(prefix: &str, leaf: &str, mode: u32, size: usize, kind: u8) -> Result<
     Ok(h)
 }
 
-fn append_header(output: &mut Vec<u8>, path: &str, mode: u32, size: usize, kind: u8) -> Result<(), String> {
+fn append_header(
+    output: &mut Vec<u8>,
+    path: &str,
+    mode: u32,
+    size: usize,
+    kind: u8,
+) -> Result<(), String> {
     let (prefix, leaf) = if path.len() <= 100 {
         ("", path)
-    } else if let Some((i, _)) = path.rmatch_indices('/')
+    } else if let Some((i, _)) = path
+        .rmatch_indices('/')
         .find(|(i, _)| *i <= 155 && path.len() - i - 1 <= 100)
     {
         (&path[..i], &path[i + 1..])
@@ -51,7 +58,10 @@ fn append_header(output: &mut Vec<u8>, path: &str, mode: u32, size: usize, kind:
     Ok(())
 }
 
-pub(super) fn archive(path: &Path, check_budget: impl Fn() -> Result<(), String>) -> Result<Vec<u8>, String> {
+pub(super) fn archive(
+    path: &Path,
+    check_budget: impl Fn() -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
     check_budget()?;
     let root = Root::open(path)?;
     let mut dirs = vec![(path.to_owned(), String::new())];
@@ -93,7 +103,13 @@ pub(super) fn archive(path: &Path, check_budget: impl Fn() -> Result<(), String>
                 if bytes > MAX_TOTAL {
                     return Err("OCI input byte limit".into());
                 }
-                append_header(&mut result, &name, 0o644 | (snap.mode & 0o111), snap.bytes.len(), b'0')?;
+                append_header(
+                    &mut result,
+                    &name,
+                    0o644 | (snap.mode & 0o111),
+                    snap.bytes.len(),
+                    b'0',
+                )?;
                 result.extend_from_slice(&snap.bytes);
                 result.resize(result.len().next_multiple_of(512), 0);
             } else {
@@ -115,9 +131,16 @@ fn expired_archive_budget_precedes_opening_the_workspace() {
 #[cfg(unix)]
 #[test]
 fn system_tar_recovers_long_ascii_and_utf8_paths() {
-    use std::{io::Write, process::{Command, Stdio}};
-    let names = ["a".repeat(100), "b".repeat(101), "é".repeat(51),
-        format!("{}/name", "c".repeat(160))];
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let names = [
+        "a".repeat(100),
+        "b".repeat(101),
+        "é".repeat(51),
+        format!("{}/name", "c".repeat(160)),
+    ];
     let mut archive = Vec::new();
     for (index, name) in names.iter().enumerate() {
         crate::contract::validate_path_syntax(name, false).unwrap();
@@ -127,11 +150,20 @@ fn system_tar_recovers_long_ascii_and_utf8_paths() {
     }
     archive.resize(archive.len() + 1024, 0);
     for (index, name) in names.iter().enumerate() {
-        let mut tar = Command::new("tar").args(["-xOf", "-", name]).stdin(Stdio::piped())
-            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut tar = Command::new("tar")
+            .args(["-xOf", "-", name])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
         tar.stdin.take().unwrap().write_all(&archive).unwrap();
         let result = tar.wait_with_output().unwrap();
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
         assert_eq!(result.stdout, [index as u8]);
     }
 }

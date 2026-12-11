@@ -108,7 +108,10 @@ fn native_fixed_helper_row_timeout_cleans_up() {
     let started = Instant::now();
     let receipt = command::execute(&row("import time;time.sleep(60)", 2), &paths).unwrap();
     assert!(receipt.timed_out, "{receipt:?}");
-    assert!(!receipt.stderr.contains("CancellationRequested"), "{receipt:?}");
+    assert!(
+        !receipt.stderr.contains("CancellationRequested"),
+        "{receipt:?}"
+    );
     assert!(started.elapsed() < Duration::from_secs(22));
     assert!(fs::read_dir(&paths.scratch).unwrap().all(|e| {
         !e.unwrap()

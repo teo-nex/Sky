@@ -8,7 +8,8 @@ const MAX_SEARCH_MATCHES: usize = 128;
 const MAX_QUERY_CHARS: usize = 4_000;
 const MAX_PATH_BYTES: usize = 240;
 
-pub(crate) const INVALID_UTF8_MESSAGE: &str = "File content is not valid UTF-8. This operation requires UTF-8 text.";
+pub(crate) const INVALID_UTF8_MESSAGE: &str =
+    "File content is not valid UTF-8. This operation requires UTF-8 text.";
 pub const ENCODING_ERROR: &str = "ENCODING_ERROR";
 pub const INPUT_TOO_LARGE: &str = "INPUT_TOO_LARGE";
 pub const INVALID_RANGE: &str = "INVALID_RANGE";
@@ -31,7 +32,9 @@ pub(crate) fn eof_message(lines: u64) -> String {
 }
 
 pub(crate) fn trusted_eof_message(message: &str, start: u64) -> Option<String> {
-    let count = message.strip_prefix(READ_EOF_PREFIX)?.strip_suffix(READ_EOF_SUFFIX)?;
+    let count = message
+        .strip_prefix(READ_EOF_PREFIX)?
+        .strip_suffix(READ_EOF_SUFFIX)?;
     let lines = count.parse::<u64>().ok()?;
     if lines >= start || lines > MAX_INPUT_BYTES as u64 || count != lines.to_string() {
         return None;
@@ -64,18 +67,30 @@ pub struct ReadCursor {
 impl ReadCursor {
     pub fn parse(raw: &str) -> Result<Self, String> {
         let parts: Vec<_> = raw.split(':').collect();
-        if parts.len() != 4 || parts[0].len() != 64
-            || !parts[0].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if parts.len() != 4
+            || parts[0].len() != 64
+            || !parts[0]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             return Err(INVALID_RANGE.into());
         }
         let number = |s: &str| -> Result<u64, String> {
             let n = s.parse::<u64>().map_err(|_| INVALID_RANGE.to_string())?;
-            if n == 0 || n.to_string() != s { return Err(INVALID_RANGE.into()); }
+            if n == 0 || n.to_string() != s {
+                return Err(INVALID_RANGE.into());
+            }
             Ok(n)
         };
-        let cursor = Self { sha256: parts[0].into(), line: number(parts[1])?,
-            column: number(parts[2])?, end: number(parts[3])? };
-        if cursor.line > cursor.end { return Err(INVALID_RANGE.into()); }
+        let cursor = Self {
+            sha256: parts[0].into(),
+            line: number(parts[1])?,
+            column: number(parts[2])?,
+            end: number(parts[3])?,
+        };
+        if cursor.line > cursor.end {
+            return Err(INVALID_RANGE.into());
+        }
         Ok(cursor)
     }
     fn encode(&self) -> String {
@@ -87,7 +102,12 @@ pub fn read_view(bytes: &[u8], start: Option<u64>, end: Option<u64>) -> Result<R
     read_page(bytes, start, end, None)
 }
 
-pub fn read_page(bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Option<&str>) -> Result<ReadView, String> {
+pub fn read_page(
+    bytes: &[u8],
+    start: Option<u64>,
+    end: Option<u64>,
+    cursor: Option<&str>,
+) -> Result<ReadView, String> {
     read_page_with_limit(bytes, start, end, cursor, MAX_CHAR_CAP).map_err(|error| match error {
         ReadPageError::Code(code) => code.into(),
         ReadPageError::StartAfterEnd(_) => INVALID_RANGE.into(),
@@ -95,9 +115,15 @@ pub fn read_page(bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Opt
 }
 
 pub(crate) fn read_page_with_limit(
-    bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Option<&str>, max_chars: usize,
+    bytes: &[u8],
+    start: Option<u64>,
+    end: Option<u64>,
+    cursor: Option<&str>,
+    max_chars: usize,
 ) -> Result<ReadView, ReadPageError> {
-    if bytes.len() > MAX_INPUT_BYTES { return Err(ReadPageError::Code(INPUT_TOO_LARGE)); }
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(ReadPageError::Code(INPUT_TOO_LARGE));
+    }
     let s = std::str::from_utf8(bytes).map_err(|_| ReadPageError::Code(ENCODING_ERROR))?;
     read_text_lines(s, bytes, start, end, cursor, max_chars)
 }
@@ -105,17 +131,31 @@ pub(crate) fn read_page_with_limit(
 /// Read-only inputs may contain arbitrary bytes. Keep text edits on their
 /// existing UTF-8 path and bind continuation tokens to the original bytes.
 pub(crate) fn read_input_page(
-    bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Option<&str>, max_chars: usize,
+    bytes: &[u8],
+    start: Option<u64>,
+    end: Option<u64>,
+    cursor: Option<&str>,
+    max_chars: usize,
 ) -> Result<ReadView, ReadPageError> {
-    if bytes.len() > MAX_INPUT_BYTES { return Err(ReadPageError::Code(INPUT_TOO_LARGE)); }
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(ReadPageError::Code(INPUT_TOO_LARGE));
+    }
     if let Ok(text) = std::str::from_utf8(bytes) {
-        if !bytes.contains(&0) { return read_text_lines(text, bytes, start, end, cursor, max_chars); }
+        if !bytes.contains(&0) {
+            return read_text_lines(text, bytes, start, end, cursor, max_chars);
+        }
     }
 
     const ROW_BYTES: usize = 16;
     const MAX_HEX_CHARS: usize = 1024;
-    read_lines(bytes, bytes.len().div_ceil(ROW_BYTES), start, end, cursor,
-        max_chars.min(MAX_HEX_CHARS), |index| {
+    read_lines(
+        bytes,
+        bytes.len().div_ceil(ROW_BYTES),
+        start,
+        end,
+        cursor,
+        max_chars.min(MAX_HEX_CHARS),
+        |index| {
             use std::fmt::Write;
             let offset = index * ROW_BYTES;
             let mut row = format!("hex@{offset:08x}");
@@ -124,68 +164,121 @@ pub(crate) fn read_input_page(
             }
             row.push('\n');
             std::borrow::Cow::Owned(row)
-        })
+        },
+    )
 }
 
 fn read_text_lines(
-    text: &str, bytes: &[u8], start: Option<u64>, end: Option<u64>, cursor: Option<&str>, max_chars: usize,
+    text: &str,
+    bytes: &[u8],
+    start: Option<u64>,
+    end: Option<u64>,
+    cursor: Option<&str>,
+    max_chars: usize,
 ) -> Result<ReadView, ReadPageError> {
     let lines: Vec<_> = text.split_inclusive('\n').collect();
-    read_lines(bytes, lines.len(), start, end, cursor, max_chars, |index| lines[index].into())
+    read_lines(bytes, lines.len(), start, end, cursor, max_chars, |index| {
+        lines[index].into()
+    })
 }
 
 fn read_lines<'a>(
-    bytes: &[u8], line_count: usize, start: Option<u64>, end: Option<u64>, cursor: Option<&str>,
-    max_chars: usize, line_at: impl Fn(usize) -> std::borrow::Cow<'a, str>,
+    bytes: &[u8],
+    line_count: usize,
+    start: Option<u64>,
+    end: Option<u64>,
+    cursor: Option<&str>,
+    max_chars: usize,
+    line_at: impl Fn(usize) -> std::borrow::Cow<'a, str>,
 ) -> Result<ReadView, ReadPageError> {
     let total = line_count as u64;
     let (st, column, en) = if let Some(raw) = cursor {
-        if start.is_some() || end.is_some() { return Err(ReadPageError::Code(INVALID_RANGE)); }
+        if start.is_some() || end.is_some() {
+            return Err(ReadPageError::Code(INVALID_RANGE));
+        }
         let c = ReadCursor::parse(raw).map_err(|_| ReadPageError::Code(INVALID_RANGE))?;
-        if c.sha256 != crate::sha256::hex(bytes) { return Err(ReadPageError::Code("STALE_READ")); }
-        if c.end > total { return Err(ReadPageError::Code(INVALID_RANGE)); }
+        if c.sha256 != crate::sha256::hex(bytes) {
+            return Err(ReadPageError::Code("STALE_READ"));
+        }
+        if c.end > total {
+            return Err(ReadPageError::Code(INVALID_RANGE));
+        }
         (c.line, c.column, c.end)
     } else {
-        if start == Some(0) || end == Some(0) || start.zip(end).is_some_and(|(s,e)| s>e) {
+        if start == Some(0) || end == Some(0) || start.zip(end).is_some_and(|(s, e)| s > e) {
             return Err(ReadPageError::Code(INVALID_RANGE));
         }
         (start.unwrap_or(1), 1, end.unwrap_or(total).min(total))
     };
     if total == 0 && st == 1 && cursor.is_none() {
-        return Ok(ReadView { text: String::new(), truncated: false, next: None });
+        return Ok(ReadView {
+            text: String::new(),
+            truncated: false,
+            next: None,
+        });
     }
-    if st > total && cursor.is_none() { return Err(ReadPageError::StartAfterEnd(total)); }
-    if en < st { return Err(ReadPageError::Code(INVALID_RANGE)); }
+    if st > total && cursor.is_none() {
+        return Err(ReadPageError::StartAfterEnd(total));
+    }
+    if en < st {
+        return Err(ReadPageError::Code(INVALID_RANGE));
+    }
     let mut out = String::new();
     let mut used = 0;
     for line_num in st..=en {
-        let line = line_at((line_num-1) as usize);
-        let skip = if line_num == st { column-1 } else { 0 };
+        let line = line_at((line_num - 1) as usize);
+        let skip = if line_num == st { column - 1 } else { 0 };
         let count = line.chars().count() as u64;
-        if skip > count { return Err(ReadPageError::Code(INVALID_RANGE)); }
+        if skip > count {
+            return Err(ReadPageError::Code(INVALID_RANGE));
+        }
         // Older cursors can point just beyond the last unterminated line.
-        if skip == count { continue; }
+        if skip == count {
+            continue;
+        }
         let prefix = format!("{}: ", line_num);
         let prefix_len = prefix.chars().count();
         // Never clip a display prefix or emit a prefix without making progress.
-        if max_chars-used <= prefix_len {
-            let next = ReadCursor { sha256: crate::sha256::hex(bytes), line: line_num,
-                column: skip+1, end: en }.encode();
-            return Ok(ReadView { text: out, truncated: true, next: Some(next) });
+        if max_chars - used <= prefix_len {
+            let next = ReadCursor {
+                sha256: crate::sha256::hex(bytes),
+                line: line_num,
+                column: skip + 1,
+                end: en,
+            }
+            .encode();
+            return Ok(ReadView {
+                text: out,
+                truncated: true,
+                next: Some(next),
+            });
         }
         out.push_str(&prefix);
         used += prefix_len;
-        let remaining = (count-skip) as usize;
-        let take = remaining.min(max_chars-used);
+        let remaining = (count - skip) as usize;
+        let take = remaining.min(max_chars - used);
         out.extend(line.chars().skip(skip as usize).take(take));
         used += take;
         if take < remaining {
-            let next = ReadCursor { sha256: crate::sha256::hex(bytes), line: line_num,
-                column: skip+take as u64+1, end: en }.encode();
-            return Ok(ReadView { text: out, truncated: true, next: Some(next) });
+            let next = ReadCursor {
+                sha256: crate::sha256::hex(bytes),
+                line: line_num,
+                column: skip + take as u64 + 1,
+                end: en,
+            }
+            .encode();
+            return Ok(ReadView {
+                text: out,
+                truncated: true,
+                next: Some(next),
+            });
         }
     }
-    Ok(ReadView { text: out, truncated: false, next: None })
+    Ok(ReadView {
+        text: out,
+        truncated: false,
+        next: None,
+    })
 }
 
 pub struct SearchBuilder {
@@ -278,7 +371,8 @@ mod tests {
         let mut displayed = String::new();
         let mut cursor = None;
         loop {
-            let page = read_input_page(&bytes, None, None, cursor.as_deref(), MAX_CHAR_CAP).unwrap();
+            let page =
+                read_input_page(&bytes, None, None, cursor.as_deref(), MAX_CHAR_CAP).unwrap();
             assert!(page.text.len() <= 1024);
             for line in page.text.split_inclusive('\n') {
                 displayed.push_str(line.split_once(": ").unwrap().1);
@@ -286,29 +380,49 @@ mod tests {
             if let Some(next) = &page.next {
                 let mut changed = bytes.clone();
                 changed[0] = 1;
-                assert_eq!(read_input_page(&changed, None, None, Some(next), MAX_CHAR_CAP),
-                           Err(ReadPageError::Code("STALE_READ")));
+                assert_eq!(
+                    read_input_page(&changed, None, None, Some(next), MAX_CHAR_CAP),
+                    Err(ReadPageError::Code("STALE_READ"))
+                );
             }
             cursor = page.next;
-            if cursor.is_none() { break; }
+            if cursor.is_none() {
+                break;
+            }
         }
         let mut recovered = Vec::new();
         for row in displayed.lines() {
             let (offset, hex) = row.split_once(' ').unwrap();
             assert_eq!(offset, format!("hex@{:08x}", recovered.len()));
-            recovered.extend(hex.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()));
+            recovered.extend(
+                hex.split_whitespace()
+                    .map(|b| u8::from_str_radix(b, 16).unwrap()),
+            );
         }
         assert_eq!(recovered, bytes);
         let range = read_input_page(&bytes, Some(2), Some(2), None, MAX_CHAR_CAP).unwrap();
-        assert_eq!(range.text, "2: hex@00000010 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f\n");
+        assert_eq!(
+            range.text,
+            "2: hex@00000010 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f\n"
+        );
         assert!(!range.truncated);
-        assert_eq!(read_input_page(&bytes, Some(100), None, None, MAX_CHAR_CAP),
-                   Err(ReadPageError::StartAfterEnd(46)));
+        assert_eq!(
+            read_input_page(&bytes, Some(100), None, None, MAX_CHAR_CAP),
+            Err(ReadPageError::StartAfterEnd(46))
+        );
         for data in [b"hi\0".as_slice(), b"\xff"] {
-            assert!(read_input_page(data, None, None, None, 100).unwrap().text.contains("hex@00000000"));
+            assert!(
+                read_input_page(data, None, None, None, 100)
+                    .unwrap()
+                    .text
+                    .contains("hex@00000000")
+            );
         }
         for text in [b"plain\r\n".as_slice(), "строка".as_bytes(), b""] {
-            assert_eq!(read_input_page(text, None, None, None, 100), read_page_with_limit(text, None, None, None, 100));
+            assert_eq!(
+                read_input_page(text, None, None, None, 100),
+                read_page_with_limit(text, None, None, None, 100)
+            );
         }
     }
 
@@ -342,12 +456,21 @@ mod tests {
                 let mut recovered = String::new();
                 let mut cursor = None;
                 loop {
-                    let page = read_page_with_limit(source.as_bytes(), None, None, cursor.as_deref(), limit).unwrap();
+                    let page = read_page_with_limit(
+                        source.as_bytes(),
+                        None,
+                        None,
+                        cursor.as_deref(),
+                        limit,
+                    )
+                    .unwrap();
                     for line in page.text.split_inclusive('\n') {
                         recovered.push_str(line.split_once(": ").unwrap().1);
                     }
                     cursor = page.next;
-                    if cursor.is_none() { break; }
+                    if cursor.is_none() {
+                        break;
+                    }
                 }
                 assert_eq!(source, recovered);
             }
@@ -380,9 +503,17 @@ mod tests {
         assert_eq!(first.text.chars().count(), 120);
         assert_eq!(second.text.chars().count(), 120);
         assert!(!last.truncated);
-        assert_eq!([&first, &second, &last].iter().map(|page| page.text.matches('🙂').count()).sum::<usize>(), 300);
+        assert_eq!(
+            [&first, &second, &last]
+                .iter()
+                .map(|page| page.text.matches('🙂').count())
+                .sum::<usize>(),
+            300
+        );
         let changed = format!("{source}!");
-        assert!(matches!(read_page(changed.as_bytes(), None, None, Some(next)), Err(e) if e == "STALE_READ"));
+        assert!(
+            matches!(read_page(changed.as_bytes(), None, None, Some(next)), Err(e) if e == "STALE_READ")
+        );
     }
 
     #[test]
@@ -400,7 +531,10 @@ mod tests {
         let res = builder.push("test.txt", content).unwrap();
         assert!(!res);
         let view = builder.finish();
-        assert_eq!(view.text, "test.txt:1:first match\ntest.txt:3:second match\n");
+        assert_eq!(
+            view.text,
+            "test.txt:1:first match\ntest.txt:3:second match\n"
+        );
         assert!(!view.truncated);
     }
 

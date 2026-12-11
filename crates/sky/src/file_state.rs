@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::envelope::{validate, Validated};
-use crate::json::{stringify, JsonValue};
+use crate::envelope::{Validated, validate};
+use crate::json::{JsonValue, stringify};
 use crate::native_fs::{FileSnapshot, Root};
 use crate::private_state;
 use crate::revision::snapshot;
@@ -14,7 +14,7 @@ use crate::sealed::Policy;
 use crate::sha256;
 
 pub const MAX_CAPTURE_PER_FILE: usize = 4_194_304; // 4 MiB
-pub const MAX_CAPTURE_TOTAL: usize = 33_554_432;   // 32 MiB
+pub const MAX_CAPTURE_TOTAL: usize = 33_554_432; // 32 MiB
 
 #[derive(Debug)]
 pub struct State {
@@ -64,9 +64,9 @@ impl State {
 
             match &snap_opt {
                 Some(snap) => {
-                    total_bytes = total_bytes.checked_add(snap.bytes.len()).ok_or_else(|| {
-                        "total original bytes exceeded usize limit".to_string()
-                    })?;
+                    total_bytes = total_bytes
+                        .checked_add(snap.bytes.len())
+                        .ok_or_else(|| "total original bytes exceeded usize limit".to_string())?;
                     if total_bytes > MAX_CAPTURE_TOTAL {
                         return Err(format!(
                             "total original bytes {} exceeds limit {}",
@@ -120,10 +120,14 @@ impl State {
         source.verify_visible_root()?;
 
         if second_snapshot.baseline != validated.snapshot.baseline {
-            return Err("source drift detected: baseline changed after initial validation".to_string());
+            return Err(
+                "source drift detected: baseline changed after initial validation".to_string(),
+            );
         }
         if second_snapshot.project_rules != validated.snapshot.project_rules {
-            return Err("source drift detected: project_rules changed after initial validation".to_string());
+            return Err(
+                "source drift detected: project_rules changed after initial validation".to_string(),
+            );
         }
 
         // 5. Only then private_state::create(&source, private).
@@ -236,9 +240,9 @@ impl State {
                 let orig_entry = self.originals.get(inp).ok_or_else(|| {
                     format!("missing original entry for readonly input '{}'", inp)
                 })?;
-                let orig_snap = orig_entry.as_ref().ok_or_else(|| {
-                    format!("readonly input '{}' was absent in originals", inp)
-                })?;
+                let orig_snap = orig_entry
+                    .as_ref()
+                    .ok_or_else(|| format!("readonly input '{}' was absent in originals", inp))?;
                 match snap.baseline.get(inp) {
                     Some(Some(snap_sha)) => {
                         if snap_sha != &orig_snap.sha256 {
@@ -306,7 +310,9 @@ impl State {
         let revision = self.revision.clone();
         let result = (|| {
             for path in paths {
-                let expected = self.hashes.get(path)
+                let expected = self
+                    .hashes
+                    .get(path)
                     .ok_or_else(|| format!("path '{path}' not in selected paths"))?;
                 let snapshot = self.source.read(path, MAX_CAPTURE_PER_FILE)?;
                 if snapshot.as_ref().map(|s| &s.sha256) != expected.as_ref() {
@@ -366,9 +372,9 @@ impl State {
                     let orig_entry = self.originals.get(path).ok_or_else(|| {
                         format!("missing original entry for readonly path '{}'", path)
                     })?;
-                    let orig_snap = orig_entry.as_ref().ok_or_else(|| {
-                        format!("readonly path '{}' missing in originals", path)
-                    })?;
+                    let orig_snap = orig_entry
+                        .as_ref()
+                        .ok_or_else(|| format!("readonly path '{}' missing in originals", path))?;
                     if snap.sha256 != orig_snap.sha256 {
                         return Err(format!(
                             "readonly path '{}' hash mismatch: expected {}, got {}",
@@ -439,9 +445,15 @@ pub(crate) fn compute_revision(
         .collect();
 
     let payload = JsonValue::Object(vec![
-        ("contract_digest".to_string(), JsonValue::String(contract_digest.to_string())),
+        (
+            "contract_digest".to_string(),
+            JsonValue::String(contract_digest.to_string()),
+        ),
         ("hashes".to_string(), JsonValue::Array(hashes_json)),
-        ("operator_sha256".to_string(), JsonValue::String(operator_sha256.to_string())),
+        (
+            "operator_sha256".to_string(),
+            JsonValue::String(operator_sha256.to_string()),
+        ),
         ("rules".to_string(), JsonValue::Array(rules_json)),
     ]);
 
@@ -457,7 +469,10 @@ mod tests {
     #[test]
     fn test_canonical_revision_determinism() {
         let mut hashes = BTreeMap::new();
-        hashes.insert("a.txt".to_string(), Some("1111111111111111111111111111111111111111111111111111111111111111".to_string()));
+        hashes.insert(
+            "a.txt".to_string(),
+            Some("1111111111111111111111111111111111111111111111111111111111111111".to_string()),
+        );
         hashes.insert("b.txt".to_string(), None);
 
         let rules = vec![ProjectRule {
@@ -480,7 +495,10 @@ mod tests {
     #[test]
     fn test_canonical_revision_sensitivity() {
         let mut hashes = BTreeMap::new();
-        hashes.insert("a.txt".to_string(), Some("1111111111111111111111111111111111111111111111111111111111111111".to_string()));
+        hashes.insert(
+            "a.txt".to_string(),
+            Some("1111111111111111111111111111111111111111111111111111111111111111".to_string()),
+        );
         hashes.insert("b.txt".to_string(), None);
 
         let rules = vec![ProjectRule {
@@ -496,12 +514,18 @@ mod tests {
 
         // 1. Sensitivity to bytes / hash change
         let mut h2 = hashes.clone();
-        h2.insert("a.txt".to_string(), Some("aaaa111111111111111111111111111111111111111111111111111111111111".to_string()));
+        h2.insert(
+            "a.txt".to_string(),
+            Some("aaaa111111111111111111111111111111111111111111111111111111111111".to_string()),
+        );
         assert_ne!(base_rev, compute_revision(&h2, &rules, digest, op_sha));
 
         // 2. Sensitivity to null vs some
         let mut h3 = hashes.clone();
-        h3.insert("b.txt".to_string(), Some("bbbb111111111111111111111111111111111111111111111111111111111111".to_string()));
+        h3.insert(
+            "b.txt".to_string(),
+            Some("bbbb111111111111111111111111111111111111111111111111111111111111".to_string()),
+        );
         assert_ne!(base_rev, compute_revision(&h3, &rules, digest, op_sha));
 
         // 3. Sensitivity to rules change

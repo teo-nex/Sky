@@ -422,7 +422,10 @@ impl NativeComputerEngine {
         if crate::json::stringify(&state).len() > MAX_STATE_BYTES {
             return Err(UiEngineCode::BoundsExceeded);
         }
-        let decision = match self.jev.choose(&state, &questions, &offered, deadline, cancelled) {
+        let decision = match self
+            .jev
+            .choose(&state, &questions, &offered, deadline, cancelled)
+        {
             Ok(d) => d,
             Err(JevError::Bounds) => return Err(UiEngineCode::BoundsExceeded),
             Err(JevError::Cancelled) | Err(JevError::Deadline) => {
@@ -452,26 +455,28 @@ impl NativeComputerEngine {
         let candidates2 = collect_candidates(&cap2, rev, self.action);
 
         let refs = match decision {
-            JevDecision::Chosen { id, .. } => match candidates2.iter().find(|c| c.reference == id) {
-                Some(c) => {
-                    self.lease = Some(Lease {
-                        binding: ComputerBinding {
-                            app_id: self.app_id.clone(),
-                            window_title: self.window_title.clone(),
-                            instance: self.instance.clone(),
-                            window: self.window.clone(),
-                            node_id: c.node_id,
-                            fingerprint: fingerprint2.clone(),
-                            value_sha256: c.value_sha256.clone(),
-                        },
-                        revision: rev,
-                        reference: c.reference.clone(),
-                        action: self.action,
-                    });
-                    vec![c.reference.clone()]
+            JevDecision::Chosen { id, .. } => {
+                match candidates2.iter().find(|c| c.reference == id) {
+                    Some(c) => {
+                        self.lease = Some(Lease {
+                            binding: ComputerBinding {
+                                app_id: self.app_id.clone(),
+                                window_title: self.window_title.clone(),
+                                instance: self.instance.clone(),
+                                window: self.window.clone(),
+                                node_id: c.node_id,
+                                fingerprint: fingerprint2.clone(),
+                                value_sha256: c.value_sha256.clone(),
+                            },
+                            revision: rev,
+                            reference: c.reference.clone(),
+                            action: self.action,
+                        });
+                        vec![c.reference.clone()]
+                    }
+                    None => Vec::new(),
                 }
-                None => Vec::new(),
-            },
+            }
             JevDecision::Abstain => Vec::new(),
         };
 
@@ -566,7 +571,10 @@ impl NativeComputerEngine {
         if crate::json::stringify(&state).len() > MAX_STATE_BYTES {
             return Err(UiEngineCode::BoundsExceeded);
         }
-        let decision = match self.jev.choose(&state, &questions, &offered, deadline, cancelled) {
+        let decision = match self
+            .jev
+            .choose(&state, &questions, &offered, deadline, cancelled)
+        {
             Ok(d) => d,
             Err(JevError::Bounds) => return Err(UiEngineCode::BoundsExceeded),
             Err(JevError::Cancelled) | Err(JevError::Deadline) => {
@@ -703,7 +711,13 @@ impl UiEngine for NativeComputerEngine {
                 revision,
                 reference,
                 value,
-            } => self.do_action(*revision, reference, Some(value.as_str()), deadline, &cancelled),
+            } => self.do_action(
+                *revision,
+                reference,
+                Some(value.as_str()),
+                deadline,
+                &cancelled,
+            ),
         }
     }
 
@@ -751,8 +765,14 @@ pub fn computer_capture_fingerprint(cap: &ComputerCapture) -> Result<String, UiE
     }
     let doc = JsonValue::Object(vec![
         ("app_id".to_string(), JsonValue::String(cap.app_id.clone())),
-        ("window_title".to_string(), JsonValue::String(cap.window_title.clone())),
-        ("instance".to_string(), JsonValue::String(cap.instance.clone())),
+        (
+            "window_title".to_string(),
+            JsonValue::String(cap.window_title.clone()),
+        ),
+        (
+            "instance".to_string(),
+            JsonValue::String(cap.instance.clone()),
+        ),
         ("window".to_string(), JsonValue::String(cap.window.clone())),
         ("texts".to_string(), JsonValue::Array(texts_json)),
         ("nodes".to_string(), JsonValue::Array(nodes_json)),
@@ -768,17 +788,12 @@ fn expected_role(action: ComputerAction) -> ComputerRole {
     }
 }
 
-fn node_matches_binding(
-    cap: &ComputerCapture,
-    lease: &Lease,
-    action: ComputerAction,
-) -> bool {
+fn node_matches_binding(cap: &ComputerCapture, lease: &Lease, action: ComputerAction) -> bool {
     match cap.nodes.iter().find(|n| n.id == lease.binding.node_id) {
         Some(n) => {
             n.role == expected_role(action)
                 && is_candidate(n, action)
-                && n.value.as_ref().map(|v| sha256::hex(v.as_bytes()))
-                    == lease.binding.value_sha256
+                && n.value.as_ref().map(|v| sha256::hex(v.as_bytes())) == lease.binding.value_sha256
         }
         None => false,
     }
@@ -909,10 +924,7 @@ fn make_ref(revision: u64, node_id: u64) -> String {
     s
 }
 
-fn build_jev_payload(
-    goal: &str,
-    candidates: &[Candidate],
-) -> (JsonValue, JsonValue, Vec<String>) {
+fn build_jev_payload(goal: &str, candidates: &[Candidate]) -> (JsonValue, JsonValue, Vec<String>) {
     let mut candidate_json: Vec<JsonValue> = Vec::with_capacity(candidates.len());
     let mut criteria: Vec<(String, JsonValue)> = Vec::with_capacity(candidates.len() + 1);
     let mut offered: Vec<String> = Vec::with_capacity(candidates.len());
@@ -984,26 +996,60 @@ mod abstain_payload_regression {
     use super::*;
     #[test]
     fn abstain_choice_payload_keeps_every_real_reference_and_role() {
-        let candidates: Vec<_> = (0..64).map(|n| Candidate {
-            reference: format!("ax1_{n}"), node_id: n,
-            label: format!("Visible field {n}"), role: ComputerRole::TextField,
-            value_sha256: None,
-        }).collect();
+        let candidates: Vec<_> = (0..64)
+            .map(|n| Candidate {
+                reference: format!("ax1_{n}"),
+                node_id: n,
+                label: format!("Visible field {n}"),
+                role: ComputerRole::TextField,
+                value_sha256: None,
+            })
+            .collect();
         let (state, questions, offered) = build_jev_payload("Set a named text field.", &candidates);
         assert_eq!(offered.len(), 64);
-        assert!(!offered.iter().any(|id| id == crate::jev_client::ABSTAIN_CHOICE));
+        assert!(
+            !offered
+                .iter()
+                .any(|id| id == crate::jev_client::ABSTAIN_CHOICE)
+        );
         let state = state.as_object().unwrap();
-        let nodes = state.iter().find(|(k, _)| k == "candidates").unwrap().1.as_array().unwrap();
+        let nodes = state
+            .iter()
+            .find(|(k, _)| k == "candidates")
+            .unwrap()
+            .1
+            .as_array()
+            .unwrap();
         assert_eq!(nodes.len(), 64);
         for node in nodes {
             let object = node.as_object().unwrap();
-            assert!(object.iter().any(|(k, v)| k == "role" && v.as_str() == Some("text_field")));
+            assert!(
+                object
+                    .iter()
+                    .any(|(k, v)| k == "role" && v.as_str() == Some("text_field"))
+            );
         }
         let root = questions.as_object().unwrap();
-        let next = root.iter().find(|(k, _)| k == "next").unwrap().1.as_object().unwrap();
-        let criteria = next.iter().find(|(k, _)| k == "criteria").unwrap().1.as_object().unwrap();
+        let next = root
+            .iter()
+            .find(|(k, _)| k == "next")
+            .unwrap()
+            .1
+            .as_object()
+            .unwrap();
+        let criteria = next
+            .iter()
+            .find(|(k, _)| k == "criteria")
+            .unwrap()
+            .1
+            .as_object()
+            .unwrap();
         assert_eq!(criteria.len(), 65);
-        assert!(criteria.iter().any(|(k, v)| k == "abstain" && v.as_str() == Some("Abstain")));
+        assert!(
+            criteria
+                .iter()
+                .any(|(k, v)| k == "abstain" && v.as_str() == Some("Abstain"))
+        );
     }
 }
 
@@ -1244,14 +1290,12 @@ fn valid_window_title(s: &str) -> bool {
 
 fn valid_marker(s: &str) -> bool {
     let b = s.as_bytes();
-    (1..=MARKER_MAX_BYTES).contains(&b.len())
-        && !b.iter().any(|c| *c < 0x20 || *c == 0x7f)
+    (1..=MARKER_MAX_BYTES).contains(&b.len()) && !b.iter().any(|c| *c < 0x20 || *c == 0x7f)
 }
 
 fn valid_goal(s: &str) -> bool {
     let b = s.as_bytes();
-    (1..=GOAL_MAX_BYTES).contains(&b.len())
-        && !b.iter().any(|c| *c < 0x20 || *c == 0x7f)
+    (1..=GOAL_MAX_BYTES).contains(&b.len()) && !b.iter().any(|c| *c < 0x20 || *c == 0x7f)
 }
 
 fn validate_capture(cap: &ComputerCapture) -> Result<(), UiEngineCode> {

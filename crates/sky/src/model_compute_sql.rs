@@ -3,23 +3,22 @@
 
 //! A read-only analytical query on one already granted in-memory snapshot.
 use super::{
-    input, json, Budget, Value, INPUT, J, MAX_EXPR, MAX_RESULT_BYTES, MAX_RESULT_ITEMS, R,
-    SOURCE_BYTES, SOURCE_SIZE,
+    Budget, INPUT, J, MAX_EXPR, MAX_RESULT_BYTES, MAX_RESULT_ITEMS, R, SOURCE_BYTES, SOURCE_SIZE,
+    Value, input, json,
 };
 use rusqlite::{
+    Connection, Error, ErrorCode,
     hooks::{AuthAction, AuthContext, Authorization},
     limits::Limit,
     params_from_iter,
     types::{Value as Cell, ValueRef},
-    Connection, Error, ErrorCode,
 };
 use std::cell::Cell as Counter;
 
 pub(super) const QUERY: &str = "Invalid table query. Use one read-only SELECT or non-recursive WITH over data and the CSV header names.";
 pub(super) const FORM: &str =
     "Tabular SQL needs a granted CSV/TSV path and one SELECT or WITH statement.";
-pub(super) const JSON_FORM: &str =
-    "Keep the JSON path and use a formula in expr. For an object with an integer array named items, use sum(data.items). SQL tables require CSV/TSV.";
+pub(super) const JSON_FORM: &str = "Keep the JSON path and use a formula in expr. For an object with an integer array named items, use sum(data.items). SQL tables require CSV/TSV.";
 pub(super) const CELLS: &str = "Return small rows of integers or short identifier labels. Cast or round fractional results explicitly.";
 pub(super) const RESULT_SIZE: &str = "The SQL result exceeds 128 cells or 2048 bytes. Aggregate in SQL or select a smaller set of rows and columns.";
 pub(super) const WORK: &str =
@@ -345,11 +344,13 @@ mod tests {
         assert!(run("SELECT name FROM sqlite_schema").is_err());
         assert!(run("WITH s AS (SELECT n FROM data) DELETE FROM data").is_err());
         assert!(run("SELECT 1.5 FROM data").is_err());
-        assert!(query(
-            "SELECT * FROM data",
-            Some(("x.json", b"[]")),
-            &mut Budget::new()
-        )
-        .is_err());
+        assert!(
+            query(
+                "SELECT * FROM data",
+                Some(("x.json", b"[]")),
+                &mut Budget::new()
+            )
+            .is_err()
+        );
     }
 }

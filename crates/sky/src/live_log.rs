@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::json::{parse as parse_json, stringify, JsonValue};
+use crate::json::{JsonValue, parse as parse_json, stringify};
 
 static STATUS_LOCK: Mutex<()> = Mutex::new(());
 
@@ -56,7 +56,10 @@ pub fn update_status(fields: Vec<(String, JsonValue)>) {
     let _guard = STATUS_LOCK.lock().ok();
     let path = PathBuf::from(&path_str);
     let mut all = fields;
-    all.push(("updated_at_ms".into(), JsonValue::Number(now_ms().to_string())));
+    all.push((
+        "updated_at_ms".into(),
+        JsonValue::Number(now_ms().to_string()),
+    ));
     let payload = stringify(&JsonValue::Object(all)) + "\n";
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     if fs::write(&tmp, payload.as_bytes()).is_ok() {
@@ -82,10 +85,11 @@ pub fn format_event_line(raw: &str) -> Option<String> {
         return Some(format!("  {trimmed}"));
     };
     let event = val.get("event").and_then(JsonValue::as_str)?;
-    let ts_ms = val
-        .get("ts_ms")
-        .and_then(JsonValue::as_u64)
-        .or_else(|| val.get("ts").and_then(JsonValue::as_f64).map(|s| (s * 1000.0) as u64));
+    let ts_ms = val.get("ts_ms").and_then(JsonValue::as_u64).or_else(|| {
+        val.get("ts")
+            .and_then(JsonValue::as_f64)
+            .map(|s| (s * 1000.0) as u64)
+    });
     let clock = format_clock(ts_ms);
 
     let msg = match event {
@@ -104,16 +108,38 @@ pub fn format_event_line(raw: &str) -> Option<String> {
         }
         "provider_request" => {
             let turn = val.get("turn").and_then(JsonValue::as_u64).unwrap_or(0);
-            let bytes = val.get("payload_bytes").and_then(JsonValue::as_u64).unwrap_or(0);
-            format!("[{clock}]   → provider turn {turn} ({:.1} KB)", bytes as f64 / 1024.0)
+            let bytes = val
+                .get("payload_bytes")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0);
+            format!(
+                "[{clock}]   → provider turn {turn} ({:.1} KB)",
+                bytes as f64 / 1024.0
+            )
         }
         "provider_response" => {
-            let ms = val.get("elapsed_ms").and_then(JsonValue::as_u64).unwrap_or(0);
-            let inp = val.get("input_tokens").and_then(JsonValue::as_u64).unwrap_or(0);
-            let out = val.get("output_tokens").and_then(JsonValue::as_u64).unwrap_or(0);
-            format!("[{clock}]   ← provider {:.2}s ({inp} in / {out} out)", ms as f64 / 1000.0)
+            let ms = val
+                .get("elapsed_ms")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0);
+            let inp = val
+                .get("input_tokens")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0);
+            let out = val
+                .get("output_tokens")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0);
+            format!(
+                "[{clock}]   ← provider {:.2}s ({inp} in / {out} out)",
+                ms as f64 / 1000.0
+            )
         }
-        "provider_http_error" | "provider_timeout" | "provider_conn_error" | "provider_error" | "provider_exception" => {
+        "provider_http_error"
+        | "provider_timeout"
+        | "provider_conn_error"
+        | "provider_error"
+        | "provider_exception" => {
             let err = val
                 .get("error")
                 .or_else(|| val.get("body"))
@@ -123,13 +149,19 @@ pub fn format_event_line(raw: &str) -> Option<String> {
         }
         "check_start" => {
             let id = val.get("id").and_then(JsonValue::as_str).unwrap_or("?");
-            let backend = val.get("backend").and_then(JsonValue::as_str).unwrap_or("?");
+            let backend = val
+                .get("backend")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("?");
             format!("[{clock}]   ⚙ check {id} [{backend}]")
         }
         "check_done" => {
             let id = val.get("id").and_then(JsonValue::as_str).unwrap_or("?");
             let ms = val.get("wall_ms").and_then(JsonValue::as_u64).unwrap_or(0);
-            let timed_out = val.get("timed_out").and_then(JsonValue::as_bool).unwrap_or(false);
+            let timed_out = val
+                .get("timed_out")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
             let exit_code = val.get("exit_code").and_then(JsonValue::as_i64);
             if exit_code == Some(0) && !timed_out {
                 format!("[{clock}]   ✓ check {id} PASS ({ms} ms)")
@@ -146,7 +178,10 @@ pub fn format_event_line(raw: &str) -> Option<String> {
         }
         "turn_done" => {
             let turn = val.get("turn").and_then(JsonValue::as_u64).unwrap_or(0);
-            let ms = val.get("elapsed_ms").and_then(JsonValue::as_u64).unwrap_or(0);
+            let ms = val
+                .get("elapsed_ms")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0);
             let tools: Vec<&str> = val
                 .get("tool_calls")
                 .and_then(JsonValue::as_array)
@@ -154,7 +189,10 @@ pub fn format_event_line(raw: &str) -> Option<String> {
                 .unwrap_or_default();
             let err = val.get("error").and_then(JsonValue::as_str);
             if let Some(e) = err {
-                format!("[{clock}] ✗ turn {turn} failed in {:.2}s: {e}", ms as f64 / 1000.0)
+                format!(
+                    "[{clock}] ✗ turn {turn} failed in {:.2}s: {e}",
+                    ms as f64 / 1000.0
+                )
             } else {
                 format!(
                     "[{clock}] ◀ turn {turn} done in {:.2}s [{}]",
@@ -165,11 +203,17 @@ pub fn format_event_line(raw: &str) -> Option<String> {
         }
         "run_done" => {
             let ok = val.get("ok").and_then(JsonValue::as_bool).unwrap_or(false);
-            let ms = val.get("elapsed_ms").and_then(JsonValue::as_u64).unwrap_or(0);
+            let ms = val
+                .get("elapsed_ms")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0);
             if ok {
                 format!("[{clock}] ★ DONE in {:.2}s", ms as f64 / 1000.0)
             } else {
-                let err = val.get("error").and_then(JsonValue::as_str).unwrap_or("FAILED");
+                let err = val
+                    .get("error")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("FAILED");
                 format!("[{clock}] ✗ FAILED in {:.2}s: {err}", ms as f64 / 1000.0)
             }
         }
@@ -257,11 +301,17 @@ mod tests {
 
     #[test]
     fn formats_core_events_cleanly() {
-        let s = format_event_line(r#"{"ts_ms":1700000000000,"event":"turn_start","turn":1,"messages":3}"#).unwrap();
+        let s = format_event_line(
+            r#"{"ts_ms":1700000000000,"event":"turn_start","turn":1,"messages":3}"#,
+        )
+        .unwrap();
         assert!(s.contains("▶ turn 1 (3 msgs)"), "got: {s}");
         let c = format_event_line(r#"{"ts_ms":1700000000000,"event":"check_done","id":"acceptance","exit_code":0,"timed_out":false,"wall_ms":42}"#).unwrap();
         assert!(c.contains("✓ check acceptance PASS (42 ms)"), "got: {c}");
         let d = format_event_line(r#"{"ts_ms":1700000000000,"event":"turn_done","turn":2,"elapsed_ms":3100,"tool_calls":["code_change","code_verify"],"error":null}"#).unwrap();
-        assert!(d.contains("◀ turn 2 done in 3.10s [code_change, code_verify]"), "got: {d}");
+        assert!(
+            d.contains("◀ turn 2 done in 3.10s [code_change, code_verify]"),
+            "got: {d}"
+        );
     }
 }

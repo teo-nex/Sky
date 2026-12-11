@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use crate::json::{parse, JsonValue, MAX_JSON_BYTES};
+use crate::json::{JsonValue, MAX_JSON_BYTES, parse};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
@@ -65,7 +65,8 @@ impl Gate {
     }
 
     pub fn enter(&mut self, line: &str) -> Result<Request, JsonValue> {
-        let elapsed_exhausted = self.duration_secs != 0 && self.start_time.elapsed().as_secs() >= self.duration_secs;
+        let elapsed_exhausted =
+            self.duration_secs != 0 && self.start_time.elapsed().as_secs() >= self.duration_secs;
         let count_exhausted = self.tool_used >= self.tool_limit;
 
         if elapsed_exhausted || count_exhausted {
@@ -142,18 +143,14 @@ fn parse_request(line: &str, parsed_id: Option<&str>) -> Result<Request, JsonVal
             return Err(error_response(parsed_id, "INVALID_REQUEST"));
         }
         match k.as_str() {
-            "id" => {
-                match v {
-                    JsonValue::String(s) => id_val = Some(s),
-                    _ => return Err(error_response(parsed_id, "INVALID_REQUEST")),
-                }
-            }
-            "tool" => {
-                match v {
-                    JsonValue::String(s) => tool_val = Some(s),
-                    _ => return Err(error_response(parsed_id, "INVALID_REQUEST")),
-                }
-            }
+            "id" => match v {
+                JsonValue::String(s) => id_val = Some(s),
+                _ => return Err(error_response(parsed_id, "INVALID_REQUEST")),
+            },
+            "tool" => match v {
+                JsonValue::String(s) => tool_val = Some(s),
+                _ => return Err(error_response(parsed_id, "INVALID_REQUEST")),
+            },
             "arguments" => args_val = Some(v),
             _ => return Err(error_response(parsed_id, "INVALID_REQUEST")),
         }
@@ -204,14 +201,17 @@ fn is_valid_code(code: &str) -> bool {
     if !(1..=48).contains(&count) {
         return false;
     }
-    code.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    code.chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn static_message_for_code(code: &str) -> &'static str {
     match code {
         "BUDGET_EXHAUSTED" => "Budget exhausted",
         "SESSION_TERMINAL" => "Session is terminal",
-        crate::checks::CHECK_EXECUTABLE_MISSING => "The acceptance check executable is missing from the configured image",
+        crate::checks::CHECK_EXECUTABLE_MISSING => {
+            "The acceptance check executable is missing from the configured image"
+        }
         "INVALID_REQUEST" => "Invalid request",
         "INVALID_ARGUMENTS" => "Invalid arguments",
         "INVALID_UTF8" => crate::tool_text::INVALID_UTF8_MESSAGE,
@@ -225,14 +225,21 @@ pub fn error_response(id: Option<&str>, code: &str) -> JsonValue {
     error_response_with_message(id, code, None)
 }
 
-pub(crate) fn error_response_with_message(id: Option<&str>, code: &str, message: Option<&str>) -> JsonValue {
+pub(crate) fn error_response_with_message(
+    id: Option<&str>,
+    code: &str,
+    message: Option<&str>,
+) -> JsonValue {
     let final_id = match id {
         Some(s) if is_valid_id(s) => JsonValue::String(s.to_string()),
         _ => JsonValue::Null,
     };
 
     let (final_code, final_message) = if is_valid_code(code) {
-        (code, message.unwrap_or_else(|| static_message_for_code(code)))
+        (
+            code,
+            message.unwrap_or_else(|| static_message_for_code(code)),
+        )
     } else {
         ("INTERNAL_ERROR", static_message_for_code("INTERNAL_ERROR"))
     };
@@ -240,8 +247,14 @@ pub(crate) fn error_response_with_message(id: Option<&str>, code: &str, message:
     JsonValue::Object(vec![
         ("id".to_string(), final_id),
         ("ok".to_string(), JsonValue::Bool(false)),
-        ("code".to_string(), JsonValue::String(final_code.to_string())),
-        ("message".to_string(), JsonValue::String(final_message.to_string())),
+        (
+            "code".to_string(),
+            JsonValue::String(final_code.to_string()),
+        ),
+        (
+            "message".to_string(),
+            JsonValue::String(final_message.to_string()),
+        ),
     ])
 }
 
@@ -428,7 +441,11 @@ mod tests {
             r#"{"id":"bad","id":"bad","tool":"test","arguments":{}}"#,
         ] {
             let err = gate.enter(line).unwrap_err();
-            assert_eq!(err.get("code").unwrap().as_str(), Some("INVALID_REQUEST"), "{line}");
+            assert_eq!(
+                err.get("code").unwrap().as_str(),
+                Some("INVALID_REQUEST"),
+                "{line}"
+            );
         }
         assert_eq!(gate.used(), 0);
         assert!(!gate.is_terminal());
@@ -437,12 +454,20 @@ mod tests {
         assert!(first.is_ok());
         assert_eq!(gate.used(), 1);
 
-        let second = gate.enter(r#"{"id":"2","tool":"test","arguments":{}}"#).unwrap_err();
-        assert_eq!(second.get("code").unwrap().as_str(), Some("BUDGET_EXHAUSTED"));
+        let second = gate
+            .enter(r#"{"id":"2","tool":"test","arguments":{}}"#)
+            .unwrap_err();
+        assert_eq!(
+            second.get("code").unwrap().as_str(),
+            Some("BUDGET_EXHAUSTED")
+        );
         assert_eq!(gate.used(), 2);
 
         let malformed_after_budget = gate.enter("not json").unwrap_err();
-        assert_eq!(malformed_after_budget.get("code").unwrap().as_str(), Some("BUDGET_EXHAUSTED"));
+        assert_eq!(
+            malformed_after_budget.get("code").unwrap().as_str(),
+            Some("BUDGET_EXHAUSTED")
+        );
         assert_eq!(gate.used(), 2);
     }
 
@@ -452,21 +477,39 @@ mod tests {
         assert_eq!(err.get("id").unwrap().as_str(), Some("req_1"));
         assert_eq!(err.get("ok").unwrap().as_bool(), Some(false));
         assert_eq!(err.get("code").unwrap().as_str(), Some("INVALID_REQUEST"));
-        assert_eq!(err.get("message").unwrap().as_str(), Some("Invalid request"));
+        assert_eq!(
+            err.get("message").unwrap().as_str(),
+            Some("Invalid request")
+        );
 
         // Invalid code falls back to INTERNAL_ERROR
         let err_bad_code = error_response(Some("req_1"), "lowercase_bad");
-        assert_eq!(err_bad_code.get("code").unwrap().as_str(), Some("INTERNAL_ERROR"));
+        assert_eq!(
+            err_bad_code.get("code").unwrap().as_str(),
+            Some("INTERNAL_ERROR")
+        );
 
         // ok_response
-        let ok = ok_response("req_1", vec![("result".to_string(), JsonValue::String("success".to_string()))]);
+        let ok = ok_response(
+            "req_1",
+            vec![(
+                "result".to_string(),
+                JsonValue::String("success".to_string()),
+            )],
+        );
         assert_eq!(ok.get("id").unwrap().as_str(), Some("req_1"));
         assert_eq!(ok.get("ok").unwrap().as_bool(), Some(true));
         assert_eq!(ok.get("result").unwrap().as_str(), Some("success"));
 
         // ok_response rejects reserved id/ok
-        let ok_reserved = ok_response("req_1", vec![("id".to_string(), JsonValue::String("bad".to_string()))]);
-        assert_eq!(ok_reserved.get("code").unwrap().as_str(), Some("INTERNAL_RESPONSE"));
+        let ok_reserved = ok_response(
+            "req_1",
+            vec![("id".to_string(), JsonValue::String("bad".to_string()))],
+        );
+        assert_eq!(
+            ok_reserved.get("code").unwrap().as_str(),
+            Some("INTERNAL_RESPONSE")
+        );
 
         // ok_response rejects duplicates
         let ok_dup = ok_response(
@@ -476,7 +519,10 @@ mod tests {
                 ("a".to_string(), JsonValue::Bool(false)),
             ],
         );
-        assert_eq!(ok_dup.get("code").unwrap().as_str(), Some("INTERNAL_RESPONSE"));
+        assert_eq!(
+            ok_dup.get("code").unwrap().as_str(),
+            Some("INTERNAL_RESPONSE")
+        );
     }
 
     #[test]
@@ -504,7 +550,8 @@ fn ui_valid_id(s: &str) -> bool {
     if s.is_empty() || s.len() > 128 {
         return false;
     }
-    s.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b':'))
+    s.bytes()
+        .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b':'))
 }
 
 fn ui_parse_lexical_u64(s: &str) -> Result<u64, &'static str> {
@@ -566,7 +613,7 @@ fn ui_validate_browser_url(u: &str) -> Result<(), &'static str> {
             return Err("INVALID_ARGUMENTS");
         }
         match p.parse::<u32>() {
-            Ok(v) if (1..=65535).contains(&v) => {},
+            Ok(v) if (1..=65535).contains(&v) => {}
             _ => return Err("INVALID_ARGUMENTS"),
         }
     }
@@ -588,7 +635,10 @@ fn ui_validate_browser_url(u: &str) -> Result<(), &'static str> {
             if bytes.first() == Some(&b'-') || bytes.last() == Some(&b'-') {
                 return Err("INVALID_ARGUMENTS");
             }
-            if !bytes.iter().all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-')) {
+            if !bytes
+                .iter()
+                .all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-'))
+            {
                 return Err("INVALID_ARGUMENTS");
             }
         }
@@ -634,71 +684,99 @@ pub fn dispatch_ui_unavailable(id: &str, browser: bool, args: &JsonValue) -> Jso
         }
         match k.as_str() {
             "host" => {
-                if (key_mask & 1) != 0 { return error_response(Some(id), "INVALID_ARGUMENTS"); }
+                if (key_mask & 1) != 0 {
+                    return error_response(Some(id), "INVALID_ARGUMENTS");
+                }
                 key_mask |= 1;
                 match v {
                     JsonValue::String(s) => {
-                        if s.len() > 128 { return error_response(Some(id), "UI_BOUNDS_EXCEEDED"); }
+                        if s.len() > 128 {
+                            return error_response(Some(id), "UI_BOUNDS_EXCEEDED");
+                        }
                     }
                     _ => return error_response(Some(id), "INVALID_ARGUMENTS"),
                 }
             }
             "surface" => {
-                if (key_mask & 2) != 0 { return error_response(Some(id), "INVALID_ARGUMENTS"); }
+                if (key_mask & 2) != 0 {
+                    return error_response(Some(id), "INVALID_ARGUMENTS");
+                }
                 key_mask |= 2;
                 match v {
                     JsonValue::String(s) => {
-                        if s.len() > 128 { return error_response(Some(id), "UI_BOUNDS_EXCEEDED"); }
+                        if s.len() > 128 {
+                            return error_response(Some(id), "UI_BOUNDS_EXCEEDED");
+                        }
                     }
                     _ => return error_response(Some(id), "INVALID_ARGUMENTS"),
                 }
             }
             "revision" => {
-                if (key_mask & 4) != 0 { return error_response(Some(id), "INVALID_ARGUMENTS"); }
+                if (key_mask & 4) != 0 {
+                    return error_response(Some(id), "INVALID_ARGUMENTS");
+                }
                 key_mask |= 4;
                 match v {
                     JsonValue::Number(s) => {
-                        if s.len() > 20 { return error_response(Some(id), "UI_BOUNDS_EXCEEDED"); }
+                        if s.len() > 20 {
+                            return error_response(Some(id), "UI_BOUNDS_EXCEEDED");
+                        }
                     }
                     _ => return error_response(Some(id), "INVALID_ARGUMENTS"),
                 }
             }
             "ref" => {
-                if (key_mask & 8) != 0 { return error_response(Some(id), "INVALID_ARGUMENTS"); }
+                if (key_mask & 8) != 0 {
+                    return error_response(Some(id), "INVALID_ARGUMENTS");
+                }
                 key_mask |= 8;
                 match v {
                     JsonValue::String(s) => {
-                        if s.len() > 128 { return error_response(Some(id), "UI_BOUNDS_EXCEEDED"); }
+                        if s.len() > 128 {
+                            return error_response(Some(id), "UI_BOUNDS_EXCEEDED");
+                        }
                     }
                     _ => return error_response(Some(id), "INVALID_ARGUMENTS"),
                 }
             }
             "action" => {
-                if (key_mask & 16) != 0 { return error_response(Some(id), "INVALID_ARGUMENTS"); }
+                if (key_mask & 16) != 0 {
+                    return error_response(Some(id), "INVALID_ARGUMENTS");
+                }
                 key_mask |= 16;
                 match v {
                     JsonValue::String(s) => {
-                        if s.len() > 64 { return error_response(Some(id), "UI_BOUNDS_EXCEEDED"); }
+                        if s.len() > 64 {
+                            return error_response(Some(id), "UI_BOUNDS_EXCEEDED");
+                        }
                     }
                     _ => return error_response(Some(id), "INVALID_ARGUMENTS"),
                 }
             }
             "destination" => {
-                if (key_mask & 32) != 0 { return error_response(Some(id), "INVALID_ARGUMENTS"); }
+                if (key_mask & 32) != 0 {
+                    return error_response(Some(id), "INVALID_ARGUMENTS");
+                }
                 key_mask |= 32;
                 match v {
                     JsonValue::String(s) => {
-                        if s.len() > 2048 { return error_response(Some(id), "UI_BOUNDS_EXCEEDED"); }
+                        if s.len() > 2048 {
+                            return error_response(Some(id), "UI_BOUNDS_EXCEEDED");
+                        }
                     }
                     _ => return error_response(Some(id), "INVALID_ARGUMENTS"),
                 }
             }
             "value" => {
-                if (key_mask & 64) != 0 { return error_response(Some(id), "INVALID_ARGUMENTS"); }
+                if (key_mask & 64) != 0 {
+                    return error_response(Some(id), "INVALID_ARGUMENTS");
+                }
                 key_mask |= 64;
                 match v {
                     JsonValue::String(s) => {
-                        if s.len() > 4096 { return error_response(Some(id), "UI_BOUNDS_EXCEEDED"); }
+                        if s.len() > 4096 {
+                            return error_response(Some(id), "UI_BOUNDS_EXCEEDED");
+                        }
                     }
                     _ => return error_response(Some(id), "INVALID_ARGUMENTS"),
                 }
@@ -721,13 +799,48 @@ pub fn dispatch_ui_unavailable(id: &str, browser: bool, args: &JsonValue) -> Jso
 
     for (k, v) in pairs {
         match k.as_str() {
-            "host" => host = match v { JsonValue::String(s) => s.as_str(), _ => unreachable!() },
-            "surface" => surface = match v { JsonValue::String(s) => s.as_str(), _ => unreachable!() },
-            "revision" => rev_str = match v { JsonValue::Number(s) => s.as_str(), _ => unreachable!() },
-            "ref" => reference = match v { JsonValue::String(s) => s.as_str(), _ => unreachable!() },
-            "action" => action = match v { JsonValue::String(s) => s.as_str(), _ => unreachable!() },
-            "destination" => destination = match v { JsonValue::String(s) => s.as_str(), _ => unreachable!() },
-            "value" => value = Some(match v { JsonValue::String(s) => s.as_str(), _ => unreachable!() }),
+            "host" => {
+                host = match v {
+                    JsonValue::String(s) => s.as_str(),
+                    _ => unreachable!(),
+                }
+            }
+            "surface" => {
+                surface = match v {
+                    JsonValue::String(s) => s.as_str(),
+                    _ => unreachable!(),
+                }
+            }
+            "revision" => {
+                rev_str = match v {
+                    JsonValue::Number(s) => s.as_str(),
+                    _ => unreachable!(),
+                }
+            }
+            "ref" => {
+                reference = match v {
+                    JsonValue::String(s) => s.as_str(),
+                    _ => unreachable!(),
+                }
+            }
+            "action" => {
+                action = match v {
+                    JsonValue::String(s) => s.as_str(),
+                    _ => unreachable!(),
+                }
+            }
+            "destination" => {
+                destination = match v {
+                    JsonValue::String(s) => s.as_str(),
+                    _ => unreachable!(),
+                }
+            }
+            "value" => {
+                value = Some(match v {
+                    JsonValue::String(s) => s.as_str(),
+                    _ => unreachable!(),
+                })
+            }
             _ => unreachable!(),
         }
     }
@@ -745,7 +858,7 @@ pub fn dispatch_ui_unavailable(id: &str, browser: bool, args: &JsonValue) -> Jso
         }
     } else if action == "set_value" {
         match value {
-            Some(v) if !v.is_empty() => {},
+            Some(v) if !v.is_empty() => {}
             _ => return error_response(Some(id), "INVALID_ARGUMENTS"),
         }
     } else {

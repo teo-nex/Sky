@@ -46,11 +46,8 @@ impl ApplyReceipt {
     }
 
     pub fn to_json_value(&self) -> JsonValue {
-        let acceptance_json: Vec<JsonValue> = self
-            .acceptance
-            .iter()
-            .map(|r| r.to_json_value())
-            .collect();
+        let acceptance_json: Vec<JsonValue> =
+            self.acceptance.iter().map(|r| r.to_json_value()).collect();
 
         let applied_json: Vec<JsonValue> = self
             .applied_paths
@@ -89,7 +86,10 @@ impl ApplyReceipt {
                 JsonValue::String("operator-apply".to_string()),
             ),
             ("status".to_string(), JsonValue::String(self.status.clone())),
-            ("acceptance_mode".to_string(), JsonValue::String(self.acceptance_mode.to_string())),
+            (
+                "acceptance_mode".to_string(),
+                JsonValue::String(self.acceptance_mode.to_string()),
+            ),
             (
                 "rollback".to_string(),
                 JsonValue::String(self.rollback.clone()),
@@ -208,9 +208,6 @@ impl Approval {
     }
 }
 
-
-
-
 impl Approval {
     pub(crate) fn apply_native_until(
         &mut self,
@@ -286,9 +283,16 @@ impl Approval {
             package_digest,
             review_digest,
             acceptance: fresh_receipts,
-            acceptance_mode: if review.receipt().get("verification_origin").and_then(JsonValue::as_str) == Some("model-code-verify") {
+            acceptance_mode: if review
+                .receipt()
+                .get("verification_origin")
+                .and_then(JsonValue::as_str)
+                == Some("model-code-verify")
+            {
                 "verified-model-snapshot"
-            } else { "verified-review-snapshot" },
+            } else {
+                "verified-review-snapshot"
+            },
             applied_paths: outcome.applied_paths().to_vec(),
             compensated_paths: outcome.compensated_paths().to_vec(),
             indeterminate_paths: outcome.indeterminate_paths().to_vec(),

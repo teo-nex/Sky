@@ -102,8 +102,14 @@ impl Bridge {
         {
             return Err("Invalid provider credential".into());
         }
-        let session = (provider == "opencode-go").then(open_code_session).flatten();
-        Self::listen(Upstream::Remote(upstream, secret, session), model, TURN_TIMEOUT)
+        let session = (provider == "opencode-go")
+            .then(open_code_session)
+            .flatten();
+        Self::listen(
+            Upstream::Remote(upstream, secret, session),
+            model,
+            TURN_TIMEOUT,
+        )
     }
 
     fn listen(upstream: Upstream, model: &str, budget: Duration) -> Result<Self, String> {
@@ -128,7 +134,17 @@ impl Bridge {
         let server_trace = Arc::clone(&trace);
         let thread = std::thread::Builder::new()
             .name("sky-provider-bridge".into())
-            .spawn(move || serve(listener, &bearer, &model, upstream, budget, flag, server_trace))
+            .spawn(move || {
+                serve(
+                    listener,
+                    &bearer,
+                    &model,
+                    upstream,
+                    budget,
+                    flag,
+                    server_trace,
+                )
+            })
             .map_err(|_| "Cannot start provider bridge")?;
         Ok(Self {
             url: format!("http://127.0.0.1:{port}/v1"),
@@ -180,7 +196,15 @@ fn serve(
         let model = model.clone();
         let trace = Arc::clone(&trace);
         std::thread::spawn(move || {
-            serve_connection(socket, &bearer, &model, &upstream, budget, &shared, trace.get().map(PathBuf::as_path));
+            serve_connection(
+                socket,
+                &bearer,
+                &model,
+                &upstream,
+                budget,
+                &shared,
+                trace.get().map(PathBuf::as_path),
+            );
         });
     }
 }
@@ -253,7 +277,10 @@ fn serve_connection(
             };
             match result {
                 Ok((status, wire)) => {
-                    let header = format!("HTTP/1.1 {status} Response\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", wire.len());
+                    let header = format!(
+                        "HTTP/1.1 {status} Response\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                        wire.len()
+                    );
                     let _ = socket
                         .write_all(header.as_bytes())
                         .and_then(|_| socket.write_all(&wire));
@@ -279,7 +306,10 @@ fn serve_connection(
             }
             match relay.request(body) {
                 Ok((status, wire)) => {
-                    let header = format!("HTTP/1.1 {status} Response\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", wire.len());
+                    let header = format!(
+                        "HTTP/1.1 {status} Response\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                        wire.len()
+                    );
                     let _ = socket
                         .write_all(header.as_bytes())
                         .and_then(|_| socket.write_all(&wire));
@@ -348,7 +378,9 @@ fn read_request(
     {
         return Err(400);
     }
-    if strip_reasoning && request.get("reasoning_effort").and_then(JsonValue::as_str) == Some("none") {
+    if strip_reasoning
+        && request.get("reasoning_effort").and_then(JsonValue::as_str) == Some("none")
+    {
         let JsonValue::Object(mut fields) = request else {
             return Err(400);
         };
@@ -359,7 +391,8 @@ fn read_request(
 }
 
 fn reject(socket: &mut TcpStream, code: u16) {
-    let headers = format!("HTTP/1.1 {code} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let headers =
+        format!("HTTP/1.1 {code} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     let _ = socket.write_all(headers.as_bytes());
 }
 
@@ -392,7 +425,9 @@ struct JsonEscapeDecoder {
 
 impl JsonEscapeDecoder {
     fn new() -> Self {
-        JsonEscapeDecoder { state: EscapeState::Normal }
+        JsonEscapeDecoder {
+            state: EscapeState::Normal,
+        }
     }
 
     fn feed(&mut self, input: &[u8]) -> Vec<u8> {
@@ -419,7 +454,10 @@ impl JsonEscapeDecoder {
                         b'r' => out.push(b'\r'),
                         b't' => out.push(b'\t'),
                         b'u' => {
-                            self.state = EscapeState::Unicode { value: 0, remaining: 4 };
+                            self.state = EscapeState::Unicode {
+                                value: 0,
+                                remaining: 4,
+                            };
                         }
                         _ => {
                             out.push(b'\\');
@@ -427,7 +465,10 @@ impl JsonEscapeDecoder {
                         }
                     }
                 }
-                EscapeState::Unicode { mut value, mut remaining } => {
+                EscapeState::Unicode {
+                    mut value,
+                    mut remaining,
+                } => {
                     let digit = match byte {
                         b'0'..=b'9' => Some((byte - b'0') as u32),
                         b'a'..=b'f' => Some((byte - b'a' + 10) as u32),
@@ -574,7 +615,9 @@ impl<'a> SseSecretScanner<'a> {
             }
             if self.previous_cr {
                 self.previous_cr = false;
-                if byte == b'\n' { continue; }
+                if byte == b'\n' {
+                    continue;
+                }
             }
             if matches!(byte, b'\r' | b'\n') {
                 self.previous_cr = byte == b'\r';
@@ -619,7 +662,11 @@ impl<'a> SseSecretScanner<'a> {
         Ok(())
     }
 
-    fn scan_segment(&mut self, bytes: &[u8], finalize: bool) -> Result<BTreeMap<StreamId, usize>, ()> {
+    fn scan_segment(
+        &mut self,
+        bytes: &[u8],
+        finalize: bool,
+    ) -> Result<BTreeMap<StreamId, usize>, ()> {
         // A complete segment ends at the first blank SSE line, so it can
         // contain at most one dispatch. Feeding complete segments to one
         // persistent decoder preserves the worker's BOM, line-ending, data
@@ -913,8 +960,14 @@ mod tests {
         assert_eq!(url.path, "/team/v1/chat/completions");
         // A missing credential is checked after parsing the actual worker route.
         assert_eq!(
-            Bridge::start(base, "fixture", "SKY_TEST_ABSENT_NESTED_ROUTE_KEY", "custom")
-                .err().unwrap(),
+            Bridge::start(
+                base,
+                "fixture",
+                "SKY_TEST_ABSENT_NESTED_ROUTE_KEY",
+                "custom"
+            )
+            .err()
+            .unwrap(),
             "Missing provider credential"
         );
     }
@@ -923,9 +976,7 @@ mod tests {
     fn session_header_is_sent_only_for_opencode_go() {
         let plain = request_headers(KEY, None);
         assert!(
-            !plain
-                .iter()
-                .any(|(name, _)| name == "x-opencode-session"),
+            !plain.iter().any(|(name, _)| name == "x-opencode-session"),
             "custom providers must not see the OpenCode Go header"
         );
         let go = request_headers(KEY, Some("conv-1"));
@@ -933,7 +984,10 @@ mod tests {
             go.iter()
                 .any(|(name, value)| name == "x-opencode-session" && value == "conv-1")
         );
-        assert!(go.iter().any(|(name, value)| name == "user-agent" && value.starts_with("sky-rs/")));
+        assert!(
+            go.iter()
+                .any(|(name, value)| name == "user-agent" && value.starts_with("sky-rs/"))
+        );
     }
 
     #[test]
@@ -963,9 +1017,19 @@ mod tests {
     #[test]
     fn scanner_handles_all_sse_terminators_across_chunks() {
         for separator in ["\r", "\n", "\r\n"] {
-            let wire = format!("data: {{\"choices\":[]}}{separator}{separator}data: [DONE]{separator}{separator}");
-            for chunk_size in [1,2,7,wire.len()] {
-                assert_eq!(collect_scanner_output(&mut SseSecretScanner::new(KEY),wire.as_bytes(),chunk_size).unwrap(), wire.as_bytes());
+            let wire = format!(
+                "data: {{\"choices\":[]}}{separator}{separator}data: [DONE]{separator}{separator}"
+            );
+            for chunk_size in [1, 2, 7, wire.len()] {
+                assert_eq!(
+                    collect_scanner_output(
+                        &mut SseSecretScanner::new(KEY),
+                        wire.as_bytes(),
+                        chunk_size
+                    )
+                    .unwrap(),
+                    wire.as_bytes()
+                );
             }
         }
     }
@@ -997,7 +1061,11 @@ mod tests {
         let event = br#"data: {"choices":[{"index":0,"delta":{"content":"sk-live-SECRE\u0054123456789"},"finish_reason":"stop"}]}
 
 "#;
-        assert!(!event.windows(KEY.len()).any(|window| window == KEY.as_bytes()));
+        assert!(
+            !event
+                .windows(KEY.len())
+                .any(|window| window == KEY.as_bytes())
+        );
         let mut scanner = SseSecretScanner::new(KEY);
         assert!(scanner.push(event).is_err());
     }
@@ -1007,7 +1075,8 @@ mod tests {
         let first = br#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"benign "},"finish_reason":null}]}
 
 "#;
-        let second = br#"data: {"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}
+        let second =
+            br#"data: {"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}
 
 "#;
         let done = b"data: [DONE]\n\n";
@@ -1062,20 +1131,37 @@ mod tests {
 
     #[test]
     fn accepted_peer_waits_for_fragmented_http_headers() {
-        use std::{io::{Read, Write}, net::{TcpListener, TcpStream}, sync::Mutex, thread, time::Duration};
+        use std::{
+            io::{Read, Write},
+            net::{TcpListener, TcpStream},
+            sync::Mutex,
+            thread,
+            time::Duration,
+        };
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let mut client = TcpStream::connect(address).unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        client.write_all(b"POST /v1/chat/completions HTTP/1.1\r\n").unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client
+            .write_all(b"POST /v1/chat/completions HTTP/1.1\r\n")
+            .unwrap();
         let (peer, _) = listener.accept().unwrap();
         // Reproduce BSD inheritance on all test platforms.
         peer.set_nonblocking(true).unwrap();
         let serving = thread::spawn(move || {
             let state = Mutex::new((Default::default(), 0));
-            super::serve_connection(peer, "Bearer fixture", "fixture", &super::Upstream::ChatGpt(
-                std::path::PathBuf::new()), Duration::from_secs(5), &state, None);
+            super::serve_connection(
+                peer,
+                "Bearer fixture",
+                "fixture",
+                &super::Upstream::ChatGpt(std::path::PathBuf::new()),
+                Duration::from_secs(5),
+                &state,
+                None,
+            );
         });
         thread::sleep(Duration::from_millis(50));
         client.write_all(b"Content-Length: 2\r\n\r\n{}").unwrap();
@@ -1101,7 +1187,8 @@ mod tests {
         );
         let call = r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#;
         let wire = format!("data: {metadata}\n\ndata: {call}\n\ndata: [DONE]\n\n");
-        let forwarded = collect_scanner_output(&mut SseSecretScanner::new(KEY), wire.as_bytes(), 8192).unwrap();
+        let forwarded =
+            collect_scanner_output(&mut SseSecretScanner::new(KEY), wire.as_bytes(), 8192).unwrap();
         assert_eq!(forwarded.len(), wire.len());
         assert!(forwarded == wire.as_bytes());
         let mut decoder = sky::sse::Decoder::model_stream();
@@ -1140,7 +1227,10 @@ mod tests {
     fn error_control_payloads_keep_their_worker_semantics() {
         let opaque = b"event: error\ndata: provider exploded\n\n";
         let mut scanner = SseSecretScanner::new(KEY);
-        assert_eq!(collect_scanner_output(&mut scanner, opaque, 5), Ok(opaque.to_vec()));
+        assert_eq!(
+            collect_scanner_output(&mut scanner, opaque, 5),
+            Ok(opaque.to_vec())
+        );
 
         let escaped_json = br#"event: error
 data: {"message":"sk-live-SECRE\u0054123456789"}
@@ -1164,7 +1254,8 @@ data: {"message":"sk-live-SECRE\u0054123456789"}
         invalid_utf8.extend_from_slice(b"\"}\n\n");
         let invalid_json = br#"data: {"x":"oops"
 
-"#.to_vec();
+"#
+        .to_vec();
         for wire in [invalid_utf8, invalid_json] {
             let mut scanner = SseSecretScanner::new(KEY);
             assert!(scanner.push(&wire).is_err());

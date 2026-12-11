@@ -9,7 +9,10 @@ impl Root {
 }
 
 pub(crate) fn copy_selected(
-    _source: &Root, _destination: &Root, _path: &str, _expected: &FileSnapshot,
+    _source: &Root,
+    _destination: &Root,
+    _path: &str,
+    _expected: &FileSnapshot,
 ) -> Result<FileSnapshot, String> {
     Err("UNSUPPORTED_PLATFORM".into())
 }

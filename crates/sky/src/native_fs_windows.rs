@@ -78,7 +78,11 @@ unsafe extern "system" {
         ea_len: u32,
     ) -> i32;
     fn NtSetInformationFile(
-        file: Handle, status: *mut IoStatus, information: *mut c_void, length: u32, class: u32,
+        file: Handle,
+        status: *mut IoStatus,
+        information: *mut c_void,
+        length: u32,
+        class: u32,
     ) -> i32;
     fn RtlNtStatusToDosError(status: i32) -> u32;
 }
@@ -322,27 +326,50 @@ fn publish_staged(file: &File, leaf: &str) -> Result<(), String> {
     segment(leaf)?;
     // A validated component is at most 255 UTF-8 bytes and fits this UTF-16 buffer.
     // With RootDirectory null the native one-component name is relative to the open file.
-    let mut rename = Rename { flags: 0, root: null_mut(), length: 0, name: [0; 260] };
+    let mut rename = Rename {
+        flags: 0,
+        root: null_mut(),
+        length: 0,
+        name: [0; 260],
+    };
     for (out, unit) in rename.name.iter_mut().zip(leaf.encode_utf16()) {
         *out = unit;
         rename.length += 2;
     }
-    let mut ios = IoStatus { status: 0, information: 0 };
+    let mut ios = IoStatus {
+        status: 0,
+        information: 0,
+    };
     let status = unsafe {
-        NtSetInformationFile(file.as_raw_handle(), &mut ios, (&mut rename as *mut Rename).cast(),
-            std::mem::size_of::<Rename>() as u32, 10) // FileRenameInformation
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &mut ios,
+            (&mut rename as *mut Rename).cast(),
+            std::mem::size_of::<Rename>() as u32,
+            10,
+        ) // FileRenameInformation
     };
     if status < 0 {
         let code = unsafe { RtlNtStatusToDosError(status) };
-        return Err(format!("Cannot publish staged file: {}", std::io::Error::from_raw_os_error(code as i32)));
+        return Err(format!(
+            "Cannot publish staged file: {}",
+            std::io::Error::from_raw_os_error(code as i32)
+        ));
     }
     Ok(())
 }
 
 fn delete_on_close(file: &File) -> Result<(), String> {
     let disposition = 1u8;
-    if unsafe { SetFileInformationByHandle(file.as_raw_handle(), 4,
-        (&disposition as *const u8).cast(), 1) } == 0 {
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            4,
+            (&disposition as *const u8).cast(),
+            1,
+        )
+    } == 0
+    {
         return Err(last_error());
     }
     Ok(())
@@ -758,7 +785,11 @@ impl Root {
     }
 
     fn create_with_writer(
-        &self, path: &str, bytes: &[u8], mode: u32, mutation: bool,
+        &self,
+        path: &str,
+        bytes: &[u8],
+        mode: u32,
+        mutation: bool,
         write: impl FnOnce(&mut File) -> std::io::Result<()>,
     ) -> Result<FileSnapshot, String> {
         if bytes.len() > MAX_BYTES || ![0o400, 0o444, 0o600, 0o644].contains(&mode) {
@@ -809,11 +840,15 @@ impl Root {
         })();
         if let Err(error) = &result {
             let cleanup = (|| {
-                if readonly { set_readonly(&file, false)?; }
+                if readonly {
+                    set_readonly(&file, false)?;
+                }
                 delete_on_close(&file)
             })();
             if let Err(cleanup) = cleanup {
-                return Err(format!("{error}; could not remove stage '{stage}': {cleanup}"));
+                return Err(format!(
+                    "{error}; could not remove stage '{stage}': {cleanup}"
+                ));
             }
         }
         result
@@ -923,12 +958,16 @@ impl Root {
         Ok(visible)
     }
     fn require_workspace_mutation(&self) -> Result<(), String> {
-        let exe=std::env::current_exe().map_err(|_| "BETA_EXECUTABLE_PATH")?;
-        let base=exe.parent().and_then(|p|p.parent()).ok_or("BETA_INSTALL_PATH")?;
-        let text=base.to_str().ok_or("BETA_INSTALL_PATH")?;
-        let base=std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text));
+        let exe = std::env::current_exe().map_err(|_| "BETA_EXECUTABLE_PATH")?;
+        let base = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .ok_or("BETA_INSTALL_PATH")?;
+        let text = base.to_str().ok_or("BETA_INSTALL_PATH")?;
+        let base = std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text));
         if self.path.file_name().and_then(|s| s.to_str()) != Some("workspace")
-            || !self.path.starts_with(base.join("runs")) {
+            || !self.path.starts_with(base.join("runs"))
+        {
             return Err("WINDOWS_SOURCE_APPLY_UNSUPPORTED".into());
         }
         self.verify_private_acl()
@@ -1046,7 +1085,6 @@ impl IdentitySnapshot {
     }
 }
 
-
 #[cfg(test)]
 mod create_tests {
     use super::*;
@@ -1054,14 +1092,17 @@ mod create_tests {
     #[test]
     fn partial_stage_write_leaves_destination_available_for_retry() {
         let base = std::env::var_os("SKY_WINDOWS_NATIVE_TEST_ROOT")
-            .map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
         let path = base.join(format!("sky-create-failure-{}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
         let root = Root::open(&path).unwrap();
-        let error = root.create_with_writer("result.txt", b"complete", 0o600, true, |file| {
-            file.write_all(b"part")?;
-            Err(std::io::Error::other("simulated write failure"))
-        }).unwrap_err();
+        let error = root
+            .create_with_writer("result.txt", b"complete", 0o600, true, |file| {
+                file.write_all(b"part")?;
+                Err(std::io::Error::other("simulated write failure"))
+            })
+            .unwrap_err();
         assert!(error.contains("simulated write failure"));
         assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
         let complete = root.create("result.txt", b"complete", 0o600).unwrap();

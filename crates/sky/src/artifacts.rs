@@ -100,7 +100,9 @@ impl Package {
             if let Some(ref after_snap) = ch.after {
                 let leaf_name = format!("change-{:04}.bin", next_change_idx);
                 next_change_idx += 1;
-                let snap = prepared.artifacts.create(&leaf_name, &after_snap.bytes, 0o400)?;
+                let snap = prepared
+                    .artifacts
+                    .create(&leaf_name, &after_snap.bytes, 0o400)?;
                 ch.artifact = Some(leaf_name);
                 ch.artifact_snapshot = Some(snap);
             } else {
@@ -149,15 +151,34 @@ impl Package {
             ]));
         }
 
-        let manifest_receipts: Vec<JsonValue> = receipts.iter().map(|r| r.to_json_value()).collect();
+        let manifest_receipts: Vec<JsonValue> =
+            receipts.iter().map(|r| r.to_json_value()).collect();
 
         let manifest_val = JsonValue::Object(vec![
-            ("schema_version".to_string(), JsonValue::Number("1".to_string())),
-            ("status".to_string(), JsonValue::String("verified".to_string())),
-            ("capability".to_string(), JsonValue::String(crate::checks::LOCAL_CHECK_CAPABILITY.to_string())),
-            ("contract_digest".to_string(), JsonValue::String(authority.digest.clone())),
-            ("operator_sha256".to_string(), JsonValue::String(authority.operator_sha256.clone())),
-            ("revision".to_string(), JsonValue::String(post_checks_capture.revision.clone())),
+            (
+                "schema_version".to_string(),
+                JsonValue::Number("1".to_string()),
+            ),
+            (
+                "status".to_string(),
+                JsonValue::String("verified".to_string()),
+            ),
+            (
+                "capability".to_string(),
+                JsonValue::String(crate::checks::LOCAL_CHECK_CAPABILITY.to_string()),
+            ),
+            (
+                "contract_digest".to_string(),
+                JsonValue::String(authority.digest.clone()),
+            ),
+            (
+                "operator_sha256".to_string(),
+                JsonValue::String(authority.operator_sha256.clone()),
+            ),
+            (
+                "revision".to_string(),
+                JsonValue::String(post_checks_capture.revision.clone()),
+            ),
             ("changes".to_string(), JsonValue::Array(manifest_changes)),
             ("checks".to_string(), JsonValue::Array(manifest_receipts)),
         ]);
@@ -168,7 +189,10 @@ impl Package {
         }
 
         let manifest_digest = sha256::hex(&manifest_bytes);
-        let manifest_snapshot = prepared.artifacts.create("manifest.json", &manifest_bytes, 0o400)?;
+        let manifest_snapshot =
+            prepared
+                .artifacts
+                .create("manifest.json", &manifest_bytes, 0o400)?;
 
         let pkg = Package {
             revision: post_checks_capture.revision,
@@ -216,7 +240,9 @@ impl Package {
         }
 
         if self.changes.len() != curr_capture.changes.len() {
-            return Err("package changes count does not match current capture changes count".to_string());
+            return Err(
+                "package changes count does not match current capture changes count".to_string(),
+            );
         }
 
         for (held_ch, curr_ch) in self.changes.iter().zip(curr_capture.changes.iter()) {
@@ -256,7 +282,9 @@ impl Package {
         }
         let canonical_bytes = json::stringify(&self.manifest).into_bytes();
         if manifest_read.bytes != canonical_bytes {
-            return Err("manifest read bytes do not match canonical held manifest bytes".to_string());
+            return Err(
+                "manifest read bytes do not match canonical held manifest bytes".to_string(),
+            );
         }
         if manifest_read.sha256 != self.digest {
             return Err("manifest read sha256 does not match held package digest".to_string());
@@ -281,10 +309,7 @@ impl Package {
                         ));
                     }
                     if (art_read.mode & 0o777) != 0o400 {
-                        return Err(format!(
-                            "artifact leaf '{}' mode is not 0400",
-                            leaf_name
-                        ));
+                        return Err(format!("artifact leaf '{}' mode is not 0400", leaf_name));
                     }
                     if art_read.bytes != after_snap.bytes || art_read.sha256 != after_snap.sha256 {
                         return Err(format!(
@@ -314,8 +339,6 @@ impl Package {
         Ok(())
     }
 }
-
-
 
 impl Package {
     pub(crate) fn capture_native(
@@ -368,7 +391,9 @@ impl Package {
             if let Some(ref after_snap) = ch.after {
                 let leaf_name = format!("change-{:04}.bin", next_change_idx);
                 next_change_idx += 1;
-                let snap = prepared.artifacts.create(&leaf_name, &after_snap.bytes, 0o400)?;
+                let snap = prepared
+                    .artifacts
+                    .create(&leaf_name, &after_snap.bytes, 0o400)?;
                 ch.artifact = Some(leaf_name);
                 ch.artifact_snapshot = Some(snap);
             } else {
@@ -417,16 +442,38 @@ impl Package {
             ]));
         }
 
-        let manifest_receipts: Vec<JsonValue> = receipts.iter().map(|r| r.to_json_value()).collect();
+        let manifest_receipts: Vec<JsonValue> =
+            receipts.iter().map(|r| r.to_json_value()).collect();
 
         let manifest_val = JsonValue::Object(vec![
-            ("schema_version".to_string(), JsonValue::Number("1".to_string())),
-            ("status".to_string(), JsonValue::String("captured".to_string())),
-            ("verification".to_string(), JsonValue::String("pending-independent-review".to_string())),
-            ("capability".to_string(), JsonValue::String("native-rootless-oci".to_string())),
-            ("contract_digest".to_string(), JsonValue::String(authority.digest.clone())),
-            ("operator_sha256".to_string(), JsonValue::String(authority.operator_sha256.clone())),
-            ("revision".to_string(), JsonValue::String(post_checks_capture.revision.clone())),
+            (
+                "schema_version".to_string(),
+                JsonValue::Number("1".to_string()),
+            ),
+            (
+                "status".to_string(),
+                JsonValue::String("captured".to_string()),
+            ),
+            (
+                "verification".to_string(),
+                JsonValue::String("pending-independent-review".to_string()),
+            ),
+            (
+                "capability".to_string(),
+                JsonValue::String("native-rootless-oci".to_string()),
+            ),
+            (
+                "contract_digest".to_string(),
+                JsonValue::String(authority.digest.clone()),
+            ),
+            (
+                "operator_sha256".to_string(),
+                JsonValue::String(authority.operator_sha256.clone()),
+            ),
+            (
+                "revision".to_string(),
+                JsonValue::String(post_checks_capture.revision.clone()),
+            ),
             ("changes".to_string(), JsonValue::Array(manifest_changes)),
             ("checks".to_string(), JsonValue::Array(manifest_receipts)),
         ]);
@@ -437,7 +484,10 @@ impl Package {
         }
 
         let manifest_digest = sha256::hex(&manifest_bytes);
-        let manifest_snapshot = prepared.artifacts.create("manifest.json", &manifest_bytes, 0o400)?;
+        let manifest_snapshot =
+            prepared
+                .artifacts
+                .create("manifest.json", &manifest_bytes, 0o400)?;
 
         let pkg = Package {
             revision: post_checks_capture.revision,

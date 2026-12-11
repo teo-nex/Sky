@@ -7,7 +7,13 @@ use crate::sealed::{self, Draft, Policy};
 
 const INVALID_PLAN: &str = "INVALID_PLAN";
 
-fn check_string_scalar_count(s: &str, byte_min: usize, byte_max: usize, nonblank: bool, scalar_max: usize) -> Result<(), &'static str> {
+fn check_string_scalar_count(
+    s: &str,
+    byte_min: usize,
+    byte_max: usize,
+    nonblank: bool,
+    scalar_max: usize,
+) -> Result<(), &'static str> {
     let blen = s.len();
     if blen < byte_min || blen > byte_max {
         return Err(INVALID_PLAN);
@@ -31,7 +37,11 @@ fn check_string_raw(s: &str, byte_min: usize, byte_max: usize) -> Result<(), &'s
 }
 
 fn admit_policy(policy: &Policy) -> Result<(), &'static str> {
-    if policy.read.len() > 2048 || policy.write.len() > 256 || policy.checks.len() > 32 || policy.commands.len() > 32 {
+    if policy.read.len() > 2048
+        || policy.write.len() > 256
+        || policy.checks.len() > 32
+        || policy.commands.len() > 32
+    {
         return Err(INVALID_PLAN);
     }
 
@@ -50,13 +60,18 @@ fn admit_policy(policy: &Policy) -> Result<(), &'static str> {
         check_string_raw(row.cwd.as_str(), 1, 240)?;
     }
 
-    if policy.budgets.model_calls != 0 && (policy.budgets.model_calls < 1 || policy.budgets.model_calls > 40) {
+    if policy.budgets.model_calls != 0
+        && (policy.budgets.model_calls < 1 || policy.budgets.model_calls > 40)
+    {
         return Err(INVALID_PLAN);
     }
-    if policy.budgets.tool_calls != u64::MAX && (policy.budgets.tool_calls < 1 || policy.budgets.tool_calls > 256) {
+    if policy.budgets.tool_calls != u64::MAX
+        && (policy.budgets.tool_calls < 1 || policy.budgets.tool_calls > 256)
+    {
         return Err(INVALID_PLAN);
     }
-    if policy.budgets.seconds != 0 && (policy.budgets.seconds < 1 || policy.budgets.seconds > 1800) {
+    if policy.budgets.seconds != 0 && (policy.budgets.seconds < 1 || policy.budgets.seconds > 1800)
+    {
         return Err(INVALID_PLAN);
     }
     if !(1..=sealed::MAX_CONTEXT_BUDGET).contains(&policy.budgets.context_chars) {
@@ -88,13 +103,15 @@ fn admit_policy(policy: &Policy) -> Result<(), &'static str> {
     for row in &policy.checks {
         sealed::validate_id_syntax(row.id.as_str()).map_err(|_| INVALID_PLAN)?;
         if row.cwd != "." {
-            crate::contract::validate_path_syntax(row.cwd.as_str(), false).map_err(|_| INVALID_PLAN)?;
+            crate::contract::validate_path_syntax(row.cwd.as_str(), false)
+                .map_err(|_| INVALID_PLAN)?;
         }
     }
     for row in &policy.commands {
         sealed::validate_id_syntax(row.id.as_str()).map_err(|_| INVALID_PLAN)?;
         if row.cwd != "." {
-            crate::contract::validate_path_syntax(row.cwd.as_str(), false).map_err(|_| INVALID_PLAN)?;
+            crate::contract::validate_path_syntax(row.cwd.as_str(), false)
+                .map_err(|_| INVALID_PLAN)?;
         }
     }
 
@@ -134,7 +151,10 @@ fn check_no_duplicate_keys(entries: &[(String, JsonValue)]) -> Result<(), &'stat
     Ok(())
 }
 
-fn find_field<'a>(entries: &'a [(String, JsonValue)], key: &str) -> Result<&'a JsonValue, &'static str> {
+fn find_field<'a>(
+    entries: &'a [(String, JsonValue)],
+    key: &str,
+) -> Result<&'a JsonValue, &'static str> {
     for entry in entries {
         if entry.0 == key {
             return Ok(&entry.1);
@@ -293,17 +313,33 @@ pub fn validate(text: &str, policy: &Policy) -> Result<JsonValue, &'static str> 
         let _ = find_field(budgets_obj.as_slice(), "context_chars")?;
 
         let serialized_draft = json::stringify(draft_val);
-        let parsed_draft: Draft = sealed::parse_draft(serialized_draft.as_str()).map_err(|_| INVALID_PLAN)?;
+        let parsed_draft: Draft =
+            sealed::parse_draft(serialized_draft.as_str()).map_err(|_| INVALID_PLAN)?;
         sealed::validate_draft_authority(&parsed_draft, policy).map_err(|_| INVALID_PLAN)?;
 
         let mut out = Vec::with_capacity(7);
         out.push(("status".to_string(), JsonValue::String("ready".to_string())));
         out.push(("advisory_only".to_string(), JsonValue::Bool(true)));
-        out.push(("task_id".to_string(), JsonValue::String(task_id_str.to_string())));
-        out.push(("input_count".to_string(), JsonValue::Number(inputs_arr.len().to_string())));
-        out.push(("write_count".to_string(), JsonValue::Number(write_arr.len().to_string())));
-        out.push(("check_count".to_string(), JsonValue::Number(checks_arr.len().to_string())));
-        out.push(("command_count".to_string(), JsonValue::Number(commands_arr.len().to_string())));
+        out.push((
+            "task_id".to_string(),
+            JsonValue::String(task_id_str.to_string()),
+        ));
+        out.push((
+            "input_count".to_string(),
+            JsonValue::Number(inputs_arr.len().to_string()),
+        ));
+        out.push((
+            "write_count".to_string(),
+            JsonValue::Number(write_arr.len().to_string()),
+        ));
+        out.push((
+            "check_count".to_string(),
+            JsonValue::Number(checks_arr.len().to_string()),
+        ));
+        out.push((
+            "command_count".to_string(),
+            JsonValue::Number(commands_arr.len().to_string()),
+        ));
 
         Ok(JsonValue::Object(out))
     } else if status_str == "needs_context" {
@@ -353,7 +389,10 @@ pub fn validate(text: &str, policy: &Policy) -> Result<JsonValue, &'static str> 
         }
 
         let mut out = Vec::with_capacity(3);
-        out.push(("status".to_string(), JsonValue::String("needs_context".to_string())));
+        out.push((
+            "status".to_string(),
+            JsonValue::String("needs_context".to_string()),
+        ));
         out.push(("advisory_only".to_string(), JsonValue::Bool(true)));
         out.push(("requested_inputs".to_string(), JsonValue::Array(out_req)));
 

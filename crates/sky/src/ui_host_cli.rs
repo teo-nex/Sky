@@ -32,15 +32,15 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::json::{parse as parse_json, JsonValue};
+use crate::json::{JsonValue, parse as parse_json};
 use crate::ui_host::{UiCallContext, UiEngine, UiEngineCode, UiEngineReply, UiHost, UiHostConfig};
 use crate::ui_host_request::{
-    SurfaceBinding, SurfaceKind, UiAction, UiHostRequest, MAX_SAFE_INTEGER,
+    MAX_SAFE_INTEGER, SurfaceBinding, SurfaceKind, UiAction, UiHostRequest,
 };
 
 const MAX_CONFIG_BYTES: usize = 16_384;
@@ -260,7 +260,11 @@ fn canonical_positive_decimal(lexeme: &str) -> Option<u64> {
     lexeme.parse::<u64>().ok()
 }
 
-fn parse_bindings(document: &JsonValue, token: &str, backend_token: &str) -> Option<Vec<SurfaceBinding>> {
+fn parse_bindings(
+    document: &JsonValue,
+    token: &str,
+    backend_token: &str,
+) -> Option<Vec<SurfaceBinding>> {
     let array = document.get("bindings")?.as_array()?;
     if array.is_empty() || array.len() > 2 {
         return None;
@@ -289,8 +293,10 @@ fn parse_bindings(document: &JsonValue, token: &str, backend_token: &str) -> Opt
         let host = item.get("host")?.as_str()?.to_string();
         let surface = item.get("surface")?.as_str()?.to_string();
         let binding = SurfaceBinding::new(kind, host, surface).ok()?;
-        if binding.host.contains(token) || binding.surface.contains(token)
-            || binding.host.contains(backend_token) || binding.surface.contains(backend_token)
+        if binding.host.contains(token)
+            || binding.surface.contains(token)
+            || binding.host.contains(backend_token)
+            || binding.surface.contains(backend_token)
         {
             return None;
         }
@@ -379,12 +385,7 @@ pub(crate) fn run_engine(config: UiHostConfig, engine: Box<dyn UiEngine>) -> i32
     {
         let stdout = io::stdout();
         let mut handle = stdout.lock();
-        if writeln!(
-            handle,
-            "{{\"status\":\"ready\",\"port\":{}}}",
-            actual_port
-        )
-        .is_err()
+        if writeln!(handle, "{{\"status\":\"ready\",\"port\":{}}}", actual_port).is_err()
             || handle.flush().is_err()
         {
             host.shutdown();
@@ -539,11 +540,7 @@ impl UiEngine for RelayEngine {
 }
 
 impl RelayEngine {
-    fn relay(
-        &self,
-        body: &[u8],
-        context: &UiCallContext,
-    ) -> Result<(u16, Vec<u8>), UiEngineCode> {
+    fn relay(&self, body: &[u8], context: &UiCallContext) -> Result<(u16, Vec<u8>), UiEngineCode> {
         let remaining = context.remaining();
         if remaining.is_zero() {
             return Err(UiEngineCode::Expired);
@@ -602,7 +599,10 @@ fn build_backend_body(request: &UiHostRequest) -> String {
     json_quote(&mut out, &request.surface);
     match &request.action {
         UiAction::Observe => {}
-        UiAction::Click { revision, reference } => {
+        UiAction::Click {
+            revision,
+            reference,
+        } => {
             out.push_str(",\"revision\":");
             out.push_str(&revision.to_string());
             out.push_str(",\"ref\":");
@@ -728,8 +728,8 @@ fn read_backend_response(
         }
     }
 
-    let content_length = parse_backend_headers(&buf[..header_end])
-        .ok_or(UiEngineCode::BackendUnavailable)?;
+    let content_length =
+        parse_backend_headers(&buf[..header_end]).ok_or(UiEngineCode::BackendUnavailable)?;
     let expected = header_end + content_length;
     if expected > MAX_BACKEND_HEADER_FRAME + MAX_BACKEND_BODY {
         return Err(UiEngineCode::BackendUnavailable);
@@ -891,9 +891,7 @@ fn parse_backend_headers(header_bytes: &[u8]) -> Option<usize> {
                 }
                 connection = Some(value.clone());
             }
-            "transfer-encoding" | "content-encoding" | "upgrade" | "authorization" => {
-                return None
-            }
+            "transfer-encoding" | "content-encoding" | "upgrade" | "authorization" => return None,
             _ => {}
         }
     }
@@ -915,7 +913,20 @@ fn is_header_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric()
         || matches!(
             byte,
-            b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
         )
 }
 
@@ -1027,8 +1038,8 @@ fn decode_backend_reply(
             .get("revision")
             .and_then(JsonValue::as_integer_lexeme)
             .ok_or(UiEngineCode::BackendUnavailable)?;
-        let revision = canonical_positive_decimal(revision_lexeme)
-            .ok_or(UiEngineCode::BackendUnavailable)?;
+        let revision =
+            canonical_positive_decimal(revision_lexeme).ok_or(UiEngineCode::BackendUnavailable)?;
         if revision < 1 || revision > MAX_SAFE_INTEGER {
             return Err(UiEngineCode::BackendUnavailable);
         }
@@ -1056,9 +1067,7 @@ fn decode_backend_reply(
         }
         let mut refs: Vec<String> = Vec::with_capacity(refs_json.len());
         for item in refs_json.iter() {
-            let value = item
-                .as_str()
-                .ok_or(UiEngineCode::BackendUnavailable)?;
+            let value = item.as_str().ok_or(UiEngineCode::BackendUnavailable)?;
             if !valid_identifier(value) {
                 return Err(UiEngineCode::BackendUnavailable);
             }
@@ -1189,10 +1198,7 @@ mod tests {
     fn cfg_text(port: u64, backend_port: u64, timeout_ms: u64, expires_at: u64) -> String {
         format!(
             "{{\"port\":{},\"backend_port\":{},\"token\":\"AAAAAAAAAAAAAAAA\",\"backend_token\":\"BBBBBBBBBBBBBBBB\",\"timeout_ms\":{},\"expires_at\":{},\"bindings\":[{{\"kind\":\"browser\",\"host\":\"h\",\"surface\":\"s\"}}]}}\n",
-            port,
-            backend_port,
-            timeout_ms,
-            expires_at
+            port, backend_port, timeout_ms, expires_at
         )
     }
 
@@ -1337,9 +1343,14 @@ mod tests {
     fn observation_reply_accepts_matching_identity() {
         let body = br#"{"kind":"browser","host":"h","surface":"s","destination":"https://example.com/a","revision":2,"marker":"m","refs":["r1"]}"#;
         let request = sample_observe_request();
-        let reply =
-            decode_backend_reply(200, body, &request, "frontendtokenXXXX", "backendtokenYYYYY")
-                .expect("ok");
+        let reply = decode_backend_reply(
+            200,
+            body,
+            &request,
+            "frontendtokenXXXX",
+            "backendtokenYYYYY",
+        )
+        .expect("ok");
         match reply {
             UiEngineReply::Observation {
                 revision, marker, ..
@@ -1355,23 +1366,30 @@ mod tests {
     fn observation_reply_mismatched_identity_rejected() {
         let body = br#"{"kind":"browser","host":"h2","surface":"s","destination":"https://example.com/a","revision":2,"marker":"m","refs":["r1"]}"#;
         let request = sample_observe_request();
-        assert!(decode_backend_reply(
-            200,
-            body,
-            &request,
-            "frontendtokenXXXX",
-            "backendtokenYYYYY"
-        )
-        .is_err());
+        assert!(
+            decode_backend_reply(
+                200,
+                body,
+                &request,
+                "frontendtokenXXXX",
+                "backendtokenYYYYY"
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn acted_true_requires_status_200_and_code() {
         let body = br#"{"acted":true,"code":"UI_ACTED"}"#;
         let request = sample_click_request();
-        let reply =
-            decode_backend_reply(200, body, &request, "frontendtokenXXXX", "backendtokenYYYYY")
-                .expect("ok");
+        let reply = decode_backend_reply(
+            200,
+            body,
+            &request,
+            "frontendtokenXXXX",
+            "backendtokenYYYYY",
+        )
+        .expect("ok");
         match reply {
             UiEngineReply::Action { acted, code } => {
                 assert!(acted);
@@ -1379,23 +1397,30 @@ mod tests {
             }
             _ => panic!("expected action"),
         }
-        assert!(decode_backend_reply(
-            403,
-            body,
-            &request,
-            "frontendtokenXXXX",
-            "backendtokenYYYYY"
-        )
-        .is_err());
+        assert!(
+            decode_backend_reply(
+                403,
+                body,
+                &request,
+                "frontendtokenXXXX",
+                "backendtokenYYYYY"
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn acted_false_maps_error_codes() {
         let body = br#"{"acted":false,"code":"UI_DENIED"}"#;
         let request = sample_click_request();
-        let reply =
-            decode_backend_reply(403, body, &request, "frontendtokenXXXX", "backendtokenYYYYY")
-                .expect("ok");
+        let reply = decode_backend_reply(
+            403,
+            body,
+            &request,
+            "frontendtokenXXXX",
+            "backendtokenYYYYY",
+        )
+        .expect("ok");
         match reply {
             UiEngineReply::Action { acted, code } => {
                 assert!(!acted);
@@ -1409,14 +1434,16 @@ mod tests {
     fn unknown_code_rejected() {
         let body = br#"{"acted":false,"code":"UI_WHATEVER"}"#;
         let request = sample_click_request();
-        assert!(decode_backend_reply(
-            200,
-            body,
-            &request,
-            "frontendtokenXXXX",
-            "backendtokenYYYYY"
-        )
-        .is_err());
+        assert!(
+            decode_backend_reply(
+                200,
+                body,
+                &request,
+                "frontendtokenXXXX",
+                "backendtokenYYYYY"
+            )
+            .is_err()
+        );
     }
 
     #[test]

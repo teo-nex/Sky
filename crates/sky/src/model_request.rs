@@ -13,7 +13,11 @@ pub struct Request<'a> {
     pub require_report: bool,
 }
 
-fn parse_canonical_u64(val: &crate::json::JsonValue, min: u64, max: u64) -> Result<u64, &'static str> {
+fn parse_canonical_u64(
+    val: &crate::json::JsonValue,
+    min: u64,
+    max: u64,
+) -> Result<u64, &'static str> {
     let s = match val {
         crate::json::JsonValue::Number(s) => s.as_str(),
         _ => return Err(INVALID_ARGUMENT),
@@ -48,7 +52,14 @@ pub fn validate<'a>(
         _ => return Err(INVALID_ARGUMENT),
     };
 
-    if root_obj.len() < 3 || root_obj.len() > if cfg!(feature = "study-parent-feedback") { 6 } else { 5 } {
+    if root_obj.len() < 3
+        || root_obj.len()
+            > if cfg!(feature = "study-parent-feedback") {
+                6
+            } else {
+                5
+            }
+    {
         return Err(INVALID_ARGUMENT);
     }
 
@@ -86,18 +97,23 @@ pub fn validate<'a>(
                 cancelled_val = Some(v);
             }
             "require_report" => match v {
-                crate::json::JsonValue::Bool(b) if require_report.is_none() => require_report = Some(*b),
+                crate::json::JsonValue::Bool(b) if require_report.is_none() => {
+                    require_report = Some(*b)
+                }
                 _ => return Err(INVALID_ARGUMENT),
             },
             "parent_feedback" if cfg!(feature = "study-parent-feedback") => {
-                if parent_feedback_val.is_some() { return Err(INVALID_ARGUMENT); }
+                if parent_feedback_val.is_some() {
+                    return Err(INVALID_ARGUMENT);
+                }
                 parent_feedback_val = Some(v);
             }
             _ => return Err(INVALID_ARGUMENT),
         }
     }
     let parent_feedback = match parent_feedback_val {
-        None => false, Some(crate::json::JsonValue::Bool(b)) => *b,
+        None => false,
+        Some(crate::json::JsonValue::Bool(b)) => *b,
         _ => return Err(INVALID_ARGUMENT),
     };
 
@@ -180,7 +196,8 @@ pub fn validate<'a>(
     } else {
         parse_canonical_u64(max_tool_calls_raw, 0, 128)? as usize
     };
-    let context = parse_canonical_u64(max_context_bytes_raw, 1, crate::sealed::MAX_CONTEXT_BUDGET)? as usize;
+    let context =
+        parse_canonical_u64(max_context_bytes_raw, 1, crate::sealed::MAX_CONTEXT_BUDGET)? as usize;
     let timeout_ms = if matches!(timeout_ms_raw, crate::json::JsonValue::Null) {
         0
     } else {

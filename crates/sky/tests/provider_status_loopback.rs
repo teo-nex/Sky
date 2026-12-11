@@ -27,7 +27,9 @@ fn provider_status_child() {
     let client = Client::open(config).unwrap();
     let messages = json::parse(r#"[{"role":"user","content":"Reply OK."}]"#).unwrap();
     let result = client.complete(
-        &messages, &J::Array(vec![]), Instant::now() + Duration::from_secs(5),
+        &messages,
+        &J::Array(vec![]),
+        Instant::now() + Duration::from_secs(5),
         &AtomicBool::new(false),
     );
     match result {
@@ -39,11 +41,19 @@ fn provider_status_child() {
                 let usage = turn.usage.unwrap();
                 assert_eq!(usage.get("prompt_tokens").and_then(J::as_u64), Some(10));
                 assert_eq!(usage.get("completion_tokens").and_then(J::as_u64), Some(2));
-                let cached = usage.get("prompt_tokens_details").and_then(|details| details.get("cached_tokens"));
+                let cached = usage
+                    .get("prompt_tokens_details")
+                    .and_then(|details| details.get("cached_tokens"));
                 assert_eq!(cached.and_then(J::as_u64), Some(4));
                 assert_eq!(usage.get("estimated").and_then(J::as_bool), Some(false));
-                assert_eq!(usage.get("usage_evidence").and_then(J::as_str), Some("provider"));
-                assert_eq!(usage.get("tokens_per_second").and_then(J::as_f64), Some(4.5));
+                assert_eq!(
+                    usage.get("usage_evidence").and_then(J::as_str),
+                    Some("provider")
+                );
+                assert_eq!(
+                    usage.get("tokens_per_second").and_then(J::as_f64),
+                    Some(4.5)
+                );
             }
         }
         Err(error) => {
@@ -57,7 +67,9 @@ fn provider_status_child() {
 fn read_request(stream: &mut TcpStream) {
     // Accepted sockets can inherit the listener's nonblocking mode on macOS.
     stream.set_nonblocking(false).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let mut bytes = Vec::new();
     let mut buffer = [0; 1024];
     loop {
@@ -67,12 +79,15 @@ fn read_request(stream: &mut TcpStream) {
         assert!(bytes.len() <= 65536);
         if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
             let headers = std::str::from_utf8(&bytes[..end]).unwrap();
-            let length = headers.lines().find_map(|line| {
-                line.split_once(':').and_then(|(name, value)| {
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().unwrap())
+            let length = headers
+                .lines()
+                .find_map(|line| {
+                    line.split_once(':').and_then(|(name, value)| {
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
                 })
-            }).unwrap();
+                .unwrap();
             if bytes.len() >= end + 4 + length {
                 assert!(headers.starts_with("POST /v1/chat/completions "));
                 assert!(headers.contains(KEY));
@@ -99,12 +114,23 @@ fn exchange(response: Vec<u8>, fragment_bytes: usize, expected: &str) {
             }
         };
         read_request(&mut stream);
-        stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         for fragment in response.chunks(fragment_bytes) {
             match stream.write_all(fragment) {
                 Ok(()) => {}
                 // The client can close after classifying the headers, before reading the body.
-                Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => break,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::BrokenPipe
+                            | ErrorKind::ConnectionReset
+                            | ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    break;
+                }
                 Err(e) => panic!("loopback write failed: {e}"),
             }
             if fragment_bytes < response.len() {
@@ -115,7 +141,13 @@ fn exchange(response: Vec<u8>, fragment_bytes: usize, expected: &str) {
         listener
     });
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", "provider_status_child", "--nocapture", "--test-threads=1"])
+    command
+        .args([
+            "--exact",
+            "provider_status_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env_clear()
         .env("SKY_PROVIDER_STATUS_CHILD", "1")
         .env("SKY_PROVIDER_STATUS_PORT", port.to_string())
@@ -137,12 +169,18 @@ fn exchange(response: Vec<u8>, fragment_bytes: usize, expected: &str) {
         thread::sleep(Duration::from_millis(5));
     }
     let result = child.wait_with_output().unwrap();
-    assert!(result.status.success(), "child assertion failed: {}\n{}",
-        String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+    assert!(
+        result.status.success(),
+        "child assertion failed: {}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
     let listener = server.join().unwrap();
     listener.set_nonblocking(true).unwrap();
-    assert!(matches!(listener.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock),
-        "unexpected retry connection");
+    assert!(
+        matches!(listener.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock),
+        "unexpected retry connection"
+    );
 }
 
 fn http(status: u16, content_type: &str, body: &str) -> Vec<u8> {
@@ -156,13 +194,19 @@ fn successful_body() -> String {
 #[test]
 fn non_sse_error_bodies_have_fixed_status_classes_and_no_retries() {
     for (status, expected) in [
-        (401, "MODEL_AUTH_ERROR"), (403, "MODEL_AUTH_ERROR"),
+        (401, "MODEL_AUTH_ERROR"),
+        (403, "MODEL_AUTH_ERROR"),
         (429, "MODEL_RATE_LIMITED"),
-        (500, "MODEL_PROVIDER_UNAVAILABLE"), (502, "MODEL_PROVIDER_UNAVAILABLE"),
-        (503, "MODEL_PROVIDER_UNAVAILABLE"), (599, "MODEL_PROVIDER_UNAVAILABLE"),
-        (400, "MODEL_HTTP_ERROR"), (404, "MODEL_HTTP_ERROR"),
-        (301, "MODEL_HTTP_ERROR"), (204, "MODEL_HTTP_ERROR"),
-        (418, "MODEL_HTTP_ERROR"), (100, "PROTOCOL_ERROR"),
+        (500, "MODEL_PROVIDER_UNAVAILABLE"),
+        (502, "MODEL_PROVIDER_UNAVAILABLE"),
+        (503, "MODEL_PROVIDER_UNAVAILABLE"),
+        (599, "MODEL_PROVIDER_UNAVAILABLE"),
+        (400, "MODEL_HTTP_ERROR"),
+        (404, "MODEL_HTTP_ERROR"),
+        (301, "MODEL_HTTP_ERROR"),
+        (204, "MODEL_HTTP_ERROR"),
+        (418, "MODEL_HTTP_ERROR"),
+        (100, "PROTOCOL_ERROR"),
     ] {
         let body = format!("<html>PRIVATE_PROVIDER_CANARY {KEY} status says 429</html>");
         exchange(http(status, "text/html", &body), usize::MAX, expected);
@@ -171,8 +215,20 @@ fn non_sse_error_bodies_have_fixed_status_classes_and_no_retries() {
 
 #[test]
 fn fragmented_status_line_and_headers_are_classified() {
-    exchange(http(429, "application/json", r#"{"error":"PRIVATE_PROVIDER_CANARY"}"#), 3, "MODEL_RATE_LIMITED");
-    exchange(http(503, "text/plain", "unavailable"), 1, "MODEL_PROVIDER_UNAVAILABLE");
+    exchange(
+        http(
+            429,
+            "application/json",
+            r#"{"error":"PRIVATE_PROVIDER_CANARY"}"#,
+        ),
+        3,
+        "MODEL_RATE_LIMITED",
+    );
+    exchange(
+        http(503, "text/plain", "unavailable"),
+        1,
+        "MODEL_PROVIDER_UNAVAILABLE",
+    );
 }
 
 #[test]
@@ -192,19 +248,33 @@ fn malformed_headers_with_stored_429_remain_protocol_errors() {
         let response = format!("HTTP/1.1 429 Synthetic\r\n{headers}\r\n").into_bytes();
         exchange(response, 7, "PROTOCOL_ERROR");
     }
-    exchange(b"HTTP/1.1 429 Synthetic\r\nContent-Length: 0\r\n".to_vec(), 2, "PROTOCOL_ERROR");
+    exchange(
+        b"HTTP/1.1 429 Synthetic\r\nContent-Length: 0\r\n".to_vec(),
+        2,
+        "PROTOCOL_ERROR",
+    );
 }
 
 #[test]
 fn invalid_status_lines_and_oversized_headers_are_protocol_errors() {
     for status_line in [
-        "HTTP/2 429 Nope", "HTTP/1.1 42x Nope", "HTTP/1.1 4290 Nope",
-        "HTTP/1.1 000 Nope", "HTTP/1.1 700 Nope",
+        "HTTP/2 429 Nope",
+        "HTTP/1.1 42x Nope",
+        "HTTP/1.1 4290 Nope",
+        "HTTP/1.1 000 Nope",
+        "HTTP/1.1 700 Nope",
     ] {
-        exchange(format!("{status_line}\r\nContent-Length: 0\r\n\r\n").into_bytes(), usize::MAX, "PROTOCOL_ERROR");
+        exchange(
+            format!("{status_line}\r\nContent-Length: 0\r\n\r\n").into_bytes(),
+            usize::MAX,
+            "PROTOCOL_ERROR",
+        );
     }
-    exchange(format!("HTTP/1.1 429 Synthetic\r\nX: {}\r\n\r\n", "x".repeat(9000)).into_bytes(),
-        usize::MAX, "PROTOCOL_ERROR");
+    exchange(
+        format!("HTTP/1.1 429 Synthetic\r\nX: {}\r\n\r\n", "x".repeat(9000)).into_bytes(),
+        usize::MAX,
+        "PROTOCOL_ERROR",
+    );
 }
 
 #[test]
@@ -217,7 +287,9 @@ fn gateway_heartbeat_and_decorated_duplicate_usage_preserve_the_turn() {
     let heartbeat = r#"{"object":"chat.completion.chunk","model":"keepalive","choices":[]}"#;
     let terminal = r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12,"prompt_tokens_details":{"cached_tokens":4},"estimated":false,"tokens_per_second":3.5}}"#;
     let usage = r#"{"choices":[],"usage":{"total_tokens":12,"completion_tokens":2,"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":4},"tokens_per_second":4.5,"usage_evidence":"provider"}}"#;
-    let body = format!("data: {heartbeat}\n\ndata: {terminal}\n\ndata: {heartbeat}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
+    let body = format!(
+        "data: {heartbeat}\n\ndata: {terminal}\n\ndata: {heartbeat}\n\ndata: {usage}\n\ndata: [DONE]\n\n"
+    );
     exchange(http(200, "text/event-stream", &body), 17, "GATEWAY_USAGE");
 }
 
@@ -228,11 +300,21 @@ fn conflicting_gateway_accounting_and_heartbeat_only_remain_errors() {
         r#"{"prompt_tokens":11,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":4},"estimated":true}"#,
         r#"{"prompt_tokens":10,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":5},"usage_evidence":"provider"}"#,
     ] {
-        let body = format!("data: {terminal}\n\ndata: {{\"choices\":[],\"usage\":{usage}}}\n\ndata: [DONE]\n\n");
-        exchange(http(200, "text/event-stream", &body), usize::MAX, "PROTOCOL_ERROR");
+        let body = format!(
+            "data: {terminal}\n\ndata: {{\"choices\":[],\"usage\":{usage}}}\n\ndata: [DONE]\n\n"
+        );
+        exchange(
+            http(200, "text/event-stream", &body),
+            usize::MAX,
+            "PROTOCOL_ERROR",
+        );
     }
     let body = "data: {\"model\":\"keepalive\",\"choices\":[],\"usage\":null}\n\ndata: [DONE]\n\n";
-    exchange(http(200, "text/event-stream", body), usize::MAX, "PROTOCOL_ERROR");
+    exchange(
+        http(200, "text/event-stream", body),
+        usize::MAX,
+        "PROTOCOL_ERROR",
+    );
 }
 
 #[test]
@@ -243,12 +325,22 @@ fn malformed_200_sse_and_body_framing_stay_protocol_errors() {
         "data: {\"choices\":[]}\n\ndata: [DONE]\n\n",
         "<html>PRIVATE_PROVIDER_CANARY</html>",
     ] {
-        exchange(http(200, "text/event-stream", body), usize::MAX, "PROTOCOL_ERROR");
+        exchange(
+            http(200, "text/event-stream", body),
+            usize::MAX,
+            "PROTOCOL_ERROR",
+        );
     }
-    exchange(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort".to_vec(),
-        usize::MAX, "PROTOCOL_ERROR");
-    exchange(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nNOTHEX\r\n".to_vec(),
-        usize::MAX, "PROTOCOL_ERROR");
+    exchange(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort".to_vec(),
+        usize::MAX,
+        "PROTOCOL_ERROR",
+    );
+    exchange(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nNOTHEX\r\n".to_vec(),
+        usize::MAX,
+        "PROTOCOL_ERROR",
+    );
 }
 
 #[test]
@@ -258,7 +350,11 @@ fn provider_sse_error_has_fixed_class_without_message_interpretation() {
         "data: {\"error\":{\"message\":\"PRIVATE_PROVIDER_CANARY upstream [403] (reset after 5m)\"}}\n\n",
         "data: {\"error\":{\"message\":\"PRIVATE_PROVIDER_CANARY HTTP 429; api_key=other-sensitive-key\"}}\n\n",
     ] {
-        exchange(http(200, "text/event-stream", body), 7, "MODEL_PROVIDER_ERROR");
+        exchange(
+            http(200, "text/event-stream", body),
+            7,
+            "MODEL_PROVIDER_ERROR",
+        );
     }
 }
 

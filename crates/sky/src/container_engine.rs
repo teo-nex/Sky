@@ -83,7 +83,10 @@ printf 'available\n'"#;
 // never depend on workspace content or mutable image defaults, so the exact
 // list is passed at create time and attested exactly after inspection.
 const CONTAINER_ENV: &[(&str, &str)] = &[
-    ("PATH", "/usr/local/go/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin"),
+    (
+        "PATH",
+        "/usr/local/go/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin",
+    ),
     ("HOME", "/work/home"),
     ("TMPDIR", "/work/tmp"),
     ("LANG", "C.UTF-8"),
@@ -359,14 +362,9 @@ pub fn provision(
         if !image.contains('@') {
             return Err("Pull requires an immutable repository digest".into());
         }
-        if !run_capture(
-            engine.command(),
-            &args(&["pull", image]),
-            end,
-            &cancel,
-        )?
-        .status
-        .success()
+        if !run_capture(engine.command(), &args(&["pull", image]), end, &cancel)?
+            .status
+            .success()
         {
             return Err("Image pull failed".into());
         }
@@ -389,7 +387,10 @@ pub fn provision(
         .and_then(|v| v.as_str())
         .ok_or("Missing image ID")?;
     let digest = image_digest(id).ok_or("Invalid image ID")?;
-    if image.strip_prefix("sha256:").is_some_and(|pin| pin != digest) {
+    if image
+        .strip_prefix("sha256:")
+        .is_some_and(|pin| pin != digest)
+    {
         return Err("Pinned base image changed".into());
     }
     set_field(
@@ -630,9 +631,19 @@ exit "$rc""#,
 // Podman on macOS expands --cap-drop=ALL to its default capability list in
 // inspect. Accept this one exact representation only with the original flag.
 fn expanded_podman_drops(drops: &[String], argv: &[String]) -> bool {
-    const DEFAULTS: &[&str] = &["CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID",
-        "CAP_KILL", "CAP_NET_BIND_SERVICE", "CAP_SETFCAP", "CAP_SETGID", "CAP_SETPCAP",
-        "CAP_SETUID", "CAP_SYS_CHROOT"];
+    const DEFAULTS: &[&str] = &[
+        "CAP_CHOWN",
+        "CAP_DAC_OVERRIDE",
+        "CAP_FOWNER",
+        "CAP_FSETID",
+        "CAP_KILL",
+        "CAP_NET_BIND_SERVICE",
+        "CAP_SETFCAP",
+        "CAP_SETGID",
+        "CAP_SETPCAP",
+        "CAP_SETUID",
+        "CAP_SYS_CHROOT",
+    ];
     let mut names: Vec<_> = drops.iter().map(String::as_str).collect();
     names.sort_unstable();
     names == DEFAULTS && argv.iter().any(|arg| arg == "--cap-drop=ALL")
@@ -672,7 +683,8 @@ fn attest_container(
     check(
         "image_id",
         if podman {
-            image_digest(observed_image).is_some_and(|digest| Some(digest) == id.strip_prefix("sha256:"))
+            image_digest(observed_image)
+                .is_some_and(|digest| Some(digest) == id.strip_prefix("sha256:"))
         } else {
             observed_image == id
         },
@@ -707,8 +719,9 @@ fn attest_container(
     );
     let capdrop_exact = str_array(field(host, "CapDrop")).is_some_and(|drops| {
         (drops.len() == 1 && drops[0].eq_ignore_ascii_case("ALL"))
-            || (podman && str_array(field(config, "CreateCommand"))
-                .is_some_and(|argv| expanded_podman_drops(&drops, &argv)))
+            || (podman
+                && str_array(field(config, "CreateCommand"))
+                    .is_some_and(|argv| expanded_podman_drops(&drops, &argv)))
     });
     check(
         "capabilities_dropped",
@@ -717,7 +730,11 @@ fn attest_container(
     let security = str_array(field(host, "SecurityOpt")).unwrap_or_default();
     check(
         "no_new_privileges",
-        security.len() == 1 && matches!(security[0].as_str(), "no-new-privileges" | "no-new-privileges:true"),
+        security.len() == 1
+            && matches!(
+                security[0].as_str(),
+                "no-new-privileges" | "no-new-privileges:true"
+            ),
     );
     check(
         "not_privileged",
@@ -739,15 +756,24 @@ fn attest_container(
             .iter()
             .all(|key| field(host, key).and_then(|v| v.as_str()) == Some("private"))
     } else {
-        field(host, "PidMode").and_then(|v| v.as_str()).unwrap_or("").is_empty()
+        field(host, "PidMode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .is_empty()
             && field(host, "IpcMode").and_then(|v| v.as_str()) == Some("private")
-            && field(host, "UTSMode").and_then(|v| v.as_str()).unwrap_or("").is_empty()
+            && field(host, "UTSMode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .is_empty()
             && field(host, "CgroupnsMode").and_then(|v| v.as_str()) == Some("private")
     };
     check("private_namespaces", namespaces);
     check(
         "no_user_namespace_override",
-        field(host, "UsernsMode").and_then(|v| v.as_str()).unwrap_or("").is_empty(),
+        field(host, "UsernsMode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .is_empty(),
     );
     check(
         "pids_limit",
@@ -859,11 +885,18 @@ fn attest_container(
     }
 }
 
-fn inspected_exit(kind: &str, cid: &str, container: Option<&crate::json::JsonValue>, attached: Option<i32>) -> Result<Option<i32>, String> {
+fn inspected_exit(
+    kind: &str,
+    cid: &str,
+    container: Option<&crate::json::JsonValue>,
+    attached: Option<i32>,
+) -> Result<Option<i32>, String> {
     let state = field(container, "State");
     if field(container, "Id").and_then(|v| v.as_str()) != Some(cid)
         || field(state, "OOMKilled").and_then(|v| v.as_bool()) != Some(false)
-        || field(state, "Error").and_then(|v| v.as_str()).is_some_and(|e| !e.is_empty())
+        || field(state, "Error")
+            .and_then(|v| v.as_str())
+            .is_some_and(|e| !e.is_empty())
     {
         return Err("Container did not exit cleanly".into());
     }
@@ -871,15 +904,20 @@ fn inspected_exit(kind: &str, cid: &str, container: Option<&crate::json::JsonVal
         Some("exited") => {}
         // Podman can report stopped after the process exits, before its
         // runtime cleanup has advanced the container to exited.
-        Some("stopped") if kind == "podman"
-            && field(state, "Running").and_then(|v| v.as_bool()) == Some(false)
-            && field(state, "FinishedAt").and_then(|v| v.as_str())
-                .is_some_and(|time| !time.is_empty() && !time.starts_with("0001-01-01")) => {}
+        Some("stopped")
+            if kind == "podman"
+                && field(state, "Running").and_then(|v| v.as_bool()) == Some(false)
+                && field(state, "FinishedAt")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|time| !time.is_empty() && !time.starts_with("0001-01-01")) => {}
         Some("running" | "stopping") => return Ok(None),
         _ => return Err("Container did not exit cleanly".into()),
     }
-    let code = field(state, "ExitCode").and_then(|v| v.as_i64())
-        .and_then(|n| u8::try_from(n).ok()).map(i32::from).ok_or("Missing OCI exit code")?;
+    let code = field(state, "ExitCode")
+        .and_then(|v| v.as_i64())
+        .and_then(|n| u8::try_from(n).ok())
+        .map(i32::from)
+        .ok_or("Missing OCI exit code")?;
     if attached != Some(code) {
         return Err("Container attachment failed".into());
     }
@@ -926,7 +964,11 @@ enum Outcome {
         timed_out: bool,
     },
     // The outer capture deadline ended the attach before container exit.
-    Expired { out: Vec<u8>, err: Vec<u8>, raw_outer_end: Instant },
+    Expired {
+        out: Vec<u8>,
+        err: Vec<u8>,
+        raw_outer_end: Instant,
+    },
 }
 
 /// Resolve declared raw executables in one restricted container. Shell
@@ -970,7 +1012,9 @@ pub fn missing_check_executable<'a>(
             return Ok(None);
         }
         if receipt.exit_code == Some(42) {
-            if let Some(row) = receipt.stdout.strip_prefix("missing ")
+            if let Some(row) = receipt
+                .stdout
+                .strip_prefix("missing ")
                 .and_then(|s| s.strip_suffix('\n'))
                 .and_then(|s| s.parse::<usize>().ok())
                 .and_then(|index| candidates.get(index))
@@ -1121,23 +1165,32 @@ fn execute_profile_mode(
         // never the full row timeout; the outer capture deadline adds slack so
         // the inner timeout fires first and output arrives through the normal
         // container-exit path.
-        let remaining = row_end.saturating_duration_since(Instant::now()).as_secs_f64();
+        let remaining = row_end
+            .saturating_duration_since(Instant::now())
+            .as_secs_f64();
         if remaining <= 0.0 {
             return Err("ROW_TIMEOUT".into());
         }
         let inner = remaining;
-        let script = if probe_executables { CHECK_EXECUTABLES } else { CHECK };
-        let (create, expected_cmd) =
-            create_argv(&engine.kind, &name, &owner, &arch, &id, inner, &row.argv, script);
+        let script = if probe_executables {
+            CHECK_EXECUTABLES
+        } else {
+            CHECK
+        };
+        let (create, expected_cmd) = create_argv(
+            &engine.kind,
+            &name,
+            &owner,
+            &arch,
+            &id,
+            inner,
+            &row.argv,
+            script,
+        );
 
         check_budget()?;
         creation_attempted = true;
-        let created = run_capture(
-            cli_command(&engine, cli_home),
-            &create,
-            op_end,
-            cancel,
-        )?;
+        let created = run_capture(cli_command(&engine, cli_home), &create, op_end, cancel)?;
         if !created.status.success() {
             return Err("OCI create failed".into());
         }
@@ -1180,7 +1233,8 @@ fn execute_profile_mode(
         // of silently overrunning the budget. This matches the Python helper,
         // which treats setup exhaustion as a timeout.
         let attach_started = Instant::now();
-        let raw_outer_end = (attach_started + Duration::from_secs_f64(inner) + OUTER_SLACK).min(row_end + OUTER_SLACK);
+        let raw_outer_end = (attach_started + Duration::from_secs_f64(inner) + OUTER_SLACK)
+            .min(row_end + OUTER_SLACK);
         let outer_end = bounded(raw_outer_end);
         let io = capture(
             cli_command(&engine, cli_home),
@@ -1201,20 +1255,33 @@ fn execute_profile_mode(
         };
         let exit_end = bounded(Instant::now() + Duration::from_secs(15)).min(outer_end);
         let inspect_exit = || -> Result<Option<i32>, String> {
-            let state = run_capture(cli_command(&engine, cli_home), &args(&["inspect", &cid]), exit_end, cancel)?;
+            let state = run_capture(
+                cli_command(&engine, cli_home),
+                &args(&["inspect", &cid]),
+                exit_end,
+                cancel,
+            )?;
             if !state.status.success() {
                 return Err("Missing OCI exit receipt".into());
             }
             let text = std::str::from_utf8(&state.out).map_err(|_| "Missing OCI exit receipt")?;
-            let observed = crate::json::parse_control(text).map_err(|_| "Missing OCI exit receipt")?;
+            let observed =
+                crate::json::parse_control(text).map_err(|_| "Missing OCI exit receipt")?;
             inspected_exit(&engine.kind, &cid, index(&observed, 0), io.status.code())
         };
         let code = match inspect_exit()? {
             Some(code) => code,
             None => {
                 // A remote attach can close before the engine records the exit.
-                let waited = run_capture(cli_command(&engine, cli_home), &args(&["wait", &cid]), exit_end, cancel)?;
-                let code = std::str::from_utf8(&waited.out).ok().and_then(|s| s.trim().parse::<i32>().ok())
+                let waited = run_capture(
+                    cli_command(&engine, cli_home),
+                    &args(&["wait", &cid]),
+                    exit_end,
+                    cancel,
+                )?;
+                let code = std::str::from_utf8(&waited.out)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<i32>().ok())
                     .ok_or("Missing OCI wait receipt")?;
                 if !waited.status.success() || inspect_exit()? != Some(code) {
                     return Err("OCI wait and inspect receipts disagree".into());
@@ -1344,15 +1411,23 @@ mod tests {
             let value = crate::json::parse_control(document).unwrap();
             inspected_exit(engine, id, Some(&value), attached)
         };
-        assert_eq!(check("podman", "owned", Some(42), receipt).unwrap(), Some(42));
+        assert_eq!(
+            check("podman", "owned", Some(42), receipt).unwrap(),
+            Some(42)
+        );
         assert!(check("docker", "owned", Some(42), receipt).is_err());
         assert!(check("podman", "other", Some(42), receipt).is_err());
         assert!(check("podman", "owned", Some(0), receipt).is_err());
         assert!(check("podman", "owned", None, receipt).is_err());
-        let running = receipt.replace("stopped", "running").replace(r#""Running":false"#, r#""Running":true"#);
+        let running = receipt
+            .replace("stopped", "running")
+            .replace(r#""Running":false"#, r#""Running":true"#);
         assert_eq!(check("podman", "owned", Some(42), &running).unwrap(), None);
         for invalid in [
-            receipt.replace("2026-12-09T06:54:25.750157773+03:00", "0001-01-01T00:00:00Z"),
+            receipt.replace(
+                "2026-12-09T06:54:25.750157773+03:00",
+                "0001-01-01T00:00:00Z",
+            ),
             receipt.replace(r#""Running":false"#, r#""Running":true"#),
             receipt.replace(r#""OOMKilled":false"#, r#""OOMKilled":true"#),
             receipt.replace(r#""Error":"""#, r#""Error":"failure""#),
@@ -1366,9 +1441,12 @@ mod tests {
     fn prepared_cargo_cache_checks_a_locked_git_dependency_offline() {
         // Relocate the production check script's two mount points into a
         // disposable directory. No daemon or remote dependency is required.
-        let worker = format!("IFS=; set -f\n{}", CHECK
-            .replace("/work", "${R}/work")
-            .replace("/opt/sky", "${R}/opt/sky"));
+        let worker = format!(
+            "IFS=; set -f\n{}",
+            CHECK
+                .replace("/work", "${R}/work")
+                .replace("/opt/sky", "${R}/opt/sky")
+        );
         let out = Command::new("/bin/sh")
             .args(["-eu", "-c", r#"
 R=$(mktemp -d "${TMPDIR:-/tmp}/sky-cargo.XXXXXXXX")
@@ -1394,14 +1472,24 @@ tar -cf - Cargo.toml Cargo.lock src | /bin/sh -eu -c "$SKY_CHECK_SCRIPT" sky-che
             .env_remove("CARGO_NET_OFFLINE")
             .env("SKY_CHECK_SCRIPT", worker)
             .output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn prepared_node_checksums_gate_the_dependency_tree() {
-        let worker = CHECK.replace("/work/", "${R}/work/").replace("/opt/sky", "${R}/opt/sky");
-        let result = Command::new("/bin/sh").args(["-eu", "-c", r#"
+        let worker = CHECK
+            .replace("/work/", "${R}/work/")
+            .replace("/opt/sky", "${R}/opt/sky");
+        let result = Command::new("/bin/sh")
+            .args([
+                "-eu",
+                "-c",
+                r#"
 R=$(mktemp -d "${TMPDIR:-/tmp}/sky-node.XXXXXXXX")
 export R
 trap 'rm -rf "$R"' EXIT
@@ -1418,14 +1506,24 @@ check /bin/sh -ec 'test -r node_modules/fixture/index.js'
 rm -rf "$R/work"
 printf '{"changed":true}\n' > package.json
 check /bin/sh -ec 'test ! -e node_modules'
-"#]).env("SKY_CHECK", worker).output().unwrap();
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+"#,
+            ])
+            .env("SKY_CHECK", worker)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn prepared_python_and_console_scripts_are_available_only_to_checks() {
-        let worker = CHECK.replace("/work/", "${R}/work/").replace("/opt/sky", "${R}/opt/sky");
+        let worker = CHECK
+            .replace("/work/", "${R}/work/")
+            .replace("/opt/sky", "${R}/opt/sky");
         let probe = CHECK_EXECUTABLES.replace("/opt/sky", "${R}/opt/sky");
         let result = Command::new("/bin/sh").args(["-eu", "-c", r#"
 R=$(mktemp -d "${TMPDIR:-/tmp}/sky-python.XXXXXXXX")
@@ -1441,7 +1539,11 @@ chmod 755 "$venv/bin/tar" "$venv/bin/sky-console"
 /bin/sh -eu -c "$SKY_PROBE" sky-probe sky-console
 tar -cf - -T /dev/null | /bin/sh -eu -c "$SKY_CHECK" sky-check python3 -c 'import sky_fixture; assert sky_fixture.value == 42'
 "#]).env("SKY_CHECK", worker).env("SKY_PROBE", probe).output().unwrap();
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
         assert_eq!(result.stdout, b"available\n");
     }
 
@@ -1449,8 +1551,13 @@ tar -cf - -T /dev/null | /bin/sh -eu -c "$SKY_CHECK" sky-check python3 -c 'impor
     #[test]
     fn executable_probe_uses_real_path_entries_and_reports_first_missing_tool() {
         let run = |names: &[&str]| {
-            Command::new("/bin/sh").args(["-c", CHECK_EXECUTABLES, "sky-check"])
-                .args(names).env_clear().env("PATH", "/bin:/usr/bin").output().unwrap()
+            Command::new("/bin/sh")
+                .args(["-c", CHECK_EXECUTABLES, "sky-check"])
+                .args(names)
+                .env_clear()
+                .env("PATH", "/bin:/usr/bin")
+                .output()
+                .unwrap()
         };
         let available = run(&["sh", "ls"]);
         assert_eq!(available.status.code(), Some(0));
@@ -1464,25 +1571,68 @@ tar -cf - -T /dev/null | /bin/sh -eu -c "$SKY_CHECK" sky-check python3 -c 'impor
 
     #[test]
     fn cancelled_and_expired_rows_skip_profile_io() {
-        let row = PolicyRow { id: "noop".into(), argv: args(&["true"]), cwd: ".".into(), timeout: 1 };
-        let paths = CommandPaths { workspace: PathBuf::new(), scratch: PathBuf::new(), extra_read: vec![] };
+        let row = PolicyRow {
+            id: "noop".into(),
+            argv: args(&["true"]),
+            cwd: ".".into(),
+            timeout: 1,
+        };
+        let paths = CommandPaths {
+            workspace: PathBuf::new(),
+            scratch: PathBuf::new(),
+            extra_read: vec![],
+        };
         let missing = Path::new("missing-profile.json");
-        assert_eq!(execute_profile(&row, &paths, &AtomicBool::new(true), Deadline::Unlimited, missing)
-            .unwrap_err(), "CANCELLED");
-        assert_eq!(execute_profile(&row, &paths, &AtomicBool::new(false), Deadline::At(Instant::now()), missing)
-            .unwrap_err(), "BUDGET_EXHAUSTED");
+        assert_eq!(
+            execute_profile(
+                &row,
+                &paths,
+                &AtomicBool::new(true),
+                Deadline::Unlimited,
+                missing
+            )
+            .unwrap_err(),
+            "CANCELLED"
+        );
+        assert_eq!(
+            execute_profile(
+                &row,
+                &paths,
+                &AtomicBool::new(false),
+                Deadline::At(Instant::now()),
+                missing
+            )
+            .unwrap_err(),
+            "BUDGET_EXHAUSTED"
+        );
     }
 
     #[test]
     fn internal_and_project_checks_do_not_require_an_image_probe() {
-        let rows: Vec<_> = [["sky-file-check", "markdown", "README.md"].as_slice(), &["./gradlew"]]
-            .iter().map(|args| PolicyRow {
-                id: "check".into(), argv: args.iter().map(|s| s.to_string()).collect(),
-                cwd: ".".into(), timeout: 1,
-            }).collect();
-        let paths = CommandPaths { workspace: PathBuf::new(), scratch: PathBuf::new(), extra_read: vec![] };
-        let result = missing_check_executable(&rows, &paths, &AtomicBool::new(false),
-            Deadline::Unlimited, Path::new("nonexistent-engine.json"));
+        let rows: Vec<_> = [
+            ["sky-file-check", "markdown", "README.md"].as_slice(),
+            &["./gradlew"],
+        ]
+        .iter()
+        .map(|args| PolicyRow {
+            id: "check".into(),
+            argv: args.iter().map(|s| s.to_string()).collect(),
+            cwd: ".".into(),
+            timeout: 1,
+        })
+        .collect();
+        let paths = CommandPaths {
+            workspace: PathBuf::new(),
+            scratch: PathBuf::new(),
+            extra_read: vec![],
+        };
+        let result = missing_check_executable(
+            &rows,
+            &paths,
+            &AtomicBool::new(false),
+            Deadline::Unlimited,
+            Path::new("nonexistent-engine.json"),
+        );
         assert_eq!(result, Ok(None));
     }
 
@@ -1495,14 +1645,23 @@ tar -cf - -T /dev/null | /bin/sh -eu -c "$SKY_CHECK" sky-check python3 -c 'impor
             assert_eq!(decode_exit(125, &mut err).unwrap(), (rc, false));
             assert_eq!(err, b"err");
         }
-
     }
 
     #[test]
     fn expanded_capabilities_require_all_defaults_and_original_flag() {
-        let mut drops = args(&["CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID",
-            "CAP_KILL", "CAP_NET_BIND_SERVICE", "CAP_SETFCAP", "CAP_SETGID", "CAP_SETPCAP",
-            "CAP_SETUID", "CAP_SYS_CHROOT"]);
+        let mut drops = args(&[
+            "CAP_CHOWN",
+            "CAP_DAC_OVERRIDE",
+            "CAP_FOWNER",
+            "CAP_FSETID",
+            "CAP_KILL",
+            "CAP_NET_BIND_SERVICE",
+            "CAP_SETFCAP",
+            "CAP_SETGID",
+            "CAP_SETPCAP",
+            "CAP_SETUID",
+            "CAP_SYS_CHROOT",
+        ]);
         assert!(expanded_podman_drops(&drops, &args(&["--cap-drop=ALL"])));
         assert!(!expanded_podman_drops(&drops, &[]));
         drops.pop();
@@ -1539,7 +1698,9 @@ tar -cf - -T /dev/null | /bin/sh -eu -c "$SKY_CHECK" sky-check python3 -c 'impor
     fn test_exact_env_matches() {
         use crate::json::JsonValue as J;
         let actual = J::Array(vec![
-            J::String("PATH=/usr/local/go/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin".into()),
+            J::String(
+                "PATH=/usr/local/go/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin".into(),
+            ),
             J::String("HOME=/work/home".into()),
             J::String("TMPDIR=/work/tmp".into()),
             J::String("LANG=C.UTF-8".into()),
@@ -1573,13 +1734,21 @@ tar -cf - -T /dev/null | /bin/sh -eu -c "$SKY_CHECK" sky-check python3 -c 'impor
         ];
         let mut merged = vec![J::String("GOLANG_VERSION=1.25".into())];
         merged.extend(actual.as_array().unwrap().clone());
-        assert!(exact_env_matches(Some(&J::Array(merged.clone())), &image_env, false));
+        assert!(exact_env_matches(
+            Some(&J::Array(merged.clone())),
+            &image_env,
+            false
+        ));
 
         // Podman adds its container marker.
         let mut pod = merged.clone();
         pod.push(J::String("container=podman".into()));
         assert!(exact_env_matches(Some(&J::Array(pod)), &image_env, true));
-        assert!(!exact_env_matches(Some(&J::Array(merged)), &image_env, true));
+        assert!(!exact_env_matches(
+            Some(&J::Array(merged)),
+            &image_env,
+            true
+        ));
     }
 
     #[test]
@@ -1624,7 +1793,13 @@ mod live_tests {
             return None;
         }
         let out = std::process::Command::new("/usr/bin/docker")
-            .args(["image", "inspect", "debian:bookworm-slim", "--format", "{{.Id}}"])
+            .args([
+                "image",
+                "inspect",
+                "debian:bookworm-slim",
+                "--format",
+                "{{.Id}}",
+            ])
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .output()
@@ -1690,7 +1865,8 @@ mod live_tests {
     #[test]
     #[ignore = "requires a local docker daemon with debian:bookworm-slim"]
     fn live_docker_end_to_end() {
-        let id = docker_image_id().expect("requires local Docker, its socket and debian:bookworm-slim");
+        let id =
+            docker_image_id().expect("requires local Docker, its socket and debian:bookworm-slim");
         let cancel = AtomicBool::new(false);
 
         // Ordinary completion: exit code, probe-stripped exact output.
@@ -1718,7 +1894,10 @@ mod live_tests {
         )
         .expect("exit-124 check runs");
         assert_eq!(receipt.exit_code, Some(124));
-        assert!(!receipt.timed_out, "natural exit 124 must not report timed_out");
+        assert!(
+            !receipt.timed_out,
+            "natural exit 124 must not report timed_out"
+        );
         assert_eq!(receipt.stdout, "out\n");
         assert_eq!(receipt.stderr, "err\n");
 
@@ -1754,8 +1933,11 @@ mod live_tests {
             .env("PATH", "/usr/bin:/bin")
             .output();
         if let Ok(out) = left {
-            assert!(out.stdout.iter().all(|b| b.is_ascii_whitespace()),
-                "owned containers leaked: {}", String::from_utf8_lossy(&out.stdout));
+            assert!(
+                out.stdout.iter().all(|b| b.is_ascii_whitespace()),
+                "owned containers leaked: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
         }
     }
 }

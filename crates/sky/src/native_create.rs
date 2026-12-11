@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::borrow::Cow;
+use std::ffi::CString;
 use std::ffi::c_char;
 use std::ffi::c_int;
-use std::ffi::CString;
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use crate::contract::validate_path_syntax;
-use crate::sha256;
 use crate::native_fs::{FileSnapshot, Root};
+use crate::sha256;
 
 #[cfg(target_os = "macos")]
 const O_RDONLY: c_int = 0x0000;
@@ -51,7 +51,10 @@ unsafe extern "C" {
 }
 
 #[cfg(target_os = "linux")]
-use crate::linux_posix::{openat, unlinkat, fchmod, renameatx_np, O_RDONLY, O_RDWR, O_NONBLOCK, O_CREAT, O_EXCL, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC, RENAME_EXCL};
+use crate::linux_posix::{
+    O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR, RENAME_EXCL,
+    fchmod, openat, renameatx_np, unlinkat,
+};
 
 const MAX_CREATE_LIMIT: usize = 4_194_304;
 type SyncParent = fn(BorrowedFd<'_>) -> rustix::io::Result<()>;
@@ -63,8 +66,12 @@ impl Root {
         self.create_preserving_xattrs(path, bytes, mode, None)
     }
 
-    pub fn create_recorded(&self, path: &str, bytes: &[u8], mode: u32)
-        -> Result<crate::source_metadata::PublishedFile, String> {
+    pub fn create_recorded(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        mode: u32,
+    ) -> Result<crate::source_metadata::PublishedFile, String> {
         let mut metadata = None;
         let snapshot = self.create_with(path, bytes, mode, |stage| {
             metadata = Some(crate::source_metadata::SourceMetadata::read(stage)?);
@@ -77,20 +84,36 @@ impl Root {
     }
 
     /// Restore a deleted publication with the captured attributes applied before rename.
-    pub fn create_preserving_xattrs(&self, path: &str, bytes: &[u8], mode: u32,
-        attrs: Option<&crate::file_xattrs::FileXattrs>) -> Result<FileSnapshot, String> {
+    pub fn create_preserving_xattrs(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        mode: u32,
+        attrs: Option<&crate::file_xattrs::FileXattrs>,
+    ) -> Result<FileSnapshot, String> {
         self.create_with(path, bytes, mode, |file| match attrs {
-            Some(attrs) => attrs.copy_to_stage(file), None => Ok(()),
+            Some(attrs) => attrs.copy_to_stage(file),
+            None => Ok(()),
         })
     }
 
-    pub fn create_preserving_metadata(&self, path: &str, bytes: &[u8], mode: u32,
-        metadata: &crate::source_metadata::SourceMetadata) -> Result<FileSnapshot, String> {
+    pub fn create_preserving_metadata(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        mode: u32,
+        metadata: &crate::source_metadata::SourceMetadata,
+    ) -> Result<FileSnapshot, String> {
         self.create_with(path, bytes, mode, |file| metadata.copy_to_stage(file))
     }
 
-    fn create_with(&self, path: &str, bytes: &[u8], mode: u32,
-        set_metadata: impl FnOnce(&File) -> Result<(), String>) -> Result<FileSnapshot, String> {
+    fn create_with(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        mode: u32,
+        set_metadata: impl FnOnce(&File) -> Result<(), String>,
+    ) -> Result<FileSnapshot, String> {
         if bytes.len() > MAX_CREATE_LIMIT {
             return Err(format!(
                 "bytes length {} exceeds maximum limit {}",
@@ -118,7 +141,14 @@ impl Root {
 
         self.verify_visible_root()?;
 
-        self.do_create(path, &segments, bytes, mode, Some(|fd| rustix::fs::fsync(fd)), set_metadata)
+        self.do_create(
+            path,
+            &segments,
+            bytes,
+            mode,
+            Some(|fd| rustix::fs::fsync(fd)),
+            set_metadata,
+        )
     }
 
     fn do_create(
@@ -154,14 +184,8 @@ impl Root {
         let flags = O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC;
         let initial_mode: c_int = 0o600;
 
-        let raw_temp = unsafe {
-            openat(
-                parent_fd.as_raw_fd(),
-                c_temp.as_ptr(),
-                flags,
-                initial_mode,
-            )
-        };
+        let raw_temp =
+            unsafe { openat(parent_fd.as_raw_fd(), c_temp.as_ptr(), flags, initial_mode) };
         if raw_temp < 0 {
             let err = std::io::Error::last_os_error();
             return Err(format!("failed to create temporary file: {}", err));
@@ -211,8 +235,8 @@ impl Root {
                 return Err("parent directory changed identity before rename".to_string());
             }
 
-            let c_target = CString::new(leaf_name)
-                .map_err(|_| "target leaf contains NUL byte".to_string())?;
+            let c_target =
+                CString::new(leaf_name).map_err(|_| "target leaf contains NUL byte".to_string())?;
 
             let rename_res = unsafe {
                 renameatx_np(
@@ -265,13 +289,17 @@ impl Root {
             if verify_meta.dev() != temp_dev || verify_meta.ino() != temp_ino {
                 return Err(format!(
                     "identity drift after create: expected dev={}, ino={}; got dev={}, ino={}",
-                    temp_dev, temp_ino, verify_meta.dev(), verify_meta.ino()
+                    temp_dev,
+                    temp_ino,
+                    verify_meta.dev(),
+                    verify_meta.ino()
                 ));
             }
             if (verify_meta.mode() & 0o777) != (mode & 0o777) {
                 return Err(format!(
                     "mode drift after create: expected {:o}, got {:o}",
-                    mode, verify_meta.mode()
+                    mode,
+                    verify_meta.mode()
                 ));
             }
             if verify_meta.len() != bytes.len() as u64 {
@@ -279,10 +307,13 @@ impl Root {
             }
 
             let read_snapshot = if sync_parent.is_some() {
-                let snapshot = self.read(path, bytes.len())?
+                let snapshot = self
+                    .read(path, bytes.len())?
                     .ok_or("read after create returned None")?;
-                if snapshot.bytes != bytes || snapshot.dev != temp_dev ||
-                    snapshot.inode != temp_ino || (snapshot.mode & 0o777) != (mode & 0o777)
+                if snapshot.bytes != bytes
+                    || snapshot.dev != temp_dev
+                    || snapshot.inode != temp_ino
+                    || (snapshot.mode & 0o777) != (mode & 0o777)
                 {
                     return Err("published file changed during create verification".into());
                 }
@@ -305,11 +336,15 @@ impl Root {
             let post_meta = rustix::fs::fstat(post_parent.as_ref().unwrap_or(&self.fd))
                 .map_err(|e| format!("failed to stat parent after create verification: {}", e))?;
             if post_meta.st_dev != parent_dev || post_meta.st_ino != parent_ino {
-                return Err("parent directory changed identity after create verification".to_string());
+                return Err(
+                    "parent directory changed identity after create verification".to_string(),
+                );
             }
 
             if let Some(sync) = sync_parent {
-                sync(parent_fd).map_err(|e| format!("Failed to sync published directory entry '{path}': {e}"))?;
+                sync(parent_fd).map_err(|e| {
+                    format!("Failed to sync published directory entry '{path}': {e}")
+                })?;
             }
             Ok(read_snapshot)
         })();
@@ -353,7 +388,12 @@ impl Root {
                             } else {
                                 return Err(format!(
                                     "{}; cleanup refused: identity conflict for recovery location '{}' (expected dev={}, ino={}; got dev={}, ino={})",
-                                    orig_err, cleanup_target, expect_dev, expect_ino, vmeta.dev(), vmeta.ino()
+                                    orig_err,
+                                    cleanup_target,
+                                    expect_dev,
+                                    expect_ino,
+                                    vmeta.dev(),
+                                    vmeta.ino()
                                 ));
                             }
                         }
@@ -396,8 +436,8 @@ impl Root {
                 None => self.fd.as_raw_fd(),
             };
 
-            let c_seg = CString::new(*seg)
-                .map_err(|_| format!("segment '{}' contains NUL byte", seg))?;
+            let c_seg =
+                CString::new(*seg).map_err(|_| format!("segment '{}' contains NUL byte", seg))?;
 
             let next_raw = unsafe {
                 openat(
@@ -409,10 +449,7 @@ impl Root {
 
             if next_raw < 0 {
                 let err = std::io::Error::last_os_error();
-                return Err(format!(
-                    "failed to traverse ancestor '{}': {}",
-                    seg, err
-                ));
+                return Err(format!("failed to traverse ancestor '{}': {}", seg, err));
             }
 
             let next_owned = unsafe { OwnedFd::from_raw_fd(next_raw) };
@@ -436,8 +473,14 @@ mod tests {
         fn fail_after_publication(parent: BorrowedFd<'_>) -> rustix::io::Result<()> {
             let present = statat(parent, "result", AtFlags::SYMLINK_NOFOLLOW);
             match SYNCS.fetch_add(1, Ordering::SeqCst) {
-                0 => { assert!(present.is_ok()); Err(rustix::io::Errno::IO) }
-                1 => { assert_eq!(present.unwrap_err(), rustix::io::Errno::NOENT); Ok(()) }
+                0 => {
+                    assert!(present.is_ok());
+                    Err(rustix::io::Errno::IO)
+                }
+                1 => {
+                    assert_eq!(present.unwrap_err(), rustix::io::Errno::NOENT);
+                    Ok(())
+                }
                 _ => panic!("unexpected directory sync"),
             }
         }
@@ -446,8 +489,16 @@ mod tests {
         let base = fs::canonicalize(&temp).unwrap();
         fs::create_dir(base.join("sub")).unwrap();
         let root = Root::open(&base).unwrap();
-        let err = root.do_create("sub/result", &["sub", "result"], b"verified", 0o644,
-            Some(fail_after_publication), |_| Ok(())).unwrap_err();
+        let err = root
+            .do_create(
+                "sub/result",
+                &["sub", "result"],
+                b"verified",
+                0o644,
+                Some(fail_after_publication),
+                |_| Ok(()),
+            )
+            .unwrap_err();
         assert!(err.contains("sync published directory entry"));
         assert_eq!(SYNCS.load(Ordering::SeqCst), 2);
         assert!(root.read("sub/result", 64).unwrap().is_none());
@@ -547,7 +598,10 @@ pub(crate) fn copy_selected(
     let dst_canon = std::fs::canonicalize(&destination.path)
         .map_err(|e| format!("failed to canonicalize destination root: {}", e))?;
 
-    if dst_canon == src_canon || dst_canon.starts_with(&src_canon) || src_canon.starts_with(&dst_canon) {
+    if dst_canon == src_canon
+        || dst_canon.starts_with(&src_canon)
+        || src_canon.starts_with(&dst_canon)
+    {
         return Err("destination root must be independent and outside source".to_string());
     }
 
@@ -574,7 +628,14 @@ pub(crate) fn copy_selected(
     }
 
     let segments: Vec<&str> = path.split('/').collect();
-    let dest_snap = destination.do_create(path, &segments, &expected.bytes, expected.mode, None, |_| Ok(()))?;
+    let dest_snap = destination.do_create(
+        path,
+        &segments,
+        &expected.bytes,
+        expected.mode,
+        None,
+        |_| Ok(()),
+    )?;
 
     let post_source = source
         .read_with_expected(path, MAX_CREATE_LIMIT, Some(expected))?

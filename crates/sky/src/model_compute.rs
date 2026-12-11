@@ -79,7 +79,15 @@ const MESSAGES: &[&str] = &[
     NUMBERS,
     EMPTY_INDEX,
     BINDING,
-    packed::FORM, rotation::FORM, sql::QUERY, sql::FORM, sql::JSON_FORM, sql::CELLS, sql::RESULT_SIZE, sql::WORK, sql::COLUMNS,
+    packed::FORM,
+    rotation::FORM,
+    sql::QUERY,
+    sql::FORM,
+    sql::JSON_FORM,
+    sql::CELLS,
+    sql::RESULT_SIZE,
+    sql::WORK,
+    sql::COLUMNS,
 ];
 
 pub(crate) fn trusted_hint(message: Option<&str>) -> Option<&str> {
@@ -127,7 +135,9 @@ pub(crate) fn dispatch(session: &mut Session, id: &str, args: &J) -> J {
     };
     let mut budget = Budget::new();
     if rotation::requested(expr) {
-        if path.is_some() { return invalid(rotation::FORM); }
+        if path.is_some() {
+            return invalid(rotation::FORM);
+        }
         return match rotation::evaluate(expr) {
             Ok(value) => ok_response(id, vec![("value".into(), value)]),
             Err(hint) => invalid(hint),
@@ -162,14 +172,19 @@ pub(crate) fn dispatch(session: &mut Session, id: &str, args: &J) -> J {
             tabular = Some(sql::query(expr, Some((path, &snapshot.bytes)), &mut budget));
         } else {
             match input::load(path, &snapshot.bytes, &mut budget) {
-                Ok(data) => { vars.insert("data".into(), data); }
+                Ok(data) => {
+                    vars.insert("data".into(), data);
+                }
                 Err(e) => return invalid(e),
             }
         }
         receipt.push(("path".into(), J::String(path.into())));
         receipt.push(("sha256".into(), J::String(snapshot.sha256)));
     }
-    match tabular.map(|r| r.map_err(Cow::Borrowed)).unwrap_or_else(|| calculate(expr, vars, &mut budget)) {
+    match tabular
+        .map(|r| r.map_err(Cow::Borrowed))
+        .unwrap_or_else(|| calculate(expr, vars, &mut budget))
+    {
         Ok(value) => {
             receipt.push(("value".into(), value));
             ok_response(id, receipt)
@@ -252,7 +267,12 @@ fn list(items: Vec<Value>) -> R<Value> {
 // Keep an immutable list when any formula still holds a reference to it.
 // In a fold the previous state usually has one owner after the operands are
 // evaluated. A scalar update then needs no new allocation or full-list scan.
-fn set_item(mut target: Value, index: usize, item: Value, budget: &mut Budget) -> EvalResult<Value> {
+fn set_item(
+    mut target: Value,
+    index: usize,
+    item: Value,
+    budget: &mut Budget,
+) -> EvalResult<Value> {
     let Value::List(items, depth) = &mut target else {
         return Err(TYPE.into());
     };
@@ -623,15 +643,25 @@ impl Eval<'_, '_> {
                     // only after both finish, equivalent to set(acc,k,v).
                     let update = match &self.ast[*body] {
                         Expr::Call("set", args) => match args.as_slice() {
-                            [target, key, value] if matches!(self.ast[*target], Expr::Var("acc")) => Some((*key, *value)),
+                            [target, key, value]
+                                if matches!(self.ast[*target], Expr::Var("acc")) =>
+                            {
+                                Some((*key, *value))
+                            }
                             _ => None,
                         },
                         _ => None,
                     };
                     for (i, x) in v.list()?.iter().enumerate() {
-                        let iteration = Frame { x: Some(x), i: Some(i), acc: Some(&acc) };
+                        let iteration = Frame {
+                            x: Some(x),
+                            i: Some(i),
+                            acc: Some(&acc),
+                        };
                         acc = if let Some((key, value)) = update {
-                            if d + 1 > DEPTH { return Err(DEPTH_LIMIT.into()); }
+                            if d + 1 > DEPTH {
+                                return Err(DEPTH_LIMIT.into());
+                            }
                             self.budget.charge(2)?; // set() and its acc operand
                             let len = acc.list()?.len();
                             let index = list_index(&self.eval(key, &iteration, d + 1)?, len)?;
@@ -865,8 +895,14 @@ mod tests {
     fn worksheet_fold_updates_unique_state_without_copying_shared_lists() {
         let expr = "a=range(512); b=fold(a,a,set(acc,i,acc[i]+1)); [a[19],b[19],sum(b)]";
         assert_eq!(json::stringify(&run(expr).unwrap()), "[19,20,131328]");
-        assert_eq!(run("a=[4,8]; b=fold([0],a,set(acc,x,acc)); [a,b]"), run("[[4,8],[[4,8],8]]"));
-        assert_eq!(run("fold(range(40),[0],set(acc,0,acc))"), Err(DEPTH_LIMIT.into()));
+        assert_eq!(
+            run("a=[4,8]; b=fold([0],a,set(acc,x,acc)); [a,b]"),
+            run("[[4,8],[[4,8],8]]")
+        );
+        assert_eq!(
+            run("fold(range(40),[0],set(acc,0,acc))"),
+            Err(DEPTH_LIMIT.into())
+        );
         assert_eq!(run("fold([0],[],set(acc,i,7))"), Err(EMPTY_INDEX.into()));
     }
 
@@ -956,11 +992,18 @@ mod tests {
     #[test]
     fn json_sql_rejection_explains_how_to_retry_on_the_same_input() {
         let bytes = br#"{"items":[3,7]}"#;
-        let hint = sql::query("SELECT * FROM data", Some(("input.json", bytes)), &mut Budget::new())
-            .unwrap_err();
+        let hint = sql::query(
+            "SELECT * FROM data",
+            Some(("input.json", bytes)),
+            &mut Budget::new(),
+        )
+        .unwrap_err();
         assert_eq!(trusted_hint(Some(hint)), Some(hint));
         assert!(hint.contains("sum(data.items)"));
-        assert_eq!(with_file("sum(data.items)", "input.json", bytes).unwrap(), J::Number("10".into()));
+        assert_eq!(
+            with_file("sum(data.items)", "input.json", bytes).unwrap(),
+            J::Number("10".into())
+        );
     }
 
     #[test]

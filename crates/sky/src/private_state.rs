@@ -25,7 +25,10 @@ unsafe extern "C" {
 /// '.' or '..' components, and interior NUL bytes.
 pub fn validate_lexical_path(path: &Path) -> Result<(&str, &str), String> {
     if !path.is_absolute() {
-        return Err(format!("private path '{}' must be absolute", path.display()));
+        return Err(format!(
+            "private path '{}' must be absolute",
+            path.display()
+        ));
     }
     let path_str = path
         .to_str()
@@ -40,7 +43,10 @@ pub fn validate_lexical_path(path: &Path) -> Result<(&str, &str), String> {
         return Err("private path must start with '/'".to_string());
     }
     if path_str.ends_with('/') {
-        return Err(format!("private path '{}' must not contain trailing slash", path_str));
+        return Err(format!(
+            "private path '{}' must not contain trailing slash",
+            path_str
+        ));
     }
     let segments: Vec<&str> = path_str[1..].split('/').collect();
     if segments.is_empty() {
@@ -48,7 +54,9 @@ pub fn validate_lexical_path(path: &Path) -> Result<(&str, &str), String> {
     }
     for seg in &segments {
         if seg.is_empty() {
-            return Err("private path must not contain empty segments or duplicate slashes".to_string());
+            return Err(
+                "private path must not contain empty segments or duplicate slashes".to_string(),
+            );
         }
         if *seg == "." {
             return Err("private path must not contain '.' components".to_string());
@@ -95,7 +103,10 @@ pub fn create(source: &Root, private: &Path) -> Result<Root, String> {
         // 3. Existing private path check: reject existing path including dangling symlinks
         match std::fs::symlink_metadata(private) {
             Ok(_) => {
-                return Err(format!("private path '{}' already exists", private.display()));
+                return Err(format!(
+                    "private path '{}' already exists",
+                    private.display()
+                ));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // NotFound permits create attempt
@@ -111,8 +122,9 @@ pub fn create(source: &Root, private: &Path) -> Result<Root, String> {
             .ok_or_else(|| format!("private path '{}' has no parent", private.display()))?;
 
         for ancestor in parent.ancestors() {
-            let meta = std::fs::symlink_metadata(ancestor)
-                .map_err(|e| format!("failed to inspect ancestor '{}': {}", ancestor.display(), e))?;
+            let meta = std::fs::symlink_metadata(ancestor).map_err(|e| {
+                format!("failed to inspect ancestor '{}': {}", ancestor.display(), e)
+            })?;
             if !meta.is_dir() {
                 return Err(format!(
                     "ancestor '{}' is not a directory",
@@ -120,10 +132,7 @@ pub fn create(source: &Root, private: &Path) -> Result<Root, String> {
                 ));
             }
             if meta.file_type().is_symlink() {
-                return Err(format!(
-                    "ancestor '{}' is a symlink",
-                    ancestor.display()
-                ));
+                return Err(format!("ancestor '{}' is a symlink", ancestor.display()));
             }
             if meta.dev() == source.dev && meta.ino() == source.inode {
                 return Err(format!(
@@ -157,7 +166,11 @@ pub fn create(source: &Root, private: &Path) -> Result<Root, String> {
         let ret = unsafe { mkdirat(raw_parent_fd, leaf_c.as_ptr(), 0o700) };
         if ret < 0 {
             let err = std::io::Error::last_os_error();
-            return Err(format!("mkdirat failed for '{}': {}", private.display(), err));
+            return Err(format!(
+                "mkdirat failed for '{}': {}",
+                private.display(),
+                err
+            ));
         }
 
         // 8. Parent and source verification after create
@@ -187,7 +200,10 @@ pub fn create(source: &Root, private: &Path) -> Result<Root, String> {
         if meta.dev() != private_root.dev || meta.ino() != private_root.inode {
             return Err(format!(
                 "private root identity drift: expected dev={}, ino={}; got dev={}, ino={}",
-                private_root.dev, private_root.inode, meta.dev(), meta.ino()
+                private_root.dev,
+                private_root.inode,
+                meta.dev(),
+                meta.ino()
             ));
         }
 
@@ -256,8 +272,8 @@ mod tests {
         assert_eq!(full2, "/var/folders/sub/state");
         assert_eq!(leaf2, "state");
 
-        let (full3, leaf3) = validate_lexical_path(Path::new("/isolated"))
-            .expect("valid root child should succeed");
+        let (full3, leaf3) =
+            validate_lexical_path(Path::new("/isolated")).expect("valid root child should succeed");
         assert_eq!(full3, "/isolated");
         assert_eq!(leaf3, "isolated");
     }

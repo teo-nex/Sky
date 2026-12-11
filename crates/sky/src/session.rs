@@ -8,8 +8,11 @@ use std::path::Path;
 use crate::file_state::State;
 use crate::json::JsonValue;
 use crate::sealed::Policy;
-use crate::tool_protocol::{error_response, error_response_with_message, ok_response, Gate};
-use crate::tool_text::{eof_message, read_input_page, read_page_with_limit, MAX_CHAR_CAP, ReadCursor, ReadPageError, ReadView, SearchBuilder};
+use crate::tool_protocol::{Gate, error_response, error_response_with_message, ok_response};
+use crate::tool_text::{
+    MAX_CHAR_CAP, ReadCursor, ReadPageError, ReadView, SearchBuilder, eof_message, read_input_page,
+    read_page_with_limit,
+};
 
 pub const INTEGRITY_ERROR: &str = "INTEGRITY_ERROR";
 pub const TOOL_UNAVAILABLE: &str = "TOOL_UNAVAILABLE";
@@ -26,11 +29,18 @@ enum ReadFailure {
     IntegrityError,
 }
 
-pub(crate) fn resolve_search_scope(scope: &str, selected: &[String]) -> Result<Vec<String>, &'static str> {
+pub(crate) fn resolve_search_scope(
+    scope: &str,
+    selected: &[String],
+) -> Result<Vec<String>, &'static str> {
     // Search scopes are a presentation of selected file grants. Accept common
     // directory spellings without normalizing traversal, absolute paths, or
     // changing the syntax accepted for actual file reads and mutations.
-    let scope = if scope == "./" { "." } else { scope.strip_prefix("./").unwrap_or(scope) };
+    let scope = if scope == "./" {
+        "."
+    } else {
+        scope.strip_prefix("./").unwrap_or(scope)
+    };
     let directory = scope.ends_with('/');
     let scope = scope.strip_suffix('/').unwrap_or(scope);
     if scope.is_empty() {
@@ -55,7 +65,8 @@ pub(crate) fn resolve_search_scope(scope: &str, selected: &[String]) -> Result<V
 
     crate::contract::validate_private_directory_path(scope).map_err(|_| DENIED)?;
     let dir_prefix = format!("{}/", scope);
-    let matches: Vec<String> = selected.iter()
+    let matches: Vec<String> = selected
+        .iter()
         .filter(|path| path.starts_with(&dir_prefix))
         .cloned()
         .collect();
@@ -180,12 +191,11 @@ impl Session {
             return error_response(Some(&req.id), INTEGRITY_ERROR);
         }
 
-        self.fresh_reads.retain(|path, hash| {
-            match self.state.hashes().get(path) {
+        self.fresh_reads
+            .retain(|path, hash| match self.state.hashes().get(path) {
                 Some(Some(curr_hash)) => curr_hash == hash,
                 _ => false,
-            }
-        });
+            });
 
         match req.tool.as_str() {
             "code_task" => self.dispatch_code_task(&req.id, &req.arguments),
@@ -195,8 +205,12 @@ impl Session {
             "code_change" => crate::session_change::dispatch(self, &req.id, &req.arguments),
             "code_write" => crate::session_change::dispatch_write(self, &req.id, &req.arguments),
             "code_knowledge" => guidance::dispatch(&req.id, &req.arguments),
-            "code_browser" => crate::tool_protocol::dispatch_ui_unavailable(&req.id, true, &req.arguments),
-            "code_computer" => crate::tool_protocol::dispatch_ui_unavailable(&req.id, false, &req.arguments),
+            "code_browser" => {
+                crate::tool_protocol::dispatch_ui_unavailable(&req.id, true, &req.arguments)
+            }
+            "code_computer" => {
+                crate::tool_protocol::dispatch_ui_unavailable(&req.id, false, &req.arguments)
+            }
             "code_run" | "code_verify" | "code_ui" => {
                 error_response(Some(&req.id), TOOL_UNAVAILABLE)
             }
@@ -215,7 +229,8 @@ impl Session {
             }
         };
 
-        let result = self.execute_code_read(&path_str, start_opt, end_opt, cursor.as_deref(), read_limit);
+        let result =
+            self.execute_code_read(&path_str, start_opt, end_opt, cursor.as_deref(), read_limit);
         match result {
             Ok((view, full_sha, rev)) => {
                 self.fresh_reads.insert(path_str.clone(), full_sha.clone());
@@ -226,7 +241,9 @@ impl Session {
                     ("truncated".to_string(), JsonValue::Bool(view.truncated)),
                     ("revision".to_string(), JsonValue::String(rev)),
                 ];
-                if let Some(next) = view.next { fields.push(("next".into(), JsonValue::String(next))); }
+                if let Some(next) = view.next {
+                    fields.push(("next".into(), JsonValue::String(next)));
+                }
                 ok_response(id, fields)
             }
             Err(ReadFailure::UserError(err_code)) => {
@@ -245,7 +262,11 @@ impl Session {
         }
     }
 
-    fn parse_read_args(&self, args: &JsonValue) -> Result<(String, Option<u64>, Option<u64>, Option<String>), (Option<String>, &'static str)> {
+    fn parse_read_args(
+        &self,
+        args: &JsonValue,
+    ) -> Result<(String, Option<u64>, Option<u64>, Option<String>), (Option<String>, &'static str)>
+    {
         let map = match args.as_object() {
             Some(m) => m,
             None => return Err((None, INVALID_ARGUMENTS)),
@@ -268,46 +289,40 @@ impl Session {
 
         for (k, v) in map {
             match k.as_str() {
-                "path" => {
-                    match v.as_str() {
-                        Some(_) => {}
-                        _ => return Err((path_str, INVALID_ARGUMENTS)),
-                    }
-                }
+                "path" => match v.as_str() {
+                    Some(_) => {}
+                    _ => return Err((path_str, INVALID_ARGUMENTS)),
+                },
                 "start" => {
                     has_start = true;
                     match v {
-                        JsonValue::Number(n) => {
-                            match n.parse::<u64>() {
-                                Ok(u) if u >= 1 => start_val = Some(u),
-                                _ => return Err((path_str, INVALID_ARGUMENTS)),
-                            }
-                        }
+                        JsonValue::Number(n) => match n.parse::<u64>() {
+                            Ok(u) if u >= 1 => start_val = Some(u),
+                            _ => return Err((path_str, INVALID_ARGUMENTS)),
+                        },
                         _ => return Err((path_str, INVALID_ARGUMENTS)),
                     }
                 }
                 "end" => {
                     has_end = true;
                     match v {
-                        JsonValue::Number(n) => {
-                            match n.parse::<u64>() {
-                                Ok(u) if u >= 1 => end_val = Some(u),
-                                _ => return Err((path_str, INVALID_ARGUMENTS)),
-                            }
-                        }
+                        JsonValue::Number(n) => match n.parse::<u64>() {
+                            Ok(u) if u >= 1 => end_val = Some(u),
+                            _ => return Err((path_str, INVALID_ARGUMENTS)),
+                        },
                         _ => return Err((path_str, INVALID_ARGUMENTS)),
                     }
                 }
-                "cursor" => {
-                    match v.as_str() {
-                        Some(raw) if ReadCursor::parse(raw).is_ok() => cursor = Some(raw.to_string()),
-                        _ => return Err((path_str, INVALID_ARGUMENTS)),
-                    }
-                }
+                "cursor" => match v.as_str() {
+                    Some(raw) if ReadCursor::parse(raw).is_ok() => cursor = Some(raw.to_string()),
+                    _ => return Err((path_str, INVALID_ARGUMENTS)),
+                },
                 _ => return Err((path_str, INVALID_ARGUMENTS)),
             }
         }
-        if cursor.is_some() && (has_start || has_end) { return Err((path_str, INVALID_ARGUMENTS)); }
+        if cursor.is_some() && (has_start || has_end) {
+            return Err((path_str, INVALID_ARGUMENTS));
+        }
 
         let p = match path_str {
             Some(p) => p,
@@ -351,9 +366,15 @@ impl Session {
         };
         let view = match read_page(&snap.bytes, start, end, cursor, read_limit) {
             Ok(v) => v,
-            Err(ReadPageError::Code("STALE_READ")) => return Err(ReadFailure::UserError("STALE_READ")),
-            Err(ReadPageError::Code(crate::tool_text::ENCODING_ERROR)) => return Err(ReadFailure::UserError("INVALID_UTF8")),
-            Err(ReadPageError::StartAfterEnd(lines)) => return Err(ReadFailure::StartAfterEnd(lines)),
+            Err(ReadPageError::Code("STALE_READ")) => {
+                return Err(ReadFailure::UserError("STALE_READ"));
+            }
+            Err(ReadPageError::Code(crate::tool_text::ENCODING_ERROR)) => {
+                return Err(ReadFailure::UserError("INVALID_UTF8"));
+            }
+            Err(ReadPageError::StartAfterEnd(lines)) => {
+                return Err(ReadFailure::StartAfterEnd(lines));
+            }
             Err(_) => return Err(ReadFailure::UserError(INVALID_ARGUMENTS)),
         };
 
@@ -385,11 +406,17 @@ impl Session {
                 text.push_str(path);
                 text.push('\n');
             }
-            return ok_response(id, vec![
-                ("text".into(), JsonValue::String(text)),
-                ("truncated".into(), JsonValue::Bool(truncated)),
-                ("revision".into(), JsonValue::String(self.state.revision().to_string())),
-            ]);
+            return ok_response(
+                id,
+                vec![
+                    ("text".into(), JsonValue::String(text)),
+                    ("truncated".into(), JsonValue::Bool(truncated)),
+                    (
+                        "revision".into(),
+                        JsonValue::String(self.state.revision().to_string()),
+                    ),
+                ],
+            );
         }
 
         let mut builder = match SearchBuilder::new(&query) {
@@ -400,19 +427,27 @@ impl Session {
         let mut skipped_non_utf8 = 0u64;
         let mut search_error = None;
         let exact_path = search_scope.strip_prefix("./").unwrap_or(&search_scope);
-        if self.state.scan_selected(&matching_paths, |path, bytes| {
-            match builder.push(path, bytes) {
-                Ok(stop) => stop,
-                Err(code) if code == crate::tool_text::ENCODING_ERROR && path != exact_path => {
-                    skipped_non_utf8 += 1;
-                    false
+        if self
+            .state
+            .scan_selected(&matching_paths, |path, bytes| {
+                match builder.push(path, bytes) {
+                    Ok(stop) => stop,
+                    Err(code) if code == crate::tool_text::ENCODING_ERROR && path != exact_path => {
+                        skipped_non_utf8 += 1;
+                        false
+                    }
+                    Err(code) => {
+                        search_error = Some(if code == crate::tool_text::ENCODING_ERROR {
+                            "INVALID_UTF8"
+                        } else {
+                            INVALID_ARGUMENTS
+                        });
+                        true
+                    }
                 }
-                Err(code) => {
-                    search_error = Some(if code == crate::tool_text::ENCODING_ERROR { "INVALID_UTF8" } else { INVALID_ARGUMENTS });
-                    true
-                }
-            }
-        }).is_err() {
+            })
+            .is_err()
+        {
             self.gate.close();
             return error_response(Some(id), INTEGRITY_ERROR);
         }
@@ -429,7 +464,10 @@ impl Session {
             ("revision".to_string(), JsonValue::String(rev)),
         ];
         if skipped_non_utf8 > 0 {
-            fields.push(("skipped_non_utf8".into(), JsonValue::Number(skipped_non_utf8.to_string())));
+            fields.push((
+                "skipped_non_utf8".into(),
+                JsonValue::Number(skipped_non_utf8.to_string()),
+            ));
         }
         ok_response(id, fields)
     }
@@ -446,24 +484,20 @@ impl Session {
 
         for (k, v) in map {
             match k.as_str() {
-                "query" => {
-                    match v.as_str() {
-                        Some(q) => {
-                            let count = q.chars().count();
-                            if count < 1 || count > 4000 {
-                                return Err(INVALID_ARGUMENTS);
-                            }
-                            query_val = Some(q.to_string());
+                "query" => match v.as_str() {
+                    Some(q) => {
+                        let count = q.chars().count();
+                        if count < 1 || count > 4000 {
+                            return Err(INVALID_ARGUMENTS);
                         }
-                        None => return Err(INVALID_ARGUMENTS),
+                        query_val = Some(q.to_string());
                     }
-                }
-                "path" => {
-                    match v.as_str() {
-                        Some(p) => path_val = Some(p.to_string()),
-                        None => return Err(INVALID_ARGUMENTS),
-                    }
-                }
+                    None => return Err(INVALID_ARGUMENTS),
+                },
+                "path" => match v.as_str() {
+                    Some(p) => path_val = Some(p.to_string()),
+                    None => return Err(INVALID_ARGUMENTS),
+                },
                 "paths_only" => paths_only = v.as_bool().ok_or(INVALID_ARGUMENTS)?,
                 _ => return Err(INVALID_ARGUMENTS),
             }
@@ -490,29 +524,21 @@ impl Session {
 
         for (k, v) in map {
             match k.as_str() {
-                "action" => {
-                    match v.as_str() {
-                        Some(s) => action_val = Some(s),
-                        None => return error_response(Some(id), INVALID_ARGUMENTS),
-                    }
-                }
-                "text" => {
-                    match v.as_str() {
-                        Some(s) => text_val = Some(s),
-                        None => return error_response(Some(id), INVALID_ARGUMENTS),
-                    }
-                }
-                "offset" => {
-                    match v {
-                        JsonValue::Number(n) => {
-                            match n.parse::<u64>() {
-                                Ok(u) => offset_val = Some(u),
-                                Err(_) => return error_response(Some(id), INVALID_ARGUMENTS),
-                            }
-                        }
-                        _ => return error_response(Some(id), INVALID_ARGUMENTS),
-                    }
-                }
+                "action" => match v.as_str() {
+                    Some(s) => action_val = Some(s),
+                    None => return error_response(Some(id), INVALID_ARGUMENTS),
+                },
+                "text" => match v.as_str() {
+                    Some(s) => text_val = Some(s),
+                    None => return error_response(Some(id), INVALID_ARGUMENTS),
+                },
+                "offset" => match v {
+                    JsonValue::Number(n) => match n.parse::<u64>() {
+                        Ok(u) => offset_val = Some(u),
+                        Err(_) => return error_response(Some(id), INVALID_ARGUMENTS),
+                    },
+                    _ => return error_response(Some(id), INVALID_ARGUMENTS),
+                },
                 _ => return error_response(Some(id), INVALID_ARGUMENTS),
             }
         }
@@ -589,10 +615,7 @@ impl Session {
                 "fresh_reads".to_string(),
                 JsonValue::Object(fresh_reads_fields),
             ),
-            (
-                "changed_files".to_string(),
-                JsonValue::Array(changed_files),
-            ),
+            ("changed_files".to_string(), JsonValue::Array(changed_files)),
             (
                 "tool_calls_used".to_string(),
                 JsonValue::Number(self.gate.used().to_string()),
@@ -657,7 +680,10 @@ impl Session {
         self.gate.close();
 
         let fields = vec![
-            ("status".to_string(), JsonValue::String("unverified".to_string())),
+            (
+                "status".to_string(),
+                JsonValue::String("unverified".to_string()),
+            ),
             (
                 "acceptance".to_string(),
                 JsonValue::String("unverified".to_string()),
@@ -689,7 +715,10 @@ impl Session {
         self.gate.close();
 
         let fields = vec![
-            ("status".to_string(), JsonValue::String(status_name.to_string())),
+            (
+                "status".to_string(),
+                JsonValue::String(status_name.to_string()),
+            ),
             ("text".to_string(), JsonValue::String(text.to_string())),
             (
                 "revision".to_string(),
@@ -708,7 +737,10 @@ mod tests {
     #[test]
     fn test_classify_change_logic() {
         assert_eq!(classify_change(None, Some("abc")), Some(DiffAction::Create));
-        assert_eq!(classify_change(Some("abc"), Some("def")), Some(DiffAction::Replace));
+        assert_eq!(
+            classify_change(Some("abc"), Some("def")),
+            Some(DiffAction::Replace)
+        );
         assert_eq!(classify_change(Some("abc"), None), Some(DiffAction::Delete));
         assert_eq!(classify_change(Some("abc"), Some("abc")), None);
         assert_eq!(classify_change(None, None), None);
@@ -753,43 +785,88 @@ mod tests {
     }
 }
 
-
 #[path = "model_guidance.rs"]
 pub(crate) mod guidance;
 
 #[cfg(test)]
 mod search_scope_compatibility_tests {
     use super::resolve_search_scope;
-    fn selected() -> Vec<String> { vec!["rules/current.md".into(),"rules2/other.md".into(),"src/x.py".into()] }
-    #[test] fn common_directory_spellings_keep_exact_selection() {
-        for scope in ["rules", "rules/", "./rules", "./rules/"] {
-            assert_eq!(resolve_search_scope(scope, &selected()).unwrap(), vec!["rules/current.md"]);
-        }
-        for scope in [".", "./"] { assert_eq!(resolve_search_scope(scope, &selected()).unwrap(), selected()); }
+    fn selected() -> Vec<String> {
+        vec![
+            "rules/current.md".into(),
+            "rules2/other.md".into(),
+            "src/x.py".into(),
+        ]
     }
-    #[test] fn no_traversal_absolute_empty_or_repeated_separators() {
-        for scope in ["", "/", "/rules/", "../rules/", "rules/../", "rules//", "././rules", "missing/", "rules/current.md/"] {
+    #[test]
+    fn common_directory_spellings_keep_exact_selection() {
+        for scope in ["rules", "rules/", "./rules", "./rules/"] {
+            assert_eq!(
+                resolve_search_scope(scope, &selected()).unwrap(),
+                vec!["rules/current.md"]
+            );
+        }
+        for scope in [".", "./"] {
+            assert_eq!(
+                resolve_search_scope(scope, &selected()).unwrap(),
+                selected()
+            );
+        }
+    }
+    #[test]
+    fn no_traversal_absolute_empty_or_repeated_separators() {
+        for scope in [
+            "",
+            "/",
+            "/rules/",
+            "../rules/",
+            "rules/../",
+            "rules//",
+            "././rules",
+            "missing/",
+            "rules/current.md/",
+        ] {
             assert!(resolve_search_scope(scope, &selected()).is_err(), "{scope}");
         }
     }
-    #[test] fn files_still_require_exact_names() {
-        assert_eq!(resolve_search_scope("./rules/current.md", &selected()).unwrap(), vec!["rules/current.md"]);
+    #[test]
+    fn files_still_require_exact_names() {
+        assert_eq!(
+            resolve_search_scope("./rules/current.md", &selected()).unwrap(),
+            vec!["rules/current.md"]
+        );
         assert!(resolve_search_scope("rules/current", &selected()).is_err());
     }
 
     #[test]
     fn route_directories_only_match_their_selected_descendants() {
         let files = [
-            "app/[lang]/page.tsx", "app/[lang]/docs/[...slug]/page.tsx",
-            "app/[language]/page.tsx", "app/static/page.tsx", "Inputs/app/[[...rest]]/page.tsx",
-        ].map(String::from);
+            "app/[lang]/page.tsx",
+            "app/[lang]/docs/[...slug]/page.tsx",
+            "app/[language]/page.tsx",
+            "app/static/page.tsx",
+            "Inputs/app/[[...rest]]/page.tsx",
+        ]
+        .map(String::from);
         for scope in ["app/[lang]", "app/[lang]/", "./app/[lang]/"] {
             assert_eq!(resolve_search_scope(scope, &files).unwrap(), files[..2]);
         }
-        for (scope, index) in [("app/[lang]/docs/[...slug]", 1), ("Inputs/app/[[...rest]]/", 4)] {
-            assert_eq!(resolve_search_scope(scope, &files).unwrap(), files[index..=index]);
+        for (scope, index) in [
+            ("app/[lang]/docs/[...slug]", 1),
+            ("Inputs/app/[[...rest]]/", 4),
+        ] {
+            assert_eq!(
+                resolve_search_scope(scope, &files).unwrap(),
+                files[index..=index]
+            );
         }
-        for scope in ["app/[l*]/", "app/[lang]/../", "app/[missing]", "docs/[lang]/", "app/[lang]/page.tsx/"] {
+        for scope in [
+            "app/[l*]/",
+            "app/[lang]/../",
+            "app/[missing]",
+            "docs/[lang]/",
+            "app/[lang]/page.tsx/",
+        ] {
             assert_eq!(resolve_search_scope(scope, &files), Err(super::DENIED));
         }
     }

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::envelope::Validated;
-use crate::file_state::{State, MAX_CAPTURE_PER_FILE};
+use crate::file_state::{MAX_CAPTURE_PER_FILE, State};
 use crate::native_fs::{FileSnapshot, Root};
 use crate::private_state;
 use crate::revision;
@@ -91,9 +91,9 @@ fn verify_original_snapshots(
         }
         let mut result = Ok(());
         for handle in handles {
-            let checked = handle.join().unwrap_or_else(|_| {
-                Err("source snapshot verifier panicked".to_string())
-            });
+            let checked = handle
+                .join()
+                .unwrap_or_else(|_| Err("source snapshot verifier panicked".to_string()));
             if result.is_ok() {
                 result = checked;
             }
@@ -198,10 +198,7 @@ impl Prepared {
             match actual_snap {
                 Some(snap) if snap == *expected_snap => {}
                 _ => {
-                    return Err(format!(
-                        "rule file snapshot mismatch for '{}'",
-                        rule_path
-                    ));
+                    return Err(format!("rule file snapshot mismatch for '{}'", rule_path));
                 }
             }
         }
@@ -222,10 +219,14 @@ impl Prepared {
         // 4. Compute revision::snapshot(state.source.path, &state.validated.draft), require baseline AND project_rules equal original state.validated.snapshot
         let snap = revision::snapshot(&self.state.source.path, &self.state.validated.draft)?;
         if snap.baseline != self.state.validated.snapshot.baseline {
-            return Err("source drift detected: baseline does not match validated snapshot".to_string());
+            return Err(
+                "source drift detected: baseline does not match validated snapshot".to_string(),
+            );
         }
         if snap.project_rules != self.state.validated.snapshot.project_rules {
-            return Err("source drift detected: project_rules do not match validated snapshot".to_string());
+            return Err(
+                "source drift detected: project_rules do not match validated snapshot".to_string(),
+            );
         }
 
         // 5. Verify all roots again after reads
@@ -259,8 +260,11 @@ mod parallel_snapshot_tests {
     impl Fixture {
         fn new(count: usize) -> Self {
             let temp = fs::canonicalize(std::env::temp_dir()).unwrap();
-            let parent = temp.join(format!("sky_parallel_verify_{}_{}", std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed)));
+            let parent = temp.join(format!(
+                "sky_parallel_verify_{}_{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
             fs::create_dir(&parent).unwrap();
             let project = parent.join("source");
             fs::create_dir(&project).unwrap();
@@ -269,10 +273,17 @@ mod parallel_snapshot_tests {
             for index in 0..count {
                 let path = format!("f{index:03}.txt");
                 fs::write(project.join(&path), format!("original {index}\n")).unwrap();
-                originals.insert(path.clone(), source.read(&path, MAX_CAPTURE_PER_FILE).unwrap());
+                originals.insert(
+                    path.clone(),
+                    source.read(&path, MAX_CAPTURE_PER_FILE).unwrap(),
+                );
             }
             originals.insert("missing.txt".to_string(), None);
-            Self { parent, source, originals }
+            Self {
+                parent,
+                source,
+                originals,
+            }
         }
     }
 
@@ -303,14 +314,20 @@ mod parallel_snapshot_tests {
         for path in ["f000.txt", "f031.txt"] {
             fs::write(fixture.source.path.join(path), "changed\n").unwrap();
         }
-        assert_eq!(verify_original_snapshots(&fixture.source, &fixture.originals).unwrap_err(),
-            "source file snapshot mismatch for 'f000.txt'");
+        assert_eq!(
+            verify_original_snapshots(&fixture.source, &fixture.originals).unwrap_err(),
+            "source file snapshot mismatch for 'f000.txt'"
+        );
     }
 
     #[test]
     fn parallel_originals_reject_mode_absence_symlink_and_root_drift() {
         let fixture = Fixture::new(32);
-        fs::set_permissions(fixture.source.path.join("f020.txt"), fs::Permissions::from_mode(0o400)).unwrap();
+        fs::set_permissions(
+            fixture.source.path.join("f020.txt"),
+            fs::Permissions::from_mode(0o400),
+        )
+        .unwrap();
         assert!(verify_original_snapshots(&fixture.source, &fixture.originals).is_err());
 
         let fixture = Fixture::new(32);
@@ -330,12 +347,7 @@ mod parallel_snapshot_tests {
 }
 
 impl Prepared {
-    pub fn open(
-        project: &Path,
-        sealed: &str,
-        policy: &Policy,
-        run: &Path,
-    ) -> Result<Self, String> {
+    pub fn open(project: &Path, sealed: &str, policy: &Policy, run: &Path) -> Result<Self, String> {
         let mut prepared = Self::allocate(project, sealed, policy, run)?;
         prepared.verify()?;
 
@@ -365,8 +377,9 @@ impl Prepared {
                 ));
             }
 
-            let text = std::str::from_utf8(&snap.bytes)
-                .map_err(|e| format!("rule file '{}' contains invalid UTF-8: {}", rule.source, e))?;
+            let text = std::str::from_utf8(&snap.bytes).map_err(|e| {
+                format!("rule file '{}' contains invalid UTF-8: {}", rule.source, e)
+            })?;
             if text != rule.text {
                 return Err(format!("rule file '{}' text mismatch", rule.source));
             }
@@ -430,7 +443,8 @@ impl Prepared {
             all_paths.insert(rule_path.clone());
         }
 
-        let mut required_parents: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut required_parents: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
         for path in &all_paths {
             let parts: Vec<&str> = path.split('/').collect();
             if parts.len() > 1 {
@@ -496,12 +510,8 @@ impl Prepared {
                 for chunk in copy_entries.chunks(copy_entries.len().div_ceil(workers)) {
                     handles.push(scope.spawn(move || {
                         for (path, snap) in chunk {
-                            let _dest_snap = crate::native_create::copy_selected(
-                                source,
-                                workspace,
-                                path,
-                                snap,
-                            )?;
+                            let _dest_snap =
+                                crate::native_create::copy_selected(source, workspace, path, snap)?;
                         }
                         Ok::<(), String>(())
                     }));
@@ -532,9 +542,14 @@ impl Prepared {
 
         // 6. Publish exact sealed bytes as control/contract.json and canonical json::stringify(policy.to_json_value())
         // as control/policy.json, mode 0400 via Root::create.
-        let contract_snap = prepared.control.create("contract.json", sealed.as_bytes(), 0o400)?;
+        let contract_snap = prepared
+            .control
+            .create("contract.json", sealed.as_bytes(), 0o400)?;
         let policy_json_str = crate::json::stringify(&policy.to_json_value());
-        let policy_snap = prepared.control.create("policy.json", policy_json_str.as_bytes(), 0o400)?;
+        let policy_snap =
+            prepared
+                .control
+                .create("policy.json", policy_json_str.as_bytes(), 0o400)?;
 
         prepared
             .authority_files
@@ -555,7 +570,10 @@ impl Prepared {
             &sorted_parents.iter().cloned().collect(),
         )?;
         prepared.verify()?;
-        eprintln!("sky prepare_verify_ms {}", verify_started.elapsed().as_millis());
+        eprintln!(
+            "sky prepare_verify_ms {}",
+            verify_started.elapsed().as_millis()
+        );
 
         prepared.ready = true;
         Ok(prepared)

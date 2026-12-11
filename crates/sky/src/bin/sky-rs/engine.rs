@@ -89,11 +89,13 @@ fn is_executable(path: &Path) -> bool {
     }
     #[cfg(unix)]
     {
-        use rustix::fs::{accessat, Access, AtFlags, CWD};
+        use rustix::fs::{Access, AtFlags, CWD, accessat};
         accessat(CWD, path, Access::EXEC_OK, AtFlags::EACCESS).is_ok()
     }
     #[cfg(not(unix))]
-    { true }
+    {
+        true
+    }
 }
 
 /// Finds an executable by name in `PATH`, without spawning anything.
@@ -139,7 +141,10 @@ mod tests {
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(find_executable(executable.to_str().unwrap()), None);
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(find_executable(executable.to_str().unwrap()), Some(executable));
+        assert_eq!(
+            find_executable(executable.to_str().unwrap()),
+            Some(executable)
+        );
     }
 
     #[test]

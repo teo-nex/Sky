@@ -70,9 +70,10 @@ pub(crate) fn expand(turn: &mut Turn, schema: &[J]) -> Result<(), &'static str> 
     // requests into the one existing verification AFTER the entire batch.
     // Never infer completion from an earlier flag when the final call lacks it.
     let final_mutation_requests = cfg!(feature = "study-batch-complete")
-        && turn.tool_calls.last().is_some_and(|call|
+        && turn.tool_calls.last().is_some_and(|call| {
             matches!(call.name.as_str(), "code_change" | "code_write")
-                && call.arguments.get("complete") == Some(&J::Bool(true)));
+                && call.arguments.get("complete") == Some(&J::Bool(true))
+        });
     let mut requested = false;
     for (index, call) in turn.tool_calls.iter_mut().enumerate() {
         let wire_name = match call.name.as_str() {
@@ -92,8 +93,10 @@ pub(crate) fn expand(turn: &mut Turn, schema: &[J]) -> Result<(), &'static str> 
         let J::Bool(complete) = arguments[position].1 else {
             return Err("INVALID_TURN");
         };
-        if complete && ((index + 1 != count && !final_mutation_requests)
-            || !advertises(schema, "code_verify", false)) {
+        if complete
+            && ((index + 1 != count && !final_mutation_requests)
+                || !advertises(schema, "code_verify", false))
+        {
             return Err("INVALID_TURN");
         }
         arguments.remove(position);
@@ -128,27 +131,50 @@ pub(crate) fn expand(turn: &mut Turn, schema: &[J]) -> Result<(), &'static str> 
 // batch remains rejected and must be reissued explicitly by the model.
 #[cfg(all(feature = "study-json-recovery", feature = "study-batch-complete"))]
 pub(crate) fn misplaced_completion(turn: &Turn, tools: &J) -> bool {
-    if turn.finish_reason != "tool_calls" || turn.tool_calls.len() < 2 { return false; }
+    if turn.finish_reason != "tool_calls" || turn.tool_calls.len() < 2 {
+        return false;
+    }
     let mut original = turn.clone();
     for call in &mut original.tool_calls {
         call.name = match call.name.as_str() {
-            "read" => "code_read", "write" => "code_write", "edit" => "code_change", other => other,
-        }.to_string();
+            "read" => "code_read",
+            "write" => "code_write",
+            "edit" => "code_change",
+            other => other,
+        }
+        .to_string();
     }
-    if crate::turn_gate::validate(&original).is_err() { return false; }
-    let Some(schema) = tools.as_array() else { return false; };
-    if !advertises(schema, "code_verify", false) { return false; }
+    if crate::turn_gate::validate(&original).is_err() {
+        return false;
+    }
+    let Some(schema) = tools.as_array() else {
+        return false;
+    };
+    if !advertises(schema, "code_verify", false) {
+        return false;
+    }
     let last = turn.tool_calls.last().unwrap();
     if matches!(last.name.as_str(), "write" | "edit")
-        && last.arguments.get("complete") == Some(&J::Bool(true)) { return false; }
+        && last.arguments.get("complete") == Some(&J::Bool(true))
+    {
+        return false;
+    }
     let mut probe = turn.clone();
     let count = probe.tool_calls.len();
     let mut found = false;
     for (index, call) in probe.tool_calls.iter_mut().enumerate() {
-        if index + 1 == count || !matches!(call.name.as_str(), "write" | "edit")
-            || call.arguments.get("complete") != Some(&J::Bool(true)) { continue; }
-        if !advertises(schema, &call.name, true) { return false; }
-        let J::Object(fields) = &mut call.arguments else { return false; };
+        if index + 1 == count
+            || !matches!(call.name.as_str(), "write" | "edit")
+            || call.arguments.get("complete") != Some(&J::Bool(true))
+        {
+            continue;
+        }
+        if !advertises(schema, &call.name, true) {
+            return false;
+        }
+        let J::Object(fields) = &mut call.arguments else {
+            return false;
+        };
         fields.retain(|(name, _)| name != "complete");
         found = true;
     }
@@ -171,7 +197,8 @@ mod tests {
 
     fn turn(names: &[&str]) -> Turn {
         Turn {
-            reasoning_content: None, content: "literal code_change".into(),
+            reasoning_content: None,
+            content: "literal code_change".into(),
             finish_reason: "tool_calls".into(),
             usage: None,
             tool_calls: names
@@ -309,7 +336,14 @@ mod tests {
                 assert_eq!(expected.id, restored.id);
             }
             assert_eq!(actual.tool_calls.last().unwrap().name, "code_verify");
-            assert_eq!(actual.tool_calls.iter().filter(|call| call.name == "code_verify").count(), 1);
+            assert_eq!(
+                actual
+                    .tool_calls
+                    .iter()
+                    .filter(|call| call.name == "code_verify")
+                    .count(),
+                1
+            );
         }
         for last in [J::Bool(false), J::Null, J::String("true".into())] {
             let mut actual = turn(&["edit", "write"]);

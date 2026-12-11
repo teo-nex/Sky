@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
-use crate::json::{stringify, JsonValue};
+use crate::json::{JsonValue, stringify};
 
 /// Native macOS Seatbelt self-test without Python, Docker, or Podman.
 pub fn run_native_doctor() -> i32 {
@@ -25,11 +25,20 @@ pub fn run_native_doctor() -> i32 {
             .output();
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match probe {
-            Ok(out) if out.status.success() && String::from_utf8_lossy(&out.stdout).contains("SKY_NATIVE_OK") => {
+            Ok(out)
+                if out.status.success()
+                    && String::from_utf8_lossy(&out.stdout).contains("SKY_NATIVE_OK") =>
+            {
                 let doc = JsonValue::Object(vec![
                     ("ok".into(), JsonValue::Bool(true)),
-                    ("version".into(), JsonValue::String(env!("CARGO_PKG_VERSION").into())),
-                    ("backend".into(), JsonValue::String("native_macos_sandbox".into())),
+                    (
+                        "version".into(),
+                        JsonValue::String(env!("CARGO_PKG_VERSION").into()),
+                    ),
+                    (
+                        "backend".into(),
+                        JsonValue::String("native_macos_sandbox".into()),
+                    ),
                     ("network".into(), JsonValue::String("denied".into())),
                     ("docker_required".into(), JsonValue::Bool(false)),
                     ("python_required".into(), JsonValue::Bool(false)),
@@ -41,7 +50,10 @@ pub fn run_native_doctor() -> i32 {
             Ok(out) => {
                 let doc = JsonValue::Object(vec![
                     ("ok".into(), JsonValue::Bool(false)),
-                    ("error".into(), JsonValue::String(String::from_utf8_lossy(&out.stderr).trim().into())),
+                    (
+                        "error".into(),
+                        JsonValue::String(String::from_utf8_lossy(&out.stderr).trim().into()),
+                    ),
                     ("probe_ms".into(), JsonValue::Number(elapsed_ms.to_string())),
                 ]);
                 println!("{}", stringify(&doc));
@@ -50,7 +62,10 @@ pub fn run_native_doctor() -> i32 {
             Err(e) => {
                 let doc = JsonValue::Object(vec![
                     ("ok".into(), JsonValue::Bool(false)),
-                    ("error".into(), JsonValue::String(format!("sandbox-exec failed: {e}"))),
+                    (
+                        "error".into(),
+                        JsonValue::String(format!("sandbox-exec failed: {e}")),
+                    ),
                 ]);
                 println!("{}", stringify(&doc));
                 1
@@ -62,7 +77,10 @@ pub fn run_native_doctor() -> i32 {
         let _ = started;
         let doc = JsonValue::Object(vec![
             ("ok".into(), JsonValue::Bool(false)),
-            ("error".into(), JsonValue::String("native sandbox doctor is currently macOS-only".into())),
+            (
+                "error".into(),
+                JsonValue::String("native sandbox doctor is currently macOS-only".into()),
+            ),
         ]);
         println!("{}", stringify(&doc));
         1

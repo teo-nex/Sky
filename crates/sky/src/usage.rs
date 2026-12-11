@@ -41,12 +41,24 @@ impl Counts {
         .or_else(|| count("prompt_cache_hit_tokens"))
         .or_else(|| count("cached_input_tokens"))
         .or_else(|| count("cached_tokens"));
-        let writes_by_ttl = |key| ["input_tokens_details", "prompt_tokens_details"].iter()
-            .find_map(|name| raw.get(name)?.get("cache_write_tokens_details")?.get(key)?.as_u64());
+        let writes_by_ttl = |key| {
+            ["input_tokens_details", "prompt_tokens_details"]
+                .iter()
+                .find_map(|name| {
+                    raw.get(name)?
+                        .get("cache_write_tokens_details")?
+                        .get(key)?
+                        .as_u64()
+                })
+        };
         Self {
             input,
-            writes: detail("input_tokens_details", "prompt_tokens_details", "cache_write_tokens")
-                .or_else(|| count("cache_write_tokens")),
+            writes: detail(
+                "input_tokens_details",
+                "prompt_tokens_details",
+                "cache_write_tokens",
+            )
+            .or_else(|| count("cache_write_tokens")),
             writes_30m: writes_by_ttl("ttl_30m_tokens").or_else(|| count("cache_write_30m_tokens")),
             writes_12h: writes_by_ttl("ttl_12h_tokens").or_else(|| count("cache_write_12h_tokens")),
             cached,
@@ -62,7 +74,9 @@ impl Counts {
             origin: if raw.get("estimated").and_then(JsonValue::as_bool) == Some(true) {
                 "estimated"
             } else {
-                raw.get("usage_evidence").map(origin_label).unwrap_or("reported")
+                raw.get("usage_evidence")
+                    .map(origin_label)
+                    .unwrap_or("reported")
             },
         }
     }
@@ -73,7 +87,9 @@ impl Counts {
             self.output,
             self.cached,
             self.uncached,
-            self.writes, self.writes_30m, self.writes_12h,
+            self.writes,
+            self.writes_30m,
+            self.writes_12h,
             self.reasoning,
         ]
         .iter()
@@ -94,8 +110,14 @@ mod tests {
     fn accepts_top_level_counts_and_prefers_nested_reasoning() {
         for (text, expected) in [
             (r#"{"reasoning_tokens":11}"#, Some(11)),
-            (r#"{"completion_tokens_details":{"reasoning_tokens":0},"reasoning_tokens":11}"#, Some(0)),
-            (r#"{"output_tokens_details":{"reasoning_tokens":7},"reasoning_tokens":11}"#, Some(7)),
+            (
+                r#"{"completion_tokens_details":{"reasoning_tokens":0},"reasoning_tokens":11}"#,
+                Some(0),
+            ),
+            (
+                r#"{"output_tokens_details":{"reasoning_tokens":7},"reasoning_tokens":11}"#,
+                Some(7),
+            ),
             (r#"{"reasoning_tokens":-1}"#, None),
         ] {
             let value = crate::json::parse(text).unwrap();
@@ -103,7 +125,10 @@ mod tests {
         }
         for (text, expected) in [
             (r#"{"cached_tokens":256}"#, Some(256)),
-            (r#"{"cached_tokens":256,"prompt_tokens_details":{"cached_tokens":0}}"#, Some(0)),
+            (
+                r#"{"cached_tokens":256,"prompt_tokens_details":{"cached_tokens":0}}"#,
+                Some(0),
+            ),
             (r#"{"prompt_tokens":256}"#, None),
         ] {
             let raw = crate::json::parse(text).unwrap();

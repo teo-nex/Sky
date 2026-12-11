@@ -106,7 +106,9 @@ pub fn select(
     draft: &crate::sealed::Budgets,
     policy: &crate::sealed::Budgets,
 ) -> Result<Inputs, &'static str> {
-    let config = catalog.select(model, reasoning).map_err(|_| INVALID_INPUT)?;
+    let config = catalog
+        .select(model, reasoning)
+        .map_err(|_| INVALID_INPUT)?;
     crate::model_request::validate(&request, draft, policy).map_err(|e| {
         if e == crate::model_loop::CONTEXT_LIMIT {
             crate::model_loop::CONTEXT_LIMIT

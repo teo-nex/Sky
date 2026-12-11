@@ -66,8 +66,8 @@ pub(crate) fn verify(
             None => root,
         };
 
-        let cur_meta = fstat(&current_root.fd)
-            .map_err(|e| format!("failed to stat directory fd: {}", e))?;
+        let cur_meta =
+            fstat(&current_root.fd).map_err(|e| format!("failed to stat directory fd: {}", e))?;
 
         if (cur_meta.st_mode & 0o777) != 0o700 {
             return Err("directory mode is not 0700".to_string());
@@ -158,7 +158,9 @@ pub(crate) fn verify(
                 let snap_opt = root
                     .read_metadata(&rel_entry_path)
                     .map_err(|_| "failed to read file".to_string())?;
-                let ino = snap_opt.ok_or_else(|| "expected file is missing on read".to_string())?.1;
+                let ino = snap_opt
+                    .ok_or_else(|| "expected file is missing on read".to_string())?
+                    .1;
 
                 if seen_inodes.contains_key(&ino) {
                     return Err("duplicate inode or hardlink detected".to_string());

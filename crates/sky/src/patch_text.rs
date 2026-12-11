@@ -13,7 +13,8 @@ pub const ERR_INVALID_UTF8: &str = "INVALID_UTF8";
 pub const ERR_PATCH_NOT_UNIQUE: &str = "PATCH_NOT_UNIQUE";
 pub const ERR_INVALID_ARGUMENTS: &str = "INVALID_ARGUMENTS";
 
-pub(crate) const REPLACE_EMPTY: &str = "Replace rejected: old is empty. Use a nonempty exact source substring.";
+pub(crate) const REPLACE_EMPTY: &str =
+    "Replace rejected: old is empty. Use a nonempty exact source substring.";
 pub(crate) const REPLACE_NOT_FOUND: &str = "Replace rejected: old was not found (zero matches). No bytes changed; the read is still fresh. Copy old exactly, including whitespace and quotes, or use the whole-file write tool.";
 pub(crate) const REPLACE_AMBIGUOUS: &str = "Replace rejected: old matched more than once, including overlapping matches. No bytes changed; the read is still fresh. Include enough surrounding source to identify exactly one occurrence.";
 
@@ -23,11 +24,13 @@ fn crlf_needle(text: &str, old: &str) -> Option<String> {
         return None;
     }
     let bytes = text.as_bytes();
-    if !text.contains("\r\n") || bytes.iter().enumerate().any(|(i, b)| match *b {
-        b'\n' => i == 0 || bytes[i - 1] != b'\r',
-        b'\r' => bytes.get(i + 1) != Some(&b'\n'),
-        _ => false,
-    }) {
+    if !text.contains("\r\n")
+        || bytes.iter().enumerate().any(|(i, b)| match *b {
+            b'\n' => i == 0 || bytes[i - 1] != b'\r',
+            b'\r' => bytes.get(i + 1) != Some(&b'\n'),
+            _ => false,
+        })
+    {
         return None;
     }
     Some(old.replace('\n', "\r\n"))
@@ -66,7 +69,9 @@ pub fn replace(bytes: &[u8], old: &str, new: &str) -> Result<Vec<u8>, String> {
     let first = text.find(old);
     let needle;
     let replacement;
-    let (old, new, first) = if first.is_none() && let Some(adapted) = crlf_needle(text, old) {
+    let (old, new, first) = if first.is_none()
+        && let Some(adapted) = crlf_needle(text, old)
+    {
         needle = adapted;
         replacement = new.replace("\r\n", "\n").replace('\n', "\r\n");
         (needle.as_str(), replacement.as_str(), text.find(&needle))
@@ -146,8 +151,10 @@ mod tests {
         let input = b"{\r\n  \"enabled\": true,\r\n  \"other\": 3\r\n}\r\n";
         let old = "{\n  \"enabled\": true,";
         for new in ["{\n  \"enabled\": false,", "{\r\n  \"enabled\": false,"] {
-            assert_eq!(replace(input, old, new).unwrap(),
-                b"{\r\n  \"enabled\": false,\r\n  \"other\": 3\r\n}\r\n");
+            assert_eq!(
+                replace(input, old, new).unwrap(),
+                b"{\r\n  \"enabled\": false,\r\n  \"other\": 3\r\n}\r\n"
+            );
         }
         assert!(replace(input, r#"{\n  "enabled": true,"#, "x").is_err());
     }
@@ -155,22 +162,34 @@ mod tests {
     #[test]
     fn crlf_fallback_rejects_ambiguous_mixed_and_oversized_edits() {
         let twice = b"a\r\nb\r\na\r\nb";
-        assert_eq!(replace(twice, "a\nb", "x").unwrap_err(), ERR_PATCH_NOT_UNIQUE);
+        assert_eq!(
+            replace(twice, "a\nb", "x").unwrap_err(),
+            ERR_PATCH_NOT_UNIQUE
+        );
         assert_eq!(replace_failure_message(twice, "a\nb"), REPLACE_AMBIGUOUS);
         assert!(replace(b"a\r\nb\nc", "a\nb", "x").is_err());
-        assert_eq!(replace(b"a\r\nb", "a\nb", &"\n".repeat(MAX_BYTES / 2 + 1)).unwrap_err(), ERR_SIZE_LIMIT);
+        assert_eq!(
+            replace(b"a\r\nb", "a\nb", &"\n".repeat(MAX_BYTES / 2 + 1)).unwrap_err(),
+            ERR_SIZE_LIMIT
+        );
     }
 
     #[test]
     fn test_replace_empty_old() {
         let original = b"hello";
-        assert_eq!(replace(original, "", "world").unwrap_err(), ERR_PATCH_NOT_UNIQUE);
+        assert_eq!(
+            replace(original, "", "world").unwrap_err(),
+            ERR_PATCH_NOT_UNIQUE
+        );
     }
 
     #[test]
     fn test_replace_not_found() {
         let original = b"hello";
-        assert_eq!(replace(original, "world", "there").unwrap_err(), ERR_PATCH_NOT_UNIQUE);
+        assert_eq!(
+            replace(original, "world", "there").unwrap_err(),
+            ERR_PATCH_NOT_UNIQUE
+        );
         assert!(replace_failure_message(original, "world").contains("zero matches"));
         assert!(replace_failure_message(original, "").contains("empty"));
         assert!(replace_failure_message(b"aaa", "aa").contains("more than once"));
@@ -179,16 +198,25 @@ mod tests {
     #[test]
     fn test_replace_overlapping_or_multiple() {
         let original = b"aaa";
-        assert_eq!(replace(original, "aa", "b").unwrap_err(), ERR_PATCH_NOT_UNIQUE);
+        assert_eq!(
+            replace(original, "aa", "b").unwrap_err(),
+            ERR_PATCH_NOT_UNIQUE
+        );
 
         let original_mult = b"hello world hello";
-        assert_eq!(replace(original_mult, "hello", "hi").unwrap_err(), ERR_PATCH_NOT_UNIQUE);
+        assert_eq!(
+            replace(original_mult, "hello", "hi").unwrap_err(),
+            ERR_PATCH_NOT_UNIQUE
+        );
     }
 
     #[test]
     fn test_replace_unicode_overlap_and_unique() {
         let original = "😀😀".as_bytes();
-        assert_eq!(replace(original, "😀", "😎").unwrap_err(), ERR_PATCH_NOT_UNIQUE);
+        assert_eq!(
+            replace(original, "😀", "😎").unwrap_err(),
+            ERR_PATCH_NOT_UNIQUE
+        );
 
         let original_single = "Привет, мир!".as_bytes();
         let res = replace(original_single, "мир", "вселенная").unwrap();
@@ -198,7 +226,10 @@ mod tests {
     #[test]
     fn test_replace_invalid_utf8() {
         let invalid = vec![0xff, 0xfe, 0xfd];
-        assert_eq!(replace(&invalid, "old", "new").unwrap_err(), ERR_INVALID_UTF8);
+        assert_eq!(
+            replace(&invalid, "old", "new").unwrap_err(),
+            ERR_INVALID_UTF8
+        );
     }
 
     #[test]

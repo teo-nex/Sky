@@ -45,11 +45,11 @@ fn lower(b: u8) -> u8 {
 }
 
 fn eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false; }
+    if a.len() != b.len() {
+        return false;
+    }
     a.iter().zip(b).all(|(x, y)| lower(*x) == lower(*y))
 }
-
-
 
 fn contains_private_key_header(s: &str) -> bool {
     let bytes = s.as_bytes();
@@ -57,11 +57,13 @@ fn contains_private_key_header(s: &str) -> bool {
     let pkm = b"private key-----";
     let mut i = 0;
     while i + begin.len() <= bytes.len() {
-        if eq_ignore_ascii_case(&bytes[i..i+begin.len()], begin) {
+        if eq_ignore_ascii_case(&bytes[i..i + begin.len()], begin) {
             let mut j = i + begin.len();
             let mut matched = false;
             while j < bytes.len() && (bytes[j].is_ascii_alphabetic() || bytes[j] == b' ') {
-                if j + pkm.len() <= bytes.len() && eq_ignore_ascii_case(&bytes[j..j+pkm.len()], pkm) {
+                if j + pkm.len() <= bytes.len()
+                    && eq_ignore_ascii_case(&bytes[j..j + pkm.len()], pkm)
+                {
                     matched = true;
                 }
                 j += 1;
@@ -76,7 +78,8 @@ fn contains_private_key_header(s: &str) -> bool {
 }
 
 fn replace_pattern<F>(s: &str, placeholder: &str, mut try_match: F) -> String
-where F: FnMut(&[u8], usize) -> Option<usize>
+where
+    F: FnMut(&[u8], usize) -> Option<usize>,
 {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
@@ -96,13 +99,17 @@ where F: FnMut(&[u8], usize) -> Option<usize>
 
 fn try_match_rule1(bytes: &[u8], i: usize) -> Option<usize> {
     let begin = b"-----begin ";
-    if i + begin.len() > bytes.len() { return None; }
-    if !eq_ignore_ascii_case(&bytes[i..i+begin.len()], begin) { return None; }
+    if i + begin.len() > bytes.len() {
+        return None;
+    }
+    if !eq_ignore_ascii_case(&bytes[i..i + begin.len()], begin) {
+        return None;
+    }
     let pkm = b"private key-----";
     let mut j = i + begin.len();
     let mut end = None;
     while j < bytes.len() && (bytes[j].is_ascii_alphabetic() || bytes[j] == b' ') {
-        if j + pkm.len() <= bytes.len() && eq_ignore_ascii_case(&bytes[j..j+pkm.len()], pkm) {
+        if j + pkm.len() <= bytes.len() && eq_ignore_ascii_case(&bytes[j..j + pkm.len()], pkm) {
             end = Some(j + pkm.len());
         }
         j += 1;
@@ -112,8 +119,12 @@ fn try_match_rule1(bytes: &[u8], i: usize) -> Option<usize> {
 
 fn try_match_rule2(bytes: &[u8], i: usize) -> Option<usize> {
     let prefix = b"github_pat_";
-    if i + prefix.len() > bytes.len() { return None; }
-    if !eq_ignore_ascii_case(&bytes[i..i+prefix.len()], prefix) { return None; }
+    if i + prefix.len() > bytes.len() {
+        return None;
+    }
+    if !eq_ignore_ascii_case(&bytes[i..i + prefix.len()], prefix) {
+        return None;
+    }
     let mut j = i + prefix.len();
     let start = j;
     while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
@@ -124,8 +135,12 @@ fn try_match_rule2(bytes: &[u8], i: usize) -> Option<usize> {
 
 fn try_match_rule3(bytes: &[u8], i: usize) -> Option<usize> {
     let prefix = b"ghp_";
-    if i + prefix.len() > bytes.len() { return None; }
-    if !eq_ignore_ascii_case(&bytes[i..i+prefix.len()], prefix) { return None; }
+    if i + prefix.len() > bytes.len() {
+        return None;
+    }
+    if !eq_ignore_ascii_case(&bytes[i..i + prefix.len()], prefix) {
+        return None;
+    }
     let mut j = i + prefix.len();
     let start = j;
     while j < bytes.len() && bytes[j].is_ascii_alphanumeric() {
@@ -148,19 +163,33 @@ fn is_js_whitespace_at(bytes: &[u8], i: usize) -> Option<usize> {
         0xF0..=0xF4 => 4,
         _ => return None,
     };
-    if i + len > bytes.len() { return None; }
-    let s = std::str::from_utf8(&bytes[i..i+len]).ok()?;
+    if i + len > bytes.len() {
+        return None;
+    }
+    let s = std::str::from_utf8(&bytes[i..i + len]).ok()?;
     let ch = s.chars().next()?;
     match ch {
-        '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}' => Some(len),
+        '\u{00A0}'
+        | '\u{1680}'
+        | '\u{2000}'..='\u{200A}'
+        | '\u{2028}'
+        | '\u{2029}'
+        | '\u{202F}'
+        | '\u{205F}'
+        | '\u{3000}'
+        | '\u{FEFF}' => Some(len),
         _ => None,
     }
 }
 
 fn try_match_rule4(bytes: &[u8], i: usize) -> Option<usize> {
     let bearer = b"bearer";
-    if i + bearer.len() > bytes.len() { return None; }
-    if !eq_ignore_ascii_case(&bytes[i..i+bearer.len()], bearer) { return None; }
+    if i + bearer.len() > bytes.len() {
+        return None;
+    }
+    if !eq_ignore_ascii_case(&bytes[i..i + bearer.len()], bearer) {
+        return None;
+    }
     let mut j = i + bearer.len();
     let mut ws_count = 0;
     while j < bytes.len() {
@@ -171,7 +200,9 @@ fn try_match_rule4(bytes: &[u8], i: usize) -> Option<usize> {
             break;
         }
     }
-    if ws_count == 0 { return None; }
+    if ws_count == 0 {
+        return None;
+    }
     let start = j;
     while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || b"._~+/=-".contains(&bytes[j])) {
         j += 1;
@@ -180,11 +211,19 @@ fn try_match_rule4(bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 fn try_match_rule5(bytes: &[u8], i: usize) -> Option<usize> {
-    if i + 4 > bytes.len() { return None; }
-    if !eq_ignore_ascii_case(&bytes[i..i+3], b"xox") { return None; }
-    let c = lower(bytes[i+3]);
-    if !(c == b'b' || c == b'a' || c == b'p' || c == b'r' || c == b's') { return None; }
-    if i+4 >= bytes.len() || bytes[i+4] != b'-' { return None; }
+    if i + 4 > bytes.len() {
+        return None;
+    }
+    if !eq_ignore_ascii_case(&bytes[i..i + 3], b"xox") {
+        return None;
+    }
+    let c = lower(bytes[i + 3]);
+    if !(c == b'b' || c == b'a' || c == b'p' || c == b'r' || c == b's') {
+        return None;
+    }
+    if i + 4 >= bytes.len() || bytes[i + 4] != b'-' {
+        return None;
+    }
     let mut j = i + 5;
     let start = j;
     while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-') {
@@ -194,19 +233,29 @@ fn try_match_rule5(bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 fn try_match_rule6(bytes: &[u8], i: usize) -> Option<usize> {
-    if i + 3 > bytes.len() { return None; }
-    if !eq_ignore_ascii_case(&bytes[i..i+3], b"sk-") { return None; }
+    if i + 3 > bytes.len() {
+        return None;
+    }
+    if !eq_ignore_ascii_case(&bytes[i..i + 3], b"sk-") {
+        return None;
+    }
     let mut j = i + 3;
     let start = j;
-    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-') {
+    while j < bytes.len()
+        && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-')
+    {
         j += 1;
     }
     if j - start >= 20 { Some(j) } else { None }
 }
 
 fn try_match_rule7(bytes: &[u8], i: usize) -> Option<usize> {
-    if i + 4 > bytes.len() { return None; }
-    if !eq_ignore_ascii_case(&bytes[i..i+4], b"akia") { return None; }
+    if i + 4 > bytes.len() {
+        return None;
+    }
+    if !eq_ignore_ascii_case(&bytes[i..i + 4], b"akia") {
+        return None;
+    }
     let mut j = i + 4;
     let mut count = 0;
     while j < bytes.len() && bytes[j].is_ascii_alphanumeric() && count < 16 {
@@ -218,8 +267,12 @@ fn try_match_rule7(bytes: &[u8], i: usize) -> Option<usize> {
 
 fn try_match_rule8(bytes: &[u8], i: usize) -> Option<usize> {
     let prefix = b"apikey_";
-    if i + prefix.len() > bytes.len() { return None; }
-    if !eq_ignore_ascii_case(&bytes[i..i+prefix.len()], prefix) { return None; }
+    if i + prefix.len() > bytes.len() {
+        return None;
+    }
+    if !eq_ignore_ascii_case(&bytes[i..i + prefix.len()], prefix) {
+        return None;
+    }
     let mut j = i + prefix.len();
     let start = j;
     while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
@@ -264,9 +317,7 @@ fn redact_jwt(s: &str) -> String {
             let (r1s, r1e) = runs[0];
             let (r2s, r2e) = runs[1];
             let (r3s, r3e) = runs[2];
-            if r1e + 1 == r2s && bytes[r1e] == b'.'
-                && r2e + 1 == r3s && bytes[r2e] == b'.'
-            {
+            if r1e + 1 == r2s && bytes[r1e] == b'.' && r2e + 1 == r3s && bytes[r2e] == b'.' {
                 let mut ey_pos = r1s;
                 let mut match_start = None;
                 while ey_pos + 1 < r1e {
@@ -303,10 +354,12 @@ fn redact_jwt(s: &str) -> String {
 }
 
 fn try_match_rule10(bytes: &[u8], i: usize) -> Option<usize> {
-    if i > 0 && (bytes[i-1].is_ascii_alphanumeric() || b"._%+-".contains(&bytes[i-1])) {
+    if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || b"._%+-".contains(&bytes[i - 1])) {
         return None;
     }
-    if i >= bytes.len() { return None; }
+    if i >= bytes.len() {
+        return None;
+    }
     if !(bytes[i].is_ascii_alphanumeric() || b"._%+-".contains(&bytes[i])) {
         return None;
     }
@@ -314,14 +367,20 @@ fn try_match_rule10(bytes: &[u8], i: usize) -> Option<usize> {
     while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || b"._%+-".contains(&bytes[j])) {
         j += 1;
     }
-    if j >= bytes.len() || bytes[j] != b'@' { return None; }
+    if j >= bytes.len() || bytes[j] != b'@' {
+        return None;
+    }
     j += 1;
     let domain_start = j;
-    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'.' || bytes[j] == b'-') {
+    while j < bytes.len()
+        && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'.' || bytes[j] == b'-')
+    {
         j += 1;
     }
     let domain_end = j;
-    if domain_start == domain_end { return None; }
+    if domain_start == domain_end {
+        return None;
+    }
     let mut d = domain_end;
     while d > domain_start {
         d -= 1;
@@ -353,21 +412,33 @@ fn redact_string(s: &str) -> String {
     out
 }
 
-fn clone_value(value: &JsonValue, depth: usize, budget: &mut Budget) -> Result<JsonValue, &'static str> {
-    if depth > MAX_DEPTH { return Err(UI_BOUNDS_EXCEEDED); }
+fn clone_value(
+    value: &JsonValue,
+    depth: usize,
+    budget: &mut Budget,
+) -> Result<JsonValue, &'static str> {
+    if depth > MAX_DEPTH {
+        return Err(UI_BOUNDS_EXCEEDED);
+    }
     budget.nodes = budget.nodes.checked_add(1).ok_or(UI_BOUNDS_EXCEEDED)?;
-    if budget.nodes > MAX_NODES { return Err(UI_BOUNDS_EXCEEDED); }
+    if budget.nodes > MAX_NODES {
+        return Err(UI_BOUNDS_EXCEEDED);
+    }
 
     match value {
         JsonValue::Null => Ok(JsonValue::Null),
         JsonValue::Bool(b) => Ok(JsonValue::Bool(*b)),
         JsonValue::Number(n) => {
             let lexeme = n;
-            if lexeme.len() > MAX_NUM_BYTES { return Err(UI_BOUNDS_EXCEEDED); }
+            if lexeme.len() > MAX_NUM_BYTES {
+                return Err(UI_BOUNDS_EXCEEDED);
+            }
             account_bytes(budget, lexeme)?;
             json_number(lexeme, MAX_NUM_BYTES).map_err(|_| UI_BOUNDS_EXCEEDED)?;
             let val = lexeme.parse::<f64>().map_err(|_| UI_BOUNDS_EXCEEDED)?;
-            if !val.is_finite() { return Err(UI_BOUNDS_EXCEEDED); }
+            if !val.is_finite() {
+                return Err(UI_BOUNDS_EXCEEDED);
+            }
             Ok(JsonValue::Number(lexeme.clone()))
         }
         JsonValue::String(s) => {
@@ -379,7 +450,9 @@ fn clone_value(value: &JsonValue, depth: usize, budget: &mut Budget) -> Result<J
             Ok(JsonValue::String(redacted))
         }
         JsonValue::Array(arr) => {
-            if arr.len() > MAX_ITEMS { return Err(UI_BOUNDS_EXCEEDED); }
+            if arr.len() > MAX_ITEMS {
+                return Err(UI_BOUNDS_EXCEEDED);
+            }
             for i in 0..arr.len() {
                 let idx_str = i.to_string();
                 account_bytes(budget, &idx_str)?;
@@ -392,14 +465,22 @@ fn clone_value(value: &JsonValue, depth: usize, budget: &mut Budget) -> Result<J
             Ok(JsonValue::Array(out))
         }
         JsonValue::Object(map) => {
-            if map.len() > MAX_KEYS { return Err(UI_BOUNDS_EXCEEDED); }
+            if map.len() > MAX_KEYS {
+                return Err(UI_BOUNDS_EXCEEDED);
+            }
             let mut seen = HashSet::with_capacity(map.len());
             let mut out = Vec::with_capacity(map.len());
             for (key, value) in map {
-                if is_dangerous_key(key) { return Err(UI_BOUNDS_EXCEEDED); }
+                if is_dangerous_key(key) {
+                    return Err(UI_BOUNDS_EXCEEDED);
+                }
                 account_bytes(budget, key)?;
-                if !seen.insert(key.clone()) { return Err(UI_BOUNDS_EXCEEDED); }
-                if redact_string(key) != *key { return Err(UI_BOUNDS_EXCEEDED); }
+                if !seen.insert(key.clone()) {
+                    return Err(UI_BOUNDS_EXCEEDED);
+                }
+                if redact_string(key) != *key {
+                    return Err(UI_BOUNDS_EXCEEDED);
+                }
                 let cloned = clone_value(value, depth + 1, budget)?;
                 let final_val = if let JsonValue::String(_) = cloned {
                     if let Some(alias) = neutral_alias(key) {
@@ -417,9 +498,12 @@ fn clone_value(value: &JsonValue, depth: usize, budget: &mut Budget) -> Result<J
     }
 }
 
-pub fn sanitize_jev_payload(state: &JsonValue, questions: &JsonValue) -> Result<JsonValue, &'static str> {
+pub fn sanitize_jev_payload(
+    state: &JsonValue,
+    questions: &JsonValue,
+) -> Result<JsonValue, &'static str> {
     match (state, questions) {
-        (JsonValue::Object(_), JsonValue::Object(_)) => {},
+        (JsonValue::Object(_), JsonValue::Object(_)) => {}
         _ => return Err(UI_BOUNDS_EXCEEDED),
     }
     let mut budget = Budget { nodes: 0, bytes: 0 };

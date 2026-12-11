@@ -3,19 +3,28 @@
 
 //! Append one self-contained glTF 2.0 animation without renumbering existing resources.
 use crate::json::{self, JsonValue as J};
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 
 pub(crate) const FORM: &str = "gltf_track expects new as a JSON string containing node (index), property (translation, scale or rotation), mode (absolute, or offset from rest for translation), times (increasing seconds), values (one vector per time), and optional interpolation (LINEAR or STEP). Read the current .gltf first. Matrix nodes are unsupported.";
 
 fn object(entries: &[(&str, J)]) -> J {
-    J::Object(entries.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+    J::Object(
+        entries
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect(),
+    )
 }
-fn number(n: impl ToString) -> J { J::Number(n.to_string()) }
+fn number(n: impl ToString) -> J {
+    J::Number(n.to_string())
+}
 
 fn append(doc: &mut J, key: &str, values: Vec<J>) -> Option<usize> {
     let J::Object(fields) = doc else { return None };
     if let Some((_, collection)) = fields.iter_mut().find(|(k, _)| k == key) {
-        let J::Array(items) = collection else { return None };
+        let J::Array(items) = collection else {
+            return None;
+        };
         let start = items.len();
         items.extend(values);
         Some(start)
@@ -32,27 +41,48 @@ fn finite(v: &J) -> Option<f32> {
 
 pub(crate) fn apply(bytes: &[u8], spec: &str) -> Option<Vec<u8>> {
     let mut doc = json::parse_project_file(std::str::from_utf8(bytes).ok()?).ok()?;
-    if doc.get("asset")?.get("version")?.as_str()? != "2.0" { return None; }
+    if doc.get("asset")?.get("version")?.as_str()? != "2.0" {
+        return None;
+    }
     let spec = json::parse(spec).ok()?;
-    if spec.as_object()?.iter().any(|(k, _)| !matches!(k.as_str(),
-        "node" | "property" | "mode" | "times" | "values" | "interpolation")) { return None; }
+    if spec.as_object()?.iter().any(|(k, _)| {
+        !matches!(
+            k.as_str(),
+            "node" | "property" | "mode" | "times" | "values" | "interpolation"
+        )
+    }) {
+        return None;
+    }
     let index = usize::try_from(spec.get("node")?.as_u64()?).ok()?;
     let node = doc.get("nodes")?.as_array()?.get(index)?;
     node.as_object()?;
-    if node.get("matrix").is_some() { return None; }
+    if node.get("matrix").is_some() {
+        return None;
+    }
     let property = spec.get("property")?.as_str()?;
-    let width = match property { "translation" | "scale" => 3, "rotation" => 4, _ => return None };
-    let interpolation = match spec.get("interpolation") {
-        None => "LINEAR", Some(value) => value.as_str()?,
+    let width = match property {
+        "translation" | "scale" => 3,
+        "rotation" => 4,
+        _ => return None,
     };
-    if !matches!(interpolation, "LINEAR" | "STEP") { return None; }
+    let interpolation = match spec.get("interpolation") {
+        None => "LINEAR",
+        Some(value) => value.as_str()?,
+    };
+    if !matches!(interpolation, "LINEAR" | "STEP") {
+        return None;
+    }
     let mut base = vec![0.0; width];
     match spec.get("mode")?.as_str()? {
         "offset" if property == "translation" => {
             if let Some(rest) = node.get("translation") {
                 let xyz = rest.as_array()?;
-                if xyz.len() != width { return None; }
-                for (b, v) in base.iter_mut().zip(xyz) { *b = finite(v)?; }
+                if xyz.len() != width {
+                    return None;
+                }
+                for (b, v) in base.iter_mut().zip(xyz) {
+                    *b = finite(v)?;
+                }
             }
         }
         "absolute" => {}
@@ -61,45 +91,100 @@ pub(crate) fn apply(bytes: &[u8], spec: &str) -> Option<Vec<u8>> {
     let times = spec.get("times")?.as_array()?;
     let samples = spec.get("values")?.as_array()?;
     let count = times.len();
-    if !(1..=256).contains(&count) || samples.len() != count { return None; }
+    if !(1..=256).contains(&count) || samples.len() != count {
+        return None;
+    }
     let times = times.iter().map(finite).collect::<Option<Vec<_>>>()?;
-    if times[0] < 0.0 || times.windows(2).any(|p| p[0] >= p[1]) { return None; }
+    if times[0] < 0.0 || times.windows(2).any(|p| p[0] >= p[1]) {
+        return None;
+    }
     let mut data = Vec::with_capacity(count * (1 + width) * 4);
-    for t in &times { data.extend_from_slice(&t.to_le_bytes()); }
+    for t in &times {
+        data.extend_from_slice(&t.to_le_bytes());
+    }
     let offset = data.len();
     for sample in samples {
         let v = sample.as_array()?;
-        if v.len() != width { return None; }
+        if v.len() != width {
+            return None;
+        }
         let mut length_squared = 0.0;
         for (coordinate, rest) in v.iter().zip(&base) {
             let value = finite(coordinate)? + rest;
-            if !value.is_finite() { return None; }
+            if !value.is_finite() {
+                return None;
+            }
             length_squared += f64::from(value).powi(2);
             data.extend_from_slice(&value.to_le_bytes());
         }
-        if property == "rotation" && (length_squared - 1.0).abs() > 0.0001 { return None; }
+        if property == "rotation" && (length_squared - 1.0).abs() > 0.0001 {
+            return None;
+        }
     }
-    let uri = format!("data:application/octet-stream;base64,{}", STANDARD.encode(&data));
-    let buffer = append(&mut doc, "buffers", vec![object(&[
-        ("byteLength", number(data.len())), ("uri", J::String(uri))])])?;
-    let view = |start, length| object(&[("buffer", number(buffer)),
-        ("byteOffset", number(start)), ("byteLength", number(length))]);
-    let input_view = append(&mut doc, "bufferViews", vec![view(0, offset), view(offset, data.len()-offset)])?;
-    let input = object(&[("bufferView", number(input_view)), ("componentType", number(5126)),
-        ("count", number(count)), ("type", J::String("SCALAR".into())),
+    let uri = format!(
+        "data:application/octet-stream;base64,{}",
+        STANDARD.encode(&data)
+    );
+    let buffer = append(
+        &mut doc,
+        "buffers",
+        vec![object(&[
+            ("byteLength", number(data.len())),
+            ("uri", J::String(uri)),
+        ])],
+    )?;
+    let view = |start, length| {
+        object(&[
+            ("buffer", number(buffer)),
+            ("byteOffset", number(start)),
+            ("byteLength", number(length)),
+        ])
+    };
+    let input_view = append(
+        &mut doc,
+        "bufferViews",
+        vec![view(0, offset), view(offset, data.len() - offset)],
+    )?;
+    let input = object(&[
+        ("bufferView", number(input_view)),
+        ("componentType", number(5126)),
+        ("count", number(count)),
+        ("type", J::String("SCALAR".into())),
         ("min", J::Array(vec![number(f64::from(times[0]))])),
-        ("max", J::Array(vec![number(f64::from(times[count-1]))]))]);
-    let output = object(&[("bufferView", number(input_view+1)), ("componentType", number(5126)),
-        ("count", number(count)), ("type", J::String(if width==4 {"VEC4"} else {"VEC3"}.into()))]);
+        ("max", J::Array(vec![number(f64::from(times[count - 1]))])),
+    ]);
+    let output = object(&[
+        ("bufferView", number(input_view + 1)),
+        ("componentType", number(5126)),
+        ("count", number(count)),
+        (
+            "type",
+            J::String(if width == 4 { "VEC4" } else { "VEC3" }.into()),
+        ),
+    ]);
     let input_id = append(&mut doc, "accessors", vec![input, output])?;
-    let sampler = object(&[("input", number(input_id)), ("output", number(input_id+1)),
-        ("interpolation", J::String(interpolation.into()))]);
-    let target = object(&[("node", number(index)), ("path", J::String(property.into()))]);
+    let sampler = object(&[
+        ("input", number(input_id)),
+        ("output", number(input_id + 1)),
+        ("interpolation", J::String(interpolation.into())),
+    ]);
+    let target = object(&[
+        ("node", number(index)),
+        ("path", J::String(property.into())),
+    ]);
     let channel = object(&[("sampler", number(0)), ("target", target)]);
-    append(&mut doc, "animations", vec![object(&[("samplers", J::Array(vec![sampler])),
-        ("channels", J::Array(vec![channel]))])])?;
+    append(
+        &mut doc,
+        "animations",
+        vec![object(&[
+            ("samplers", J::Array(vec![sampler])),
+            ("channels", J::Array(vec![channel])),
+        ])],
+    )?;
     let mut out = json::stringify(&doc).into_bytes();
-    if bytes.ends_with(b"\n") { out.push(b'\n'); }
+    if bytes.ends_with(b"\n") {
+        out.push(b'\n');
+    }
     (out.len() <= crate::patch_text::MAX_BYTES).then_some(out)
 }
 
@@ -113,14 +198,20 @@ mod tests {
     fn appends_after_existing_resources_and_packs_local_pose() {
         let doc = json::parse(std::str::from_utf8(&apply(DOC, TRACK).unwrap()).unwrap()).unwrap();
         let buffers = doc.get("buffers").unwrap().as_array().unwrap();
-        assert_eq!(buffers[0].get("uri").unwrap().as_str(), Some("geometry.bin"));
+        assert_eq!(
+            buffers[0].get("uri").unwrap().as_str(),
+            Some("geometry.bin")
+        );
         let uri = buffers[1].get("uri").unwrap().as_str().unwrap();
         let data = STANDARD.decode(uri.split_once(',').unwrap().1).unwrap();
-        let floats: Vec<_> = data.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
-        assert_eq!(floats, [0.,1.25,-4.,2.,7.,-3.,5.,5.]);
+        let floats: Vec<_> = data
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        assert_eq!(floats, [0., 1.25, -4., 2., 7., -3., 5., 5.]);
         let second = apply(json::stringify(&doc).as_bytes(), TRACK).unwrap();
         let next = json::parse(std::str::from_utf8(&second).unwrap()).unwrap();
-        for key in ["buffers","bufferViews","accessors","animations"] {
+        for key in ["buffers", "bufferViews", "accessors", "animations"] {
             let old = doc.get(key).unwrap().as_array().unwrap();
             assert!(next.get(key).unwrap().as_array().unwrap().starts_with(old));
         }
@@ -128,11 +219,20 @@ mod tests {
 
     #[test]
     fn rejects_invalid_spec_before_emitting_scene() {
-        for bad in [TRACK.replace("1.25","0"), TRACK.replace("[0,1.25]","[1,1.000000001]"),
-            TRACK.replace("1.25","1e60"), TRACK.replace("offset","unknown"),
-            TRACK.replace("[1,3,-2]","[1,3]"), TRACK.replace("translation","rotation"),
-            TRACK.replace("STEP","invalid")] { assert!(apply(DOC,&bad).is_none()); }
-        let matrix = String::from_utf8(DOC.to_vec()).unwrap().replace("\"translation\":[-4,2,7]","\"matrix\":[]");
-        assert!(apply(matrix.as_bytes(),TRACK).is_none());
+        for bad in [
+            TRACK.replace("1.25", "0"),
+            TRACK.replace("[0,1.25]", "[1,1.000000001]"),
+            TRACK.replace("1.25", "1e60"),
+            TRACK.replace("offset", "unknown"),
+            TRACK.replace("[1,3,-2]", "[1,3]"),
+            TRACK.replace("translation", "rotation"),
+            TRACK.replace("STEP", "invalid"),
+        ] {
+            assert!(apply(DOC, &bad).is_none());
+        }
+        let matrix = String::from_utf8(DOC.to_vec())
+            .unwrap()
+            .replace("\"translation\":[-4,2,7]", "\"matrix\":[]");
+        assert!(apply(matrix.as_bytes(), TRACK).is_none());
     }
 }

@@ -4,9 +4,11 @@
 
 use std::path::Path;
 
-use crate::json::{parse_control as parse, stringify, JsonValue, MAX_CONTROL_JSON_BYTES as MAX_JSON_BYTES};
-use crate::revision::{snapshot, Snapshot};
-use crate::sealed::{parse_draft, parse_policy, validate_draft_authority, Draft, Policy};
+use crate::json::{
+    JsonValue, MAX_CONTROL_JSON_BYTES as MAX_JSON_BYTES, parse_control as parse, stringify,
+};
+use crate::revision::{Snapshot, snapshot};
+use crate::sealed::{Draft, Policy, parse_draft, parse_policy, validate_draft_authority};
 use crate::sha256::hex;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,7 +131,9 @@ pub fn validate(project: &Path, text: &str, policy: &Policy) -> Result<Validated
     let expected_canonical = stringify(&sealed_data.value);
     let incoming_canonical = stringify(&parsed_envelope);
     if expected_canonical != incoming_canonical {
-        return Err("envelope canonical representation does not match expected sealed envelope".to_string());
+        return Err(
+            "envelope canonical representation does not match expected sealed envelope".to_string(),
+        );
     }
 
     let expected_digest = hex(stringify(&pre_digest_val).as_bytes());
@@ -151,7 +155,11 @@ pub(crate) struct SealedData {
     pub snapshot: Snapshot,
 }
 
-pub(crate) fn seal_internal(project: &Path, draft: &Draft, policy: &Policy) -> Result<SealedData, String> {
+pub(crate) fn seal_internal(
+    project: &Path,
+    draft: &Draft,
+    policy: &Policy,
+) -> Result<SealedData, String> {
     // Reparse draft/policy typed projections with accepted parsers
     let draft_canonical = stringify(&draft.to_json_value());
     let reparsed_draft = parse_draft(&draft_canonical)?;
@@ -214,7 +222,10 @@ pub(crate) fn seal_internal(project: &Path, draft: &Draft, policy: &Policy) -> R
 
     envelope_fields.push(("baseline".to_string(), baseline_val));
     envelope_fields.push(("project_rules".to_string(), project_rules_val));
-    envelope_fields.push(("operator_sha256".to_string(), JsonValue::String(operator_sha256)));
+    envelope_fields.push((
+        "operator_sha256".to_string(),
+        JsonValue::String(operator_sha256),
+    ));
 
     // Digest: SHA canonical envelope with only digest absent
     let pre_envelope_val = JsonValue::Object(envelope_fields.clone());
@@ -263,7 +274,13 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("sky_env_test_{}_{}_{}_{}", label, std::process::id(), ts, id));
+        let dir = std::env::temp_dir().join(format!(
+            "sky_env_test_{}_{}_{}_{}",
+            label,
+            std::process::id(),
+            ts,
+            id
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         #[cfg(windows)]
@@ -503,7 +520,10 @@ mod tests {
             JsonValue::Object(map) => map,
             _ => panic!("expected object"),
         };
-        tampered_obj.push(("extra_field".to_string(), JsonValue::String("evil".to_string())));
+        tampered_obj.push((
+            "extra_field".to_string(),
+            JsonValue::String("evil".to_string()),
+        ));
         let tampered_text = stringify(&JsonValue::Object(tampered_obj));
 
         let res = validate(&temp_dir, &tampered_text, &policy);

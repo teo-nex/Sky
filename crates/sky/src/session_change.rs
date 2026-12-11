@@ -4,8 +4,11 @@
 
 use crate::file_state::compute_revision;
 use crate::json::JsonValue;
-use crate::patch_text::{create_bytes, delete_new, replace, ERR_INVALID_ARGUMENTS, ERR_INVALID_UTF8, ERR_PATCH_NOT_UNIQUE, ERR_SIZE_LIMIT};
-use crate::session::{Session, DENIED, FILE_NOT_FOUND, INTEGRITY_ERROR, INVALID_ARGUMENTS};
+use crate::patch_text::{
+    ERR_INVALID_ARGUMENTS, ERR_INVALID_UTF8, ERR_PATCH_NOT_UNIQUE, ERR_SIZE_LIMIT, create_bytes,
+    delete_new, replace,
+};
+use crate::session::{DENIED, FILE_NOT_FOUND, INTEGRITY_ERROR, INVALID_ARGUMENTS, Session};
 use crate::tool_protocol::{error_response, ok_response};
 
 pub const FILE_EXISTS: &str = "FILE_EXISTS";
@@ -48,7 +51,7 @@ pub fn dispatch(session: &mut Session, id: &str, args: &JsonValue) -> JsonValue 
             return error_response(Some(id), DENIED);
         }
         match session.state.read(path) {
-            Ok(Some(snapshot)) if snapshot.sha256 == expected => {},
+            Ok(Some(snapshot)) if snapshot.sha256 == expected => {}
             Ok(Some(_)) => return error_response(Some(id), STALE_READ),
             Ok(None) => return error_response(Some(id), FILE_NOT_FOUND),
             Err(_) => {
@@ -78,7 +81,9 @@ fn dispatch_batch(session: &mut Session, id: &str, args: &JsonValue) -> JsonValu
             return error_response(Some(id), INTEGRITY_ERROR);
         }
     };
-    if batch.sha256.is_some_and(|expected| expected != snapshot.sha256)
+    if batch
+        .sha256
+        .is_some_and(|expected| expected != snapshot.sha256)
         || session.fresh_reads.get(batch.path) != Some(&snapshot.sha256)
     {
         return error_response(Some(id), STALE_READ);
@@ -143,7 +148,13 @@ pub fn dispatch_write(session: &mut Session, id: &str, args: &JsonValue) -> Json
     mutate(session, id, &mutation, true, true)
 }
 
-fn mutate(session: &mut Session, id: &str, args: &JsonValue, whole_write: bool, guard_empty_write: bool) -> JsonValue {
+fn mutate(
+    session: &mut Session,
+    id: &str,
+    args: &JsonValue,
+    whole_write: bool,
+    guard_empty_write: bool,
+) -> JsonValue {
     let map = match args.as_object() {
         Some(m) => m,
         None => return error_response(Some(id), INVALID_ARGUMENTS),
@@ -156,30 +167,22 @@ fn mutate(session: &mut Session, id: &str, args: &JsonValue, whole_write: bool, 
 
     for (k, v) in map {
         match k.as_str() {
-            "action" => {
-                match v.as_str() {
-                    Some(s) => action_opt = Some(s.to_string()),
-                    None => return error_response(Some(id), INVALID_ARGUMENTS),
-                }
-            }
-            "path" => {
-                match v.as_str() {
-                    Some(s) => path_opt = Some(s.to_string()),
-                    None => return error_response(Some(id), INVALID_ARGUMENTS),
-                }
-            }
-            "old" => {
-                match v.as_str() {
-                    Some(s) => old_opt = Some(s.to_string()),
-                    None => return error_response(Some(id), INVALID_ARGUMENTS),
-                }
-            }
-            "new" => {
-                match v.as_str() {
-                    Some(s) => new_opt = Some(s.to_string()),
-                    None => return error_response(Some(id), INVALID_ARGUMENTS),
-                }
-            }
+            "action" => match v.as_str() {
+                Some(s) => action_opt = Some(s.to_string()),
+                None => return error_response(Some(id), INVALID_ARGUMENTS),
+            },
+            "path" => match v.as_str() {
+                Some(s) => path_opt = Some(s.to_string()),
+                None => return error_response(Some(id), INVALID_ARGUMENTS),
+            },
+            "old" => match v.as_str() {
+                Some(s) => old_opt = Some(s.to_string()),
+                None => return error_response(Some(id), INVALID_ARGUMENTS),
+            },
+            "new" => match v.as_str() {
+                Some(s) => new_opt = Some(s.to_string()),
+                None => return error_response(Some(id), INVALID_ARGUMENTS),
+            },
             _ => return error_response(Some(id), INVALID_ARGUMENTS),
         }
     }
@@ -197,7 +200,11 @@ fn mutate(session: &mut Session, id: &str, args: &JsonValue, whole_write: bool, 
     let new_val = match new_opt {
         Some(n) => n,
         None if action == "replace" && old_opt.is_some() => {
-            return crate::tool_protocol::error_response_with_message(Some(id), INVALID_ARGUMENTS, Some(MISSING_REPLACEMENT_MESSAGE));
+            return crate::tool_protocol::error_response_with_message(
+                Some(id),
+                INVALID_ARGUMENTS,
+                Some(MISSING_REPLACEMENT_MESSAGE),
+            );
         }
         None => return error_response(Some(id), INVALID_ARGUMENTS),
     };
@@ -236,7 +243,9 @@ fn mutate(session: &mut Session, id: &str, args: &JsonValue, whole_write: bool, 
                     if guard_empty_write && bytes.is_empty() && !snapshot.bytes.is_empty() {
                         let mut response = error_response(Some(id), INVALID_ARGUMENTS);
                         if let JsonValue::Object(fields) = &mut response {
-                            if let Some((_, message)) = fields.iter_mut().find(|(key, _)| key == "message") {
+                            if let Some((_, message)) =
+                                fields.iter_mut().find(|(key, _)| key == "message")
+                            {
                                 *message = JsonValue::String(EMPTY_WRITE_MESSAGE.into());
                             }
                         }
@@ -276,7 +285,9 @@ fn mutate(session: &mut Session, id: &str, args: &JsonValue, whole_write: bool, 
             }
         }
         "gltf_track" if path.ends_with(".gltf") && old_opt.is_none() => {
-            let Some(snap) = current_snap_opt else { return error_response(Some(id), FILE_NOT_FOUND) };
+            let Some(snap) = current_snap_opt else {
+                return error_response(Some(id), FILE_NOT_FOUND);
+            };
             if session.fresh_reads.get(&path) != Some(&snap.sha256) {
                 return error_response(Some(id), STALE_READ);
             }
@@ -309,8 +320,16 @@ fn mutate(session: &mut Session, id: &str, args: &JsonValue, whole_write: bool, 
                     let mut response = error_response(Some(id), code);
                     if code == ERR_PATCH_NOT_UNIQUE {
                         if let JsonValue::Object(fields) = &mut response {
-                            if let Some((_, message)) = fields.iter_mut().find(|(key, _)| key == "message") {
-                                *message = JsonValue::String(crate::patch_text::replace_failure_message(&snap.bytes, &old_val).to_string());
+                            if let Some((_, message)) =
+                                fields.iter_mut().find(|(key, _)| key == "message")
+                            {
+                                *message = JsonValue::String(
+                                    crate::patch_text::replace_failure_message(
+                                        &snap.bytes,
+                                        &old_val,
+                                    )
+                                    .to_string(),
+                                );
                             }
                         }
                     }
@@ -348,7 +367,10 @@ fn mutate(session: &mut Session, id: &str, args: &JsonValue, whole_write: bool, 
         }
     };
 
-    if let Err(_) = session.backups.ensure(&session.state.private, &path, original.as_ref()) {
+    if let Err(_) = session
+        .backups
+        .ensure(&session.state.private, &path, original.as_ref())
+    {
         session.gate.close();
         session.state.poisoned = true;
         return error_response(Some(id), INTEGRITY_ERROR);
@@ -391,14 +413,21 @@ fn mutate(session: &mut Session, id: &str, args: &JsonValue, whole_write: bool, 
         }
     };
 
-    session.state.hashes.insert(path.clone(), actual_sha.clone());
+    session
+        .state
+        .hashes
+        .insert(path.clone(), actual_sha.clone());
     // The trusted filesystem has verified the exact bytes just written. Keep
     // that version as the caller's receipt; normal refresh still invalidates
     // it on an external change. Deletion never establishes a fresh file.
     if cfg!(feature = "study-post-write-receipt") {
         match actual_sha.as_ref() {
-            Some(hash) => { session.fresh_reads.insert(path.clone(), hash.clone()); }
-            None => { session.fresh_reads.remove(&path); }
+            Some(hash) => {
+                session.fresh_reads.insert(path.clone(), hash.clone());
+            }
+            None => {
+                session.fresh_reads.remove(&path);
+            }
         }
     } else {
         session.fresh_reads.remove(&path);
@@ -421,7 +450,10 @@ fn mutate(session: &mut Session, id: &str, args: &JsonValue, whole_write: bool, 
         ("action".to_string(), JsonValue::String(action)),
         ("write_verified".to_string(), JsonValue::Bool(true)),
         ("sha256".to_string(), sha_val),
-        ("revision".to_string(), JsonValue::String(session.state.revision.clone())),
+        (
+            "revision".to_string(),
+            JsonValue::String(session.state.revision.clone()),
+        ),
     ];
 
     ok_response(id, fields)

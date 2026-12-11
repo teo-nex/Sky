@@ -26,13 +26,11 @@ use std::io::{self, Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::jev_client::JevClient;
-use crate::json::{parse as parse_json, JsonValue};
-use crate::native_computer_engine::{
-    ComputerAction, NativeComputerConfig, NativeComputerEngine,
-};
+use crate::json::{JsonValue, parse as parse_json};
+use crate::native_computer_engine::{ComputerAction, NativeComputerConfig, NativeComputerEngine};
 use crate::native_macos_computer::{MacComputerBackend, MacComputerConfig};
 use crate::ui_host::{UiEngine, UiHostConfig};
-use crate::ui_host_request::{SurfaceBinding, SurfaceKind, MAX_SAFE_INTEGER};
+use crate::ui_host_request::{MAX_SAFE_INTEGER, SurfaceBinding, SurfaceKind};
 
 const MAX_CONFIG_BYTES: usize = 16_384;
 const MIN_PORT: u64 = 1_024;
@@ -211,7 +209,15 @@ fn configure(raw: &[u8]) -> Option<(UiHostConfig, Box<dyn UiEngine>)> {
         return None;
     }
 
-    for public in [host, surface, executable, window_title, action, marker, goal] {
+    for public in [
+        host,
+        surface,
+        executable,
+        window_title,
+        action,
+        marker,
+        goal,
+    ] {
         if public.contains(token) || public.contains(jev_token) {
             return None;
         }
@@ -258,10 +264,11 @@ fn configure(raw: &[u8]) -> Option<(UiHostConfig, Box<dyn UiEngine>)> {
         _ => return None,
     };
 
-    let binding = match SurfaceBinding::new(SurfaceKind::Computer, host.to_string(), surface.to_string()) {
-        Ok(value) => value,
-        Err(_) => return None,
-    };
+    let binding =
+        match SurfaceBinding::new(SurfaceKind::Computer, host.to_string(), surface.to_string()) {
+            Ok(value) => value,
+            Err(_) => return None,
+        };
 
     let backend = match MacComputerBackend::new(MacComputerConfig {
         pid: pid as u32,

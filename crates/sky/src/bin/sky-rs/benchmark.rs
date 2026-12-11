@@ -55,7 +55,9 @@ fn usage(log: &Path, successful: bool) -> Result<JsonValue, String> {
         if line.len() > sky::json::MAX_CODEX_EVENT_BYTES {
             clean = false;
             if !line.ends_with(b"\n") {
-                reader.skip_until(b'\n').map_err(|_| "Cannot read Codex events")?;
+                reader
+                    .skip_until(b'\n')
+                    .map_err(|_| "Cannot read Codex events")?;
             }
             continue;
         }
@@ -158,7 +160,10 @@ fn compare_tokens(
         let combined = measured_tokens(parent, field)
             .zip(measured_tokens(worker, field))
             .and_then(|(a, b)| a.checked_add(b));
-        totals.push((field.to_owned(), combined.map(util::n).unwrap_or(JsonValue::Null)));
+        totals.push((
+            field.to_owned(),
+            combined.map(util::n).unwrap_or(JsonValue::Null),
+        ));
         if passed {
             if let Some((team, alone)) = combined.zip(measured_tokens(solo, field)) {
                 let difference = i128::from(team) - i128::from(alone);
@@ -166,7 +171,11 @@ fn compare_tokens(
             }
         }
     }
-    let deltas = if deltas.is_empty() { JsonValue::Null } else { JsonValue::Object(deltas) };
+    let deltas = if deltas.is_empty() {
+        JsonValue::Null
+    } else {
+        JsonValue::Object(deltas)
+    };
     (JsonValue::Object(totals), deltas)
 }
 
@@ -272,14 +281,22 @@ fn exact_fixture(root: &Path, contents: &[u8], git_project: bool) -> bool {
     if !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return false;
     }
-    let Ok(items) = fs::read_dir(root) else { return false; };
+    let Ok(items) = fs::read_dir(root) else {
+        return false;
+    };
     let mut sample = false;
     let mut git = false;
     for item in items {
-        let Ok(item) = item else { return false; };
-        let Ok(kind) = item.file_type() else { return false; };
+        let Ok(item) = item else {
+            return false;
+        };
+        let Ok(kind) = item.file_type() else {
+            return false;
+        };
         if item.file_name() == "sample.py" && kind.is_file() {
-            sample = item.metadata().is_ok_and(|m| m.len() == contents.len() as u64)
+            sample = item
+                .metadata()
+                .is_ok_and(|m| m.len() == contents.len() as u64)
                 && fs::read(item.path()).is_ok_and(|bytes| bytes == contents);
         } else if item.file_name() == ".git" && git_project && kind.is_dir() {
             git = true;
@@ -459,7 +476,10 @@ pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
             "worker_reasoning_effort",
             util::s(cfg.reasoning_effort.clone()),
         ),
-        ("worker_reasoning", worker_reasoning(&cfg.reasoning_effort, details)),
+        (
+            "worker_reasoning",
+            worker_reasoning(&cfg.reasoning_effort, details),
+        ),
         ("codex", a),
         ("codex_sky", b),
         ("sky_minus_codex_tokens", sky_minus_codex_tokens),
@@ -482,17 +502,26 @@ mod audit_grading_tests {
     #[test]
     fn reasoning_effort_report_distinguishes_config_and_provider_decision() {
         let counts = util::obj(vec![
-            ("included", util::obj(vec![])), ("omitted", util::n(6)), ("unknown", util::n(0)),
+            ("included", util::obj(vec![])),
+            ("omitted", util::n(6)),
+            ("unknown", util::n(0)),
         ]);
-        let details = util::obj(vec![("worker_telemetry", util::obj(vec![
-            ("reasoning_request_fields", counts.clone()),
-        ]))]);
+        let details = util::obj(vec![(
+            "worker_telemetry",
+            util::obj(vec![("reasoning_request_fields", counts.clone())]),
+        )]);
         let report = worker_reasoning("none", &details);
-        assert_eq!(report.get("configured").and_then(JsonValue::as_str), Some("none"));
+        assert_eq!(
+            report.get("configured").and_then(JsonValue::as_str),
+            Some("none")
+        );
         assert_eq!(report.get("recorded_request_fields"), Some(&counts));
         assert_eq!(report.get("provider_selected"), Some(&JsonValue::Null));
         let legacy = worker_reasoning("high", &JsonValue::Null);
-        assert_eq!(legacy.get("recorded_request_fields"), Some(&JsonValue::Null));
+        assert_eq!(
+            legacy.get("recorded_request_fields"),
+            Some(&JsonValue::Null)
+        );
         assert_eq!(legacy.get("provider_selected"), Some(&JsonValue::Null));
     }
 
@@ -502,19 +531,41 @@ mod audit_grading_tests {
         let log = temp.path().join("codex.events.jsonl");
         let done = r#"{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":20,"cached_input_tokens":0}}"#;
         for size in [1_000_000, 1_100_000] {
-            let item = format!(r#"{{"type":"item.completed","output":"{}"}}"#, "x".repeat(size));
+            let item = format!(
+                r#"{{"type":"item.completed","output":"{}"}}"#,
+                "x".repeat(size)
+            );
             let started = r#"{"type":"turn.started"}"#;
             let good = format!("{started}\n{item}\n{done}\n");
             fs::write(&log, &good).unwrap();
             let counts = usage(&log, true).unwrap();
-            assert_eq!(counts.get("state").and_then(JsonValue::as_str), Some("complete"));
-            assert_eq!(counts.get("input_tokens").and_then(JsonValue::as_u64), Some(100));
-            assert_eq!(counts.get("output_tokens").and_then(JsonValue::as_u64), Some(20));
-            fs::write(&log, good + r#"{"type":"turn.completed","usage":{"input_tokens":"#).unwrap();
+            assert_eq!(
+                counts.get("state").and_then(JsonValue::as_str),
+                Some("complete")
+            );
+            assert_eq!(
+                counts.get("input_tokens").and_then(JsonValue::as_u64),
+                Some(100)
+            );
+            assert_eq!(
+                counts.get("output_tokens").and_then(JsonValue::as_u64),
+                Some(20)
+            );
+            fs::write(
+                &log,
+                good + r#"{"type":"turn.completed","usage":{"input_tokens":"#,
+            )
+            .unwrap();
             let partial = usage(&log, true).unwrap();
-            assert_eq!(partial.get("state").and_then(JsonValue::as_str), Some("partial"));
+            assert_eq!(
+                partial.get("state").and_then(JsonValue::as_str),
+                Some("partial")
+            );
             assert!(matches!(partial.get("input_tokens"), Some(JsonValue::Null)));
-            assert_eq!(nested(&partial, &["known_tokens", "input_tokens"]).and_then(JsonValue::as_u64), Some(100));
+            assert_eq!(
+                nested(&partial, &["known_tokens", "input_tokens"]).and_then(JsonValue::as_u64),
+                Some(100)
+            );
         }
     }
 
@@ -527,8 +578,14 @@ mod audit_grading_tests {
             let item = "x".repeat(sky::json::MAX_CODEX_EVENT_BYTES + extra);
             fs::write(&log, format!("{item}\n{done}\n")).unwrap();
             let counts = usage(&log, true).unwrap();
-            assert_eq!(counts.get("state").and_then(JsonValue::as_str), Some("partial"));
-            assert_eq!(nested(&counts, &["known_tokens", "input_tokens"]).and_then(JsonValue::as_u64), Some(10));
+            assert_eq!(
+                counts.get("state").and_then(JsonValue::as_str),
+                Some("partial")
+            );
+            assert_eq!(
+                nested(&counts, &["known_tokens", "input_tokens"]).and_then(JsonValue::as_u64),
+                Some(10)
+            );
             assert!(matches!(counts.get("input_tokens"), Some(JsonValue::Null)));
         }
     }
@@ -540,12 +597,21 @@ mod audit_grading_tests {
         let done = r#"{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2,"estimated":true}}"#;
         for (events, evidence) in [
             (done.to_owned(), "estimated"),
-            (format!("{done}\n{}", done.replace("true", "false")), "mixed"),
+            (
+                format!("{done}\n{}", done.replace("true", "false")),
+                "mixed",
+            ),
         ] {
             fs::write(&log, events).unwrap();
             let counts = usage(&log, true).unwrap();
-            assert_eq!(counts.get("state").and_then(JsonValue::as_str), Some("complete"));
-            assert_eq!(counts.get("usage_evidence").and_then(JsonValue::as_str), Some(evidence));
+            assert_eq!(
+                counts.get("state").and_then(JsonValue::as_str),
+                Some("complete")
+            );
+            assert_eq!(
+                counts.get("usage_evidence").and_then(JsonValue::as_str),
+                Some(evidence)
+            );
             assert!(measured_tokens(Some(&counts), "input_tokens").is_none());
         }
     }
@@ -555,24 +621,51 @@ mod audit_grading_tests {
         let solo = util::parse_json(r#"{"usage_evidence":"reported","input_tokens":100,"output_tokens":20,"cached_input_tokens":0}"#).unwrap();
         let worker = util::parse_json(r#"{"state":"partial","usage_evidence":"reported","input_tokens":300,"output_tokens":null,"cached_input_tokens":39}"#).unwrap();
         let (totals, deltas) = compare_tokens(Some(&solo), Some(&solo), Some(&worker), true);
-        assert_eq!(totals.get("input_tokens").and_then(JsonValue::as_u64), Some(400));
-        assert_eq!(totals.get("cached_input_tokens").and_then(JsonValue::as_u64), Some(39));
+        assert_eq!(
+            totals.get("input_tokens").and_then(JsonValue::as_u64),
+            Some(400)
+        );
+        assert_eq!(
+            totals
+                .get("cached_input_tokens")
+                .and_then(JsonValue::as_u64),
+            Some(39)
+        );
         assert_eq!(totals.get("output_tokens"), Some(&JsonValue::Null));
-        assert_eq!(deltas.get("input_tokens").and_then(JsonValue::as_i64), Some(300));
-        assert_eq!(deltas.get("cached_input_tokens").and_then(JsonValue::as_i64), Some(39));
+        assert_eq!(
+            deltas.get("input_tokens").and_then(JsonValue::as_i64),
+            Some(300)
+        );
+        assert_eq!(
+            deltas
+                .get("cached_input_tokens")
+                .and_then(JsonValue::as_i64),
+            Some(39)
+        );
         assert!(deltas.get("output_tokens").is_none());
-        assert_eq!(compare_tokens(Some(&solo), Some(&solo), Some(&worker), false).1, JsonValue::Null);
+        assert_eq!(
+            compare_tokens(Some(&solo), Some(&solo), Some(&worker), false).1,
+            JsonValue::Null
+        );
         let mut estimated = worker.clone();
         util::set_field(&mut estimated, "usage_evidence", util::s("estimated"));
-        assert_eq!(compare_tokens(Some(&solo), Some(&solo), Some(&estimated), true).1, JsonValue::Null);
-        assert_eq!(compare_tokens(Some(&estimated), Some(&solo), Some(&worker), true).1, JsonValue::Null);
+        assert_eq!(
+            compare_tokens(Some(&solo), Some(&solo), Some(&estimated), true).1,
+            JsonValue::Null
+        );
+        assert_eq!(
+            compare_tokens(Some(&estimated), Some(&solo), Some(&worker), true).1,
+            JsonValue::Null
+        );
     }
 
     #[test]
     fn checks_entire_fixed_fixture_for_solo_parent_and_candidate() {
         for git_project in [true, false] {
             let dir = util::TempDir::new().unwrap();
-            if git_project { fs::create_dir(dir.path().join(".git")).unwrap(); }
+            if git_project {
+                fs::create_dir(dir.path().join(".git")).unwrap();
+            }
             fs::write(dir.path().join("sample.py"), b"value").unwrap();
             assert!(exact_fixture(dir.path(), b"value", git_project));
             assert!(!exact_fixture(dir.path(), b"other", git_project));

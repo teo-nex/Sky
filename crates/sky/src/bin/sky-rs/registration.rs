@@ -15,7 +15,14 @@ pub struct Registration {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum NativeClient { Pi, Omp, Hermes, Dsh, OpenCode, CommandCode }
+pub enum NativeClient {
+    Pi,
+    Omp,
+    Hermes,
+    Dsh,
+    OpenCode,
+    CommandCode,
+}
 
 impl NativeClient {
     pub fn parse(name: &str) -> Result<Self, String> {
@@ -37,30 +44,56 @@ impl NativeClient {
             entry.args.push("--compact-replies".into());
         }
         use util::{n, obj, s, strings};
-        let env = JsonValue::Object(entry.env_vars.iter().map(|name| {
-            let reference = match self {
-                Self::Dsh => obj(vec![("__jsExpr", s(format!("process.env[{}]", s(name))))]),
-                Self::OpenCode => s(format!("{{env:{name}}}")),
-                _ => s(format!("${{{name}}}")),
-            };
-            (name.clone(), reference)
-        }).collect());
+        let env = JsonValue::Object(
+            entry
+                .env_vars
+                .iter()
+                .map(|name| {
+                    let reference = match self {
+                        Self::Dsh => {
+                            obj(vec![("__jsExpr", s(format!("process.env[{}]", s(name))))])
+                        }
+                        Self::OpenCode => s(format!("{{env:{name}}}")),
+                        _ => s(format!("${{{name}}}")),
+                    };
+                    (name.clone(), reference)
+                })
+                .collect(),
+        );
         let seconds = entry.tool_timeout_sec as u64;
         let command = s(&entry.command);
         let args = strings(&entry.args);
-        let mut server = obj(vec![("command", command), ("args", args), ("env", env.clone())]);
+        let mut server = obj(vec![
+            ("command", command),
+            ("args", args),
+            ("env", env.clone()),
+        ]);
         match self {
             Self::Dsh => {
                 util::set_field(&mut server, "serverName", s("sky"));
                 util::set_field(&mut server, "transport", s("stdio"));
                 util::set_field(&mut server, "toolCallTimeoutMs", n(seconds * 1000));
-                let service = obj(vec![("id", s("mcp-sky")), ("name", s("@deepseek-ai/dsh-mcp-client")), ("config", server)]);
+                let service = obj(vec![
+                    ("id", s("mcp-sky")),
+                    ("name", s("@deepseek-ai/dsh-mcp-client")),
+                    ("config", server),
+                ]);
                 JsonValue::Array(vec![obj(vec![("insert", JsonValue::Array(vec![service]))])])
             }
             Self::OpenCode => {
-                let argv = JsonValue::Array(std::iter::once(&entry.command).chain(&entry.args).map(s).collect());
-                let server = obj(vec![("type", s("local")), ("command", argv), ("environment", env),
-                                      ("enabled", JsonValue::Bool(true)), ("timeout", n(seconds * 1000))]);
+                let argv = JsonValue::Array(
+                    std::iter::once(&entry.command)
+                        .chain(&entry.args)
+                        .map(s)
+                        .collect(),
+                );
+                let server = obj(vec![
+                    ("type", s("local")),
+                    ("command", argv),
+                    ("environment", env),
+                    ("enabled", JsonValue::Bool(true)),
+                    ("timeout", n(seconds * 1000)),
+                ]);
                 obj(vec![("mcp", obj(vec![("sky", server)]))])
             }
             Self::Hermes => {

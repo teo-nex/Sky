@@ -31,9 +31,7 @@ const MAX_CALLS: usize = 32;
 const MAX_BATCH_READ_CHARS: usize = 2 * crate::tool_text::MAX_CHAR_CAP;
 const MAX_ARG_NODES_TOTAL: usize = 8192;
 
-fn check_arguments_bounded(
-    calls: &[crate::stream_turn::ToolCall],
-) -> Result<(), &'static str> {
+fn check_arguments_bounded(calls: &[crate::stream_turn::ToolCall]) -> Result<(), &'static str> {
     let mut visited_nodes = 0usize;
     let mut total_bytes = 0usize;
 
@@ -44,9 +42,7 @@ fn check_arguments_bounded(
         }
 
         let mut pending = 1usize;
-        let total_estimated = visited_nodes
-            .checked_add(pending)
-            .ok_or(INVALID_TURN)?;
+        let total_estimated = visited_nodes.checked_add(pending).ok_or(INVALID_TURN)?;
         if total_estimated > MAX_ARG_NODES_TOTAL {
             return Err(INVALID_TURN);
         }
@@ -212,7 +208,11 @@ pub fn dispatch(
 ) -> Result<Vec<JsonValue>, &'static str> {
     let lines = prepare_request_lines(turn)?;
     let mut results = Vec::with_capacity(lines.len());
-    let reads = turn.tool_calls.iter().filter(|call| call.name == "code_read").count();
+    let reads = turn
+        .tool_calls
+        .iter()
+        .filter(|call| call.name == "code_read")
+        .count();
     let read_limit = (MAX_BATCH_READ_CHARS / reads.max(1)).min(crate::tool_text::MAX_CHAR_CAP);
     for line in lines {
         results.push(tools.dispatch_with_read_limit(&line, cancel, read_limit));

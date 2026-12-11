@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A short binary payload built from explicit numbers, without file or host access.
-use super::{json, J, MAX_RESULT_ITEMS, R};
-use base64::{engine::general_purpose::STANDARD, Engine};
+use super::{J, MAX_RESULT_ITEMS, R, json};
+use base64::{Engine, engine::general_purpose::STANDARD};
 
 pub(super) const FORM: &str =
     "Use pack_f32le([numbers]) with 1 to 128 finite JSON numbers and no path.";
@@ -59,10 +59,12 @@ mod tests {
         ] {
             assert!(pack(expr).is_err());
         }
-        assert!(pack(&format!(
-            "pack_f32le([{}])",
-            vec!["0"; MAX_RESULT_ITEMS + 1].join(",")
-        ))
-        .is_err());
+        assert!(
+            pack(&format!(
+                "pack_f32le([{}])",
+                vec!["0"; MAX_RESULT_ITEMS + 1].join(",")
+            ))
+            .is_err()
+        );
     }
 }

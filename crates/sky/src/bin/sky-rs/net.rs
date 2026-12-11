@@ -10,9 +10,8 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use rustls::pki_types::ServerName;
-
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Url {
@@ -62,9 +61,17 @@ pub fn parse_url(text: &str) -> Result<Url, String> {
         let host = &bracketed[..end];
         let tail = &bracketed[end + 1..];
         let port = match tail.strip_prefix(':') {
-            Some(p) => p.parse::<u16>().ok().filter(|p| *p != 0).ok_or_else(invalid)?,
+            Some(p) => p
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p != 0)
+                .ok_or_else(invalid)?,
             None if tail.is_empty() => {
-                if https { 443 } else { 80 }
+                if https {
+                    443
+                } else {
+                    80
+                }
             }
             None => return Err(invalid()),
         };
@@ -72,7 +79,11 @@ pub fn parse_url(text: &str) -> Result<Url, String> {
     } else {
         match authority.rsplit_once(':') {
             Some((host, p)) if !host.is_empty() => {
-                let port = p.parse::<u16>().ok().filter(|p| *p != 0).ok_or_else(invalid)?;
+                let port = p
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| *p != 0)
+                    .ok_or_else(invalid)?;
                 (host.to_string(), port)
             }
             _ => (authority.to_string(), if https { 443 } else { 80 }),
@@ -94,7 +105,10 @@ impl Url {
     /// rule: only literal 127.0.0.1, localhost, or ::1 upstreams may use plain
     /// HTTP. Resolution of localhost is system-dependent, exactly as in Python.
     pub fn is_loopback(&self) -> bool {
-        self.host == "127.0.0.1" || self.host == "localhost" || self.host == "::1" || self.host == "[::1]"
+        self.host == "127.0.0.1"
+            || self.host == "localhost"
+            || self.host == "::1"
+            || self.host == "[::1]"
     }
 
     /// Host header authority form: IPv6 literals bracketed, port present only
@@ -115,7 +129,10 @@ impl Url {
 }
 
 pub enum Transport {
-    Plain { socket: TcpStream, deadline: Instant },
+    Plain {
+        socket: TcpStream,
+        deadline: Instant,
+    },
     Tls(Box<StreamOwned<ClientConnection, Transport>>),
 }
 
@@ -184,15 +201,21 @@ fn system_root_paths() -> &'static [&'static str] {
 fn load_system_roots(store: &mut RootCertStore) {
     use std::io::BufRead;
     for path in system_root_paths() {
-        let Ok(file) = std::fs::File::open(path) else { continue };
+        let Ok(file) = std::fs::File::open(path) else {
+            continue;
+        };
         let mut reader = std::io::BufReader::new(file);
         let mut line = String::new();
         let mut pem: Vec<String> = Vec::new();
         let mut inside = false;
         loop {
             line.clear();
-            let Ok(n) = reader.read_line(&mut line) else { break };
-            if n == 0 { break }
+            let Ok(n) = reader.read_line(&mut line) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
             let trimmed = line.trim_end();
             if trimmed == "-----BEGIN CERTIFICATE-----" {
                 inside = true;
@@ -211,21 +234,24 @@ fn load_system_roots(store: &mut RootCertStore) {
 }
 
 fn tls_config() -> Result<Arc<ClientConfig>, String> {
-    static CACHED: std::sync::OnceLock<Result<Arc<ClientConfig>, String>> = std::sync::OnceLock::new();
-    CACHED.get_or_init(|| {
-        let mut roots = RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        load_system_roots(&mut roots);
-        let provider = rustls::crypto::ring::default_provider();
-        let config = ClientConfig::builder_with_provider(provider.into())
-            .with_safe_default_protocol_versions()
-            .map_err(|_| "no safe TLS protocol versions".to_string())?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let mut config = config;
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Ok(Arc::new(config))
-    }).clone()
+    static CACHED: std::sync::OnceLock<Result<Arc<ClientConfig>, String>> =
+        std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let mut roots = RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            load_system_roots(&mut roots);
+            let provider = rustls::crypto::ring::default_provider();
+            let config = ClientConfig::builder_with_provider(provider.into())
+                .with_safe_default_protocol_versions()
+                .map_err(|_| "no safe TLS protocol versions".to_string())?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let mut config = config;
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            Ok(Arc::new(config))
+        })
+        .clone()
 }
 
 struct ProxySpec {
@@ -248,7 +274,9 @@ fn proxy_env(name_upper: &str) -> Option<String> {
             }
         }
     }
-    std::env::var(name_upper.to_lowercase()).ok().filter(|v| !v.is_empty())
+    std::env::var(name_upper.to_lowercase())
+        .ok()
+        .filter(|v| !v.is_empty())
 }
 
 fn no_proxy_bypass(url: &Url, exclusions: &str) -> bool {
@@ -259,10 +287,16 @@ fn no_proxy_bypass(url: &Url, exclusions: &str) -> bool {
             return true;
         }
         let (name, port) = if let Some(ipv6) = entry.strip_prefix('[') {
-            let Some((name, suffix)) = ipv6.split_once(']') else { return false };
-            if suffix.is_empty() { (name, None) }
-            else if let Some(value) = suffix.strip_prefix(':') { (name, Some(value)) }
-            else { return false; }
+            let Some((name, suffix)) = ipv6.split_once(']') else {
+                return false;
+            };
+            if suffix.is_empty() {
+                (name, None)
+            } else if let Some(value) = suffix.strip_prefix(':') {
+                (name, Some(value))
+            } else {
+                return false;
+            }
         } else if entry.matches(':').count() == 1 {
             let (name, port) = entry.split_once(':').unwrap();
             (name, Some(port))
@@ -281,10 +315,16 @@ fn no_proxy_bypass(url: &Url, exclusions: &str) -> bool {
 /// loopback is local by definition and worker bridges must be immune to
 /// ambient proxy configuration.
 fn proxy_for(url: &Url) -> Result<Option<ProxySpec>, String> {
-    if !url.https || url.is_loopback() || proxy_env("NO_PROXY").is_some_and(|entries| no_proxy_bypass(url, &entries)) {
+    if !url.https
+        || url.is_loopback()
+        || proxy_env("NO_PROXY").is_some_and(|entries| no_proxy_bypass(url, &entries))
+    {
         return Ok(None);
     }
-    proxy_env("HTTPS_PROXY").as_deref().map(parse_proxy).transpose()
+    proxy_env("HTTPS_PROXY")
+        .as_deref()
+        .map(parse_proxy)
+        .transpose()
 }
 
 fn percent_decode(text: &str, form_encoding: bool) -> Result<Vec<u8>, String> {
@@ -323,7 +363,8 @@ fn percent_decode(text: &str, form_encoding: bool) -> Result<Vec<u8>, String> {
 
 fn parse_proxy(raw: &str) -> Result<ProxySpec, String> {
     let (scheme, address) = raw.split_once("://").unwrap_or(("http", raw));
-    if !matches!(scheme, "http" | "https") || address.contains(['?', '#', '\\'])
+    if !matches!(scheme, "http" | "https")
+        || address.contains(['?', '#', '\\'])
         || address.trim_end_matches('/').contains('/')
         || address.bytes().any(|b| b.is_ascii_control() || b == b' ')
     {
@@ -344,21 +385,33 @@ fn parse_proxy(raw: &str) -> Result<ProxySpec, String> {
         None => (None, authority),
     };
     let parsed = parse_url(&format!("{scheme}://{hostport}"))?;
-    Ok(ProxySpec { https: parsed.https, host: parsed.host, port: parsed.port, auth })
+    Ok(ProxySpec {
+        https: parsed.https,
+        host: parsed.host,
+        port: parsed.port,
+        auth,
+    })
 }
 
 fn io_failure(error: std::io::Error, operation: &str) -> String {
-    if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    ) {
         format!("{operation} timed out")
     } else {
         format!("{operation} failed")
     }
 }
 
-fn resolve_before(host: &str, port: u16, deadline: Instant) -> Result<Vec<std::net::SocketAddr>, String> {
+fn resolve_before(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+) -> Result<Vec<std::net::SocketAddr>, String> {
     use std::net::{IpAddr, SocketAddr};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
     // The system resolver has no portable cancellation interface. Bound both the
     // caller's wait and the number of lookups that can outlive their caller.
     static RESOLVING: AtomicUsize = AtomicUsize::new(0);
@@ -369,26 +422,41 @@ fn resolve_before(host: &str, port: u16, deadline: Instant) -> Result<Vec<std::n
     time_left(deadline).map_err(|e| io_failure(e, "DNS lookup"))?;
     let mut active = RESOLVING.load(Ordering::Acquire);
     loop {
-        if active >= 16 { return Err("DNS resolver is busy".into()); }
-        match RESOLVING.compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire) {
+        if active >= 16 {
+            return Err("DNS resolver is busy".into());
+        }
+        match RESOLVING.compare_exchange_weak(
+            active,
+            active + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
             Ok(_) => break,
             Err(actual) => active = actual,
         }
     }
     let (tx, rx) = sync_channel(1);
     let host = host.to_owned();
-    if std::thread::Builder::new().name("sky-dns".into()).spawn(move || {
-        let result = (host.as_str(), port).to_socket_addrs().map(|addresses| addresses.collect());
-        RESOLVING.fetch_sub(1, Ordering::AcqRel);
-        let _ = tx.send(result);
-    }).is_err() {
+    if std::thread::Builder::new()
+        .name("sky-dns".into())
+        .spawn(move || {
+            let result = (host.as_str(), port)
+                .to_socket_addrs()
+                .map(|addresses| addresses.collect());
+            RESOLVING.fetch_sub(1, Ordering::AcqRel);
+            let _ = tx.send(result);
+        })
+        .is_err()
+    {
         RESOLVING.fetch_sub(1, Ordering::AcqRel);
         return Err("cannot start DNS resolver".into());
     }
-    rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|e| match e {
-        RecvTimeoutError::Timeout => "DNS lookup timed out",
-        RecvTimeoutError::Disconnected => "cannot resolve host",
-    })?.map_err(|_| "cannot resolve host".into())
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|e| match e {
+            RecvTimeoutError::Timeout => "DNS lookup timed out",
+            RecvTimeoutError::Disconnected => "cannot resolve host",
+        })?
+        .map_err(|_| "cannot resolve host".into())
 }
 
 fn tcp_connect(host: &str, port: u16, deadline: Instant) -> Result<TcpStream, String> {
@@ -400,7 +468,9 @@ fn tcp_connect(host: &str, port: u16, deadline: Instant) -> Result<TcpStream, St
             Err(e) => last_err = Some(e),
         }
     }
-    Err(last_err.map(|e| io_failure(e, "connect")).unwrap_or_else(|| "cannot connect".into()))
+    Err(last_err
+        .map(|e| io_failure(e, "connect"))
+        .unwrap_or_else(|| "cannot connect".into()))
 }
 
 /// Establishes a CONNECT tunnel through the proxy to the target authority.
@@ -438,7 +508,8 @@ fn connect_tunnel(stream: &mut Transport, url: &Url, proxy: &ProxySpec) -> Resul
             Err(e) => return Err(io_failure(e, "CONNECT response")),
         }
     }
-    let head_text = std::str::from_utf8(&buf).map_err(|_| "invalid CONNECT response".to_string())?;
+    let head_text =
+        std::str::from_utf8(&buf).map_err(|_| "invalid CONNECT response".to_string())?;
     let status = head_text
         .lines()
         .next()
@@ -457,7 +528,11 @@ pub fn connect(url: &Url, deadline: Instant) -> Result<Transport, String> {
     connect_via(url, deadline, proxy_for(url)?.as_ref())
 }
 
-fn connect_via(url: &Url, deadline: Instant, proxy: Option<&ProxySpec>) -> Result<Transport, String> {
+fn connect_via(
+    url: &Url,
+    deadline: Instant,
+    proxy: Option<&ProxySpec>,
+) -> Result<Transport, String> {
     let (host, port) = match proxy {
         Some(p) => (p.host.as_str(), p.port),
         None => (url.host.as_str(), url.port),
@@ -471,17 +546,24 @@ fn connect_via(url: &Url, deadline: Instant, proxy: Option<&ProxySpec>) -> Resul
         }
         connect_tunnel(&mut stream, url, p)?;
     }
-    if url.https { tls_transport(stream, &url.host) } else { Ok(stream) }
+    if url.https {
+        tls_transport(stream, &url.host)
+    } else {
+        Ok(stream)
+    }
 }
 
 fn tls_transport(stream: Transport, host: &str) -> Result<Transport, String> {
     let name = ServerName::try_from(host.to_string())
         .map_err(|_| "invalid TLS server name".to_string())?;
-    let conn = ClientConnection::new(tls_config()?, name).map_err(|_| "cannot initialise TLS".to_string())?;
+    let conn = ClientConnection::new(tls_config()?, name)
+        .map_err(|_| "cannot initialise TLS".to_string())?;
     let mut tls = StreamOwned::new(conn, stream);
     // Drive the handshake to completion eagerly so connect errors surface here.
     while tls.conn.is_handshaking() {
-        tls.conn.complete_io(&mut tls.sock).map_err(|e| io_failure(e, "TLS handshake"))?;
+        tls.conn
+            .complete_io(&mut tls.sock)
+            .map_err(|e| io_failure(e, "TLS handshake"))?;
     }
     Ok(Transport::Tls(Box::new(tls)))
 }
@@ -534,7 +616,9 @@ impl Write for DecodedBytes {
         self.remaining -= data.len();
         Ok(data.len())
     }
-    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 pub struct Response {
@@ -558,10 +642,12 @@ impl Response {
     fn await_headers(&mut self) -> Result<(), String> {
         let mut buf = [0u8; 8192];
         while self.decoder.status().is_none() {
-            self.stream
-                .set_deadline(self.deadline);
+            self.stream.set_deadline(self.deadline);
             let n = self.stream.read(&mut buf).map_err(|error| {
-                if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) {
                     "response timed out".to_string()
                 } else {
                     "cannot read response".to_string()
@@ -578,7 +664,10 @@ impl Response {
                 // HTTP_STATUS_ERROR means the status line, headers and framing
                 // all validated; the decoder only refuses non-200 bodies. That
                 // is a complete, usable response for status-driven callers.
-                Err(e) if e == sky::http_body::HTTP_STATUS_ERROR && self.decoder.status().is_some() => {
+                Err(e)
+                    if e == sky::http_body::HTTP_STATUS_ERROR
+                        && self.decoder.status().is_some() =>
+                {
                     self.error_status = true;
                     return Ok(());
                 }
@@ -598,12 +687,16 @@ impl Response {
             let input = self.read_framed_chunk()?;
             let decoder = self.gzip.as_mut().expect("active gzip decoder");
             let Some(bytes) = input else {
-                decoder.try_finish().map_err(|_| "invalid or truncated gzip response")?;
+                decoder
+                    .try_finish()
+                    .map_err(|_| "invalid or truncated gzip response")?;
                 let output = std::mem::take(&mut decoder.get_mut().pending);
                 self.gzip = None;
                 return Ok((!output.is_empty()).then_some(output));
             };
-            decoder.write_all(&bytes).map_err(|_| "invalid or oversized gzip response")?;
+            decoder
+                .write_all(&bytes)
+                .map_err(|_| "invalid or oversized gzip response")?;
             if !decoder.get_ref().pending.is_empty() {
                 return Ok(Some(std::mem::take(&mut decoder.get_mut().pending)));
             }
@@ -625,22 +718,24 @@ impl Response {
             if self.decoder.is_complete() {
                 return Ok(None);
             }
-            self.stream
-                .set_deadline(self.deadline);
+            self.stream.set_deadline(self.deadline);
             if Instant::now() >= self.deadline {
                 return Err("response timed out".into());
             }
             let n = match self.stream.read(&mut buf) {
                 Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
                 {
                     return Err("response timed out".into());
                 }
                 Err(_) => return Err("cannot read response".into()),
             };
             if n == 0 {
-                self.decoder.finish().map_err(|e| format!("truncated response: {e}"))?;
+                self.decoder
+                    .finish()
+                    .map_err(|e| format!("truncated response: {e}"))?;
                 return Ok(None);
             }
             let out = self.decoder.push(&buf[..n])?;
@@ -677,16 +772,29 @@ pub struct NetError {
 
 impl NetError {
     pub fn status(&self) -> u16 {
-        match self.fault { Fault::Timeout => 504, Fault::Connect => 503, Fault::Protocol => 502 }
+        match self.fault {
+            Fault::Timeout => 504,
+            Fault::Connect => 503,
+            Fault::Protocol => 502,
+        }
     }
     pub fn timeout(detail: impl Into<String>) -> Self {
-        NetError { fault: Fault::Timeout, detail: detail.into() }
+        NetError {
+            fault: Fault::Timeout,
+            detail: detail.into(),
+        }
     }
     pub fn connect(detail: impl Into<String>) -> Self {
-        NetError { fault: Fault::Connect, detail: detail.into() }
+        NetError {
+            fault: Fault::Connect,
+            detail: detail.into(),
+        }
     }
     pub fn protocol(detail: impl Into<String>) -> Self {
-        NetError { fault: Fault::Protocol, detail: detail.into() }
+        NetError {
+            fault: Fault::Protocol,
+            detail: detail.into(),
+        }
     }
 }
 
@@ -699,7 +807,14 @@ pub fn exchange(
     body: &[u8],
     deadline: Instant,
 ) -> Result<Response, NetError> {
-    exchange_with_limit(method, url, headers, body, deadline, sky::http_body::MAX_BODY_BYTES)
+    exchange_with_limit(
+        method,
+        url,
+        headers,
+        body,
+        deadline,
+        sky::http_body::MAX_BODY_BYTES,
+    )
 }
 
 pub fn exchange_with_limit(
@@ -720,8 +835,13 @@ pub(super) fn connect_for_request(url: &Url, deadline: Instant) -> Result<Transp
     if remaining.is_zero() {
         return Err(NetError::timeout("request budget exhausted"));
     }
-    connect(url, deadline.min(Instant::now() + Duration::from_secs(10)))
-        .map_err(|e| if e.contains("timed out") { NetError::timeout(e) } else { NetError::connect(e) })
+    connect(url, deadline.min(Instant::now() + Duration::from_secs(10))).map_err(|e| {
+        if e.contains("timed out") {
+            NetError::timeout(e)
+        } else {
+            NetError::connect(e)
+        }
+    })
 }
 
 pub(super) fn exchange_connected(
@@ -738,8 +858,7 @@ pub(super) fn exchange_connected(
         return Err(NetError::timeout("request budget exhausted"));
     }
     transport.set_deadline(deadline);
-    write_request(&mut transport, method, url, headers, body)
-        .map_err(|e| classify(&e))?;
+    write_request(&mut transport, method, url, headers, body).map_err(|e| classify(&e))?;
     let mut response = Response {
         status: 0,
         decoder: sky::http_body::Decoder::with_gzip_limit(body_limit),
@@ -752,7 +871,8 @@ pub(super) fn exchange_connected(
     response.await_headers().map_err(|e| classify(&e))?;
     if response.decoder.gzip_encoded() {
         response.gzip = Some(flate2::write::MultiGzDecoder::new(DecodedBytes {
-            pending: Vec::new(), remaining: body_limit,
+            pending: Vec::new(),
+            remaining: body_limit,
         }));
     }
     response.status = response
@@ -785,9 +905,9 @@ pub struct RequestHead {
 
 fn valid_header_name(name: &str) -> bool {
     !name.is_empty()
-        && name.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
-        })
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
 /// Parses a strict HTTP/1.x request head. This server only talks to the Sky
@@ -796,7 +916,8 @@ pub fn parse_request_head(data: &[u8]) -> Result<Option<RequestHead>, String> {
     let Some(end) = find_subsequence(data, b"\r\n\r\n").map(|i| i + 4) else {
         return Ok(None);
     };
-    let head = std::str::from_utf8(&data[..end]).map_err(|_| "non-ASCII request head".to_string())?;
+    let head =
+        std::str::from_utf8(&data[..end]).map_err(|_| "non-ASCII request head".to_string())?;
     let mut lines = head.split("\r\n");
     let request_line = lines.next().ok_or("missing request line")?;
     let mut parts = request_line.split(' ');
@@ -857,7 +978,9 @@ pub fn read_request_head(stream: &mut TcpStream, cap: usize) -> Result<RequestHe
         if data.len() >= cap {
             return Err("request head too large".into());
         }
-        let n = stream.read(&mut buf).map_err(|_| "cannot read request".to_string())?;
+        let n = stream
+            .read(&mut buf)
+            .map_err(|_| "cannot read request".to_string())?;
         if n == 0 {
             return Err("truncated request head".into());
         }
@@ -869,7 +992,8 @@ pub fn read_request_head(stream: &mut TcpStream, cap: usize) -> Result<RequestHe
 /// rules, rejecting malformed pairs and duplicates.
 pub fn query_fields(query: &str, max: usize) -> Result<Vec<(String, String)>, String> {
     let unescape = |text: &str| {
-        String::from_utf8(percent_decode(text, true)?).map_err(|_| String::from("invalid UTF-8 in query"))
+        String::from_utf8(percent_decode(text, true)?)
+            .map_err(|_| String::from("invalid UTF-8 in query"))
     };
     let mut fields: Vec<(String, String)> = Vec::new();
     for pair in query.split('&') {
@@ -955,16 +1079,23 @@ mod tests {
         assert!(parse_request_head(b"POST / HTTP/1.1\r\nBad Header: x\r\n\r\n").is_err());
         assert!(parse_request_head(b"POST / HTTP/1.1\r\nNoColon\r\n\r\n").is_err());
         assert!(parse_request_head(b"POST / HTTP/1.1\r\nEvil: a\x01b\r\n\r\n").is_err());
-        assert!(parse_request_head(b"POST / HTTP/1.1\r\nA: b\r\n").unwrap().is_none());
+        assert!(
+            parse_request_head(b"POST / HTTP/1.1\r\nA: b\r\n")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn query_fields_decode() {
         let fields = query_fields("code=abc%20def&state=x%2By", 20).unwrap();
-        assert_eq!(fields, vec![
-            ("code".to_string(), "abc def".to_string()),
-            ("state".to_string(), "x+y".to_string()),
-        ]);
+        assert_eq!(
+            fields,
+            vec![
+                ("code".to_string(), "abc def".to_string()),
+                ("state".to_string(), "x+y".to_string()),
+            ]
+        );
         assert!(query_fields("a=1&a=2", 20).is_err());
         assert!(query_fields("a=%zz", 20).is_err());
         assert!(query_fields("a=%4", 20).is_err());
@@ -974,7 +1105,10 @@ mod tests {
     fn form_encoding_roundtrip() {
         let encoded = form_encode(&[
             ("grant_type".to_string(), "authorization_code".to_string()),
-            ("redirect_uri".to_string(), "http://127.0.0.1:5000/auth callback".to_string()),
+            (
+                "redirect_uri".to_string(),
+                "http://127.0.0.1:5000/auth callback".to_string(),
+            ),
         ]);
         let text = String::from_utf8(encoded).unwrap();
         assert!(text.contains("grant_type=authorization_code"));
@@ -991,13 +1125,28 @@ mod exchange_tests {
     #[test]
     fn expired_budget_stops_name_lookup_and_socket_io() {
         let expired = Instant::now();
-        assert_eq!(resolve_before("localhost", 443, expired).unwrap_err(), "DNS lookup timed out");
-        assert_eq!(tcp_connect("127.0.0.1", 443, expired).unwrap_err(), "connect timed out");
+        assert_eq!(
+            resolve_before("localhost", 443, expired).unwrap_err(),
+            "DNS lookup timed out"
+        );
+        assert_eq!(
+            tcp_connect("127.0.0.1", 443, expired).unwrap_err(),
+            "connect timed out"
+        );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let mut transport = Transport::Plain { socket, deadline: expired };
-        assert_eq!(transport.write(b"x").unwrap_err().kind(), std::io::ErrorKind::TimedOut);
-        assert_eq!(transport.read(&mut [0u8]).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        let mut transport = Transport::Plain {
+            socket,
+            deadline: expired,
+        };
+        assert_eq!(
+            transport.write(b"x").unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            transport.read(&mut [0u8]).unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
     }
 
     #[test]
@@ -1015,7 +1164,10 @@ mod exchange_tests {
     #[test]
     fn proxy_basic_auth_uses_decoded_url_bytes() {
         let p = parse_proxy("http://user%2Btest:pass%40word%3A+@localhost:3128").unwrap();
-        assert_eq!(p.auth.unwrap(), sky::b64::encode_standard(b"user+test:pass@word:+"));
+        assert_eq!(
+            p.auth.unwrap(),
+            sky::b64::encode_standard(b"user+test:pass@word:+")
+        );
         assert!(parse_proxy("http://user:bad%4@localhost").is_err());
     }
 
@@ -1025,7 +1177,9 @@ mod exchange_tests {
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut input = BufReader::new(stream.try_clone().unwrap());
             let mut length = None;
             let mut first = String::new();
@@ -1057,7 +1211,8 @@ mod exchange_tests {
         let url = parse_url(&format!("http://127.0.0.1:{port}/v1/chat/completions")).unwrap();
         let headers = vec![("content-type".to_string(), "application/json".to_string())];
         let deadline = Instant::now() + Duration::from_secs(10);
-        let mut response = exchange("POST", &url, &headers, br#"{"stream":true}"#, deadline).unwrap();
+        let mut response =
+            exchange("POST", &url, &headers, br#"{"stream":true}"#, deadline).unwrap();
         assert_eq!(response.status, 200);
         let body = response.read_to_end(1 << 20).unwrap();
         assert_eq!(body, b"data: {}\n\ndata: [DONE]\n\n");
@@ -1079,7 +1234,6 @@ mod exchange_tests {
         let body = response.read_to_end(1 << 16).unwrap();
         assert!(body.is_empty());
     }
-
 }
 
 #[cfg(test)]
@@ -1093,15 +1247,27 @@ mod audit_transport_tests {
         let addr = listener.local_addr().unwrap();
         let peer = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
             let expected = b"CONNECT fixture.test:443 HTTP/1.1\r\nHost: fixture.test:443\r\n\r\n";
             let mut received = vec![0; expected.len()];
             socket.read_exact(&mut received).unwrap();
             assert_eq!(received, expected);
-            socket.write_all(b"HTTP/1.1 200 Connection established\r\n\r\nok").unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\nok")
+                .unwrap();
         });
-        let mut stream = Transport::Plain { socket: TcpStream::connect(addr).unwrap(), deadline: Instant::now() + Duration::from_secs(3) };
-        connect_tunnel(&mut stream, &parse_url("https://fixture.test").unwrap(), &parse_proxy("http://localhost").unwrap()).unwrap();
+        let mut stream = Transport::Plain {
+            socket: TcpStream::connect(addr).unwrap(),
+            deadline: Instant::now() + Duration::from_secs(3),
+        };
+        connect_tunnel(
+            &mut stream,
+            &parse_url("https://fixture.test").unwrap(),
+            &parse_proxy("http://localhost").unwrap(),
+        )
+        .unwrap();
         let mut data = [0; 2];
         stream.read_exact(&mut data).unwrap();
         assert_eq!(&data, b"ok");
@@ -1117,12 +1283,21 @@ mod audit_transport_tests {
         let proxy = parse_proxy(&format!("https://{}", listener.local_addr().unwrap())).unwrap();
         let peer = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
             let mut record = [0u8; 3];
             socket.read_exact(&mut record).unwrap();
             assert_eq!(&record[..2], &[0x16, 0x03]);
         });
-        assert!(connect_via(&parse_url("https://fixture.test").unwrap(), Instant::now() + Duration::from_secs(3), Some(&proxy)).is_err());
+        assert!(
+            connect_via(
+                &parse_url("https://fixture.test").unwrap(),
+                Instant::now() + Duration::from_secs(3),
+                Some(&proxy)
+            )
+            .is_err()
+        );
         peer.join().unwrap();
     }
 
@@ -1133,20 +1308,33 @@ mod audit_transport_tests {
         let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
         gzip.write_all(&payload).unwrap();
         let encoded = gzip.finish().unwrap();
-        for (limit, trim, succeeds) in [(payload.len(), 0, true), (512, 0, false), (payload.len(), 3, false)] {
+        for (limit, trim, succeeds) in [
+            (payload.len(), 0, true),
+            (512, 0, false),
+            (payload.len(), 3, false),
+        ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = parse_url(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
             let bytes = encoded[..encoded.len() - trim].to_vec();
-            let peer = thread::spawn(move || {
-                let (mut socket, _) = listener.accept().unwrap();
-                let request = read_request_head(&mut socket, 8192).unwrap();
-                assert!(request.headers.iter().any(|(name, value)|
-                    name == "accept-encoding" && value == b"gzip, identity"));
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n", bytes.len()).unwrap();
-                for chunk in bytes.chunks(7) {
-                    if socket.write_all(chunk).is_err() { break; }
-                }
-            });
+            let peer =
+                thread::spawn(move || {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let request = read_request_head(&mut socket, 8192).unwrap();
+                    assert!(request.headers.iter().any(
+                        |(name, value)| name == "accept-encoding" && value == b"gzip, identity"
+                    ));
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                        bytes.len()
+                    )
+                    .unwrap();
+                    for chunk in bytes.chunks(7) {
+                        if socket.write_all(chunk).is_err() {
+                            break;
+                        }
+                    }
+                });
             let deadline = Instant::now() + Duration::from_secs(3);
             let mut response = exchange_with_limit("GET", &url, &[], &[], deadline, limit).unwrap();
             let decoded = response.read_to_end(payload.len());
@@ -1161,15 +1349,23 @@ mod audit_transport_tests {
 
     #[test]
     fn distinguishes_header_and_body_timeout_from_invalid_response() {
-        for (wire, code) in [("", 504), ("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n", 504), ("invalid\r\n\r\n", 502)] {
+        for (wire, code) in [
+            ("", 504),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n", 504),
+            ("invalid\r\n\r\n", 502),
+        ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = parse_url(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
             let peer = thread::spawn(move || {
                 let (mut socket, _) = listener.accept().unwrap();
-                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
                 read_request_head(&mut socket, 8192).unwrap();
                 socket.write_all(wire.as_bytes()).unwrap();
-                if code == 504 { thread::sleep(Duration::from_millis(220)); }
+                if code == 504 {
+                    thread::sleep(Duration::from_millis(220));
+                }
             });
             let deadline = Instant::now() + Duration::from_millis(120);
             let error = match exchange("GET", &url, &[], &[], deadline) {

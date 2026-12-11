@@ -77,7 +77,10 @@ impl Decoder {
 
     /// Expose a gzip content coding only to callers that decode it before use.
     pub fn with_gzip_limit(limit: usize) -> Self {
-        Self { allow_gzip: true, ..Self::with_limit(limit) }
+        Self {
+            allow_gzip: true,
+            ..Self::with_limit(limit)
+        }
     }
 
     /// Only a single bounded, visible-ASCII value from the final 200 response.
@@ -106,7 +109,10 @@ impl Decoder {
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<u8>, String> {
         if self.state == State::Poisoned {
-            return Err(self.error.clone().unwrap_or_else(|| HTTP_POISONED.to_string()));
+            return Err(self
+                .error
+                .clone()
+                .unwrap_or_else(|| HTTP_POISONED.to_string()));
         }
 
         if self.state == State::Complete {
@@ -179,132 +185,136 @@ impl Decoder {
                         self.body_bytes_read += available;
                         idx += available;
                     }
-                    Framing::Chunked => {
-                        match self.chunk_state {
-                            ChunkState::Size => {
-                                let b = bytes[idx];
-                                idx += 1;
+                    Framing::Chunked => match self.chunk_state {
+                        ChunkState::Size => {
+                            let b = bytes[idx];
+                            idx += 1;
 
-                                if self.header_buf.len() + 1 > MAX_LINE_BYTES {
-                                    return self.fail(HTTP_OVERSIZE);
-                                }
-                                self.header_buf.push(b);
+                            if self.header_buf.len() + 1 > MAX_LINE_BYTES {
+                                return self.fail(HTTP_OVERSIZE);
+                            }
+                            self.header_buf.push(b);
 
-                                if self.header_buf.ends_with(b"\r\n") {
-                                    let line = &self.header_buf[..self.header_buf.len() - 2];
-                                    let (size_part, ext_part) = match line.iter().position(|&c| c == b';') {
+                            if self.header_buf.ends_with(b"\r\n") {
+                                let line = &self.header_buf[..self.header_buf.len() - 2];
+                                let (size_part, ext_part) =
+                                    match line.iter().position(|&c| c == b';') {
                                         Some(pos) => (&line[..pos], Some(&line[pos + 1..])),
                                         None => (line, None),
                                     };
 
-                                    if let Some(ext) = ext_part {
-                                        for &eb in ext {
-                                            if !is_safe_ascii_or_ht(eb) {
-                                                return self.fail(HTTP_MALFORMED);
-                                            }
-                                        }
-                                    }
-
-                                    if size_part.is_empty() || size_part.len() > 16 {
-                                        return self.fail(HTTP_MALFORMED);
-                                    }
-
-                                    let mut chunk_len: u64 = 0;
-                                    for &c in size_part {
-                                        let val = match c {
-                                            b'0'..=b'9' => (c - b'0') as u64,
-                                            b'a'..=b'f' => (c - b'a' + 10) as u64,
-                                            b'A'..=b'F' => (c - b'A' + 10) as u64,
-                                            _ => return self.fail(HTTP_MALFORMED),
-                                        };
-                                        chunk_len = match chunk_len.checked_mul(16).and_then(|v| v.checked_add(val)) {
-                                            Some(v) => v,
-                                            None => return self.fail(HTTP_OVERSIZE),
-                                        };
-                                    }
-
-                                    if chunk_len > self.body_limit as u64 {
-                                        return self.fail(HTTP_OVERSIZE);
-                                    }
-                                    let clen = chunk_len as usize;
-                                    if self.body_bytes_read + clen > self.body_limit {
-                                        return self.fail(HTTP_OVERSIZE);
-                                    }
-
-                                    self.header_buf.clear();
-
-                                    if clen == 0 {
-                                        self.chunk_state = ChunkState::Trailers;
-                                    } else {
-                                        self.chunk_rem = clen;
-                                        self.chunk_state = ChunkState::Data(clen);
-                                    }
-                                }
-                            }
-                            ChunkState::Data(_) => {
-                                let available = bytes.len() - idx;
-                                let to_take = available.min(self.chunk_rem);
-
-                                out.extend_from_slice(&bytes[idx..idx + to_take]);
-                                idx += to_take;
-                                self.chunk_rem -= to_take;
-                                self.body_bytes_read += to_take;
-
-                                if self.chunk_rem == 0 {
-                                    self.chunk_state = ChunkState::DataCrlf;
-                                }
-                            }
-                            ChunkState::DataCrlf => {
-                                let b = bytes[idx];
-                                idx += 1;
-                                self.header_buf.push(b);
-                                if self.header_buf.len() == 2 {
-                                    if self.header_buf != b"\r\n" {
-                                        return self.fail(HTTP_MALFORMED);
-                                    }
-                                    self.header_buf.clear();
-                                    self.chunk_state = ChunkState::Size;
-                                }
-                            }
-                            ChunkState::Trailers => {
-                                let b = bytes[idx];
-                                idx += 1;
-
-                                if self.headers_bytes_parsed + self.header_buf.len() + 1 > MAX_HEADERS_BYTES {
-                                    return self.fail(HTTP_OVERSIZE);
-                                }
-                                if self.header_buf.len() + 1 > MAX_LINE_BYTES {
-                                    return self.fail(HTTP_OVERSIZE);
-                                }
-                                self.header_buf.push(b);
-
-                                if self.header_buf.ends_with(b"\r\n") {
-                                    let line_len = self.header_buf.len();
-                                    self.headers_bytes_parsed += line_len;
-                                    if self.header_buf == b"\r\n" {
-                                        self.header_buf.clear();
-                                        self.chunk_state = ChunkState::Done;
-                                        self.state = State::Complete;
-                                        if idx < bytes.len() {
+                                if let Some(ext) = ext_part {
+                                    for &eb in ext {
+                                        if !is_safe_ascii_or_ht(eb) {
                                             return self.fail(HTTP_MALFORMED);
                                         }
-                                    } else {
-                                        let mut line_buf = std::mem::take(&mut self.header_buf);
-                                        let line = &line_buf[..line_len - 2];
-                                        let res = Self::check_trailer_line(line);
-                                        line_buf.clear();
-                                        self.header_buf = line_buf;
-                                        if let Err(e) = res {
-                                            return self.fail(&e);
-                                        }
+                                    }
+                                }
+
+                                if size_part.is_empty() || size_part.len() > 16 {
+                                    return self.fail(HTTP_MALFORMED);
+                                }
+
+                                let mut chunk_len: u64 = 0;
+                                for &c in size_part {
+                                    let val = match c {
+                                        b'0'..=b'9' => (c - b'0') as u64,
+                                        b'a'..=b'f' => (c - b'a' + 10) as u64,
+                                        b'A'..=b'F' => (c - b'A' + 10) as u64,
+                                        _ => return self.fail(HTTP_MALFORMED),
+                                    };
+                                    chunk_len = match chunk_len
+                                        .checked_mul(16)
+                                        .and_then(|v| v.checked_add(val))
+                                    {
+                                        Some(v) => v,
+                                        None => return self.fail(HTTP_OVERSIZE),
+                                    };
+                                }
+
+                                if chunk_len > self.body_limit as u64 {
+                                    return self.fail(HTTP_OVERSIZE);
+                                }
+                                let clen = chunk_len as usize;
+                                if self.body_bytes_read + clen > self.body_limit {
+                                    return self.fail(HTTP_OVERSIZE);
+                                }
+
+                                self.header_buf.clear();
+
+                                if clen == 0 {
+                                    self.chunk_state = ChunkState::Trailers;
+                                } else {
+                                    self.chunk_rem = clen;
+                                    self.chunk_state = ChunkState::Data(clen);
+                                }
+                            }
+                        }
+                        ChunkState::Data(_) => {
+                            let available = bytes.len() - idx;
+                            let to_take = available.min(self.chunk_rem);
+
+                            out.extend_from_slice(&bytes[idx..idx + to_take]);
+                            idx += to_take;
+                            self.chunk_rem -= to_take;
+                            self.body_bytes_read += to_take;
+
+                            if self.chunk_rem == 0 {
+                                self.chunk_state = ChunkState::DataCrlf;
+                            }
+                        }
+                        ChunkState::DataCrlf => {
+                            let b = bytes[idx];
+                            idx += 1;
+                            self.header_buf.push(b);
+                            if self.header_buf.len() == 2 {
+                                if self.header_buf != b"\r\n" {
+                                    return self.fail(HTTP_MALFORMED);
+                                }
+                                self.header_buf.clear();
+                                self.chunk_state = ChunkState::Size;
+                            }
+                        }
+                        ChunkState::Trailers => {
+                            let b = bytes[idx];
+                            idx += 1;
+
+                            if self.headers_bytes_parsed + self.header_buf.len() + 1
+                                > MAX_HEADERS_BYTES
+                            {
+                                return self.fail(HTTP_OVERSIZE);
+                            }
+                            if self.header_buf.len() + 1 > MAX_LINE_BYTES {
+                                return self.fail(HTTP_OVERSIZE);
+                            }
+                            self.header_buf.push(b);
+
+                            if self.header_buf.ends_with(b"\r\n") {
+                                let line_len = self.header_buf.len();
+                                self.headers_bytes_parsed += line_len;
+                                if self.header_buf == b"\r\n" {
+                                    self.header_buf.clear();
+                                    self.chunk_state = ChunkState::Done;
+                                    self.state = State::Complete;
+                                    if idx < bytes.len() {
+                                        return self.fail(HTTP_MALFORMED);
+                                    }
+                                } else {
+                                    let mut line_buf = std::mem::take(&mut self.header_buf);
+                                    let line = &line_buf[..line_len - 2];
+                                    let res = Self::check_trailer_line(line);
+                                    line_buf.clear();
+                                    self.header_buf = line_buf;
+                                    if let Err(e) = res {
+                                        return self.fail(&e);
                                     }
                                 }
                             }
-                            ChunkState::Done => {
-                                return self.fail(HTTP_MALFORMED);
-                            }
                         }
-                    }
+                        ChunkState::Done => {
+                            return self.fail(HTTP_MALFORMED);
+                        }
+                    },
                 }
             } else {
                 return self.fail(HTTP_MALFORMED);
@@ -411,11 +421,14 @@ impl Decoder {
             let trimmed_val = trim_sp_ht(value);
 
             if key.eq_ignore_ascii_case(b"x-codex-turn-state") && status_code == 200 {
-                self.turn_state = if !saw_turn_state && (1..=4096).contains(&trimmed_val.len())
+                self.turn_state = if !saw_turn_state
+                    && (1..=4096).contains(&trimmed_val.len())
                     && trimmed_val.iter().all(u8::is_ascii_graphic)
                 {
                     std::str::from_utf8(trimmed_val).ok().map(str::to_owned)
-                } else { None };
+                } else {
+                    None
+                };
                 saw_turn_state = true;
             } else if key.eq_ignore_ascii_case(b"content-encoding") && status_code == 200 {
                 if content_encoding.replace(trimmed_val).is_some() {
@@ -545,7 +558,10 @@ impl Decoder {
 
     pub fn finish(&mut self) -> Result<(), String> {
         if self.state == State::Poisoned {
-            return Err(self.error.clone().unwrap_or_else(|| HTTP_POISONED.to_string()));
+            return Err(self
+                .error
+                .clone()
+                .unwrap_or_else(|| HTTP_POISONED.to_string()));
         }
 
         if self.state == State::Complete {
@@ -554,18 +570,19 @@ impl Decoder {
 
         match self.state {
             State::Headers => self.fail(HTTP_TRUNCATED),
-            State::Body => {
-                match self.framing {
-                    Some(Framing::Eof) => {
-                        self.state = State::Complete;
-                        Ok(())
-                    }
-                    Some(Framing::ContentLength(_)) => self.fail(HTTP_TRUNCATED),
-                    Some(Framing::Chunked) => self.fail(HTTP_TRUNCATED),
-                    None => self.fail(HTTP_TRUNCATED),
+            State::Body => match self.framing {
+                Some(Framing::Eof) => {
+                    self.state = State::Complete;
+                    Ok(())
                 }
-            }
-            State::Poisoned => Err(self.error.clone().unwrap_or_else(|| HTTP_POISONED.to_string())),
+                Some(Framing::ContentLength(_)) => self.fail(HTTP_TRUNCATED),
+                Some(Framing::Chunked) => self.fail(HTTP_TRUNCATED),
+                None => self.fail(HTTP_TRUNCATED),
+            },
+            State::Poisoned => Err(self
+                .error
+                .clone()
+                .unwrap_or_else(|| HTTP_POISONED.to_string())),
             State::Complete => Ok(()),
         }
     }
@@ -576,8 +593,7 @@ fn is_valid_token(s: &[u8]) -> bool {
         b.is_ascii_alphanumeric()
             || matches!(
                 b,
-                b'!'
-                    | b'#'
+                b'!' | b'#'
                     | b'$'
                     | b'%'
                     | b'&'
@@ -639,7 +655,6 @@ mod tests {
         assert_eq!(download.push(b"3\r\ndef\r\n").unwrap_err(), HTTP_OVERSIZE);
     }
 
-
     #[test]
     fn test_content_length_normal_and_fragmented() {
         let mut d = Decoder::new();
@@ -661,7 +676,8 @@ mod tests {
 
     #[test]
     fn informational_heads_wait_for_final_response_across_any_split() {
-        let interim = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </model>\r\n\r\n";
+        let interim =
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </model>\r\n\r\n";
         let final_head = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
         let wire = [interim.as_slice(), final_head.as_slice()].concat();
         for split in 0..=wire.len() {
@@ -680,11 +696,19 @@ mod tests {
         assert_eq!(missing.finish().unwrap_err(), HTTP_TRUNCATED);
         let mut rejected = Decoder::new();
         rejected.push(interim).unwrap();
-        assert_eq!(rejected.push(b"HTTP/1.1 429 Rate Limited\r\n\r\n").unwrap_err(), HTTP_STATUS_ERROR);
+        assert_eq!(
+            rejected
+                .push(b"HTTP/1.1 429 Rate Limited\r\n\r\n")
+                .unwrap_err(),
+            HTTP_STATUS_ERROR
+        );
         assert_eq!(rejected.status(), Some(429));
         let mut invalid = Decoder::new();
         invalid.push(interim).unwrap();
-        assert_eq!(invalid.push(b"HTTP/1.1 600 Invalid\r\n\r\n").unwrap_err(), HTTP_MALFORMED);
+        assert_eq!(
+            invalid.push(b"HTTP/1.1 600 Invalid\r\n\r\n").unwrap_err(),
+            HTTP_MALFORMED
+        );
         assert_eq!(invalid.status(), None);
         let mut bounded = Decoder::new();
         let repeated = interim.repeat(MAX_HEADERS_BYTES / interim.len() + 1);
@@ -739,7 +763,8 @@ mod tests {
     #[test]
     fn test_chunked_forbidden_trailers() {
         let mut d = Decoder::new();
-        let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nContent-Length: 10\r\n\r\n";
+        let head =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nContent-Length: 10\r\n\r\n";
         assert!(d.push(head).is_err());
     }
 
@@ -771,7 +796,8 @@ mod tests {
     #[test]
     fn test_incomplete_finish() {
         let mut d = Decoder::new();
-        d.push(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nHello").unwrap();
+        d.push(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nHello")
+            .unwrap();
         let err = d.finish().unwrap_err();
         assert_eq!(err, HTTP_TRUNCATED);
     }
@@ -783,10 +809,19 @@ mod routing_header_tests {
     #[test]
     fn ignores_interim_duplicate_oversized_or_invalid_routing_values() {
         let cases = [
-            ("HTTP/1.1 103 Early Hints\r\nX-Codex-Turn-State: wrong\r\n\r\n".to_string(), "".to_string()),
-            (String::new(), "X-Codex-Turn-State: A\r\nX-Codex-Turn-State: B\r\n".into()),
+            (
+                "HTTP/1.1 103 Early Hints\r\nX-Codex-Turn-State: wrong\r\n\r\n".to_string(),
+                "".to_string(),
+            ),
+            (
+                String::new(),
+                "X-Codex-Turn-State: A\r\nX-Codex-Turn-State: B\r\n".into(),
+            ),
             (String::new(), "X-Codex-Turn-State: A B\r\n".into()),
-            (String::new(), "X-Codex-Turn-State: ".to_string() + &"x".repeat(4097) + "\r\n"),
+            (
+                String::new(),
+                "X-Codex-Turn-State: ".to_string() + &"x".repeat(4097) + "\r\n",
+            ),
         ];
         for (interim, field) in cases {
             let mut d = Decoder::new();

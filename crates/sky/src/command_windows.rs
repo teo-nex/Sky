@@ -55,7 +55,8 @@ fn failed() -> String {
 }
 fn system_windows_directory() -> Result<std::path::PathBuf, String> {
     let mut buffer = vec![0u16; 32_768];
-    let len = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    let len =
+        unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
     if len == 0 || len >= buffer.len() {
         return Err(failed());
     }
@@ -106,10 +107,12 @@ pub fn execute_until(
     deadline: Deadline,
 ) -> Result<CommandReceipt, String> {
     if crate::builtin_check::supported(&row.argv) {
-        check(cancel,deadline)?;
+        check(cancel, deadline)?;
         return crate::builtin_check::run(&row.argv, &row.cwd, paths);
     }
-    if std::env::var_os("SKY_HOST_CHECKS").as_deref() == Some(std::ffi::OsStr::new("1")) { return Err("External Windows checks require a configured container engine".into()); }
+    if std::env::var_os("SKY_HOST_CHECKS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        return Err("External Windows checks require a configured container engine".into());
+    }
     if std::env::var_os("SKY_STANDALONE_OCI").is_some() {
         return crate::container_engine::execute(row, paths, cancel, deadline);
     }
@@ -219,7 +222,9 @@ pub fn execute_until(
     let system_root = system_windows_directory()?;
     let mut command = Command::new(&deployment.python);
     command
-        .arg("-I").arg("-B").arg(&deployment.helper)
+        .arg("-I")
+        .arg("-B")
+        .arg(&deployment.helper)
         .env_clear()
         .env("SystemRoot", &system_root)
         .env("WINDIR", &system_root)

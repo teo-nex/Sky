@@ -240,15 +240,19 @@ fn validate_context_content(context: &Context<'_>) -> Result<(), &'static str> {
         return Err(INVALID_ROLE_PLAN);
     }
 
-    let image_digest = if let Some(digest) = context.image.strip_prefix("docker.io/library/rust@sha256:") {
-        digest
-    } else if let Some(digest) = context.image.strip_prefix("docker.io/library/python@sha256:") {
-        digest
-    } else if let Some(digest) = context.image.strip_prefix("docker.io/library/node@sha256:") {
-        digest
-    } else {
-        return Err(INVALID_ROLE_PLAN);
-    };
+    let image_digest =
+        if let Some(digest) = context.image.strip_prefix("docker.io/library/rust@sha256:") {
+            digest
+        } else if let Some(digest) = context
+            .image
+            .strip_prefix("docker.io/library/python@sha256:")
+        {
+            digest
+        } else if let Some(digest) = context.image.strip_prefix("docker.io/library/node@sha256:") {
+            digest
+        } else {
+            return Err(INVALID_ROLE_PLAN);
+        };
     if image_digest.len() != 64 || !is_lowercase_hex(image_digest) {
         return Err(INVALID_ROLE_PLAN);
     }
@@ -294,7 +298,10 @@ fn map_and_validate_executable<'a>(exe: &'a str) -> Result<&'a str, &'static str
     if exe.contains('\\') || exe.contains('*') || exe.contains('?') {
         return Err(INVALID_ROLE_PLAN);
     }
-    if exe.bytes().any(|b| b.is_ascii_whitespace() || b == 0 || b <= 0x1F || b == 0x7F) {
+    if exe
+        .bytes()
+        .any(|b| b.is_ascii_whitespace() || b == 0 || b <= 0x1F || b == 0x7F)
+    {
         return Err(INVALID_ROLE_PLAN);
     }
 
@@ -509,7 +516,10 @@ pub fn plan(context: &Context<'_>, role: Role<'_>) -> Result<Plan, &'static str>
             let first_exe = map_and_validate_executable(client_argv[0])?;
             match first_exe {
                 "/usr/local/bin/python3" => {
-                    if !context.image.starts_with("docker.io/library/python@sha256:") {
+                    if !context
+                        .image
+                        .starts_with("docker.io/library/python@sha256:")
+                    {
                         return Err(INVALID_ROLE_PLAN);
                     }
                 }
@@ -536,7 +546,10 @@ pub fn plan(context: &Context<'_>, role: Role<'_>) -> Result<Plan, &'static str>
             argv.push(format!("--name=sky-m3b-native-{}", context.nonce));
             argv.push("--label=sky.m3b.owner=sky-native-v1".to_string());
             argv.push(format!("--label=sky.m3b.nonce={}", context.nonce));
-            argv.push(format!("--label=sky.m3b.contract={}", context.contract_digest));
+            argv.push(format!(
+                "--label=sky.m3b.contract={}",
+                context.contract_digest
+            ));
             argv.push(format!("--label=sky.m3b.revision={}", context.revision));
             argv.push(format!("--label=sky.m3b.check={}", context.check_id));
 
@@ -547,7 +560,10 @@ pub fn plan(context: &Context<'_>, role: Role<'_>) -> Result<Plan, &'static str>
             argv.push("--cap-drop=all".to_string());
             argv.push("--security-opt=no-new-privileges".to_string());
             argv.push("--userns=keep-id".to_string());
-            argv.push(format!("--user={}:{}", context.guest_uid, context.container_gid));
+            argv.push(format!(
+                "--user={}:{}",
+                context.guest_uid, context.container_gid
+            ));
             argv.push("--pid=private".to_string());
             argv.push("--ipc=private".to_string());
             argv.push("--uts=private".to_string());
@@ -559,8 +575,13 @@ pub fn plan(context: &Context<'_>, role: Role<'_>) -> Result<Plan, &'static str>
             argv.push("--cpu-quota=100000".to_string());
 
             argv.push("--tmpfs=/tmp:rw,nosuid,nodev,size=16777216,notmpcopyup".to_string());
-            argv.push("--tmpfs=/scratch:rw,nosuid,nodev,size=268435456,mode=1777,notmpcopyup".to_string());
-            argv.push("--tmpfs=/run/secrets:ro,nosuid,nodev,noexec,size=65536,mode=0555,notmpcopyup".to_string());
+            argv.push(
+                "--tmpfs=/scratch:rw,nosuid,nodev,size=268435456,mode=1777,notmpcopyup".to_string(),
+            );
+            argv.push(
+                "--tmpfs=/run/secrets:ro,nosuid,nodev,noexec,size=65536,mode=0555,notmpcopyup"
+                    .to_string(),
+            );
 
             argv.push(format!(
                 "--mount=type=bind,src={}/run-{}/work,dst=/work,ro=true",
@@ -665,15 +686,19 @@ fn validate_context_content_with_budget(context: &Context<'_>) -> Result<(), &'s
         return Err(INVALID_ROLE_PLAN);
     }
 
-    let image_digest = if let Some(digest) = context.image.strip_prefix("docker.io/library/rust@sha256:") {
-        digest
-    } else if let Some(digest) = context.image.strip_prefix("docker.io/library/python@sha256:") {
-        digest
-    } else if let Some(digest) = context.image.strip_prefix("docker.io/library/node@sha256:") {
-        digest
-    } else {
-        return Err(INVALID_ROLE_PLAN);
-    };
+    let image_digest =
+        if let Some(digest) = context.image.strip_prefix("docker.io/library/rust@sha256:") {
+            digest
+        } else if let Some(digest) = context
+            .image
+            .strip_prefix("docker.io/library/python@sha256:")
+        {
+            digest
+        } else if let Some(digest) = context.image.strip_prefix("docker.io/library/node@sha256:") {
+            digest
+        } else {
+            return Err(INVALID_ROLE_PLAN);
+        };
     if image_digest.len() != 64 || !is_lowercase_hex(image_digest) {
         return Err(INVALID_ROLE_PLAN);
     }
@@ -878,7 +903,10 @@ pub fn plan_with_budget(context: &Context<'_>, role: Role<'_>) -> Result<Plan, &
             let first_exe = map_and_validate_executable(client_argv[0])?;
             match first_exe {
                 "/usr/local/bin/python3" => {
-                    if !context.image.starts_with("docker.io/library/python@sha256:") {
+                    if !context
+                        .image
+                        .starts_with("docker.io/library/python@sha256:")
+                    {
                         return Err(INVALID_ROLE_PLAN);
                     }
                 }
@@ -905,7 +933,10 @@ pub fn plan_with_budget(context: &Context<'_>, role: Role<'_>) -> Result<Plan, &
             argv.push(format!("--name=sky-m3b-native-{}", context.nonce));
             argv.push("--label=sky.m3b.owner=sky-native-v1".to_string());
             argv.push(format!("--label=sky.m3b.nonce={}", context.nonce));
-            argv.push(format!("--label=sky.m3b.contract={}", context.contract_digest));
+            argv.push(format!(
+                "--label=sky.m3b.contract={}",
+                context.contract_digest
+            ));
             argv.push(format!("--label=sky.m3b.revision={}", context.revision));
             argv.push(format!("--label=sky.m3b.check={}", context.check_id));
 
@@ -916,7 +947,10 @@ pub fn plan_with_budget(context: &Context<'_>, role: Role<'_>) -> Result<Plan, &
             argv.push("--cap-drop=all".to_string());
             argv.push("--security-opt=no-new-privileges".to_string());
             argv.push("--userns=keep-id".to_string());
-            argv.push(format!("--user={}:{}", context.guest_uid, context.container_gid));
+            argv.push(format!(
+                "--user={}:{}",
+                context.guest_uid, context.container_gid
+            ));
             argv.push("--pid=private".to_string());
             argv.push("--ipc=private".to_string());
             argv.push("--uts=private".to_string());
@@ -928,8 +962,13 @@ pub fn plan_with_budget(context: &Context<'_>, role: Role<'_>) -> Result<Plan, &
             argv.push("--cpu-quota=100000".to_string());
 
             argv.push("--tmpfs=/tmp:rw,nosuid,nodev,size=16777216,notmpcopyup".to_string());
-            argv.push("--tmpfs=/scratch:rw,nosuid,nodev,size=268435456,mode=1777,notmpcopyup".to_string());
-            argv.push("--tmpfs=/run/secrets:ro,nosuid,nodev,noexec,size=65536,mode=0555,notmpcopyup".to_string());
+            argv.push(
+                "--tmpfs=/scratch:rw,nosuid,nodev,size=268435456,mode=1777,notmpcopyup".to_string(),
+            );
+            argv.push(
+                "--tmpfs=/run/secrets:ro,nosuid,nodev,noexec,size=65536,mode=0555,notmpcopyup"
+                    .to_string(),
+            );
 
             argv.push(format!(
                 "--mount=type=bind,src={}/run-{}/work,dst=/work,ro=true",

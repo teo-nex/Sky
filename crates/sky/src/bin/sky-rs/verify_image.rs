@@ -63,7 +63,10 @@ fn staged_profile(base: &Path, image: &str, scratch: &Path) -> Result<PathBuf, S
     let cli = sky::container_engine::Engine::load(&doc)?;
     let inspected = super::image::inspect(&cli, image)?;
     let observed = super::image::inspected_digest(&inspected)?;
-    if image.strip_prefix("sha256:").is_some_and(|requested| requested != observed) {
+    if image
+        .strip_prefix("sha256:")
+        .is_some_and(|requested| requested != observed)
+    {
         return Err("Pinned image does not match the installed image".into());
     }
     let pinned = format!("sha256:{observed}");
@@ -96,7 +99,9 @@ pub fn verify(base: &Path, opts: &Opts) -> Result<i32, String> {
     let commands = opts.all("check");
     let rows = rows_from_commands(&commands)?;
 
-    let scratch = base.join("runs").join(format!("verify-{}", super::unique_id()));
+    let scratch = base
+        .join("runs")
+        .join(format!("verify-{}", super::unique_id()));
     util::ensure_dir(&scratch, 0o700)?;
     let result = verify_inner(base, opts, image, &rows, &scratch);
     // The probe directory is disposable evidence; a failed verification keeps
@@ -128,11 +133,13 @@ fn verify_inner(
 
     // `missing_check_executable` returns the first row whose argv[0] the image
     // does not provide, which is the same answer a real run would surface.
-    let missing = sky::container_engine::missing_check_executable(
-        rows, &paths, &cancel, deadline, &profile,
-    )?;
+    let missing =
+        sky::container_engine::missing_check_executable(rows, &paths, &cancel, deadline, &profile)?;
 
-    let builtins: Vec<_> = rows.iter().filter(|row| sky::builtin_check::supported(&row.argv)).collect();
+    let builtins: Vec<_> = rows
+        .iter()
+        .filter(|row| sky::builtin_check::supported(&row.argv))
+        .collect();
     let mut report = JsonValue::Object(vec![
         ("ok".into(), JsonValue::Bool(missing.is_none())),
         ("image".into(), JsonValue::String(image.to_string())),
@@ -143,9 +150,16 @@ fn verify_inner(
     ]);
 
     if !builtins.is_empty() {
-        util::set_field(&mut report, "built_in_checks", JsonValue::Array(
-            builtins.iter().map(|row| JsonValue::String(row.id.clone())).collect(),
-        ));
+        util::set_field(
+            &mut report,
+            "built_in_checks",
+            JsonValue::Array(
+                builtins
+                    .iter()
+                    .map(|row| JsonValue::String(row.id.clone()))
+                    .collect(),
+            ),
+        );
     }
     match missing {
         None => {
@@ -162,9 +176,7 @@ fn verify_inner(
             util::set_field(
                 &mut report,
                 "next_step",
-                JsonValue::String(
-                    "The image provides every declared check executable.".into(),
-                ),
+                JsonValue::String("The image provides every declared check executable.".into()),
             );
             super::print_json(&report);
             Ok(0)
@@ -173,8 +185,16 @@ fn verify_inner(
             // Report every row that resolves to the same missing executable so a
             // multi-check policy is diagnosed in one pass.
             let tool = row.argv[0].clone();
-            util::set_field(&mut report, "error", JsonValue::String(sky::checks::CHECK_EXECUTABLE_MISSING.into()));
-            util::set_field(&mut report, "error_code", JsonValue::String(sky::checks::CHECK_EXECUTABLE_MISSING.into()));
+            util::set_field(
+                &mut report,
+                "error",
+                JsonValue::String(sky::checks::CHECK_EXECUTABLE_MISSING.into()),
+            );
+            util::set_field(
+                &mut report,
+                "error_code",
+                JsonValue::String(sky::checks::CHECK_EXECUTABLE_MISSING.into()),
+            );
             util::set_field(&mut report, "check_id", JsonValue::String(row.id.clone()));
             util::set_field(&mut report, "executable", JsonValue::String(tool.clone()));
             util::set_field(
@@ -208,7 +228,11 @@ mod tests {
     fn uses_policy_command_parsing_for_image_checks() {
         let row = rows_from_commands(&[r#"python -c "print(1)""#.into()]).unwrap();
         assert_eq!(row[0].argv, ["python3", "-c", "print(1)"]);
-        for invalid in ["/usr/bin/python3 -V", "./gradlew test", "python3 'unfinished"] {
+        for invalid in [
+            "/usr/bin/python3 -V",
+            "./gradlew test",
+            "python3 'unfinished",
+        ] {
             assert!(rows_from_commands(&[invalid.into()]).is_err());
         }
     }

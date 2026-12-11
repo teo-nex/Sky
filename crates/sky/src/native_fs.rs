@@ -9,9 +9,9 @@
 // bounded reads, hash computation, and strict before/after metadata + reopen stability checks.
 
 use std::borrow::Cow;
+use std::ffi::CString;
 use std::ffi::c_char;
 use std::ffi::c_int;
-use std::ffi::CString;
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -39,7 +39,9 @@ const O_NOFOLLOW_ANY: c_int = 0x2000_0000;
 const ENOENT: i32 = 2;
 
 #[cfg(target_os = "linux")]
-use crate::linux_posix::{open, openat, O_RDONLY, O_NONBLOCK, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC, ENOENT};
+use crate::linux_posix::{
+    ENOENT, O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, open, openat,
+};
 
 #[cfg(target_os = "macos")]
 const ROOT_OPEN_FLAGS: c_int = O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC;
@@ -67,7 +69,16 @@ impl FileSnapshot {
             && ino == self.inode
             && mode == self.mode
             && size == self.bytes.len() as u64
-            && crate::revision::hash_cache_probe_parts(dev, ino, size, mt, mtn, ct, ctn, &self.sha256)
+            && crate::revision::hash_cache_probe_parts(
+                dev,
+                ino,
+                size,
+                mt,
+                mtn,
+                ct,
+                ctn,
+                &self.sha256,
+            )
     }
 }
 
@@ -112,12 +123,7 @@ impl Root {
 
         // Root initial opening: O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC
         // SAFETY: c_path is a valid non-NUL CString pointer.
-        let raw_fd = unsafe {
-            open(
-                c_path.as_ptr(),
-                ROOT_OPEN_FLAGS,
-            )
-        };
+        let raw_fd = unsafe { open(c_path.as_ptr(), ROOT_OPEN_FLAGS) };
         if raw_fd < 0 {
             let err = std::io::Error::last_os_error();
             return Err(format!(
@@ -135,10 +141,7 @@ impl Root {
             .map_err(|e| format!("failed to read root metadata: {}", e))?;
 
         if !meta.is_dir() {
-            return Err(format!(
-                "root path '{}' is not a directory",
-                path.display()
-            ));
+            return Err(format!("root path '{}' is not a directory", path.display()));
         }
 
         let dev = meta.dev();
@@ -160,12 +163,7 @@ impl Root {
             .map_err(|_| "root path contains NUL byte".to_string())?;
 
         // SAFETY: c_path is a valid non-NUL CString pointer.
-        let raw_fd = unsafe {
-            open(
-                c_path.as_ptr(),
-                ROOT_OPEN_FLAGS,
-            )
-        };
+        let raw_fd = unsafe { open(c_path.as_ptr(), ROOT_OPEN_FLAGS) };
         if raw_fd < 0 {
             let err = std::io::Error::last_os_error();
             return Err(format!(
@@ -252,10 +250,14 @@ impl Root {
     /// descriptor proves the inspected inode is the opened object; the
     /// reopen/stability gates in `read` exist only to bind content hashes to
     /// metadata, which is meaningless when no content is consumed.
-    pub fn read_metadata(&self, relative: &str) -> Result<Option<(u64, u64, u32, u64, i64, i64, i64, i64)>, String> {
+    pub fn read_metadata(
+        &self,
+        relative: &str,
+    ) -> Result<Option<(u64, u64, u32, u64, i64, i64, i64, i64)>, String> {
         validate_path_syntax(relative, false)?;
         self.verify_visible_root()?;
-        let res = self.open_metadata_file(relative)
+        let res = self
+            .open_metadata_file(relative)
             .map(|opened| opened.map(|(_, meta)| metadata_parts(&meta)));
         let root_recheck = self.verify_visible_root();
         match (res, root_recheck) {
@@ -266,20 +268,35 @@ impl Root {
     }
 
     /// Bind the attribute capture to the same ordinary inode just read by the caller.
-    pub fn read_xattrs(&self, relative: &str, snap: &FileSnapshot) -> Result<crate::file_xattrs::FileXattrs, String> {
+    pub fn read_xattrs(
+        &self,
+        relative: &str,
+        snap: &FileSnapshot,
+    ) -> Result<crate::file_xattrs::FileXattrs, String> {
         self.read_bound_metadata(relative, snap, crate::file_xattrs::FileXattrs::read)
     }
 
-    pub fn read_source_metadata(&self, relative: &str, snap: &FileSnapshot) -> Result<crate::source_metadata::SourceMetadata, String> {
+    pub fn read_source_metadata(
+        &self,
+        relative: &str,
+        snap: &FileSnapshot,
+    ) -> Result<crate::source_metadata::SourceMetadata, String> {
         self.read_bound_metadata(relative, snap, crate::source_metadata::SourceMetadata::read)
     }
 
-    fn read_bound_metadata<T>(&self, relative: &str, snap: &FileSnapshot, read: impl FnOnce(&File) -> Result<T, String>) -> Result<T, String> {
+    fn read_bound_metadata<T>(
+        &self,
+        relative: &str,
+        snap: &FileSnapshot,
+        read: impl FnOnce(&File) -> Result<T, String>,
+    ) -> Result<T, String> {
         validate_path_syntax(relative, false)?;
         self.verify_visible_root()?;
-        let (file, before) = self.open_metadata_file(relative)?
+        let (file, before) = self
+            .open_metadata_file(relative)?
             .ok_or("File disappeared before extended attributes were read")?;
-        if (before.dev(), before.ino(), before.mode() & 0o7777) != (snap.dev, snap.inode, snap.mode) {
+        if (before.dev(), before.ino(), before.mode() & 0o7777) != (snap.dev, snap.inode, snap.mode)
+        {
             return Err("Source changed before extended attributes were read".into());
         }
         let attributes = read(&file)?;
@@ -289,7 +306,10 @@ impl Root {
         Ok(attributes)
     }
 
-    fn open_metadata_file(&self, relative: &str) -> Result<Option<(File, std::fs::Metadata)>, String> {
+    fn open_metadata_file(
+        &self,
+        relative: &str,
+    ) -> Result<Option<(File, std::fs::Metadata)>, String> {
         let segments: Vec<&str> = relative.split('/').collect();
         if segments.is_empty() {
             return Err("empty relative path segments".to_string());
@@ -302,8 +322,8 @@ impl Root {
                 Some(f) => f.as_raw_fd(),
                 None => self.fd.as_raw_fd(),
             };
-            let c_seg = CString::new(*seg)
-                .map_err(|_| format!("segment '{}' contains NUL byte", seg))?;
+            let c_seg =
+                CString::new(*seg).map_err(|_| format!("segment '{}' contains NUL byte", seg))?;
             // SAFETY: parent_raw is a live open descriptor. c_seg is valid non-NUL.
             let next_raw = unsafe {
                 openat(
@@ -409,8 +429,8 @@ impl Root {
                 None => self.fd.as_raw_fd(),
             };
 
-            let c_seg = CString::new(*seg)
-                .map_err(|_| format!("segment '{}' contains NUL byte", seg))?;
+            let c_seg =
+                CString::new(*seg).map_err(|_| format!("segment '{}' contains NUL byte", seg))?;
 
             // SAFETY: parent_raw is a live open descriptor. c_seg is valid non-NUL.
             let next_raw = unsafe {
@@ -517,7 +537,8 @@ impl Root {
             ));
         }
 
-        let cached = expected.filter(|expected| expected.matches_settled_metadata(metadata_parts(&pre_meta)));
+        let cached = expected
+            .filter(|expected| expected.matches_settled_metadata(metadata_parts(&pre_meta)));
         let snapshot = match cached {
             Some(expected) => Cow::Borrowed(expected),
             None => {
@@ -780,12 +801,14 @@ mod tests {
     }
 }
 
-
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Root {
     pub fn read_oci_machine_config(&self) -> Result<Option<FileSnapshot>, String> {
         self.verify_visible_root()?;
-        let res = self.do_read(".config/containers/podman/machine/applehv/sky-m3b.json", 16384);
+        let res = self.do_read(
+            ".config/containers/podman/machine/applehv/sky-m3b.json",
+            16384,
+        );
         let root_recheck = self.verify_visible_root();
         match (res, root_recheck) {
             (Err(e), _) => Err(e),
@@ -801,8 +824,6 @@ impl Root {
         Err("native_fs is only supported on macOS".to_string())
     }
 }
-
-
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Root {
@@ -824,7 +845,6 @@ impl Root {
         Err("native_fs is only supported on macOS".to_string())
     }
 }
-
 
 pub const STAGE_BOUNDS: &str = "STAGE_BOUNDS";
 pub const INVALID_STAGE: &str = "INVALID_STAGE";
@@ -1047,8 +1067,6 @@ impl StageSnapshot {
     }
 }
 
-
-
 pub const IDENTITY_BOUNDS: &str = "IDENTITY_BOUNDS";
 pub const INVALID_IDENTITY: &str = "INVALID_IDENTITY";
 pub const IDENTITY_FAILED: &str = "IDENTITY_FAILED";
@@ -1169,7 +1187,11 @@ fn identity_validate_domain(expected: &IdentityExpected<'_>) -> Result<(), &'sta
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn identity_file_stat(file: &std::fs::File, expected_uid: u32, expected_gid: u32) -> Result<IdentityFilePin, ()> {
+fn identity_file_stat(
+    file: &std::fs::File,
+    expected_uid: u32,
+    expected_gid: u32,
+) -> Result<IdentityFilePin, ()> {
     use std::os::unix::fs::MetadataExt;
     let meta = match file.metadata() {
         Ok(m) => m,
@@ -1221,8 +1243,11 @@ fn identity_open_file(path: &std::path::Path) -> Result<std::fs::File, ()> {
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().read(true)
-            .custom_flags(O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC).open(path).map_err(|_| ())
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+            .open(path)
+            .map_err(|_| ())
     }
     #[cfg(target_os = "linux")]
     {
@@ -1262,44 +1287,70 @@ fn identity_check_home_pin(
     })
 }
 
-pub fn read_identity_constraints(expected: &IdentityExpected<'_>) -> Result<IdentitySnapshot, &'static str> {
+pub fn read_identity_constraints(
+    expected: &IdentityExpected<'_>,
+) -> Result<IdentitySnapshot, &'static str> {
     identity_validate_domain(expected)?;
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let home_root = Root::open(expected.home).map_err(|_| IDENTITY_FAILED)?;
-        home_root.verify_visible_root().map_err(|_| IDENTITY_FAILED)?;
+        home_root
+            .verify_visible_root()
+            .map_err(|_| IDENTITY_FAILED)?;
 
-        let home_pin = identity_check_home_pin(&home_root, expected.host_uid, expected.host_gid, IDENTITY_FAILED)?;
+        let home_pin = identity_check_home_pin(
+            &home_root,
+            expected.host_uid,
+            expected.host_gid,
+            IDENTITY_FAILED,
+        )?;
 
         let file_path = home_root.path.join(IDENTITY_FIXED_SUFFIX);
         let file = identity_open_file(&file_path).map_err(|_| IDENTITY_FAILED)?;
-        let file_pin = identity_file_stat(&file, expected.host_uid, expected.host_gid).map_err(|_| IDENTITY_FAILED)?;
+        let file_pin = identity_file_stat(&file, expected.host_uid, expected.host_gid)
+            .map_err(|_| IDENTITY_FAILED)?;
 
-        let recheck_home_pin = identity_check_home_pin(&home_root, expected.host_uid, expected.host_gid, IDENTITY_FAILED)?;
+        let recheck_home_pin = identity_check_home_pin(
+            &home_root,
+            expected.host_uid,
+            expected.host_gid,
+            IDENTITY_FAILED,
+        )?;
         if recheck_home_pin != home_pin {
             return Err(IDENTITY_FAILED);
         }
 
         let fresh_home_root = Root::open(expected.home).map_err(|_| IDENTITY_FAILED)?;
-        fresh_home_root.verify_visible_root().map_err(|_| IDENTITY_FAILED)?;
-        let fresh_home_pin = identity_check_home_pin(&fresh_home_root, expected.host_uid, expected.host_gid, IDENTITY_FAILED)?;
+        fresh_home_root
+            .verify_visible_root()
+            .map_err(|_| IDENTITY_FAILED)?;
+        let fresh_home_pin = identity_check_home_pin(
+            &fresh_home_root,
+            expected.host_uid,
+            expected.host_gid,
+            IDENTITY_FAILED,
+        )?;
         if fresh_home_pin != home_pin {
             return Err(IDENTITY_FAILED);
         }
 
-        let held_file_pin = identity_file_stat(&file, expected.host_uid, expected.host_gid).map_err(|_| IDENTITY_FAILED)?;
+        let held_file_pin = identity_file_stat(&file, expected.host_uid, expected.host_gid)
+            .map_err(|_| IDENTITY_FAILED)?;
         if held_file_pin != file_pin {
             return Err(IDENTITY_FAILED);
         }
 
         let fresh_file = identity_open_file(&file_path).map_err(|_| IDENTITY_FAILED)?;
-        let fresh_file_pin = identity_file_stat(&fresh_file, expected.host_uid, expected.host_gid).map_err(|_| IDENTITY_FAILED)?;
+        let fresh_file_pin = identity_file_stat(&fresh_file, expected.host_uid, expected.host_gid)
+            .map_err(|_| IDENTITY_FAILED)?;
         if fresh_file_pin != file_pin {
             return Err(IDENTITY_FAILED);
         }
 
-        home_root.verify_visible_root().map_err(|_| IDENTITY_FAILED)?;
+        home_root
+            .verify_visible_root()
+            .map_err(|_| IDENTITY_FAILED)?;
 
         Ok(IdentitySnapshot {
             _home_root: home_root,
@@ -1321,33 +1372,53 @@ impl IdentitySnapshot {
     pub fn verify_current(&self) -> Result<(), &'static str> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            self._home_root.verify_visible_root().map_err(|_| STALE_IDENTITY)?;
+            self._home_root
+                .verify_visible_root()
+                .map_err(|_| STALE_IDENTITY)?;
 
-            let held_home_pin = identity_check_home_pin(&self._home_root, self.expected_uid, self.expected_gid, STALE_IDENTITY)?;
+            let held_home_pin = identity_check_home_pin(
+                &self._home_root,
+                self.expected_uid,
+                self.expected_gid,
+                STALE_IDENTITY,
+            )?;
             if held_home_pin != self.home_pin {
                 return Err(STALE_IDENTITY);
             }
 
             let fresh_home_root = Root::open(&self._home_root.path).map_err(|_| STALE_IDENTITY)?;
-            fresh_home_root.verify_visible_root().map_err(|_| STALE_IDENTITY)?;
-            let fresh_home_pin = identity_check_home_pin(&fresh_home_root, self.expected_uid, self.expected_gid, STALE_IDENTITY)?;
+            fresh_home_root
+                .verify_visible_root()
+                .map_err(|_| STALE_IDENTITY)?;
+            let fresh_home_pin = identity_check_home_pin(
+                &fresh_home_root,
+                self.expected_uid,
+                self.expected_gid,
+                STALE_IDENTITY,
+            )?;
             if fresh_home_pin != self.home_pin {
                 return Err(STALE_IDENTITY);
             }
 
-            let held_file_pin = identity_file_stat(&self._file, self.expected_uid, self.expected_gid).map_err(|_| STALE_IDENTITY)?;
+            let held_file_pin =
+                identity_file_stat(&self._file, self.expected_uid, self.expected_gid)
+                    .map_err(|_| STALE_IDENTITY)?;
             if held_file_pin != self.file_pin {
                 return Err(STALE_IDENTITY);
             }
 
             let file_path = self._home_root.path.join(IDENTITY_FIXED_SUFFIX);
             let fresh_file = identity_open_file(&file_path).map_err(|_| STALE_IDENTITY)?;
-            let fresh_file_pin = identity_file_stat(&fresh_file, self.expected_uid, self.expected_gid).map_err(|_| STALE_IDENTITY)?;
+            let fresh_file_pin =
+                identity_file_stat(&fresh_file, self.expected_uid, self.expected_gid)
+                    .map_err(|_| STALE_IDENTITY)?;
             if fresh_file_pin != self.file_pin {
                 return Err(STALE_IDENTITY);
             }
 
-            self._home_root.verify_visible_root().map_err(|_| STALE_IDENTITY)?;
+            self._home_root
+                .verify_visible_root()
+                .map_err(|_| STALE_IDENTITY)?;
             Ok(())
         }
 

@@ -307,7 +307,9 @@ impl Request {
             if let Some(args) = args {
                 // A fixed job may outlive its index. Modern policies retain the
                 // original request digest; old policies retain the effective scope.
-                let matches = match util::get_str(policy, "session").and_then(|s| s.strip_prefix("request-")) {
+                let matches = match util::get_str(policy, "session")
+                    .and_then(|s| s.strip_prefix("request-"))
+                {
                     Some(hash) if hex(hash, 64) => self.fingerprint(args) == hash,
                     _ => legacy_scope_matches(&self.base, args, policy)?,
                 };
@@ -402,14 +404,25 @@ mod tests {
         util::ensure_dir(&project, 0o700).unwrap();
         fs::write(base.join("runtime/engine.json"), r#"{"engine":"docker"}"#).unwrap();
         fs::write(base.join("config.json"), r#"{"base_url":"http://127.0.0.1:1/v1","model":"fixture","api_key_env":"SKY_KEY","max_output_tokens":32}"#).unwrap();
-        let mut args = util::obj(vec![("project", util::s(project.to_str().unwrap())),
-            ("checks", util::strings(&["cat example".into()])), ("create", util::strings(&["answer.txt".into()]))]);
+        let mut args = util::obj(vec![
+            ("project", util::s(project.to_str().unwrap())),
+            ("checks", util::strings(&["cat example".into()])),
+            ("create", util::strings(&["answer.txt".into()])),
+        ]);
         let mut policy = args.clone();
-        for (key, value) in [("scoped_inputs", util::strings(&[])), ("check_inputs", util::obj(vec![])), ("write", util::strings(&[]))] {
+        for (key, value) in [
+            ("scoped_inputs", util::strings(&[])),
+            ("check_inputs", util::obj(vec![])),
+            ("write", util::strings(&[])),
+        ] {
             util::set_field(&mut policy, key, value);
         }
         assert!(legacy_scope_matches(&base, &args, &policy).unwrap());
-        for (key, value) in [("model", util::s("granted")), ("max_context_bytes", util::n(222_000)), ("return_file", util::s("answer.txt"))] {
+        for (key, value) in [
+            ("model", util::s("granted")),
+            ("max_context_bytes", util::n(222_000)),
+            ("return_file", util::s("answer.txt")),
+        ] {
             util::set_field(&mut args, key, value.clone());
             assert!(!legacy_scope_matches(&base, &args, &policy).unwrap());
             util::set_field(&mut policy, key, value);

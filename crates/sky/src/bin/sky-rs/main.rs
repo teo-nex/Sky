@@ -201,7 +201,13 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
         },
         "serve" => CommandSpec {
             booleans: &["standalone", "session-projects", "compact-replies"],
-            values: &["base", "policy", "policy-sha256", "allow-model", "max-context-bytes"],
+            values: &[
+                "base",
+                "policy",
+                "policy-sha256",
+                "allow-model",
+                "max-context-bytes",
+            ],
             positional_run: false,
         },
         "onboard" => CommandSpec {
@@ -294,7 +300,10 @@ fn parse(raw: &[String]) -> Result<(String, Opts), String> {
     if raw.first().is_some_and(|arg| arg == "--version") {
         return Ok(("--version".into(), Opts::default()));
     }
-    if raw.first().is_some_and(|arg| arg == "-h" || arg == "--help") {
+    if raw
+        .first()
+        .is_some_and(|arg| arg == "-h" || arg == "--help")
+    {
         return Ok(("__help".into(), Opts::default()));
     }
     let command = raw
@@ -315,7 +324,9 @@ fn parse(raw: &[String]) -> Result<(String, Opts), String> {
             return Ok((command, opts));
         }
         if arg == "--version" {
-            return Err(format!("unknown option '--version' for command '{command}'"));
+            return Err(format!(
+                "unknown option '--version' for command '{command}'"
+            ));
         }
         let Some(name) = arg.strip_prefix("--") else {
             if spec.positional_run && !arg.starts_with('-') && opts.one("run").is_none() {
@@ -408,7 +419,8 @@ Use `sky-rs COMMAND --help` for command-specific usage.
 
 fn help_text(command: &str) -> &'static str {
     match command {
-        "setup" => r#"usage: sky-rs setup [-h] [--base DIR] [--engine ENGINE] [model options]
+        "setup" => {
+            r#"usage: sky-rs setup [-h] [--base DIR] [--engine ENGINE] [model options]
 
 Configure a fresh installation. On Linux and Windows choose --engine docker or
 --engine podman for external Windows checks (host supports only sky-file-check). Use --image REPOSITORY@sha256:DIGEST; --engine host is an
@@ -430,8 +442,10 @@ engine options:
   --pull-image                 pull the immutable image
   --engine-endpoint ENDPOINT   local engine socket/pipe
   --python PATH                Python used by host/native checks
-"#,
-        "config" => r#"usage: sky-rs config [-h] [--base DIR] --max-output-tokens N
+"#
+        }
+        "config" => {
+            r#"usage: sky-rs config [-h] [--base DIR] --max-output-tokens N
 
 Change the per-response output budget on an existing installation, in place.
 
@@ -443,13 +457,17 @@ command exposes only that one field and leaves every other setting untouched.
 Accepted range is 1..64000. The value bounds a single model response, and a
 reasoning model charges its thinking against the same budget, so a low ceiling
 can cut a reply short and surface as OUTPUT_LIMIT.
-"#,
-        "doctor" => r#"usage: sky-rs doctor [-h] [--base DIR] [--check-model]
+"#
+        }
+        "doctor" => {
+            r#"usage: sky-rs doctor [-h] [--base DIR] [--check-model]
 
 Verify installation integrity, configured isolation, disk space and credential
 presence. --check-model sends one bounded completion and may use quota.
-"#,
-        "run" => r#"usage: sky-rs run [-h] --project DIR --check COMMAND
+"#
+        }
+        "run" => {
+            r#"usage: sky-rs run [-h] --project DIR --check COMMAND
                   (--task TEXT | --task-stdin | --task-file PATH) [options]
 
 Run one bounded repository task and return a verified candidate. Repeat --check,
@@ -474,8 +492,10 @@ options:
   --exclude-media              omit common media files
   --read PATH                  additional exact scoped input (repeatable)
   --stdio                      use the framed stdio model relay
-"#,
-        "work" => r#"usage: sky-rs work [-h] [--base DIR] [--workspace DIR] [--prepare | --reuse] [--engine ENGINE] [--model MODEL]
+"#
+        }
+        "work" => {
+            r#"usage: sky-rs work [-h] [--base DIR] [--workspace DIR] [--prepare | --reuse] [--engine ENGINE] [--model MODEL]
 
 Run TASK.md with files from Inputs and save a Markdown report. --prepare creates
 the workspace root and Inputs directory without running a task.
@@ -484,36 +504,50 @@ settings and report still match. Use it when all freshness dependencies (such
 as dates or external data) are captured in those files. It prints the verified
 Markdown, path and SHA-256, with zero model calls. Exit 1 means no unique match.
 Run work without --reuse for a new report.
-"#,
-        "watch" => r#"usage: sky-rs watch [-h] [--base DIR] [RUN_ID] [--follow]
+"#
+        }
+        "watch" => {
+            r#"usage: sky-rs watch [-h] [--base DIR] [RUN_ID] [--follow]
 
 Print structured events from events.jsonl as newline-delimited JSON. Without
 RUN_ID the latest run with recorded events is selected. --follow waits until a
 run_done event or RESULT.json.
-"#,
-        "uninstall" => r#"usage: sky-rs uninstall [-h] [--base DIR] --yes [--purge]
+"#
+        }
+        "uninstall" => {
+            r#"usage: sky-rs uninstall [-h] [--base DIR] --yes [--purge]
 
 Remove an owned installation. Nonempty run evidence also requires --purge.
-"#,
-        "chatgpt-login" => r#"usage: sky-rs chatgpt-login [-h] [--base DIR] [--new-account]
+"#
+        }
+        "chatgpt-login" => {
+            r#"usage: sky-rs chatgpt-login [-h] [--base DIR] [--new-account]
 
 Open official browser sign-in for this installation.
-"#,
-        "chatgpt-models" => r#"usage: sky-rs chatgpt-models [-h] [--base DIR]
+"#
+        }
+        "chatgpt-models" => {
+            r#"usage: sky-rs chatgpt-models [-h] [--base DIR]
 
 List models available to this installation's ChatGPT session.
-"#,
-        "chatgpt-logout" => r#"usage: sky-rs chatgpt-logout [-h] [--base DIR]
+"#
+        }
+        "chatgpt-logout" => {
+            r#"usage: sky-rs chatgpt-logout [-h] [--base DIR]
 
 Clear this installation's ChatGPT session and attempt remote revocation.
-"#,
-        "agent-config" => r#"usage: sky-rs agent-config [-h] [--base DIR] [--codex | --client NAME [--compact-replies]]
+"#
+        }
+        "agent-config" => {
+            r#"usage: sky-rs agent-config [-h] [--base DIR] [--codex | --client NAME [--compact-replies]]
 
 Print MCP settings for this installation. --client prints a native configuration fragment
 for pi, omp, hermes, dsh, opencode or command-code. --codex also installs them in the
 current Codex profile when the existing configuration can be updated safely.
-"#,
-        "agent-init" => r#"usage: sky-rs agent-init [-h] --project DIR --check COMMAND [scope options]
+"#
+        }
+        "agent-init" => {
+            r#"usage: sky-rs agent-init [-h] --project DIR --check COMMAND [scope options]
 
 Create a fixed-project delegation policy. Repeat --check, --write, --create,
 --read, --check-input and --include-build-file as needed.
@@ -538,67 +572,91 @@ integration options:
   --project-local              install project instructions without Codex settings
   --codex-handoff-only         restrict Codex to read-only plan handoff
   --parent-feedback            enable the study parent-feedback flow
-"#,
-        "agent-doctor" => r#"usage: sky-rs agent-doctor [-h] [--base DIR] (--project DIR | --policy PATH --policy-sha256 HASH)
+"#
+        }
+        "agent-doctor" => {
+            r#"usage: sky-rs agent-doctor [-h] [--base DIR] (--project DIR | --policy PATH --policy-sha256 HASH)
 
 Verify a fixed policy or a project integration without making model calls.
-"#,
-        "agent-remove" => r#"usage: sky-rs agent-remove [-h] [--base DIR] (--project DIR | --yes [--policy PATH] --policy-sha256 HASH)
+"#
+        }
+        "agent-remove" => {
+            r#"usage: sky-rs agent-remove [-h] [--base DIR] (--project DIR | --yes [--policy PATH] --policy-sha256 HASH)
 
 Remove a project integration or revoke a content-addressed policy.
-"#,
-        "serve" => r#"usage: sky-rs serve [-h] (--policy PATH --policy-sha256 HASH | --session-projects) [--standalone] [--compact-replies]
+"#
+        }
+        "serve" => {
+            r#"usage: sky-rs serve [-h] (--policy PATH --policy-sha256 HASH | --session-projects) [--standalone] [--compact-replies]
 
 Run the headless MCP stdio server. stdout contains only protocol messages.
 Session options:
   --allow-model NAME           permit this worker model override (repeatable)
   --max-context-bytes N        session context ceiling in bytes (default: 192000, max: 512000)
-"#,
-        "onboard" => r#"usage: sky-rs onboard [-h] [--base DIR] [--engine ENGINE]
+"#
+        }
+        "onboard" => {
+            r#"usage: sky-rs onboard [-h] [--base DIR] [--engine ENGINE]
 
 Interactively create a fixed-project policy and verify its MCP connection. No
 model completion is requested.
-"#,
-        "connect" => r#"usage: sky-rs connect [-h] [--base DIR] [--policy PATH --policy-sha256 HASH | scope options]
+"#
+        }
+        "connect" => {
+            r#"usage: sky-rs connect [-h] [--base DIR] [--policy PATH --policy-sha256 HASH | scope options]
 
 Verify a fixed-policy MCP connection. Without --policy, scope options are used
 to create the policy first, as in agent-init.
-"#,
-        "demo" => r#"usage: sky-rs demo [-h] [--base DIR] [--engine ENGINE] --allow-model-calls
+"#
+        }
+        "demo" => {
+            r#"usage: sky-rs demo [-h] [--base DIR] [--engine ENGINE] --allow-model-calls
 
 Run one disposable model-backed task end to end. This may consume model quota.
-"#,
-        "benchmark" => r#"usage: sky-rs benchmark [-h] --against codex --codex-home DIR --model MODEL
+"#
+        }
+        "benchmark" => {
+            r#"usage: sky-rs benchmark [-h] --against codex --codex-home DIR --model MODEL
                        --allow-model-calls [--codex-bin PATH] [--reasoning-effort LEVEL]
 
 Run two real model-backed comparison arms and write BENCHMARK.json. This is not
 an installation readiness check and may consume substantial quota.
-"#,
-        "install" => r#"usage: sky-rs install [-h] --prefix DIR [--sha256 HEX]
+"#
+        }
+        "install" => {
+            r#"usage: sky-rs install [-h] --prefix DIR [--sha256 HEX]
 
 Install the current executable into a new absolute private prefix. --sha256
 checks the running binary before installation.
-"#,
-        "verify" => r#"usage: sky-rs verify [-h] [--base DIR]
+"#
+        }
+        "verify" => {
+            r#"usage: sky-rs verify [-h] [--base DIR]
 
 Verify the owned installation receipt and installed executable digest.
-"#,
-        "prepare-image" => r#"usage: sky-rs prepare-image [-h] [--base DIR] --project DIR --output FILE --tag TAG
+"#
+        }
+        "prepare-image" => {
+            r#"usage: sky-rs prepare-image [-h] [--base DIR] --project DIR --output FILE --tag TAG
                           [--allow-unlocked] [--legacy-peer-deps] [--with-3d-tools]
 
 Build a pinned offline check image. Supports Node, Rust, Go, and Python
 (requirements.lock / requirements.txt) manifests, plus opt-in headless 3D
 software OpenGL/EGL check libraries (--with-3d-tools). This is an
 operator-only networked/build action, never a worker action.
-"#,
-        "prepare-engine" => r#"usage: sky-rs prepare-engine [-h] --install-engine
+"#
+        }
+        "prepare-engine" => {
+            r#"usage: sky-rs prepare-engine [-h] --install-engine
 
 Install or start the local container engine. This may request OS permissions
 and network access; it is an explicit operator-only action.
 On Windows, exit 3010 (restart_required) means restart Windows and rerun
 prepare-engine. Only start polling Docker after exit 0 (wait_for_engine).
-"#,
-        "verify-image" => r#"usage: sky-rs verify-image [-h] [--base DIR] --image TAG|sha256:ID
+"#
+        }
+        "verify-image" => {
+            r#"usage: sky-rs verify-image [-h] [--base DIR] --image TAG|sha256:ID
                           (--check COMMAND)...
 
 Resolve every declared acceptance command's executable inside a restricted
@@ -608,8 +666,11 @@ CHECK_EXECUTABLE_MISSING when the image does not provide one of them.
 This does not run the acceptance commands themselves; it proves their tools
 exist, which is what a run would otherwise discover only after spending model
 budget. Repeat --check once per command.
-"#,
-        "__model-worker" => "usage: sky-rs __model-worker --run DIR\n\nInternal worker entry point; do not run directly.\n",
+"#
+        }
+        "__model-worker" => {
+            "usage: sky-rs __model-worker --run DIR\n\nInternal worker entry point; do not run directly.\n"
+        }
         _ => GLOBAL_HELP,
     }
 }
@@ -766,11 +827,18 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         return Ok(0);
     }
 
-    let client = opts.one("client").map(registration::NativeClient::parse).transpose()?;
+    let client = opts
+        .one("client")
+        .map(registration::NativeClient::parse)
+        .transpose()?;
     if opts.flag("compact-replies") && client.is_none() {
         return Err("--compact-replies requires --client for registration".into());
     }
-    if client.is_some() && ["codex", "codex-handoff-only", "project-local"].iter().any(|name| opts.flag(name)) {
+    if client.is_some()
+        && ["codex", "codex-handoff-only", "project-local"]
+            .iter()
+            .any(|name| opts.flag(name))
+    {
         return Err("Choose --client or Codex project/profile registration".into());
     }
     let base = dispatch_base_path(command, opts)?;
@@ -784,7 +852,9 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         "benchmark" => benchmark::run(&base, opts),
         "agent-config" => {
             if let Some(client) = client {
-                print_json(&client.config(registration::entry(&base)?, opts.flag("compact-replies")));
+                print_json(
+                    &client.config(registration::entry(&base)?, opts.flag("compact-replies")),
+                );
             } else {
                 println!("{}", registration::configure(&base, opts)?);
             }
@@ -865,7 +935,10 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             if let Some(client) = client {
                 let policy = util::require_str(&reg, "policy")?;
                 let sha = util::require_str(&reg, "policy_sha256")?;
-                print_json(&client.config(registration::policy_entry(&base, &policy, &sha)?, opts.flag("compact-replies")));
+                print_json(&client.config(
+                    registration::policy_entry(&base, &policy, &sha)?,
+                    opts.flag("compact-replies"),
+                ));
             } else {
                 print_json(&reg);
             }
@@ -919,10 +992,7 @@ fn real_main() -> i32 {
             print_error_json(&util::obj(vec![
                 ("ok", sky::json::JsonValue::Bool(false)),
                 ("error", util::s(error)),
-                (
-                    "next_step",
-                    util::s("Run sky-rs --help for command usage."),
-                ),
+                ("next_step", util::s("Run sky-rs --help for command usage.")),
             ]));
             return 2;
         }
@@ -933,10 +1003,7 @@ fn real_main() -> i32 {
             print_error_json(&util::obj(vec![
                 ("ok", sky::json::JsonValue::Bool(false)),
                 ("error", util::s(error)),
-                (
-                    "next_step",
-                    util::s("Run sky-rs --help for command usage."),
-                ),
+                ("next_step", util::s("Run sky-rs --help for command usage.")),
             ]));
             return 2;
         }
@@ -1045,8 +1112,8 @@ mod tests {
     fn non_utf8_arguments_are_controlled_decode_errors() {
         use std::os::unix::ffi::OsStringExt;
 
-        let error = decode_argv(vec![std::ffi::OsString::from_vec(b"bad-\xff".to_vec())])
-            .unwrap_err();
+        let error =
+            decode_argv(vec![std::ffi::OsString::from_vec(b"bad-\xff".to_vec())]).unwrap_err();
         assert_eq!(error, "argument 1 must be valid UTF-8");
     }
 
@@ -1061,10 +1128,8 @@ mod tests {
         std::fs::create_dir(&real).unwrap();
         symlink(&real, &alias).unwrap();
         let mut opts = Opts::default();
-        opts.values.insert(
-            "base".into(),
-            vec![alias.to_str().unwrap().into()],
-        );
+        opts.values
+            .insert("base".into(), vec![alias.to_str().unwrap().into()]);
 
         assert_eq!(dispatch_base_path("verify", &opts).unwrap(), alias);
         assert_eq!(dispatch_base_path("uninstall", &opts).unwrap(), alias);

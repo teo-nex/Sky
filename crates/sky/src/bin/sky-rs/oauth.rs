@@ -46,19 +46,31 @@ pub struct TokenError {
 }
 
 impl From<String> for TokenError {
-    fn from(detail: String) -> Self { Self { status: 503, detail } }
+    fn from(detail: String) -> Self {
+        Self {
+            status: 503,
+            detail,
+        }
+    }
 }
 
 impl From<TokenError> for String {
-    fn from(error: TokenError) -> Self { error.detail }
+    fn from(error: TokenError) -> Self {
+        error.detail
+    }
 }
 
 impl TokenError {
     fn upstream(status: u16) -> Self {
         let downstream = match status {
-            400 | 401 => 401, 403 | 429 | 503 | 504 => status, _ => 502,
+            400 | 401 => 401,
+            403 | 429 | 503 | 504 => status,
+            _ => 502,
         };
-        Self { status: downstream, detail: format!("OpenAI HTTP {status}") }
+        Self {
+            status: downstream,
+            detail: format!("OpenAI HTTP {status}"),
+        }
     }
 }
 
@@ -69,19 +81,31 @@ fn document(
     body: &[u8],
 ) -> Result<JsonValue, TokenError> {
     let deadline = Instant::now() + Duration::from_secs(25);
-    let mut response = net::exchange(method, url, headers, body, deadline)
-        .map_err(|error| TokenError { status: error.status(), detail: "Cannot reach OpenAI".into() })?;
+    let mut response =
+        net::exchange(method, url, headers, body, deadline).map_err(|error| TokenError {
+            status: error.status(),
+            detail: "Cannot reach OpenAI".into(),
+        })?;
     if !(200..300).contains(&response.status) {
         return Err(TokenError::upstream(response.status));
     }
     let data = response
         .read_to_end(REPLY_CAP)
-        .map_err(|error| TokenError { status: net::classify(&error).status(), detail: "Cannot read OpenAI reply".into() })?;
+        .map_err(|error| TokenError {
+            status: net::classify(&error).status(),
+            detail: "Cannot read OpenAI reply".into(),
+        })?;
     if data.is_empty() {
         return Ok(JsonValue::Null);
     }
-    json::parse_control(std::str::from_utf8(&data).map_err(|_| TokenError { status: 502, detail: "Invalid OpenAI JSON".into() })?)
-        .map_err(|_| TokenError { status: 502, detail: "Invalid OpenAI JSON".into() })
+    json::parse_control(std::str::from_utf8(&data).map_err(|_| TokenError {
+        status: 502,
+        detail: "Invalid OpenAI JSON".into(),
+    })?)
+    .map_err(|_| TokenError {
+        status: 502,
+        detail: "Invalid OpenAI JSON".into(),
+    })
 }
 
 fn post_form(url: &net::Url, fields: &[(&str, &str)]) -> Result<JsonValue, TokenError> {
@@ -177,18 +201,14 @@ fn identity(jwt: &str, keys: &JsonValue, client_id: &str, nonce: &str) -> Result
         return Err(bad.into());
     }
     let decode = |s: &str| sky::b64::decode_url_safe(s).map_err(|_| bad);
-    let header: JsonValue = json::parse_control(
-        std::str::from_utf8(&decode(parts[0])?).map_err(|_| bad)?,
-    )
-    .map_err(|_| bad)?;
+    let header: JsonValue =
+        json::parse_control(std::str::from_utf8(&decode(parts[0])?).map_err(|_| bad)?)
+            .map_err(|_| bad)?;
     let kid = string(&header, "kid")?;
     if header.get("alg").and_then(JsonValue::as_str) != Some("RS256") {
         return Err(bad.into());
     }
-    let key_rows = keys
-        .get("keys")
-        .and_then(JsonValue::as_array)
-        .ok_or(bad)?;
+    let key_rows = keys.get("keys").and_then(JsonValue::as_array).ok_or(bad)?;
     let mut matches = key_rows.iter().filter(|k| {
         k.get("kid").and_then(JsonValue::as_str) == Some(kid)
             && k.get("kty").and_then(JsonValue::as_str) == Some("RSA")
@@ -210,10 +230,9 @@ fn identity(jwt: &str, keys: &JsonValue, client_id: &str, nonce: &str) -> Result
         &decode(parts[2])?,
     )
     .map_err(|_| bad)?;
-    let claims: JsonValue = json::parse_control(
-        std::str::from_utf8(&decode(parts[1])?).map_err(|_| bad)?,
-    )
-    .map_err(|_| bad)?;
+    let claims: JsonValue =
+        json::parse_control(std::str::from_utf8(&decode(parts[1])?).map_err(|_| bad)?)
+            .map_err(|_| bad)?;
     let aud = claims.get("aud");
     let permitted = aud.and_then(JsonValue::as_str) == Some(client_id)
         || aud.and_then(JsonValue::as_array).is_some_and(|ids| {
@@ -228,11 +247,7 @@ fn identity(jwt: &str, keys: &JsonValue, client_id: &str, nonce: &str) -> Result
             .is_some_and(|v| v != client_id)
         || claims.get("iss").and_then(JsonValue::as_str) != Some(ISSUER)
         || claims.get("nonce").and_then(JsonValue::as_str) != Some(nonce)
-        || claims
-            .get("exp")
-            .and_then(JsonValue::as_u64)
-            .unwrap_or(0)
-            <= now()?
+        || claims.get("exp").and_then(JsonValue::as_u64).unwrap_or(0) <= now()?
     {
         return Err(bad.into());
     }
@@ -299,14 +314,19 @@ pub fn login(base: &Path, change: bool) -> Result<(), String> {
     let session = Session::open(base)?;
     let mut current = session.load()?;
     if change {
-        if current.get("refresh_token").is_some_and(|v| v.as_str().is_some()) {
+        if current
+            .get("refresh_token")
+            .is_some_and(|v| v.as_str().is_some())
+        {
             return Err("Sign out before changing accounts".into());
         }
         current = JsonValue::Object(vec![]);
     }
     let (state, nonce, verifier) = (random()?, random()?, random()?);
-    let challenge = sky::b64::encode_url_safe(digest::digest(&digest::SHA256, verifier.as_bytes()).as_ref());
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "Cannot bind sign-in callback")?;
+    let challenge =
+        sky::b64::encode_url_safe(digest::digest(&digest::SHA256, verifier.as_bytes()).as_ref());
+    let listener =
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "Cannot bind sign-in callback")?;
     listener
         .set_nonblocking(true)
         .map_err(|_| "Cannot configure sign-in callback")?;
@@ -315,10 +335,18 @@ pub fn login(base: &Path, change: bool) -> Result<(), String> {
         .map_err(|_| "Missing callback address")?
         .to_string();
     let redirect = format!("http://{host}/auth/callback");
-    let saved_id = current.get("client_id").and_then(JsonValue::as_str).map(str::to_string);
+    let saved_id = current
+        .get("client_id")
+        .and_then(JsonValue::as_str)
+        .map(str::to_string);
     let host_id = session.host_id()?;
     let mut pairs: Vec<(String, String)> = vec![
-        ("client_id".into(), saved_id.clone().unwrap_or_else(|| "dynamic_agent_client".into())),
+        (
+            "client_id".into(),
+            saved_id
+                .clone()
+                .unwrap_or_else(|| "dynamic_agent_client".into()),
+        ),
         ("response_type".into(), "code".into()),
         ("redirect_uri".into(), redirect.clone()),
         ("scope".into(), SCOPE.into()),
@@ -332,7 +360,8 @@ pub fn login(base: &Path, change: bool) -> Result<(), String> {
     if saved_id.is_none() {
         pairs.push(("agent_name_hint".into(), "Sky".into()));
     }
-    let query = String::from_utf8(net::form_encode(&pairs)).map_err(|_| "Invalid authorize query")?;
+    let query =
+        String::from_utf8(net::form_encode(&pairs)).map_err(|_| "Invalid authorize query")?;
     let authorize = format!("{ISSUER}/api/accounts/authorize?{query}");
     eprintln!("Continue with ChatGPT in your browser.");
     open_browser(&authorize)?;
@@ -344,8 +373,12 @@ pub fn login(base: &Path, change: bool) -> Result<(), String> {
         match listener.accept() {
             Ok((mut socket, _)) => {
                 if socket.set_nonblocking(false).is_err()
-                    || socket.set_read_timeout(Some(Duration::from_secs(3))).is_err()
-                    || socket.set_write_timeout(Some(Duration::from_secs(3))).is_err()
+                    || socket
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .is_err()
+                    || socket
+                        .set_write_timeout(Some(Duration::from_secs(3)))
+                        .is_err()
                 {
                     continue;
                 }
@@ -387,14 +420,22 @@ pub fn login(base: &Path, change: bool) -> Result<(), String> {
             ("client_id", &id),
             (
                 "code",
-                fields.get("code").map(String::as_str).ok_or("Missing authorization code")?,
+                fields
+                    .get("code")
+                    .map(String::as_str)
+                    .ok_or("Missing authorization code")?,
             ),
             ("code_verifier", &verifier),
             ("redirect_uri", &redirect),
             ("resource", API),
         ],
     )?;
-    let jwks = document("GET", &endpoint(&format!("{ISSUER}/.well-known/jwks.json"))?, &[], &[])?;
+    let jwks = document(
+        "GET",
+        &endpoint(&format!("{ISSUER}/.well-known/jwks.json"))?,
+        &[],
+        &[],
+    )?;
     let jwt = string(&token, "id_token")?;
     let subject = identity(jwt, &jwks, &id, &nonce)?;
     if current
@@ -422,7 +463,10 @@ pub fn access_token_sync(base: &Path) -> Result<String, TokenError> {
     {
         return Ok(string(&creds, "access_token")?.into());
     }
-    let refresh = string(&creds, "refresh_token").map_err(|_| TokenError { status: 401, detail: "Run chatgpt-login first".into() })?;
+    let refresh = string(&creds, "refresh_token").map_err(|_| TokenError {
+        status: 401,
+        detail: "Run chatgpt-login first".into(),
+    })?;
     let data = post_form(
         &endpoint(TOKEN)?,
         &[
@@ -432,7 +476,10 @@ pub fn access_token_sync(base: &Path) -> Result<String, TokenError> {
             ("resource", API),
         ],
     )?;
-    let changes = checked_tokens(&data, false).map_err(|detail| TokenError { status: 502, detail })?;
+    let changes = checked_tokens(&data, false).map_err(|detail| TokenError {
+        status: 502,
+        detail,
+    })?;
     if let JsonValue::Object(rows) = changes {
         for (key, value) in rows {
             set(&mut creds, &key, value);
@@ -485,7 +532,10 @@ pub fn logout(base: &Path) -> Result<bool, String> {
     let session = Session::open(base)?;
     let creds = session.load()?;
     let Some(token) = creds.get("refresh_token").and_then(JsonValue::as_str) else {
-        return Ok(creds.get("remote_revocation_confirmed").and_then(JsonValue::as_bool).unwrap_or(false));
+        return Ok(creds
+            .get("remote_revocation_confirmed")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false));
     };
     let id = string(&creds, "client_id")?;
     let confirmed = (|| -> Result<(), String> {
@@ -516,7 +566,11 @@ pub fn logout(base: &Path) -> Result<bool, String> {
     })()
     .is_ok();
     let mut cleared = JsonValue::Object(vec![]);
-    set(&mut cleared, "remote_revocation_confirmed", JsonValue::Bool(confirmed));
+    set(
+        &mut cleared,
+        "remote_revocation_confirmed",
+        JsonValue::Bool(confirmed),
+    );
     set(&mut cleared, "client_id", JsonValue::String(id.into()));
     if let Some(subject) = creds.get("subject").cloned() {
         set(&mut cleared, "subject", subject);
@@ -527,16 +581,25 @@ pub fn logout(base: &Path) -> Result<bool, String> {
 
 #[cfg(test)]
 mod audit_session_tests {
-    use super::*;
     use super::super::util;
+    use super::*;
     #[test]
     fn chatgpt_catalog_prefers_luna_then_terra_and_requires_explicit_sol() {
         let catalog: Vec<String> = ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"]
-            .into_iter().map(str::to_owned).collect();
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         assert_eq!(select_model(&catalog, None).unwrap(), "gpt-6-luna");
         assert_eq!(select_model(&catalog[..3], None).unwrap(), "gpt-6.1-terra");
-        assert!(select_model(&catalog[..2], None).unwrap_err().contains("--model"));
-        assert_eq!(select_model(&catalog[..2], Some("gpt-6.2-sol")).unwrap(), "gpt-6.2-sol");
+        assert!(
+            select_model(&catalog[..2], None)
+                .unwrap_err()
+                .contains("--model")
+        );
+        assert_eq!(
+            select_model(&catalog[..2], Some("gpt-6.2-sol")).unwrap(),
+            "gpt-6.2-sol"
+        );
         assert!(select_model(&catalog[..2], Some("gpt-6-luna")).is_err());
     }
 
@@ -545,9 +608,13 @@ mod audit_session_tests {
         let dir = util::TempDir::new().unwrap();
         assert!(!logout(dir.path()).unwrap());
         for confirmed in [false, true] {
-            Session::open(dir.path()).unwrap().save(&util::obj(vec![
-                ("remote_revocation_confirmed", JsonValue::Bool(confirmed))
-            ])).unwrap();
+            Session::open(dir.path())
+                .unwrap()
+                .save(&util::obj(vec![(
+                    "remote_revocation_confirmed",
+                    JsonValue::Bool(confirmed),
+                )]))
+                .unwrap();
             for _ in 0..2 {
                 assert_eq!(logout(dir.path()).unwrap(), confirmed);
             }
@@ -558,8 +625,21 @@ mod audit_session_tests {
     fn oauth_distinguishes_storage_auth_and_upstream_status() {
         let dir = util::TempDir::new().unwrap();
         assert_eq!(access_token_sync(dir.path()).unwrap_err().status, 401);
-        assert_eq!(access_token_sync(&dir.path().join("missing-install")).unwrap_err().status, 503);
-        for (upstream, expected) in [(400,401), (401,401), (403,403), (429,429), (500,502), (503,503), (504,504)] {
+        assert_eq!(
+            access_token_sync(&dir.path().join("missing-install"))
+                .unwrap_err()
+                .status,
+            503
+        );
+        for (upstream, expected) in [
+            (400, 401),
+            (401, 401),
+            (403, 403),
+            (429, 429),
+            (500, 502),
+            (503, 503),
+            (504, 504),
+        ] {
             assert_eq!(TokenError::upstream(upstream).status, expected);
         }
     }

@@ -950,13 +950,19 @@ impl UiTools {
             UiKind::Browser => match &mut self.browser {
                 Some(s) => s,
                 None => {
-                    return crate::tool_protocol::error_response(Some(id), "UI_BACKEND_UNAVAILABLE");
+                    return crate::tool_protocol::error_response(
+                        Some(id),
+                        "UI_BACKEND_UNAVAILABLE",
+                    );
                 }
             },
             UiKind::Computer => match &mut self.computer {
                 Some(s) => s,
                 None => {
-                    return crate::tool_protocol::error_response(Some(id), "UI_BACKEND_UNAVAILABLE");
+                    return crate::tool_protocol::error_response(
+                        Some(id),
+                        "UI_BACKEND_UNAVAILABLE",
+                    );
                 }
             },
         };

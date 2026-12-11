@@ -5,8 +5,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::contract::{check_file_parent_conflicts, validate_filesystem, validate_path_syntax, Contract};
-use crate::json::{parse_control as parse, JsonValue};
+use crate::contract::{
+    Contract, check_file_parent_conflicts, validate_filesystem, validate_path_syntax,
+};
+use crate::json::{JsonValue, parse_control as parse};
 
 pub const MAX_ID_LEN: usize = 48;
 pub const MAX_GOAL_CHARS: usize = 4000;
@@ -58,7 +60,10 @@ pub struct DraftContext {
 
 impl DraftContext {
     pub fn to_json_value(&self) -> JsonValue {
-        JsonValue::Object(vec![("summary".to_string(), JsonValue::String(self.summary.clone()))])
+        JsonValue::Object(vec![(
+            "summary".to_string(),
+            JsonValue::String(self.summary.clone()),
+        )])
     }
 }
 
@@ -76,7 +81,12 @@ impl Requirement {
             ("source".to_string(), JsonValue::String(self.source.clone())),
             (
                 "checks".to_string(),
-                JsonValue::Array(self.checks.iter().map(|c| JsonValue::String(c.clone())).collect()),
+                JsonValue::Array(
+                    self.checks
+                        .iter()
+                        .map(|c| JsonValue::String(c.clone()))
+                        .collect(),
+                ),
             ),
         ])
     }
@@ -100,32 +110,63 @@ pub struct Draft {
 impl Draft {
     pub fn to_json_value(&self) -> JsonValue {
         JsonValue::Object(vec![
-            ("schema_version".to_string(), JsonValue::Number(self.schema_version.to_string())),
-            ("task_id".to_string(), JsonValue::String(self.task_id.clone())),
+            (
+                "schema_version".to_string(),
+                JsonValue::Number(self.schema_version.to_string()),
+            ),
+            (
+                "task_id".to_string(),
+                JsonValue::String(self.task_id.clone()),
+            ),
             ("goal".to_string(), JsonValue::String(self.goal.clone())),
             (
                 "inputs".to_string(),
-                JsonValue::Array(self.inputs.iter().map(|s| JsonValue::String(s.clone())).collect()),
+                JsonValue::Array(
+                    self.inputs
+                        .iter()
+                        .map(|s| JsonValue::String(s.clone()))
+                        .collect(),
+                ),
             ),
             (
                 "scope".to_string(),
                 JsonValue::Object(vec![(
                     "write".to_string(),
-                    JsonValue::Array(self.write_scope.iter().map(|s| JsonValue::String(s.clone())).collect()),
+                    JsonValue::Array(
+                        self.write_scope
+                            .iter()
+                            .map(|s| JsonValue::String(s.clone()))
+                            .collect(),
+                    ),
                 )]),
             ),
             (
                 "checks".to_string(),
-                JsonValue::Array(self.checks.iter().map(|s| JsonValue::String(s.clone())).collect()),
+                JsonValue::Array(
+                    self.checks
+                        .iter()
+                        .map(|s| JsonValue::String(s.clone()))
+                        .collect(),
+                ),
             ),
             (
                 "commands".to_string(),
-                JsonValue::Array(self.commands.iter().map(|s| JsonValue::String(s.clone())).collect()),
+                JsonValue::Array(
+                    self.commands
+                        .iter()
+                        .map(|s| JsonValue::String(s.clone()))
+                        .collect(),
+                ),
             ),
             ("context".to_string(), self.context.to_json_value()),
             (
                 "requirements".to_string(),
-                JsonValue::Array(self.requirements.iter().map(|r| r.to_json_value()).collect()),
+                JsonValue::Array(
+                    self.requirements
+                        .iter()
+                        .map(|r| r.to_json_value())
+                        .collect(),
+                ),
             ),
             ("budgets".to_string(), self.budgets.to_json_value()),
         ])
@@ -146,10 +187,18 @@ impl PolicyRow {
             ("id".to_string(), JsonValue::String(self.id.clone())),
             (
                 "argv".to_string(),
-                JsonValue::Array(self.argv.iter().map(|s| JsonValue::String(s.clone())).collect()),
+                JsonValue::Array(
+                    self.argv
+                        .iter()
+                        .map(|s| JsonValue::String(s.clone()))
+                        .collect(),
+                ),
             ),
             ("cwd".to_string(), JsonValue::String(self.cwd.clone())),
-            ("timeout".to_string(), JsonValue::Number(self.timeout.to_string())),
+            (
+                "timeout".to_string(),
+                JsonValue::Number(self.timeout.to_string()),
+            ),
         ])
     }
 }
@@ -169,11 +218,21 @@ impl Policy {
         JsonValue::Object(vec![
             (
                 "read".to_string(),
-                JsonValue::Array(self.read.iter().map(|s| JsonValue::String(s.clone())).collect()),
+                JsonValue::Array(
+                    self.read
+                        .iter()
+                        .map(|s| JsonValue::String(s.clone()))
+                        .collect(),
+                ),
             ),
             (
                 "write".to_string(),
-                JsonValue::Array(self.write.iter().map(|s| JsonValue::String(s.clone())).collect()),
+                JsonValue::Array(
+                    self.write
+                        .iter()
+                        .map(|s| JsonValue::String(s.clone()))
+                        .collect(),
+                ),
             ),
             (
                 "checks".to_string(),
@@ -222,7 +281,10 @@ fn parse_positive_int_lexeme(val: &JsonValue, field: &str, max: u64) -> Result<u
         return Err(format!("'{}' must be positive (got 0)", field));
     }
     if n > max {
-        return Err(format!("'{}' exceeds maximum allowed limit of {}", field, max));
+        return Err(format!(
+            "'{}' exceeds maximum allowed limit of {}",
+            field, max
+        ));
     }
     Ok(n)
 }
@@ -267,7 +329,8 @@ pub fn parse_budgets(val: &JsonValue) -> Result<Budgets, String> {
     } else {
         parse_positive_int_lexeme(sec_val, "budgets.seconds", 1800)?
     };
-    let context_chars = parse_positive_int_lexeme(ctx_val, "budgets.context_chars", MAX_CONTEXT_BUDGET)?;
+    let context_chars =
+        parse_positive_int_lexeme(ctx_val, "budgets.context_chars", MAX_CONTEXT_BUDGET)?;
 
     Ok(Budgets {
         model_calls,
@@ -569,10 +632,7 @@ pub fn parse_draft(json_str: &str) -> Result<Draft, String> {
                 ));
             }
             if !seen_r_checks.insert(ch_id.to_string()) {
-                return Err(format!(
-                    "duplicate check '{}' in requirement checks",
-                    ch_id
-                ));
+                return Err(format!("duplicate check '{}' in requirement checks", ch_id));
             }
             bound_checks.insert(ch_id.to_string());
             r_checks.push(ch_id.to_string());
@@ -612,9 +672,12 @@ pub fn parse_draft(json_str: &str) -> Result<Draft, String> {
 }
 
 fn parse_policy_row(val: &JsonValue, list_name: &str, idx: usize) -> Result<PolicyRow, String> {
-    let obj = val
-        .as_object()
-        .ok_or_else(|| format!("item at index {} in policy '{}' must be an object", idx, list_name))?;
+    let obj = val.as_object().ok_or_else(|| {
+        format!(
+            "item at index {} in policy '{}' must be an object",
+            idx, list_name
+        )
+    })?;
 
     let allowed = ["id", "argv", "cwd", "timeout"];
     for (k, _) in obj {
@@ -661,7 +724,8 @@ fn parse_policy_row(val: &JsonValue, list_name: &str, idx: usize) -> Result<Poli
             return Err(format!("item {} in 'argv' contains NUL byte", arg_idx));
         }
         if arg_idx == 0 {
-            if arg_str.contains('/') || arg_str.contains('\\') || arg_str == "." || arg_str == ".." {
+            if arg_str.contains('/') || arg_str.contains('\\') || arg_str == "." || arg_str == ".."
+            {
                 return Err(format!(
                     "argv[0] must be basename only (no '/', '\\', '.', '..'), got '{}'",
                     arg_str
@@ -836,7 +900,10 @@ pub fn validate_draft_authority(draft: &Draft, policy: &Policy) -> Result<(), St
     if draft.budgets.model_calls == 0 && policy.budgets.model_calls != 0 {
         return Err("draft model_calls (unlimited) exceeds policy limit".to_string());
     }
-    if draft.budgets.model_calls != 0 && policy.budgets.model_calls != 0 && draft.budgets.model_calls > policy.budgets.model_calls {
+    if draft.budgets.model_calls != 0
+        && policy.budgets.model_calls != 0
+        && draft.budgets.model_calls > policy.budgets.model_calls
+    {
         return Err(format!(
             "draft model_calls ({}) exceeds policy limit ({})",
             draft.budgets.model_calls, policy.budgets.model_calls
@@ -851,7 +918,10 @@ pub fn validate_draft_authority(draft: &Draft, policy: &Policy) -> Result<(), St
     if draft.budgets.seconds == 0 && policy.budgets.seconds != 0 {
         return Err("draft seconds (unlimited) exceeds policy limit".to_string());
     }
-    if draft.budgets.seconds != 0 && policy.budgets.seconds != 0 && draft.budgets.seconds > policy.budgets.seconds {
+    if draft.budgets.seconds != 0
+        && policy.budgets.seconds != 0
+        && draft.budgets.seconds > policy.budgets.seconds
+    {
         return Err(format!(
             "draft seconds ({}) exceeds policy limit ({})",
             draft.budgets.seconds, policy.budgets.seconds
@@ -889,7 +959,7 @@ pub fn validate_draft_authority(draft: &Draft, policy: &Policy) -> Result<(), St
                 return Err(format!(
                     "selected check '{}' not declared in policy checks",
                     ch_id
-                ))
+                ));
             }
         };
         validate_row_cwd(row, &all_declared_paths)?;
@@ -902,7 +972,7 @@ pub fn validate_draft_authority(draft: &Draft, policy: &Policy) -> Result<(), St
                 return Err(format!(
                     "selected command '{}' not declared in policy commands",
                     cmd_id
-                ))
+                ));
             }
         };
         validate_row_cwd(row, &all_declared_paths)?;

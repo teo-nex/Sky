@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded sequential replacements, validated in memory before one atomic write.
 //! No new permissions, process execution, check bypass or cross-file transaction.
-use crate::{json::JsonValue as J, patch_text::{self, ERR_INVALID_ARGUMENTS}};
+use crate::{
+    json::JsonValue as J,
+    patch_text::{self, ERR_INVALID_ARGUMENTS},
+};
 
 pub struct Batch<'a> {
     pub path: &'a str,
@@ -13,53 +16,108 @@ pub struct Batch<'a> {
 /// this feature. Keep it as an additional precondition, never as read authority.
 pub(crate) fn single_with_hash(args: &J) -> Result<(J, &str), &'static str> {
     let fields = args.as_object().ok_or(ERR_INVALID_ARGUMENTS)?;
-    let hash = args.get("sha256").and_then(J::as_str).ok_or(ERR_INVALID_ARGUMENTS)?;
+    let hash = args
+        .get("sha256")
+        .and_then(J::as_str)
+        .ok_or(ERR_INVALID_ARGUMENTS)?;
     if fields.iter().filter(|(key, _)| key == "sha256").count() != 1
         || hash.len() != 64
-        || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        || !matches!(args.get("action").and_then(J::as_str), Some("replace" | "delete"))
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || !matches!(
+            args.get("action").and_then(J::as_str),
+            Some("replace" | "delete")
+        )
     {
         return Err(ERR_INVALID_ARGUMENTS);
     }
-    Ok((J::Object(fields.iter().filter(|(key, _)| key != "sha256").cloned().collect()), hash))
+    Ok((
+        J::Object(
+            fields
+                .iter()
+                .filter(|(key, _)| key != "sha256")
+                .cloned()
+                .collect(),
+        ),
+        hash,
+    ))
 }
 
 fn exact(value: &J, keys: &[&str]) -> bool {
-    value.as_object().is_some_and(|fields| fields.len() == keys.len()
-        && fields.iter().all(|(key, _)| keys.contains(&key.as_str()))
-        && keys.iter().all(|key| fields.iter().filter(|(k, _)| k == key).count() == 1))
+    value.as_object().is_some_and(|fields| {
+        fields.len() == keys.len()
+            && fields.iter().all(|(key, _)| keys.contains(&key.as_str()))
+            && keys
+                .iter()
+                .all(|key| fields.iter().filter(|(k, _)| k == key).count() == 1)
+    })
 }
 
 pub fn parse(args: &J) -> Result<Batch<'_>, &'static str> {
     let mut keys = vec!["action", "path", "edits"];
-    if args.get("sha256").is_some() { keys.push("sha256"); }
+    if args.get("sha256").is_some() {
+        keys.push("sha256");
+    }
     // A batch carries the replacement text inside each entry. Older callers omit
     // the outer new field; the model-facing schema uses null for that case.
-    if args.get("new") == Some(&J::Null) { keys.push("new"); }
-    if !exact(args, &keys)
-        || args.get("action").and_then(J::as_str) != Some("batch_replace") {
+    if args.get("new") == Some(&J::Null) {
+        keys.push("new");
+    }
+    if !exact(args, &keys) || args.get("action").and_then(J::as_str) != Some("batch_replace") {
         return Err(ERR_INVALID_ARGUMENTS);
     }
-    let path = args.get("path").and_then(J::as_str).ok_or(ERR_INVALID_ARGUMENTS)?;
+    let path = args
+        .get("path")
+        .and_then(J::as_str)
+        .ok_or(ERR_INVALID_ARGUMENTS)?;
     if path.is_empty() {
         return Err(ERR_INVALID_ARGUMENTS);
     }
-    let hash = args.get("sha256").map(|value| {
-        value.as_str()
-            .filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-            .ok_or(ERR_INVALID_ARGUMENTS)
-    }).transpose()?;
-    let values = args.get("edits").and_then(J::as_array).ok_or(ERR_INVALID_ARGUMENTS)?;
-    if !(1..=32).contains(&values.len()) { return Err(ERR_INVALID_ARGUMENTS); }
+    let hash = args
+        .get("sha256")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|hash| {
+                    hash.len() == 64
+                        && hash
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
+                .ok_or(ERR_INVALID_ARGUMENTS)
+        })
+        .transpose()?;
+    let values = args
+        .get("edits")
+        .and_then(J::as_array)
+        .ok_or(ERR_INVALID_ARGUMENTS)?;
+    if !(1..=32).contains(&values.len()) {
+        return Err(ERR_INVALID_ARGUMENTS);
+    }
     let mut edits = Vec::new();
     for value in values {
-        if !exact(value, &["old", "new"]) { return Err(ERR_INVALID_ARGUMENTS); }
-        let old = value.get("old").and_then(J::as_str).ok_or(ERR_INVALID_ARGUMENTS)?;
-        let new = value.get("new").and_then(J::as_str).ok_or(ERR_INVALID_ARGUMENTS)?;
-        if old.is_empty() { return Err(ERR_INVALID_ARGUMENTS); }
+        if !exact(value, &["old", "new"]) {
+            return Err(ERR_INVALID_ARGUMENTS);
+        }
+        let old = value
+            .get("old")
+            .and_then(J::as_str)
+            .ok_or(ERR_INVALID_ARGUMENTS)?;
+        let new = value
+            .get("new")
+            .and_then(J::as_str)
+            .ok_or(ERR_INVALID_ARGUMENTS)?;
+        if old.is_empty() {
+            return Err(ERR_INVALID_ARGUMENTS);
+        }
         edits.push((old, new));
     }
-    Ok(Batch {path, sha256: hash, edits})
+    Ok(Batch {
+        path,
+        sha256: hash,
+        edits,
+    })
 }
 
 pub fn apply(bytes: &[u8], batch: &Batch<'_>) -> Result<Vec<u8>, String> {
@@ -77,7 +135,9 @@ const AMBIGUOUS: &str = "old matched more than once, including overlapping match
 const EMPTY: &str = "old is empty";
 
 fn failure_message(index: usize, reason: &str) -> String {
-    format!("Batch edit {index} rejected: {reason}. No bytes from this batch were written, including earlier staged edits; the original read/write receipt is still fresh. Correct this edit using an exact, nonempty, unique source substring at its sequential step, or use the whole-file write tool.")
+    format!(
+        "Batch edit {index} rejected: {reason}. No bytes from this batch were written, including earlier staged edits; the original read/write receipt is still fresh. Correct this edit using an exact, nonempty, unique source substring at its sequential step, or use the whole-file write tool."
+    )
 }
 
 /// Accept only a bounded diagnostic generated by this implementation, bound to
@@ -88,7 +148,9 @@ pub(crate) fn trusted_failure_message(args: &J, message: Option<&str>) -> Option
     for index in 1..=batch.edits.len() {
         for reason in [NOT_FOUND, AMBIGUOUS, EMPTY] {
             let expected = failure_message(index, reason);
-            if message == expected { return Some(expected); }
+            if message == expected {
+                return Some(expected);
+            }
         }
     }
     None
@@ -107,8 +169,10 @@ pub fn apply_detailed(bytes: &[u8], batch: &Batch<'_>) -> Result<Vec<u8>, ApplyF
                         _ => NOT_FOUND,
                     };
                     Some(failure_message(index + 1, reason))
-                } else { None };
-                return Err(ApplyFailure {code, message});
+                } else {
+                    None
+                };
+                return Err(ApplyFailure { code, message });
             }
         }
     }
@@ -119,26 +183,44 @@ pub(crate) fn advertise(schema: &mut J) {
     let J::Array(items) = schema else { return };
     for item in items {
         let J::Object(fields) = item else { continue };
-        let Some((_, J::Object(function))) = fields.iter_mut().find(|(key, _)| key == "function") else { continue };
-        if !function.iter().any(|(key, value)| key == "name" && value.as_str() == Some("code_change")) { continue; }
+        let Some((_, J::Object(function))) = fields.iter_mut().find(|(key, _)| key == "function")
+        else {
+            continue;
+        };
+        if !function
+            .iter()
+            .any(|(key, value)| key == "name" && value.as_str() == Some("code_change"))
+        {
+            continue;
+        }
         for (key, value) in function {
             if key == "description" {
                 if let J::String(text) = value {
                     text.push_str(" batch_replace: set new to null, omit old, and supply edits on one path. Each old must match once in order. All edits commit atomically.");
                 }
             } else if key == "parameters" {
-                let J::Object(parameters) = value else { continue };
+                let J::Object(parameters) = value else {
+                    continue;
+                };
                 for (key, value) in parameters {
-                    if key == "required" { *value = crate::json::parse(r#"["path","action","new"]"#).unwrap(); }
-                    if key != "properties" { continue; }
-                    let J::Object(properties) = value else { continue };
+                    if key == "required" {
+                        *value = crate::json::parse(r#"["path","action","new"]"#).unwrap();
+                    }
+                    if key != "properties" {
+                        continue;
+                    }
+                    let J::Object(properties) = value else {
+                        continue;
+                    };
                     for (key, value) in properties.iter_mut() {
                         if key == "new" {
                             *value = crate::json::parse(r#"{"type":["string","null"],"description":"For single actions use a string. To remove the matched text, pass an explicit empty string. Only batch_replace uses null here and supplies the replacements in edits."}"#).unwrap();
                         }
                         if key == "action" {
                             let J::Object(action) = value else { continue };
-                            if let Some((_, J::Array(values))) = action.iter_mut().find(|(k,_)| k == "enum") {
+                            if let Some((_, J::Array(values))) =
+                                action.iter_mut().find(|(k, _)| k == "enum")
+                            {
                                 values.push(J::String("batch_replace".into()));
                             }
                         }

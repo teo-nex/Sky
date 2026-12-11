@@ -18,10 +18,7 @@ pub(super) fn executable() -> &'static str {
 
 #[cfg(windows)]
 fn system32() -> Result<PathBuf, String> {
-    Ok(
-        PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
-            .join("System32"),
-    )
+    Ok(PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?).join("System32"))
 }
 
 #[cfg(windows)]
@@ -34,9 +31,7 @@ fn require_windows_acl_volume(path: &Path) -> Result<(), String> {
         Some(Component::Prefix(prefix)) => match prefix.kind() {
             Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => drive,
             _ => {
-                return Err(
-                    "Windows Sky requires a local drive path for its installation".into(),
-                );
+                return Err("Windows Sky requires a local drive path for its installation".into());
             }
         },
         _ => return Err("Windows Sky requires a local drive path for its installation".into()),
@@ -207,7 +202,10 @@ pub fn verify(prefix: &Path) -> Result<JsonValue, String> {
 
 pub fn installed_executable(base: &Path) -> Result<PathBuf, String> {
     verify(base)?;
-    Ok(base.canonicalize().map_err(|e| e.to_string())?.join(executable()))
+    Ok(base
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        .join(executable()))
 }
 
 fn logical_install_name(relative: &Path) -> Result<String, String> {
@@ -279,17 +277,25 @@ pub fn uninstall(prefix: &Path, opts: &Opts) -> Result<JsonValue, String> {
                 .strip_prefix("policies/")
                 .and_then(|s| s.strip_suffix(".json"))
                 .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-            let codex_record = name.strip_prefix("codex-registrations/")
+            let codex_record = name
+                .strip_prefix("codex-registrations/")
                 .and_then(|s| s.strip_suffix(".json"))
                 .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
             if kind.is_dir()
                 && (matches!(
                     name.as_str(),
-                    "runs" | "policies" | "auth" | "bin" | "runtime" | "integrations" | super::registration::RECORD_DIR
+                    "runs"
+                        | "policies"
+                        | "auth"
+                        | "bin"
+                        | "runtime"
+                        | "integrations"
+                        | super::registration::RECORD_DIR
                 ) || name.starts_with("runs/"))
             {
                 todo.push(path);
-            } else if (kind.is_file() && (allowed.contains(name.as_str()) || policy || codex_record))
+            } else if (kind.is_file()
+                && (allowed.contains(name.as_str()) || policy || codex_record))
                 || (name.starts_with("runs/") && !kind.is_dir())
             {
                 files.push(path);
@@ -329,10 +335,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("sky-rs-install-{label}-{}-{nanos}", std::process::id()));
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky-rs-install-{label}-{}-{nanos}",
+            std::process::id()
+        ));
         fs::create_dir(&root).unwrap();
         root
     }

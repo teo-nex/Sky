@@ -185,9 +185,7 @@ impl Plan {
                     }
                     let pin_root = Root::open(&abs_path)?;
                     pin_root.verify_visible_root()?;
-                    parents.push(ParentPin {
-                        root: pin_root,
-                    });
+                    parents.push(ParentPin { root: pin_root });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     // Non-change parent can be missing (e.g. selected absent file in absent dir)

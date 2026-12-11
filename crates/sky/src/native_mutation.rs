@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
+use std::ffi::CString;
 use std::ffi::c_char;
 use std::ffi::c_int;
-use std::ffi::CString;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -52,7 +52,10 @@ unsafe extern "C" {
 }
 
 #[cfg(target_os = "linux")]
-use crate::linux_posix::{openat, unlinkat, fchmod, renameatx_np, O_RDONLY, O_RDWR, O_NONBLOCK, O_CREAT, O_EXCL, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC, RENAME_SWAP2, RENAME_EXCL4};
+use crate::linux_posix::{
+    O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR,
+    RENAME_EXCL4, RENAME_SWAP2, fchmod, openat, renameatx_np, unlinkat,
+};
 
 const MAX_REPLACE_LIMIT: usize = 4_194_304;
 static REPLACE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -95,8 +98,8 @@ fn open_parent_dir(root: &Root, ancestors: &[&str]) -> Result<File, String> {
             None => root.fd.as_raw_fd(),
         };
 
-        let c_seg = CString::new(*seg)
-            .map_err(|_| format!("segment '{}' contains NUL byte", seg))?;
+        let c_seg =
+            CString::new(*seg).map_err(|_| format!("segment '{}' contains NUL byte", seg))?;
 
         let next_raw = unsafe {
             openat(
@@ -205,10 +208,7 @@ fn read_and_verify_backup(
         return Err("backup is not a regular file".to_string());
     }
     if meta_before.nlink() != 1 {
-        return Err(format!(
-            "backup nlink {} is not 1",
-            meta_before.nlink()
-        ));
+        return Err(format!("backup nlink {} is not 1", meta_before.nlink()));
     }
     if meta_before.dev() != expected_meta.dev || meta_before.ino() != expected_meta.ino {
         return Err(format!(
@@ -308,7 +308,11 @@ fn cleanup_staged_file(
         if meta.dev() != expected_dev || meta.ino() != expected_ino {
             return Err(format!(
                 "cleanup refused: identity conflict for recovery location '{}' (expected dev={}, ino={}; got dev={}, ino={})",
-                name, expected_dev, expected_ino, meta.dev(), meta.ino()
+                name,
+                expected_dev,
+                expected_ino,
+                meta.dev(),
+                meta.ino()
             ));
         }
 
@@ -391,8 +395,15 @@ impl Root {
         expected_mode: u32,
         bytes: &[u8],
     ) -> Result<FileSnapshot, MutationError> {
-        self.replace_bound(path, expected_sha256, bytes, None, Some(expected_mode), None)
-            .map(|published| published.snapshot)
+        self.replace_bound(
+            path,
+            expected_sha256,
+            bytes,
+            None,
+            Some(expected_mode),
+            None,
+        )
+        .map(|published| published.snapshot)
     }
 
     pub(crate) fn replace_captured(
@@ -413,9 +424,21 @@ impl Root {
         .map_err(MutationError::into_message)
     }
 
-    pub fn replace_with_metadata(&self, path: &str, expected: &FileSnapshot,
-        metadata: &SourceMetadata, bytes: &[u8]) -> Result<PublishedFile, MutationError> {
-        self.replace_bound(path, &expected.sha256, bytes, Some(expected), Some(expected.mode), Some(metadata))
+    pub fn replace_with_metadata(
+        &self,
+        path: &str,
+        expected: &FileSnapshot,
+        metadata: &SourceMetadata,
+        bytes: &[u8],
+    ) -> Result<PublishedFile, MutationError> {
+        self.replace_bound(
+            path,
+            &expected.sha256,
+            bytes,
+            Some(expected),
+            Some(expected.mode),
+            Some(metadata),
+        )
     }
 
     fn replace_bound(
@@ -432,7 +455,15 @@ impl Root {
         // byte-for-byte untouched, so all of these map to `NotExchanged`. The phase
         // is isolated in a closure returning plain `String` errors so the existing
         // validation and staging logic is preserved verbatim.
-        let prepared = self.prepare_replace(path, expected_sha256, bytes, expected_snapshot, expected_mode, expected_metadata)
+        let prepared = self
+            .prepare_replace(
+                path,
+                expected_sha256,
+                bytes,
+                expected_snapshot,
+                expected_mode,
+                expected_metadata,
+            )
             .map_err(MutationError::not_exchanged)?;
 
         let ReplacePrepared {
@@ -464,19 +495,38 @@ impl Root {
         };
         if swap_res != 0 {
             // The atomic swap did not happen, so the destination is still untouched.
-            let swap_err = format!("renameatx_np swap failed: {}", std::io::Error::last_os_error());
+            let swap_err = format!(
+                "renameatx_np swap failed: {}",
+                std::io::Error::last_os_error()
+            );
             let cleanup_res = cleanup_staged_file(&parent_file, &temp_name, new_dev, new_ino);
             return match cleanup_res {
                 Ok(()) => Err(MutationError::not_exchanged(swap_err)),
-                Err(clean_err) => Err(MutationError::not_exchanged(format!("{}; cleanup failed: {}", swap_err, clean_err))),
+                Err(clean_err) => Err(MutationError::not_exchanged(format!(
+                    "{}; cleanup failed: {}",
+                    swap_err, clean_err
+                ))),
             };
         }
 
         // ===== Post-exchange phase =====
         // From here the candidate bytes are already published at the destination.
         self.finish_replace(
-            path, expected_sha256, bytes, ancestors, &parent_file, &c_temp, &c_leaf,
-            &temp_name, &orig_meta, &xattrs, new_dev, new_ino, stage_mode, parent_dev, parent_ino,
+            path,
+            expected_sha256,
+            bytes,
+            ancestors,
+            &parent_file,
+            &c_temp,
+            &c_leaf,
+            &temp_name,
+            &orig_meta,
+            &xattrs,
+            new_dev,
+            new_ino,
+            stage_mode,
+            parent_dev,
+            parent_ino,
         )
     }
 
@@ -546,7 +596,10 @@ impl Root {
             return Err("target is not a regular file".to_string());
         }
         if orig_meta_raw.nlink() != 1 {
-            return Err(format!("target link count {} is not 1", orig_meta_raw.nlink()));
+            return Err(format!(
+                "target link count {} is not 1",
+                orig_meta_raw.nlink()
+            ));
         }
         if orig_meta_raw.dev() != current_snap.dev
             || orig_meta_raw.ino() != current_snap.inode
@@ -627,9 +680,14 @@ impl Root {
             xattrs.copy_to_stage(&temp_file)?;
             #[cfg(target_os = "macos")]
             if bsd_flags != 0 {
-                unsafe extern "C" { fn fchflags(fd: c_int, flags: u32) -> c_int; }
+                unsafe extern "C" {
+                    fn fchflags(fd: c_int, flags: u32) -> c_int;
+                }
                 if unsafe { fchflags(temp_file.as_raw_fd(), bsd_flags) } != 0
-                    || std::os::macos::fs::MetadataExt::st_flags(&temp_file.metadata().map_err(|e| e.to_string())?) != bsd_flags {
+                    || std::os::macos::fs::MetadataExt::st_flags(
+                        &temp_file.metadata().map_err(|e| e.to_string())?,
+                    ) != bsd_flags
+                {
                     return Err("Could not preserve BSD file flags".into());
                 }
             }
@@ -685,8 +743,8 @@ impl Root {
             };
         }
 
-        let c_leaf = CString::new(leaf_name)
-            .map_err(|_| "leaf name contains NUL byte".to_string())?;
+        let c_leaf =
+            CString::new(leaf_name).map_err(|_| "leaf name contains NUL byte".to_string())?;
 
         Ok(ReplacePrepared {
             xattrs,
@@ -758,9 +816,12 @@ impl Root {
                 return Err("parent directory changed identity after swap verification".to_string());
             }
 
-            parent_file
-                .sync_all()
-                .map_err(|e| format!("failed to sync parent directory before backup removal: {}", e))?;
+            parent_file.sync_all().map_err(|e| {
+                format!(
+                    "failed to sync parent directory before backup removal: {}",
+                    e
+                )
+            })?;
 
             let final_backup_file = open_hidden_descriptor(parent_file, temp_name)?;
             let final_backup_meta = final_backup_file
@@ -778,7 +839,8 @@ impl Root {
             }
 
             let metadata = self.read_source_metadata(path, &post_snap)?;
-            if SourceMetadata::read(&final_backup_file)? != *xattrs || !xattrs.matches_stage(&metadata)
+            if SourceMetadata::read(&final_backup_file)? != *xattrs
+                || !xattrs.matches_stage(&metadata)
             {
                 return Err("File extended attributes changed during swap".into());
             }
@@ -792,7 +854,10 @@ impl Root {
                 ));
             }
 
-            Ok(PublishedFile { snapshot: post_snap, metadata })
+            Ok(PublishedFile {
+                snapshot: post_snap,
+                metadata,
+            })
         })();
 
         match post_swap_closure {
@@ -808,16 +873,16 @@ impl Root {
                             && snap.dev == new_dev
                             && snap.inode == new_ino
                             && (snap.mode & 0o777) == stage_mode
-                            && self.read_source_metadata(path, &snap).is_ok_and(|actual| xattrs.matches_stage(&actual))
+                            && self
+                                .read_source_metadata(path, &snap)
+                                .is_ok_and(|actual| xattrs.matches_stage(&actual))
                     });
-                let backup_still_exact = read_and_verify_backup(
-                    parent_file,
-                    temp_name,
-                    expected_sha256,
-                    orig_meta,
-                )
-                .is_ok() && open_hidden_descriptor(parent_file, temp_name)
-                    .and_then(|backup| SourceMetadata::read(&backup)).is_ok_and(|actual| &actual == xattrs);
+                let backup_still_exact =
+                    read_and_verify_backup(parent_file, temp_name, expected_sha256, orig_meta)
+                        .is_ok()
+                        && open_hidden_descriptor(parent_file, temp_name)
+                            .and_then(|backup| SourceMetadata::read(&backup))
+                            .is_ok_and(|actual| &actual == xattrs);
                 let can_rollback = target_still_exact && backup_still_exact;
 
                 if can_rollback {
@@ -858,7 +923,9 @@ impl Root {
                                 && snap.dev == orig_meta.dev
                                 && snap.inode == orig_meta.ino
                                 && (snap.mode & 0o777) == (orig_meta.mode & 0o777)
-                                && self.read_source_metadata(path, &snap).is_ok_and(|actual| &actual == xattrs)
+                                && self
+                                    .read_source_metadata(path, &snap)
+                                    .is_ok_and(|actual| &actual == xattrs)
                         });
                     if !restored_exact {
                         return Err(MutationError::left_mutated(
@@ -893,24 +960,41 @@ impl Root {
 
     /// Rehearse deletion recovery on the same filesystem and in the same ACL inheritance
     /// context. The anonymous descriptor is discarded before touching the source file.
-    pub fn check_delete_restore(&self, path: &str, mode: u32,
-        metadata: &crate::source_metadata::SourceMetadata) -> Result<(), String> {
+    pub fn check_delete_restore(
+        &self,
+        path: &str,
+        mode: u32,
+        metadata: &crate::source_metadata::SourceMetadata,
+    ) -> Result<(), String> {
         use rustix::fs::{AtFlags, Mode, OFlags, openat, unlinkat};
         validate_path_syntax(path, true)?;
-        if mode > 0o777 || mode & 0o400 == 0 { return Err("File mode prevents verified restoration".into()); }
+        if mode > 0o777 || mode & 0o400 == 0 {
+            return Err("File mode prevents verified restoration".into());
+        }
         self.verify_visible_root()?;
         let parts: Vec<_> = path.split('/').collect();
-        let parent = open_parent_dir(self, &parts[..parts.len()-1])?;
+        let parent = open_parent_dir(self, &parts[..parts.len() - 1])?;
         let count = REPLACE_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let name = format!(".sky_restore_check_{}_{}", std::process::id(), count);
-        let fd = openat(&parent, name.as_str(), OFlags::CREATE | OFlags::EXCL | OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW, Mode::RUSR | Mode::WUSR)
-            .map_err(|e| format!("Cannot stage deletion recovery check: {e}"))?;
+        let fd = openat(
+            &parent,
+            name.as_str(),
+            OFlags::CREATE | OFlags::EXCL | OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|e| format!("Cannot stage deletion recovery check: {e}"))?;
         let file = File::from(fd);
         let own = file.metadata().map_err(|e| e.to_string())?;
-        let visible = open_hidden_descriptor(&parent, &name)?.metadata().map_err(|e| e.to_string())?;
-        if own.dev() != visible.dev() || own.ino() != visible.ino() { return Err("Recovery probe identity changed".into()); }
-        unlinkat(&parent, name.as_str(), AtFlags::empty()).map_err(|e| format!("Cannot discard recovery probe: {e}"))?;
-        rustix::fs::fchmod(&file, Mode::from_bits_truncate(mode as _)).map_err(|e| e.to_string())?;
+        let visible = open_hidden_descriptor(&parent, &name)?
+            .metadata()
+            .map_err(|e| e.to_string())?;
+        if own.dev() != visible.dev() || own.ino() != visible.ino() {
+            return Err("Recovery probe identity changed".into());
+        }
+        unlinkat(&parent, name.as_str(), AtFlags::empty())
+            .map_err(|e| format!("Cannot discard recovery probe: {e}"))?;
+        rustix::fs::fchmod(&file, Mode::from_bits_truncate(mode as _))
+            .map_err(|e| e.to_string())?;
         metadata.copy_to_stage(&file)?;
         if file.metadata().map_err(|e| e.to_string())?.mode() & 0o7777 != mode {
             return Err("Restored file would have a different mode".into());
@@ -943,13 +1027,29 @@ impl Root {
         path: &str,
         expected: &FileSnapshot,
     ) -> Result<(), String> {
-        self.remove_bound(path, &expected.sha256, Some(expected), Some(expected.mode & 0o777), None)
-            .map_err(MutationError::into_message)
+        self.remove_bound(
+            path,
+            &expected.sha256,
+            Some(expected),
+            Some(expected.mode & 0o777),
+            None,
+        )
+        .map_err(MutationError::into_message)
     }
 
-    pub fn remove_with_metadata(&self, path: &str, expected: &FileSnapshot,
-        metadata: &crate::source_metadata::SourceMetadata) -> Result<(), MutationError> {
-        self.remove_bound(path, &expected.sha256, Some(expected), Some(expected.mode), Some(metadata))
+    pub fn remove_with_metadata(
+        &self,
+        path: &str,
+        expected: &FileSnapshot,
+        metadata: &crate::source_metadata::SourceMetadata,
+    ) -> Result<(), MutationError> {
+        self.remove_bound(
+            path,
+            &expected.sha256,
+            Some(expected),
+            Some(expected.mode),
+            Some(metadata),
+        )
     }
 
     fn remove_bound(
@@ -986,7 +1086,9 @@ impl Root {
             let current = crate::source_metadata::SourceMetadata::read(&orig_file)
                 .map_err(MutationError::not_exchanged)?;
             if &current != expected {
-                return Err(MutationError::not_exchanged("Source metadata changed before deletion".into()));
+                return Err(MutationError::not_exchanged(
+                    "Source metadata changed before deletion".into(),
+                ));
             }
         }
         let cap_res = unsafe {
@@ -1008,8 +1110,18 @@ impl Root {
 
         // ===== Post-capture phase =====
         self.finish_remove(
-            path, expected_sha256, ancestors, &parent_file, &c_leaf, &c_capture,
-            &capture_name, &orig_meta, orig_file, expected_metadata, parent_dev, parent_ino,
+            path,
+            expected_sha256,
+            ancestors,
+            &parent_file,
+            &c_leaf,
+            &c_capture,
+            &capture_name,
+            &orig_meta,
+            orig_file,
+            expected_metadata,
+            parent_dev,
+            parent_ino,
         )
     }
 
@@ -1076,7 +1188,10 @@ impl Root {
             return Err("target is not a regular file".to_string());
         }
         if orig_meta_raw.nlink() != 1 {
-            return Err(format!("target link count {} is not 1", orig_meta_raw.nlink()));
+            return Err(format!(
+                "target link count {} is not 1",
+                orig_meta_raw.nlink()
+            ));
         }
         if orig_meta_raw.dev() != current_snap.dev
             || orig_meta_raw.ino() != current_snap.inode
@@ -1109,8 +1224,8 @@ impl Root {
         let count = REPLACE_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let capture_name = format!(".sky_remove_tmp_{}_{}_{}", pid, ts, count);
 
-        let c_leaf = CString::new(leaf_name)
-            .map_err(|_| "leaf name contains NUL byte".to_string())?;
+        let c_leaf =
+            CString::new(leaf_name).map_err(|_| "leaf name contains NUL byte".to_string())?;
         let c_capture = CString::new(capture_name.as_bytes())
             .map_err(|_| "capture name contains NUL byte".to_string())?;
 
@@ -1163,13 +1278,18 @@ impl Root {
                 .metadata()
                 .map_err(|e| format!("failed to stat rechecked parent after capture: {}", e))?;
             if post_pmeta.dev() != parent_dev || post_pmeta.ino() != parent_ino {
-                return Err("parent directory changed identity after capture verification".to_string());
+                return Err(
+                    "parent directory changed identity after capture verification".to_string(),
+                );
             }
 
             // Sync parent directory while captured backup retained
-            parent_file
-                .sync_all()
-                .map_err(|e| format!("failed to sync parent directory before backup removal: {}", e))?;
+            parent_file.sync_all().map_err(|e| {
+                format!(
+                    "failed to sync parent directory before backup removal: {}",
+                    e
+                )
+            })?;
 
             // Final identity gate immediately before unlink: reopen VISIBLE capture name via same parent
             let final_backup_file = open_hidden_descriptor(parent_file, capture_name)?;
@@ -1347,7 +1467,9 @@ mod tests {
         // 6. Up to 4MiB file
         let full_4mb = vec![0x5a; MAX_REPLACE_LIMIT];
         let full_sha = sha256::hex(&full_4mb);
-        let snap_4mb = root.replace("sub/empty.bin", &back_to_empty.sha256, &full_4mb).unwrap();
+        let snap_4mb = root
+            .replace("sub/empty.bin", &back_to_empty.sha256, &full_4mb)
+            .unwrap();
         assert_eq!(snap_4mb.sha256, full_sha);
         assert_eq!(snap_4mb.bytes.len(), MAX_REPLACE_LIMIT);
 
@@ -1390,11 +1512,24 @@ mod tests {
 
         // 4. Over 4MiB bytes denied
         let over_limit = vec![0u8; MAX_REPLACE_LIMIT + 1];
-        assert!(root.replace("orig.txt", &link_snap.sha256, &over_limit).is_err());
+        assert!(
+            root.replace("orig.txt", &link_snap.sha256, &over_limit)
+                .is_err()
+        );
 
         // 5. Invalid expected_sha256 syntax
-        assert!(root.replace("orig.txt", "not-a-valid-hash", b"new").is_err());
-        assert!(root.replace("orig.txt", "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855", b"new").is_err());
+        assert!(
+            root.replace("orig.txt", "not-a-valid-hash", b"new")
+                .is_err()
+        );
+        assert!(
+            root.replace(
+                "orig.txt",
+                "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+                b"new"
+            )
+            .is_err()
+        );
 
         let _ = fs::remove_dir_all(&canonical_root);
     }
@@ -1491,7 +1626,10 @@ mod tests {
         let stale = root.replace_with_mode("file.txt", &snap.sha256, 0o644, b"changed");
         assert!(stale.is_err());
         assert_eq!(fs::read(&path).unwrap(), b"original");
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o777);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o777
+        );
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         let replaced = root
@@ -1501,10 +1639,16 @@ mod tests {
         assert_eq!(replaced.mode, 0o644);
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(root.remove_with_mode("file.txt", &replaced.sha256, 0o644).is_err());
+        assert!(
+            root.remove_with_mode("file.txt", &replaced.sha256, 0o644)
+                .is_err()
+        );
         assert!(path.exists());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(root.remove_with_mode("file.txt", &replaced.sha256, 0o644).is_ok());
+        assert!(
+            root.remove_with_mode("file.txt", &replaced.sha256, 0o644)
+                .is_ok()
+        );
         assert!(!path.exists());
 
         let _ = fs::remove_dir_all(&canonical_root);
@@ -1535,24 +1679,34 @@ mod tests {
         let zeros = "0".repeat(64);
 
         // Missing target.
-        let err = root.replace_with_mode("missing.txt", &zeros, 0o644, b"x").unwrap_err();
+        let err = root
+            .replace_with_mode("missing.txt", &zeros, 0o644, b"x")
+            .unwrap_err();
         assert_eq!(err.progress, MutationProgress::NotExchanged);
         assert!(!err.is_left_mutated());
         assert_eq!(err.recovery, None);
 
         // Content-hash mismatch (stale expectation).
-        let err = root.replace_with_mode("file.txt", &zeros, 0o644, b"x").unwrap_err();
+        let err = root
+            .replace_with_mode("file.txt", &zeros, 0o644, b"x")
+            .unwrap_err();
         assert_eq!(err.progress, MutationProgress::NotExchanged);
         assert_eq!(err.recovery, None);
 
         // Mode mismatch is also a pre-exchange fence.
-        let err = root.replace_with_mode("file.txt", &snap.sha256, 0o600, b"x").unwrap_err();
+        let err = root
+            .replace_with_mode("file.txt", &snap.sha256, 0o600, b"x")
+            .unwrap_err();
         assert_eq!(err.progress, MutationProgress::NotExchanged);
 
         // remove_with_mode pre-capture failures classify the same way.
-        let err = root.remove_with_mode("file.txt", &zeros, 0o644).unwrap_err();
+        let err = root
+            .remove_with_mode("file.txt", &zeros, 0o644)
+            .unwrap_err();
         assert_eq!(err.progress, MutationProgress::NotExchanged);
-        let err = root.remove_with_mode("file.txt", &snap.sha256, 0o600).unwrap_err();
+        let err = root
+            .remove_with_mode("file.txt", &snap.sha256, 0o600)
+            .unwrap_err();
         assert_eq!(err.progress, MutationProgress::NotExchanged);
 
         // Nothing was mutated: the destination keeps its original bytes and mode.
@@ -1575,8 +1729,8 @@ mod tests {
     #[test]
     fn post_exchange_corruption_is_never_adopted_silently() {
         use std::os::unix::fs::PermissionsExt;
-        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
         for _ in 0..40 {
             let (dir, root) = test_root("postexchange");
@@ -1603,20 +1757,29 @@ mod tests {
                     // A clean success must really be clean: candidate bytes, correct mode.
                     assert_eq!(snap_out.bytes, b"candidate");
                     assert_eq!(fs::read(&path).unwrap(), b"candidate");
-                    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+                    assert_eq!(
+                        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                        0o644
+                    );
                 }
                 Err(err) => {
                     // Any failure is classified. If the destination is corrupted it must
                     // be `LeftMutated` and reference a recovery location; if the primitive
                     // reversed verifiably the destination is original again.
                     if err.is_left_mutated() {
-                        assert!(err.recovery.is_some(), "left-mutated must reference recovery temp");
+                        assert!(
+                            err.recovery.is_some(),
+                            "left-mutated must reference recovery temp"
+                        );
                     }
                     // In all error cases the destination is never silently half-written:
                     // it is either original, or the error is `LeftMutated` (fail closed).
                     if !err.is_left_mutated() {
                         assert_eq!(fs::read(&path).unwrap(), b"original");
-                        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+                        assert_eq!(
+                            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                            0o644
+                        );
                     }
                 }
             }
@@ -1665,7 +1828,10 @@ impl Root {
         };
         if raw_fd < 0 {
             let err = std::io::Error::last_os_error();
-            return Err(format!("failed to open root directory description: {}", err));
+            return Err(format!(
+                "failed to open root directory description: {}",
+                err
+            ));
         }
 
         let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
@@ -1680,7 +1846,10 @@ impl Root {
         if meta.dev() != self.dev || meta.ino() != self.inode {
             return Err(format!(
                 "directory identity drift: expected dev={}, ino={}; got dev={}, ino={}",
-                self.dev, self.inode, meta.dev(), meta.ino()
+                self.dev,
+                self.inode,
+                meta.dev(),
+                meta.ino()
             ));
         }
 
@@ -1704,11 +1873,13 @@ impl Root {
         if meta_after.dev() != self.dev || meta_after.ino() != self.inode {
             return Err(format!(
                 "directory identity drift after lock: expected dev={}, ino={}; got dev={}, ino={}",
-                self.dev, self.inode, meta_after.dev(), meta_after.ino()
+                self.dev,
+                self.inode,
+                meta_after.dev(),
+                meta_after.ino()
             ));
         }
 
         Ok(lock)
     }
 }
-

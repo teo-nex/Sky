@@ -4,20 +4,37 @@
 use crate::json::JsonValue as J;
 
 fn field<'a>(value: &'a mut J, key: &str) -> Option<&'a mut J> {
-    let J::Object(fields) = value else { return None };
-    fields.iter_mut().find(|(name, _)| name == key).map(|(_, value)| value)
+    let J::Object(fields) = value else {
+        return None;
+    };
+    fields
+        .iter_mut()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value)
 }
 
 fn outward(name: &str) -> &str {
-    match name { "code_read" => "read", "code_change" => "edit", "code_write" => "write", other => other }
+    match name {
+        "code_read" => "read",
+        "code_change" => "edit",
+        "code_write" => "write",
+        other => other,
+    }
 }
 
 fn inward(name: &str) -> &str {
-    match name { "read" => "code_read", "edit" => "code_change", "write" => "code_write", other => other }
+    match name {
+        "read" => "code_read",
+        "edit" => "code_change",
+        "write" => "code_write",
+        other => other,
+    }
 }
 
 fn trusted_description(text: &str) -> String {
-    text.replace("code_read", "read").replace("code_change", "edit").replace("code_write", "write")
+    text.replace("code_read", "read")
+        .replace("code_change", "edit")
+        .replace("code_write", "write")
 }
 
 fn rename_function(function: &mut J) {
@@ -74,8 +91,15 @@ pub(crate) fn rename_messages(view: &mut J) {
 // study adapter expands explicit completion before budget/authority dispatch.
 pub(crate) fn restore(turn: &mut crate::stream_turn::Turn, schema: &J) -> Result<(), &'static str> {
     let schema = schema.as_array().ok_or("INVALID_TURN")?;
-    if !turn.tool_calls.iter().all(|call| schema.iter().any(|entry|
-        entry.get("function").and_then(|f| f.get("name")).and_then(J::as_str) == Some(call.name.as_str()))) {
+    if !turn.tool_calls.iter().all(|call| {
+        schema.iter().any(|entry| {
+            entry
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(J::as_str)
+                == Some(call.name.as_str())
+        })
+    }) {
         return Err("INVALID_TURN");
     }
     #[cfg(feature = "study-fused-verify")]
@@ -97,7 +121,10 @@ pub(crate) fn restore(turn: &mut crate::stream_turn::Turn, schema: &J) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{json, stream_turn::{ToolCall, Turn}};
+    use crate::{
+        json,
+        stream_turn::{ToolCall, Turn},
+    };
 
     #[test]
     fn schema_changes_only_names_and_trusted_descriptions() {
@@ -113,7 +140,14 @@ mod tests {
             crate::fused_verify::advertise(field(&mut items[0], "function").unwrap());
         }
         assert_eq!(tools(&original), expected);
-        assert_eq!(original.as_array().unwrap()[0].get("function").unwrap().get("name").and_then(J::as_str), Some("code_change"));
+        assert_eq!(
+            original.as_array().unwrap()[0]
+                .get("function")
+                .unwrap()
+                .get("name")
+                .and_then(J::as_str),
+            Some("code_change")
+        );
     }
 
     #[test]
@@ -122,42 +156,68 @@ mod tests {
         let view = messages(&original);
         let a = original.as_array().unwrap();
         let b = view.as_array().unwrap();
-        assert_eq!(b[0].get("content").and_then(J::as_str), Some("Use read then edit"));
+        assert_eq!(
+            b[0].get("content").and_then(J::as_str),
+            Some("Use read then edit")
+        );
         assert_eq!(a[1], b[1]);
         assert_eq!(a[3], b[3]);
         assert_eq!(a[2].get("content"), b[2].get("content"));
         let old = &a[2].get("tool_calls").unwrap().as_array().unwrap()[0];
         let new = &b[2].get("tool_calls").unwrap().as_array().unwrap()[0];
         assert_eq!(old.get("id"), new.get("id"));
-        assert_eq!(old.get("function").unwrap().get("arguments"), new.get("function").unwrap().get("arguments"));
-        assert_eq!(new.get("function").unwrap().get("name").and_then(J::as_str), Some("edit"));
+        assert_eq!(
+            old.get("function").unwrap().get("arguments"),
+            new.get("function").unwrap().get("arguments")
+        );
+        assert_eq!(
+            new.get("function").unwrap().get("name").and_then(J::as_str),
+            Some("edit")
+        );
     }
 
     fn turn(names: &[&str]) -> Turn {
-        Turn { reasoning_content: None, content: String::new(), finish_reason: "tool_calls".into(), usage: None,
-            tool_calls: names.iter().enumerate().map(|(index,name)| ToolCall {
-                index:index as u64,id:format!("call-{index}"),name:name.to_string(),
-                arguments:json::parse(r#"{"path":"a","new":"literal\\n"}"#).unwrap(),
-            }).collect() }
+        Turn {
+            reasoning_content: None,
+            content: String::new(),
+            finish_reason: "tool_calls".into(),
+            usage: None,
+            tool_calls: names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| ToolCall {
+                    index: index as u64,
+                    id: format!("call-{index}"),
+                    name: name.to_string(),
+                    arguments: json::parse(r#"{"path":"a","new":"literal\\n"}"#).unwrap(),
+                })
+                .collect(),
+        }
     }
 
     #[test]
     fn incoming_names_restore_without_changing_arguments() {
         let schema = json::parse(r#"[{"function":{"name":"read"}},{"function":{"name":"edit"}},{"function":{"name":"write"}},{"function":{"name":"code_verify"}}]"#).unwrap();
-        let mut actual = turn(&["read","edit","write","code_verify"]);
-        let expected = turn(&["code_read","code_change","code_write","code_verify"]);
-        restore(&mut actual,&schema).unwrap();
-        assert_eq!(actual,expected);
+        let mut actual = turn(&["read", "edit", "write", "code_verify"]);
+        let expected = turn(&["code_read", "code_change", "code_write", "code_verify"]);
+        restore(&mut actual, &schema).unwrap();
+        assert_eq!(actual, expected);
     }
 
     #[test]
     fn unadvertised_originals_and_mixed_batches_are_rejected_atomically() {
-        let schema = json::parse(r#"[{"function":{"name":"read"}},{"function":{"name":"edit"}}]"#).unwrap();
-        for names in [&["code_read"][..], &["read","code_change"], &["read","code_browser"], &["read","unknown"]] {
+        let schema =
+            json::parse(r#"[{"function":{"name":"read"}},{"function":{"name":"edit"}}]"#).unwrap();
+        for names in [
+            &["code_read"][..],
+            &["read", "code_change"],
+            &["read", "code_browser"],
+            &["read", "unknown"],
+        ] {
             let mut actual = turn(names);
             let before = actual.clone();
-            assert_eq!(restore(&mut actual,&schema), Err("INVALID_TURN"));
-            assert_eq!(actual,before);
+            assert_eq!(restore(&mut actual, &schema), Err("INVALID_TURN"));
+            assert_eq!(actual, before);
         }
     }
 
@@ -165,24 +225,63 @@ mod tests {
     #[test]
     fn actual_wire_edit_schema_preserves_receipts_and_expands_atomic_completion() {
         let schema = tools(&crate::one_turn::tool_schema());
-        let edit = schema.as_array().unwrap().iter().filter_map(|t| t.get("function"))
-            .find(|f| f.get("name").and_then(J::as_str) == Some("edit")).unwrap();
+        let edit = schema
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("function"))
+            .find(|f| f.get("name").and_then(J::as_str) == Some("edit"))
+            .unwrap();
         let description = edit.get("description").and_then(J::as_str).unwrap();
         assert!(description.contains("current write_verified receipt"));
         assert!(description.contains("batch_replace"));
         let properties = edit.get("parameters").unwrap().get("properties").unwrap();
-        let required = edit.get("parameters").unwrap().get("required").unwrap().as_array().unwrap();
+        let required = edit
+            .get("parameters")
+            .unwrap()
+            .get("required")
+            .unwrap()
+            .as_array()
+            .unwrap();
         assert!(required.iter().any(|key| key.as_str() == Some("new")));
-        assert_eq!(properties.get("new").unwrap().get("type"), Some(&json::parse(r#"["string","null"]"#).unwrap()));
+        assert_eq!(
+            properties.get("new").unwrap().get("type"),
+            Some(&json::parse(r#"["string","null"]"#).unwrap())
+        );
         assert!(properties.get("edits").is_some());
         assert!(properties.get("sha256").is_none());
-        let complete = properties.get("complete").unwrap().get("description").unwrap().as_str().unwrap();
+        let complete = properties
+            .get("complete")
+            .unwrap()
+            .get("description")
+            .unwrap()
+            .as_str()
+            .unwrap();
         assert!(complete.contains("every call and check succeeds"));
         assert!(!description.contains("complete:true"));
-        let write = schema.as_array().unwrap().iter().filter_map(|t| t.get("function"))
-            .find(|f| f.get("name").and_then(J::as_str) == Some("write")).unwrap();
-        assert!(!write.get("description").unwrap().as_str().unwrap().contains("consume the read freshness"));
-        assert!(write.get("description").unwrap().as_str().unwrap().contains("Empty content cannot erase an existing nonempty file"));
+        let write = schema
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("function"))
+            .find(|f| f.get("name").and_then(J::as_str) == Some("write"))
+            .unwrap();
+        assert!(
+            !write
+                .get("description")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains("consume the read freshness")
+        );
+        assert!(
+            write
+                .get("description")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains("Empty content cannot erase an existing nonempty file")
+        );
         let mut actual = turn(&["edit"]);
         actual.tool_calls[0].arguments = json::parse(
             r#"{"action":"batch_replace","path":"a","edits":[{"old":"A","new":"B"}],"complete":true}"#).unwrap();
@@ -192,21 +291,37 @@ mod tests {
         assert!(actual.tool_calls[0].arguments.get("complete").is_none());
         crate::atomic_edits::parse(&actual.tool_calls[0].arguments).unwrap();
         assert_eq!(actual.tool_calls[1].name, "code_verify");
-        assert_eq!(actual.tool_calls[1].arguments.get("complete"), Some(&J::Bool(true)));
+        assert_eq!(
+            actual.tool_calls[1].arguments.get("complete"),
+            Some(&J::Bool(true))
+        );
         // The expanded mutation is not itself a successful completion. The
         // unchanged completion gate must still receive every selected receipt.
         let mut outcome = crate::one_turn::Outcome {
             rejected_tool_turn: None,
-            reasoning_content: None, content: None, finish_reason: Some("tool_calls".into()),
-            usage: None, error: None, tool_calls: actual.tool_calls.clone(),
+            reasoning_content: None,
+            content: None,
+            finish_reason: Some("tool_calls".into()),
+            usage: None,
+            error: None,
+            tool_calls: actual.tool_calls.clone(),
             tool_results: vec![json::parse(r#"{"ok":true}"#).unwrap(), J::Null],
         };
         let id = &actual.tool_calls[1].id;
         for passed in [false, true] {
             outcome.tool_results[1] = json::parse(&format!(
-                r#"{{"id":"{}","ok":true,"checks":[{{"id":"qa","passed":{}}}]}}"#, id, passed)).unwrap();
-            assert_eq!(crate::model_completion::verified(&outcome, &["qa".into()]), passed);
-            assert!(!crate::model_completion::verified(&outcome, &["other".into()]));
+                r#"{{"id":"{}","ok":true,"checks":[{{"id":"qa","passed":{}}}]}}"#,
+                id, passed
+            ))
+            .unwrap();
+            assert_eq!(
+                crate::model_completion::verified(&outcome, &["qa".into()]),
+                passed
+            );
+            assert!(!crate::model_completion::verified(
+                &outcome,
+                &["other".into()]
+            ));
         }
     }
 }

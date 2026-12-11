@@ -35,8 +35,10 @@ pub fn validate_binding(
     }
 
     let turns_valid = (limits.max_turns == 0) || (1..=40).contains(&limits.max_turns);
-    let tools_valid = (limits.max_tool_calls == usize::MAX) || (1..=128).contains(&limits.max_tool_calls);
-    let context_valid = (1..=crate::sealed::MAX_CONTEXT_BUDGET as usize).contains(&limits.max_context_bytes);
+    let tools_valid =
+        (limits.max_tool_calls == usize::MAX) || (1..=128).contains(&limits.max_tool_calls);
+    let context_valid =
+        (1..=crate::sealed::MAX_CONTEXT_BUDGET as usize).contains(&limits.max_context_bytes);
 
     if !turns_valid || !tools_valid || !context_valid {
         return Err(RESUME_BINDING_ERROR);
@@ -301,8 +303,8 @@ impl WorkspaceLedger {
 
         combined.sort();
 
-        let root = crate::native_fs::Root::open(prepared.workspace())
-            .map_err(|_| RESUME_BINDING_ERROR)?;
+        let root =
+            crate::native_fs::Root::open(prepared.workspace()).map_err(|_| RESUME_BINDING_ERROR)?;
 
         let revision = checks::workspace_revision(prepared).map_err(|_| RESUME_BINDING_ERROR)?;
 
@@ -588,7 +590,13 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
         self,
         nonce: [u8; 32],
         cancel: &AtomicBool,
-    ) -> Result<(&'s mut Session<'a, 'supervisor, 'roots>, &'h crate::json::JsonValue), &'static str> {
+    ) -> Result<
+        (
+            &'s mut Session<'a, 'supervisor, 'roots>,
+            &'h crate::json::JsonValue,
+        ),
+        &'static str,
+    > {
         let session = self.session;
 
         if cancel.load(Ordering::SeqCst) || session._nonce != nonce {
@@ -640,7 +648,6 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
     }
 }
 
-
 impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots> {
     pub fn run_turn(
         self,
@@ -648,7 +655,13 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
         client: &crate::model_client::Client,
         deadline: impl Into<Deadline>,
         cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<(&'s mut Session<'a, 'supervisor, 'roots>, crate::one_turn::Outcome), &'static str> {
+    ) -> Result<
+        (
+            &'s mut Session<'a, 'supervisor, 'roots>,
+            crate::one_turn::Outcome,
+        ),
+        &'static str,
+    > {
         self.execute_turn(nonce, client, deadline.into(), cancel, true)
     }
 
@@ -659,7 +672,13 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
         client: &crate::model_client::Client,
         deadline: impl Into<Deadline>,
         cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<(&'s mut Session<'a, 'supervisor, 'roots>, crate::one_turn::Outcome), &'static str> {
+    ) -> Result<
+        (
+            &'s mut Session<'a, 'supervisor, 'roots>,
+            crate::one_turn::Outcome,
+        ),
+        &'static str,
+    > {
         self.execute_turn(nonce, client, deadline.into(), cancel, false)
     }
 
@@ -670,7 +689,13 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
         deadline: Deadline,
         cancel: &std::sync::atomic::AtomicBool,
         close_on_tool_error: bool,
-    ) -> Result<(&'s mut Session<'a, 'supervisor, 'roots>, crate::one_turn::Outcome), &'static str> {
+    ) -> Result<
+        (
+            &'s mut Session<'a, 'supervisor, 'roots>,
+            crate::one_turn::Outcome,
+        ),
+        &'static str,
+    > {
         let (session, history) = self.admit(nonce, cancel)?;
 
         let remaining = match session.remaining() {
@@ -682,7 +707,9 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
         };
 
         let now = std::time::Instant::now();
-        let effective_deadline = deadline.min(session.effective_deadline).min(session.tools.deadline());
+        let effective_deadline = deadline
+            .min(session.effective_deadline)
+            .min(session.tools.deadline());
 
         if cancel.load(std::sync::atomic::Ordering::SeqCst) || now >= effective_deadline {
             session.closed = true;
@@ -700,11 +727,16 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
             remaining.max_tool_calls,
         );
 
-        let tool_error = close_on_tool_error && outcome.tool_results.iter()
-            .any(|result| result.get("ok").and_then(crate::json::JsonValue::as_bool) != Some(true));
-        if outcome.error.is_some() || cancel.load(Ordering::SeqCst)
-            || std::time::Instant::now() >= effective_deadline || session.tools.is_terminal()
-            || outcome.finish_reason.as_deref() != Some("tool_calls") || tool_error
+        let tool_error = close_on_tool_error
+            && outcome.tool_results.iter().any(|result| {
+                result.get("ok").and_then(crate::json::JsonValue::as_bool) != Some(true)
+            });
+        if outcome.error.is_some()
+            || cancel.load(Ordering::SeqCst)
+            || std::time::Instant::now() >= effective_deadline
+            || session.tools.is_terminal()
+            || outcome.finish_reason.as_deref() != Some("tool_calls")
+            || tool_error
         {
             session.closed = true;
         }

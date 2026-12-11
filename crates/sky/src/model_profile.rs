@@ -88,7 +88,8 @@ pub fn parse(text: &str) -> Result<crate::model_client::Config, &'static str> {
     if api_key_env.is_empty() || api_key_env.len() > 64 {
         return Err(INVALID_PROFILE);
     }
-    if !(1..=crate::model_client::MAX_OUTPUT_TOKENS_CEILING).contains(&u64::from(max_output_tokens)) {
+    if !(1..=crate::model_client::MAX_OUTPUT_TOKENS_CEILING).contains(&u64::from(max_output_tokens))
+    {
         return Err(INVALID_PROFILE);
     }
 
@@ -120,9 +121,18 @@ pub fn parse(text: &str) -> Result<crate::model_client::Config, &'static str> {
     }
 
     let config_json = crate::json::stringify(&crate::json::JsonValue::Object(vec![
-        ("base_url".to_string(), crate::json::JsonValue::String(base_url.to_string())),
-        ("model".to_string(), crate::json::JsonValue::String(id.to_string())),
-        ("api_key_env".to_string(), crate::json::JsonValue::String(api_key_env.to_string())),
+        (
+            "base_url".to_string(),
+            crate::json::JsonValue::String(base_url.to_string()),
+        ),
+        (
+            "model".to_string(),
+            crate::json::JsonValue::String(id.to_string()),
+        ),
+        (
+            "api_key_env".to_string(),
+            crate::json::JsonValue::String(api_key_env.to_string()),
+        ),
         (
             "max_output_tokens".to_string(),
             crate::json::JsonValue::Number(max_output_tokens.to_string()),
@@ -141,7 +151,9 @@ mod profile_ceiling_tests {
     #[test]
     fn catalog_and_worker_accept_the_same_output_budget() {
         for (limit, expected) in [(0, false), (12001, true), (64000, true), (64001, false)] {
-            let profile = format!(r#"{{"id":"example","base_url":"http://127.0.0.1:6789/v1","api_key_env":"TEST_KEY","max_output_tokens":{limit},"allowed_reasoning":["high"],"default_reasoning":"high"}}"#);
+            let profile = format!(
+                r#"{{"id":"example","base_url":"http://127.0.0.1:6789/v1","api_key_env":"TEST_KEY","max_output_tokens":{limit},"allowed_reasoning":["high"],"default_reasoning":"high"}}"#
+            );
             assert_eq!(super::parse(&profile).is_ok(), expected, "limit {limit}");
         }
     }

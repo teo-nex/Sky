@@ -2,7 +2,23 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use super::*;
+use super::attach::{
+    CANCELLED, NATIVE_ATTACH_BOUNDS, NativeAttachRequest, UNSUPPORTED_PLATFORM, check_boot_uuid,
+    check_capture_bounds,
+};
+use super::capture::collect_child;
+use super::cleanup::{
+    INVALID_NATIVE_SCOPE, NativeCleanupCapture, NativeOwnedAttachCapture,
+    check_cleanup_capture_base, native_owned_attach_collect,
+};
+use super::scope::{
+    NativeCreatedScopeBinding, NativeCreatedScopeRequest, native_created_cleanup_preflight,
+    native_created_scope_cleanup_collect,
+};
+use super::{
+    Capture, GuestRole, guest_probe, podman_command, probe_container_inspect, probe_container_spec,
+    valid_home,
+};
 
 pub(crate) struct NativeInitializationRequest<'a> {
     pub(crate) created: &'a NativeCreatedScopeRequest<'a>,
@@ -27,7 +43,6 @@ pub(crate) struct NativeInitializationCapture {
 pub(crate) struct NativeInitializationPreflight {
     fresh_host: crate::oci_vm::HostSnapshot,
 }
-
 
 pub(crate) fn native_initialization_preflight(
     request: &NativeInitializationRequest<'_>,
@@ -375,7 +390,6 @@ pub(crate) struct NativeCreatedTaskCapture {
     pub(crate) attach_error: Option<&'static str>,
     pub(crate) cleanup_error: Option<&'static str>,
 }
-
 
 // Sky by NEXCORE · Created by Teo
 // Copyright (c) 2026 Teo

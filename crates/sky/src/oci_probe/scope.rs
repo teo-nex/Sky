@@ -2,7 +2,16 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use super::*;
+use super::attach::{
+    INVALID_NATIVE_ATTACH, NATIVE_ATTACH_BOUNDS, STALE_NATIVE_ATTACH, UNSUPPORTED_PLATFORM,
+    check_argv_bounds, check_boot_uuid, check_capture_bounds, check_capture_metadata,
+    check_context_bounds,
+};
+use super::cleanup::{
+    FixedCleanupCmdRole, INVALID_NATIVE_SCOPE, NativeCleanupCapture, check_cleanup_capture_base,
+    execute_fixed_cleanup_command,
+};
+use super::{Capture, GuestRole, guest_probe, valid_home};
 
 pub(crate) struct NativeCreatedScopeRequest<'a> {
     pub(crate) home: &'a std::path::Path,
@@ -28,15 +37,12 @@ impl NativeCreatedScopeBinding {
     pub(crate) fn cid(&self) -> &str {
         &self.cid
     }
-
-
 }
 
 pub(crate) struct NativeCreatedCleanupPreflight {
     pub(super) fresh_host: crate::oci_vm::HostSnapshot,
     cgroup_target: String,
 }
-
 
 pub(super) fn compute_boundary_digest(
     home: &std::path::Path,

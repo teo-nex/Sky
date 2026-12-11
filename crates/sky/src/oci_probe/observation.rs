@@ -2,7 +2,14 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use super::*;
+use super::Capture;
+use super::attach::{NATIVE_ATTACH_BOUNDS, NATIVE_OBSERVATION_SETTLEMENT_SLOTS};
+use super::cleanup::INVALID_NATIVE_SCOPE;
+use super::stage::NativeStagedRunCapture;
+use super::supervisor::{
+    CHILD_SETTLEMENT_PENDING, CHILD_WAIT_IO, NativeCommandSupervisor, NativeManagedCommand,
+    NativePendingChildSettlement, native_pending_child_observe,
+};
 
 pub(crate) struct NativeCommandObservation {
     pub(super) slots: [Option<NativePendingChildSettlement>; NATIVE_OBSERVATION_SETTLEMENT_SLOTS],
@@ -24,7 +31,6 @@ impl NativeCommandObservation {
     pub(crate) fn errors(&self) -> &[Option<&'static str>; NATIVE_OBSERVATION_SETTLEMENT_SLOTS] {
         &self.errors
     }
-
 }
 
 pub(crate) struct NativeEntryObservation {
@@ -55,7 +61,6 @@ impl NativeEntryObservation {
     pub(crate) fn error(&self) -> Option<&'static str> {
         self.error
     }
-
 }
 
 pub(crate) struct NativeSupervisorObservation {
@@ -66,7 +71,6 @@ impl NativeSupervisorObservation {
     pub(crate) fn entries(&self) -> &[NativeEntryObservation] {
         &self.entries
     }
-
 }
 
 fn native_observation_slots<'borrow, 'root>(

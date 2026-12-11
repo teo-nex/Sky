@@ -2,7 +2,10 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use super::*;
+use super::{
+    Capture, CaptureStatus, GateCapture, GuestRole, guest_probe, probe_container_inspect,
+    probe_container_spec, valid_home,
+};
 
 pub(crate) const NATIVE_ATTACH_BOUNDS: &str = "NATIVE_ATTACH_BOUNDS";
 pub(crate) const INVALID_NATIVE_ATTACH: &str = "INVALID_NATIVE_ATTACH";
@@ -643,7 +646,6 @@ pub(crate) fn native_attach_barrier_validate_with_budget(
 
     Ok(running_snapshot)
 }
-
 
 pub(crate) fn native_attach_barrier_collect_with_budget(
     request: &NativeAttachRequest<'_>,

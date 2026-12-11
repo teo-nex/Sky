@@ -2,7 +2,22 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use super::*;
+use super::attach::{
+    CANCELLED, INVALID_NATIVE_ATTACH, NATIVE_ATTACH_BOUNDS, UNSUPPORTED_PLATFORM,
+    check_argv_bounds, check_boot_uuid, check_capture_bounds, check_capture_metadata,
+    check_context_bounds,
+};
+use super::capture::collect_child;
+use super::cleanup::{INVALID_NATIVE_SCOPE, NativeCleanupCapture};
+use super::initialization::{
+    NativeCreatedTaskCapture, NativeInitializationRequest,
+    native_created_task_collect_with_watchdog,
+};
+use super::scope::{
+    NativeCreatedScopeBinding, NativeCreatedScopeRequest, compute_boundary_digest,
+    native_created_scope_bind, native_created_scope_cleanup_collect,
+};
+use super::{Capture, GuestRole, guest_probe, podman_command, valid_home};
 
 pub(crate) struct NativeCreationIntent {
     pub(super) filename: String,
@@ -16,7 +31,6 @@ pub(crate) struct NativeCreationIntent {
     source_dev: u64,
     source_inode: u64,
 }
-
 
 pub(crate) fn native_creation_intent_write(
     journal: &crate::native_fs::Root,
@@ -412,7 +426,6 @@ pub(crate) struct NativeCreationAttempt {
     source_dev: u64,
     source_inode: u64,
 }
-
 
 fn validate_creation_inputs(
     journal: &crate::native_fs::Root,

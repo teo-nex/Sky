@@ -88,10 +88,10 @@ fn collect_child_with_max_timeout(
         let mut uncertain_ownership = false;
 
         let poll_exit = |hc: &mut Option<std::process::Child>,
-                             cr: &mut bool,
-                             ec: &mut Option<i32>,
-                             uo: &mut bool,
-                             cd: &mut Option<std::time::Instant>| {
+                         cr: &mut bool,
+                         ec: &mut Option<i32>,
+                         uo: &mut bool,
+                         cd: &mut Option<std::time::Instant>| {
             if *uo || *cr {
                 return;
             }
@@ -116,11 +116,11 @@ fn collect_child_with_max_timeout(
         };
 
         let kill_if_needed = |hc: &mut Option<std::process::Child>,
-                                  cr: &mut bool,
-                                  ec: &mut Option<i32>,
-                                  uo: &mut bool,
-                                  cd: &mut Option<std::time::Instant>,
-                                  sbr: &mut u32| {
+                              cr: &mut bool,
+                              ec: &mut Option<i32>,
+                              uo: &mut bool,
+                              cd: &mut Option<std::time::Instant>,
+                              sbr: &mut u32| {
             if *uo || *cr || *sbr >= 1 {
                 return;
             }

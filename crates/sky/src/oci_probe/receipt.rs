@@ -2,7 +2,18 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use super::*;
+use super::attach::{
+    CANCELLED, INVALID_NATIVE_ATTACH, NATIVE_ATTACH_BOUNDS, NativeAttachRequest,
+    STALE_NATIVE_ATTACH, check_argv_bounds, check_boot_uuid, check_capture_bounds,
+    check_capture_metadata, check_context_bounds, native_attach_barrier_validate_with_budget,
+};
+use super::cleanup::{INVALID_NATIVE_SCOPE, native_scope_bind, native_scope_cleanup_validate};
+use super::creation::{native_creation_attempt_verify, validate_task_bounds};
+use super::scope::{
+    NativeCreatedScopeRequest, native_created_scope_bind, native_created_scope_cleanup_validate,
+};
+use super::stage::{NativeStagedRunCapture, check_staged_run_currentness};
+use super::{Capture, CaptureStatus, valid_home};
 
 pub(crate) fn native_command_capture_to_receipt(
     capture: &Capture,

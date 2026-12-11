@@ -2,7 +2,18 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use super::*;
+use super::attach::{
+    CANCELLED, INVALID_NATIVE_ATTACH, NATIVE_ATTACH_BOUNDS, check_argv_bounds, check_boot_uuid,
+    check_capture_bounds, check_capture_metadata, check_context_bounds,
+};
+use super::cleanup::INVALID_NATIVE_SCOPE;
+use super::creation::{
+    NativeCreationAttempt, NativeCreationIntent, NativeCreationRequest, NativeCreationTaskCapture,
+    native_creation_attempt_claim, native_creation_intent_write, native_creation_task_collect,
+    validate_task_bounds,
+};
+use super::scope::compute_boundary_digest;
+use super::{Capture, GuestRole, guest_probe};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -62,7 +73,7 @@ pub(super) fn check_root_meta(
 ) -> Result<(), &'static str> {
     #[cfg(not(target_os = "macos"))]
     {
-        Err(UNSUPPORTED_PLATFORM)
+        Err(super::attach::UNSUPPORTED_PLATFORM)
     }
     #[cfg(target_os = "macos")]
     {
@@ -163,7 +174,7 @@ fn verify_all_held_roots(
 fn sync_root_dir(root: &crate::native_fs::Root) -> Result<(), &'static str> {
     #[cfg(not(target_os = "macos"))]
     {
-        Err(UNSUPPORTED_PLATFORM)
+        Err(super::attach::UNSUPPORTED_PLATFORM)
     }
     #[cfg(target_os = "macos")]
     {
@@ -645,10 +656,6 @@ pub(crate) fn native_stage_prepare<'a>(
 }
 
 impl NativeStageSnapshot<'_> {
-
-
-
-
     pub(crate) fn verify_current(
         &self,
         home: &Path,

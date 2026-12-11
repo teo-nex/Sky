@@ -680,31 +680,35 @@ pub(crate) struct GateCapture {
 mod startup_wait_tests;
 
 mod capture;
-pub(crate) use capture::*;
-
+#[cfg(test)]
+use capture::collect_gated_child_with_budget;
+pub(crate) use capture::{collect_child, collect_child_with_budget};
 mod attach;
-pub(crate) use attach::*;
-
+pub(crate) use attach::CANCELLED;
+#[cfg(test)]
+use attach::{
+    NATIVE_ATTACH_BOUNDS, NATIVE_ATTACH_INSPECTION_SLOTS, NATIVE_OBSERVATION_SETTLEMENT_SLOTS,
+    cancellable_poll_delay, poll_attach_inspections,
+};
 mod cleanup;
-pub(crate) use cleanup::*;
-
-mod scope;
-pub(crate) use scope::*;
-
-mod initialization;
-pub(crate) use initialization::*;
-
+#[cfg(test)]
+use cleanup::INVALID_NATIVE_SCOPE;
 mod creation;
-pub(crate) use creation::*;
-
+mod initialization;
+mod scope;
 mod stage;
-pub(crate) use stage::*;
-
+pub(crate) use stage::NativeStageFile;
 mod receipt;
-pub(crate) use receipt::*;
-
 mod supervisor;
-pub(crate) use supervisor::*;
-
+#[cfg(test)]
+use supervisor::CHILD_SETTLEMENT_PENDING;
+pub(crate) use supervisor::{NativeCommandEntry, NativeCommandSupervisor};
 mod observation;
-pub(crate) use observation::*;
+#[cfg(test)]
+use observation::{
+    NativeCommandObservation, NativeEntryObservation, validate_capture_slots,
+    validate_observation_report,
+};
+pub(crate) use observation::{
+    NativeSupervisorObservation, native_observation_json, native_observation_record,
+};

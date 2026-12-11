@@ -2,7 +2,19 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use super::*;
+use super::attach::{
+    CANCELLED, NATIVE_ATTACH_BOUNDS, NATIVE_OBSERVATION_SETTLEMENT_SLOTS, check_argv_bounds,
+    check_context_bounds,
+};
+use super::cleanup::INVALID_NATIVE_SCOPE;
+use super::creation::validate_task_bounds;
+use super::receipt::native_command_receipt_from_capture;
+use super::stage::{
+    NativeStageFile, NativeStagedRunCapture, NativeStagedRunRequest, check_root_meta,
+    is_component_disjoint, native_stage_prepare, native_staged_run_collect,
+    validate_raw_lexical_path,
+};
+use super::{Capture, valid_home};
 
 pub(crate) struct NativePendingChildSettlement {
     pub(super) child_pid: u32,
@@ -15,11 +27,9 @@ pub(crate) struct NativePendingChildSettlement {
 }
 
 impl NativePendingChildSettlement {
-
     pub(crate) fn child_reaped(&self) -> bool {
         self.child_reaped
     }
-
 
     pub(crate) fn signals_before_reap(&self) -> u32 {
         self.signals_before_reap
@@ -32,7 +42,6 @@ impl NativePendingChildSettlement {
     pub(crate) fn error(&self) -> Option<&'static str> {
         self.error
     }
-
 }
 
 pub(crate) fn native_pending_child_settle(
@@ -165,10 +174,6 @@ impl<'root> NativeManagedCommand<'root> {
     pub(crate) fn is_quarantined(&self) -> bool {
         self.quarantined
     }
-
-
-
-
 
     pub(crate) fn settle_local_children(
         &mut self,
@@ -400,7 +405,6 @@ impl<'root> NativeCommandEntry<'root> {
     pub(crate) fn error(&self) -> Option<&'static str> {
         self.error
     }
-
 }
 
 pub(crate) struct NativeCommandSupervisor<'root> {
@@ -494,7 +498,6 @@ impl<'root> NativeCommandSupervisor<'root> {
         }
         false
     }
-
 
     pub(crate) fn run_selected(
         &mut self,

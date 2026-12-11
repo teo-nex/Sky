@@ -2,7 +2,14 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use super::*;
+use super::attach::{
+    CANCELLED, INVALID_NATIVE_ATTACH, NATIVE_ATTACH_BOUNDS, NATIVE_ATTACH_INSPECTION_SLOTS,
+    NativeAttachCapture, NativeAttachRequest, STALE_NATIVE_ATTACH, UNSUPPORTED_PLATFORM,
+    check_boot_uuid, native_attach_barrier_collect_with_budget,
+    native_attach_barrier_validate_with_budget, native_attach_preflight_with_budget,
+};
+use super::capture::{collect_child, collect_gated_child_with_budget};
+use super::{Capture, CaptureStatus, guest_command, podman_command, valid_home};
 
 pub(super) const INVALID_NATIVE_SCOPE: &str = "INVALID_NATIVE_SCOPE";
 
@@ -52,7 +59,6 @@ pub(crate) struct NativeScopeBinding {
     pub(super) initialized_digest: [u8; 32],
     pub(super) spec_digest: [u8; 32],
 }
-
 
 pub(crate) fn native_scope_bind(
     request: &NativeAttachRequest<'_>,
@@ -342,8 +348,6 @@ pub(crate) fn native_owned_attach_collect(
         scope,
     })
 }
-
-
 
 // Sky by NEXCORE · Created by Teo
 // Copyright (c) 2026 Teo

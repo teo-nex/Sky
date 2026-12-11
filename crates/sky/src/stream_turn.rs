@@ -1,479 +1,678 @@
 // Sky by NEXCORE · Created by Teo
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
-use std::collections::BTreeMap;use crate::json::{JsonValue,Parser};use crate::sse::Event;#[cfg(not(feature = "study-stream-budget"))]
-pub const MAX_CUMULATIVE_EVENT_BYTES:usize = 1_048_576;
+use crate::json::{JsonValue, Parser};
+use crate::sse::Event;
+use std::collections::BTreeMap;
+#[cfg(not(feature = "study-stream-budget"))]
+pub const MAX_CUMULATIVE_EVENT_BYTES: usize = 1_048_576;
 #[cfg(feature = "study-stream-budget")]
-pub const MAX_CUMULATIVE_EVENT_BYTES:usize = 8_388_608;
+pub const MAX_CUMULATIVE_EVENT_BYTES: usize = 8_388_608;
 
-pub const MAX_CONTENT_BYTES:usize = 256_000;pub const MAX_TOOL_ARGUMENTS_BYTES:usize = 256_000;pub const MAX_TOOL_ID_CHARS:usize = 128;pub const MAX_TOOL_NAME_CHARS:usize = 64;pub const MAX_TOOL_CALLS:usize = 32;#[derive(Debug,Clone,PartialEq)]pub struct ToolCall{pub index:u64,pub id:String,pub name:String,pub arguments:JsonValue,}#[derive(Debug,Clone,PartialEq)]pub struct Turn{pub content:String,pub reasoning_content:Option<String>,pub tool_calls:Vec<ToolCall>,pub finish_reason:String,pub usage:Option<JsonValue>,}#[derive(Debug,Clone,PartialEq)]struct ToolAccumulator{id:String,name:String,arguments:String,had_type_function:bool,}#[derive(Debug,Clone,PartialEq)]pub struct Assembler{content:String,reasoning_content:Option<String>,tool_accumulators:BTreeMap<u64,ToolAccumulator>,terminal_finish_reason:Option<String>,usage:Option<JsonValue>,cumulative_event_data_bytes:usize,received_done:bool,poisoned:bool,}impl Assembler{pub fn new()-> Assembler{Assembler{content:String::new(),reasoning_content:None,tool_accumulators:BTreeMap::new(),terminal_finish_reason:None,usage:None,cumulative_event_data_bytes:0,received_done:false,poisoned:false,}}pub fn accept(&mut self,event:Event)-> Result<(),String>{if self.poisoned{return Err("ASSEMBLER_POISONED".to_string());}match self.accept_inner(event){Ok(())=> Ok(()),Err(e)=>{self.poisoned = true;Err(e)}}}fn accept_inner(&mut self,event:Event)-> Result<(),String>{if self.received_done{return Err("EVENT_AFTER_DONE".to_string());}if event.event.as_deref()== Some("error"){return Err("MODEL_ERROR".to_string());}if event.data == "[DONE]"{self.received_done = true;return Ok(());}let data_len = event.data.len();if self
-.cumulative_event_data_bytes
-.checked_add(data_len).map_or(true,|v| v > MAX_CUMULATIVE_EVENT_BYTES){return Err("CUMULATIVE_LIMIT_EXCEEDED".to_string());}self.cumulative_event_data_bytes += data_len;let json = crate::json::parse_model_event(&event.data).map_err(|_| "INVALID_JSON".to_string())?;let obj = json.as_object().ok_or_else(|| "ROOT_NOT_OBJECT".to_string())?;for(k,_)in obj{if k == "error"{return Err("MODEL_ERROR".to_string());}}let mut usage_val:Option<&JsonValue> = None;let mut choices_val:Option<&JsonValue> = None;for(k,v)in obj{match k.as_str(){"usage" =>{usage_val = Some(v);}"choices" =>{choices_val = Some(v);}_ =>{}}}if let Some(u)= usage_val{self.process_usage(u)?;}let choices = match choices_val{Some(c)=> c.as_array().ok_or_else(|| "CHOICES_NOT_ARRAY".to_string())?,None =>{return Err("MISSING_CHOICES".to_string());}};
-// A provider filter is terminal. Continue collecting usage trailers without
-// exposing partial content or invoking tools from this response.
-if matches!(self.terminal_finish_reason.as_deref(), Some("content_filter" | "refusal")) {
-    return Ok(());
+pub const MAX_CONTENT_BYTES: usize = 256_000;
+pub const MAX_TOOL_ARGUMENTS_BYTES: usize = 256_000;
+pub const MAX_TOOL_ID_CHARS: usize = 128;
+pub const MAX_TOOL_NAME_CHARS: usize = 64;
+pub const MAX_TOOL_CALLS: usize = 32;
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCall {
+    pub index: u64,
+    pub id: String,
+    pub name: String,
+    pub arguments: JsonValue,
 }
-if choices.is_empty() {
-    if let Some(annotation) = json.get("prompt_filter_results") {
-        let entries = annotation.as_array().filter(|v| !v.is_empty()).ok_or("INVALID_FILTER_ANNOTATION")?;
-        for entry in entries {
-            entry.get("prompt_index").and_then(JsonValue::as_u64).ok_or("INVALID_FILTER_ANNOTATION")?;
-            let categories = entry.get("content_filter_results").and_then(JsonValue::as_object)
-                .filter(|v| !v.is_empty()).ok_or("INVALID_FILTER_ANNOTATION")?;
-            for (_, category) in categories {
-                if category.get("filtered").and_then(JsonValue::as_bool).ok_or("INVALID_FILTER_ANNOTATION")? {
-                    self.terminal_finish_reason = Some("content_filter".into());
-                }
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turn {
+    pub content: String,
+    pub reasoning_content: Option<String>,
+    pub tool_calls: Vec<ToolCall>,
+    pub finish_reason: String,
+    pub usage: Option<JsonValue>,
+}
+#[derive(Debug, Clone, PartialEq)]
+struct ToolAccumulator {
+    id: String,
+    name: String,
+    arguments: String,
+    had_type_function: bool,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assembler {
+    content: String,
+    reasoning_content: Option<String>,
+    tool_accumulators: BTreeMap<u64, ToolAccumulator>,
+    terminal_finish_reason: Option<String>,
+    usage: Option<JsonValue>,
+    cumulative_event_data_bytes: usize,
+    received_done: bool,
+    poisoned: bool,
+}
+impl Assembler {
+    pub fn new() -> Assembler {
+        Assembler {
+            content: String::new(),
+            reasoning_content: None,
+            tool_accumulators: BTreeMap::new(),
+            terminal_finish_reason: None,
+            usage: None,
+            cumulative_event_data_bytes: 0,
+            received_done: false,
+            poisoned: false,
+        }
+    }
+    pub fn accept(&mut self, event: Event) -> Result<(), String> {
+        if self.poisoned {
+            return Err("ASSEMBLER_POISONED".to_string());
+        }
+        match self.accept_inner(event) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.poisoned = true;
+                Err(e)
             }
         }
-        return Ok(());
     }
-    if usage_val.is_some_and(|usage| usage != &JsonValue::Null)
-        || json.get("model").and_then(JsonValue::as_str) == Some("keepalive")
-    {
-        return Ok(());
-    }
-    return Err("EMPTY_CHOICES_WITHOUT_USAGE".to_string());
-}
-if let Some(reason) = self.terminal_finish_reason.as_deref() {
-    if Self::is_terminal_trailer(choices, reason, usage_val) {
-        return Ok(());
-    }
-    return Err("CHOICE_AFTER_TERMINAL".into());
-}
-if choices.len()!= 1{return Err("INVALID_CHOICES_COUNT".to_string());}let choice = choices[0].as_object().ok_or_else(|| "CHOICE_NOT_OBJECT".to_string())?;let mut choice_index:Option<u64> = None;let mut delta_val:Option<&JsonValue> = None;let mut finish_reason_val:Option<&JsonValue> = None;for(k,v)in choice{match k.as_str(){"index" =>{let idx = v.as_u64().ok_or_else(|| "INVALID_CHOICE_INDEX".to_string())?;choice_index = Some(idx);}"delta" =>{delta_val = Some(v);}"finish_reason" =>{finish_reason_val = Some(v);}_ =>{}}}if let Some(idx)= choice_index{if idx != 0{return Err("NONZERO_CHOICE_INDEX".to_string());}}else{return Err("MISSING_CHOICE_INDEX".to_string());}if finish_reason_val.and_then(JsonValue::as_str) == Some("content_filter") {
-    self.terminal_finish_reason = Some("content_filter".into());
-    return Ok(());
-}
-if let Some(value) = delta_val.and_then(|delta| delta.get("refusal")).filter(|v| *v != &JsonValue::Null) {
-    if !value.as_str().ok_or("INVALID_REFUSAL")?.is_empty() {
-        self.terminal_finish_reason = Some("refusal".into());
-        return Ok(());
-    }
-}
-if let Some(delta)= delta_val{let delta_obj = delta
-.as_object().ok_or_else(|| "DELTA_NOT_OBJECT".to_string())?;self.process_delta(delta_obj)?;}if let Some(fr)= finish_reason_val{if fr != &JsonValue::Null{let fr_str = fr
-.as_str().ok_or_else(|| "INVALID_FINISH_REASON".to_string())?;match fr_str{"stop" | "tool_calls" | "length" =>{self.terminal_finish_reason = Some(fr_str.to_string());}_ =>{return Err("INCOMPLETE_TURN".to_string());}}}}Ok(())}
-
-fn is_terminal_trailer(choices: &[JsonValue], reason: &str, usage: Option<&JsonValue>) -> bool {
-    let [choice] = choices else { return false };
-    if choice.as_object().map(Vec::len) != Some(3)
-        || choice.get("index").and_then(JsonValue::as_u64) != Some(0)
-    {
-        return false;
-    }
-    let Some(delta) = choice.get("delta") else { return false };
-    let finish = choice.get("finish_reason");
-    match usage {
-        None | Some(JsonValue::Null) => {
-            finish == Some(&JsonValue::Null) && delta.as_object().is_some_and(Vec::is_empty)
+    fn accept_inner(&mut self, event: Event) -> Result<(), String> {
+        if self.received_done {
+            return Err("EVENT_AFTER_DONE".to_string());
         }
-        // Particle via OmniRoute repeats the finish reason while reporting usage.
-        // Consume only its empty assistant delta, without appending content or tools.
-        Some(JsonValue::Object(fields)) if !fields.is_empty() => {
-            finish.and_then(JsonValue::as_str) == Some(reason)
-                && delta.as_object().map(Vec::len) == Some(2)
-                && delta.get("role").and_then(JsonValue::as_str) == Some("assistant")
-                && delta.get("content").and_then(JsonValue::as_str) == Some("")
+        if event.event.as_deref() == Some("error") {
+            return Err("MODEL_ERROR".to_string());
         }
-        _ => false,
-    }
-}
-
-fn process_usage(&mut self, usage: &JsonValue) -> Result<(), String> {
-    if usage == &JsonValue::Null {
-        return Ok(());
-    }
-    let fields = usage.as_object().ok_or("USAGE_NOT_OBJECT")?;
-    for (key, value) in fields {
-        if matches!(key.as_str(), "prompt_tokens" | "completion_tokens" | "total_tokens")
-            && value.as_u64().is_none()
+        if event.data == "[DONE]" {
+            self.received_done = true;
+            return Ok(());
+        }
+        let data_len = event.data.len();
+        if self
+            .cumulative_event_data_bytes
+            .checked_add(data_len)
+            .map_or(true, |v| v > MAX_CUMULATIVE_EVENT_BYTES)
         {
-            return Err("INVALID_USAGE_TOKENS".into());
+            return Err("CUMULATIVE_LIMIT_EXCEEDED".to_string());
         }
-    }
-    let Some(JsonValue::Object(existing)) = &mut self.usage else {
-        self.usage = Some(usage.clone());
-        return Ok(());
-    };
-
-    // Gateways can decorate duplicate usage frames. Keep those fields for
-    // telemetry, while requiring the accounting data itself to stay consistent.
-    fn gateway_metadata(key: &str) -> bool {
-        matches!(key, "estimated" | "usage_evidence" | "tokens_per_second")
-    }
-    fn accounting_fields(items: &[(String, JsonValue)]) -> BTreeMap<&str, String> {
-        items.iter().filter(|(key, _)| !gateway_metadata(key))
-            .map(|(key, value)| (key.as_str(), crate::json::stringify(value))).collect()
-    }
-    if accounting_fields(existing) != accounting_fields(fields) {
-        return Err("CONFLICTING_USAGE".into());
-    }
-    for (key, value) in fields.iter().filter(|(key, _)| gateway_metadata(key)) {
-        if let Some((_, previous)) = existing.iter_mut().find(|(name, _)| name == key) {
-            // An estimate remains an estimate when a later duplicate omits or
-            // weakens its provenance. Never promote it to a measured count.
-            let keep_previous = match key.as_str() {
-                "estimated" => previous.as_bool() == Some(true),
-                "usage_evidence" => matches!(
-                    (crate::usage::origin_label(previous), crate::usage::origin_label(value)),
-                    ("estimated", _) | ("unknown", "reported")
-                ),
-                _ => false,
-            };
-            if !keep_previous { *previous = value.clone(); }
+        self.cumulative_event_data_bytes += data_len;
+        let json =
+            crate::json::parse_model_event(&event.data).map_err(|_| "INVALID_JSON".to_string())?;
+        let obj = json
+            .as_object()
+            .ok_or_else(|| "ROOT_NOT_OBJECT".to_string())?;
+        for (k, _) in obj {
+            if k == "error" {
+                return Err("MODEL_ERROR".to_string());
+            }
+        }
+        let mut usage_val: Option<&JsonValue> = None;
+        let mut choices_val: Option<&JsonValue> = None;
+        for (k, v) in obj {
+            match k.as_str() {
+                "usage" => {
+                    usage_val = Some(v);
+                }
+                "choices" => {
+                    choices_val = Some(v);
+                }
+                _ => {}
+            }
+        }
+        if let Some(u) = usage_val {
+            self.process_usage(u)?;
+        }
+        let choices = match choices_val {
+            Some(c) => c
+                .as_array()
+                .ok_or_else(|| "CHOICES_NOT_ARRAY".to_string())?,
+            None => {
+                return Err("MISSING_CHOICES".to_string());
+            }
+        };
+        // A provider filter is terminal. Continue collecting usage trailers without
+        // exposing partial content or invoking tools from this response.
+        if matches!(
+            self.terminal_finish_reason.as_deref(),
+            Some("content_filter" | "refusal")
+        ) {
+            return Ok(());
+        }
+        if choices.is_empty() {
+            if let Some(annotation) = json.get("prompt_filter_results") {
+                let entries = annotation
+                    .as_array()
+                    .filter(|v| !v.is_empty())
+                    .ok_or("INVALID_FILTER_ANNOTATION")?;
+                for entry in entries {
+                    entry
+                        .get("prompt_index")
+                        .and_then(JsonValue::as_u64)
+                        .ok_or("INVALID_FILTER_ANNOTATION")?;
+                    let categories = entry
+                        .get("content_filter_results")
+                        .and_then(JsonValue::as_object)
+                        .filter(|v| !v.is_empty())
+                        .ok_or("INVALID_FILTER_ANNOTATION")?;
+                    for (_, category) in categories {
+                        if category
+                            .get("filtered")
+                            .and_then(JsonValue::as_bool)
+                            .ok_or("INVALID_FILTER_ANNOTATION")?
+                        {
+                            self.terminal_finish_reason = Some("content_filter".into());
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            if usage_val.is_some_and(|usage| usage != &JsonValue::Null)
+                || json.get("model").and_then(JsonValue::as_str) == Some("keepalive")
+            {
+                return Ok(());
+            }
+            return Err("EMPTY_CHOICES_WITHOUT_USAGE".to_string());
+        }
+        if let Some(reason) = self.terminal_finish_reason.as_deref() {
+            if Self::is_terminal_trailer(choices, reason, usage_val) {
+                return Ok(());
+            }
+            return Err("CHOICE_AFTER_TERMINAL".into());
+        }
+        if choices.len() != 1 {
+            return Err("INVALID_CHOICES_COUNT".to_string());
+        }
+        let choice = choices[0]
+            .as_object()
+            .ok_or_else(|| "CHOICE_NOT_OBJECT".to_string())?;
+        let mut choice_index: Option<u64> = None;
+        let mut delta_val: Option<&JsonValue> = None;
+        let mut finish_reason_val: Option<&JsonValue> = None;
+        for (k, v) in choice {
+            match k.as_str() {
+                "index" => {
+                    let idx = v
+                        .as_u64()
+                        .ok_or_else(|| "INVALID_CHOICE_INDEX".to_string())?;
+                    choice_index = Some(idx);
+                }
+                "delta" => {
+                    delta_val = Some(v);
+                }
+                "finish_reason" => {
+                    finish_reason_val = Some(v);
+                }
+                _ => {}
+            }
+        }
+        if let Some(idx) = choice_index {
+            if idx != 0 {
+                return Err("NONZERO_CHOICE_INDEX".to_string());
+            }
         } else {
-            existing.push((key.clone(), value.clone()));
+            return Err("MISSING_CHOICE_INDEX".to_string());
         }
-    }
-    Ok(())
-}
-
-fn process_delta(&mut self, delta: &[(String, JsonValue)]) -> Result<(), String> {
-    for (field, value) in delta {
-        if value == &JsonValue::Null { continue; }
-        match field.as_str() {
-            "role" => {
-                if value.as_str().ok_or("INVALID_ROLE")? != "assistant" {
-                    return Err("UNEXPECTED_ROLE".into());
+        if finish_reason_val.and_then(JsonValue::as_str) == Some("content_filter") {
+            self.terminal_finish_reason = Some("content_filter".into());
+            return Ok(());
+        }
+        if let Some(value) = delta_val
+            .and_then(|delta| delta.get("refusal"))
+            .filter(|v| *v != &JsonValue::Null)
+        {
+            if !value.as_str().ok_or("INVALID_REFUSAL")?.is_empty() {
+                self.terminal_finish_reason = Some("refusal".into());
+                return Ok(());
+            }
+        }
+        if let Some(delta) = delta_val {
+            let delta_obj = delta
+                .as_object()
+                .ok_or_else(|| "DELTA_NOT_OBJECT".to_string())?;
+            self.process_delta(delta_obj)?;
+        }
+        if let Some(fr) = finish_reason_val {
+            if fr != &JsonValue::Null {
+                let fr_str = fr
+                    .as_str()
+                    .ok_or_else(|| "INVALID_FINISH_REASON".to_string())?;
+                match fr_str {
+                    "stop" | "tool_calls" | "length" => {
+                        self.terminal_finish_reason = Some(fr_str.to_string());
+                    }
+                    _ => {
+                        return Err("INCOMPLETE_TURN".to_string());
+                    }
                 }
             }
-            "function_call" => return Err("LEGACY_FUNCTION_CALL".into()),
-            "content" => {
-                let text = value.as_str().ok_or("INVALID_CONTENT")?;
-                if text.len() > MAX_CONTENT_BYTES - self.content.len() {
-                    return Err("CONTENT_LIMIT_EXCEEDED".into());
+        }
+        Ok(())
+    }
+
+    fn is_terminal_trailer(choices: &[JsonValue], reason: &str, usage: Option<&JsonValue>) -> bool {
+        let [choice] = choices else { return false };
+        if choice.as_object().map(Vec::len) != Some(3)
+            || choice.get("index").and_then(JsonValue::as_u64) != Some(0)
+        {
+            return false;
+        }
+        let Some(delta) = choice.get("delta") else {
+            return false;
+        };
+        let finish = choice.get("finish_reason");
+        match usage {
+            None | Some(JsonValue::Null) => {
+                finish == Some(&JsonValue::Null) && delta.as_object().is_some_and(Vec::is_empty)
+            }
+            // Particle via OmniRoute repeats the finish reason while reporting usage.
+            // Consume only its empty assistant delta, without appending content or tools.
+            Some(JsonValue::Object(fields)) if !fields.is_empty() => {
+                finish.and_then(JsonValue::as_str) == Some(reason)
+                    && delta.as_object().map(Vec::len) == Some(2)
+                    && delta.get("role").and_then(JsonValue::as_str) == Some("assistant")
+                    && delta.get("content").and_then(JsonValue::as_str) == Some("")
+            }
+            _ => false,
+        }
+    }
+
+    fn process_usage(&mut self, usage: &JsonValue) -> Result<(), String> {
+        if usage == &JsonValue::Null {
+            return Ok(());
+        }
+        let fields = usage.as_object().ok_or("USAGE_NOT_OBJECT")?;
+        for (key, value) in fields {
+            if matches!(
+                key.as_str(),
+                "prompt_tokens" | "completion_tokens" | "total_tokens"
+            ) && value.as_u64().is_none()
+            {
+                return Err("INVALID_USAGE_TOKENS".into());
+            }
+        }
+        let Some(JsonValue::Object(existing)) = &mut self.usage else {
+            self.usage = Some(usage.clone());
+            return Ok(());
+        };
+
+        // Gateways can decorate duplicate usage frames. Keep those fields for
+        // telemetry, while requiring the accounting data itself to stay consistent.
+        fn gateway_metadata(key: &str) -> bool {
+            matches!(key, "estimated" | "usage_evidence" | "tokens_per_second")
+        }
+        fn accounting_fields(items: &[(String, JsonValue)]) -> BTreeMap<&str, String> {
+            items
+                .iter()
+                .filter(|(key, _)| !gateway_metadata(key))
+                .map(|(key, value)| (key.as_str(), crate::json::stringify(value)))
+                .collect()
+        }
+        if accounting_fields(existing) != accounting_fields(fields) {
+            return Err("CONFLICTING_USAGE".into());
+        }
+        for (key, value) in fields.iter().filter(|(key, _)| gateway_metadata(key)) {
+            if let Some((_, previous)) = existing.iter_mut().find(|(name, _)| name == key) {
+                // An estimate remains an estimate when a later duplicate omits or
+                // weakens its provenance. Never promote it to a measured count.
+                let keep_previous = match key.as_str() {
+                    "estimated" => previous.as_bool() == Some(true),
+                    "usage_evidence" => matches!(
+                        (
+                            crate::usage::origin_label(previous),
+                            crate::usage::origin_label(value)
+                        ),
+                        ("estimated", _) | ("unknown", "reported")
+                    ),
+                    _ => false,
+                };
+                if !keep_previous {
+                    *previous = value.clone();
                 }
-                self.content.push_str(text);
+            } else {
+                existing.push((key.clone(), value.clone()));
             }
-            "reasoning_content" | "reasoning" => {
-                let text = value.as_str().ok_or("INVALID_REASONING")?;
-                self.reasoning_content.get_or_insert_with(String::new).push_str(text);
-            }
-            "tool_calls" => self.process_tool_calls(value.as_array().ok_or("TOOL_CALLS_NOT_ARRAY")?)?,
-            _ => (),
         }
+        Ok(())
     }
-    Ok(())
-}
-fn process_tool_calls(&mut self,calls:&[JsonValue])-> Result<(),String>{for call_val in calls{let call_obj = call_val
-.as_object().ok_or_else(|| "TOOL_CALL_NOT_OBJECT".to_string())?;let mut idx_opt:Option<u64> = None;let mut type_opt:Option<&str> = None;let mut id_opt:Option<&str> = None;let mut func_opt:Option<&[(String,JsonValue)]> = None;for(k,v)in call_obj{if k != "index" && v == &JsonValue::Null { continue; } match k.as_str(){"index" =>{let idx = v.as_u64().ok_or_else(|| "INVALID_TOOL_INDEX".to_string())?;if idx >= MAX_TOOL_CALLS as u64{return Err("TOOL_INDEX_OUT_OF_RANGE".to_string());}idx_opt = Some(idx);}"type" =>{let ty = v.as_str().ok_or_else(|| "INVALID_TOOL_TYPE".to_string())?;if ty != "function"{return Err("INVALID_TOOL_TYPE".to_string());}type_opt = Some(ty);}"id" =>{let id_str = v.as_str().ok_or_else(|| "INVALID_TOOL_ID".to_string())?;id_opt = Some(id_str);}"function" =>{let func_obj = v
-.as_object().ok_or_else(|| "INVALID_TOOL_FUNCTION".to_string())?;func_opt = Some(func_obj.as_slice());}_ =>{}}}let idx = idx_opt.ok_or_else(|| "MISSING_TOOL_INDEX".to_string())?;if !self.tool_accumulators.contains_key(&idx){if self.tool_accumulators.len()>= MAX_TOOL_CALLS{return Err("MAX_TOOL_CALLS_EXCEEDED".to_string());}self.tool_accumulators.insert(idx,ToolAccumulator{id:String::new(),name:String::new(),arguments:String::new(),had_type_function:false,},);}let acc = self.tool_accumulators.get_mut(&idx).unwrap();if let Some(_ty)= type_opt{acc.had_type_function = true;}if let Some(id_chunk)= id_opt{let current_chars = acc.id.chars().count();let add_chars = id_chunk.chars().count();if current_chars + add_chars > MAX_TOOL_ID_CHARS{return Err("TOOL_ID_LIMIT_EXCEEDED".to_string());}acc.id.push_str(id_chunk);}if let Some(func_fields)= func_opt{for(fk,fv)in func_fields{if fv == &JsonValue::Null { continue; } match fk.as_str(){"name" =>{let name_chunk = fv
-.as_str().ok_or_else(|| "INVALID_TOOL_NAME".to_string())?;let current_chars = acc.name.chars().count();let add_chars = name_chunk.chars().count();if current_chars + add_chars > MAX_TOOL_NAME_CHARS{return Err("TOOL_NAME_LIMIT_EXCEEDED".to_string());}acc.name.push_str(name_chunk);}"arguments" =>{let args_chunk = fv
-.as_str().ok_or_else(|| "INVALID_TOOL_ARGUMENTS".to_string())?;if acc
-.arguments
-.len().checked_add(args_chunk.len()).map_or(true,|l| l > MAX_TOOL_ARGUMENTS_BYTES){return Err("TOOL_ARGUMENTS_LIMIT_EXCEEDED".to_string());}acc.arguments.push_str(args_chunk);}_ =>{}}}}}Ok(())}#[cfg(feature = "study-json-recovery")]
-pub(crate) fn rejected_json(&self, tools: &JsonValue) -> Option<crate::tool_json_recovery::RejectedTurn> {
-    self.rejected_wire(tools, false)
-}
-#[cfg(all(feature = "study-json-recovery", feature = "study-fused-verify", feature = "study-batch-complete"))]
-pub(crate) fn rejected_completion(&self, tools: &JsonValue) -> Result<Option<crate::tool_json_recovery::RejectedTurn>, &'static str> {
-    let Ok(turn) = self.clone().finish() else { return Ok(None); };
-    if !crate::fused_verify::misplaced_completion(&turn, tools) { return Ok(None); }
-    self.rejected_wire(tools, true).map(Some).ok_or("INCOMPLETE_USAGE")
-}
-#[cfg(feature = "study-json-recovery")]
-fn rejected_wire(&self, tools: &JsonValue, completion: bool) -> Option<crate::tool_json_recovery::RejectedTurn> {
-    if self.poisoned || !self.received_done || self.terminal_finish_reason.as_deref() != Some("tool_calls") { return None; }
-    let usage = self.usage.clone()?;
-    let mut calls = Vec::new();
-    for index in 0..self.tool_accumulators.len() as u64 {
-        let call = self.tool_accumulators.get(&index)?;
-        if !call.had_type_function { return None; }
-        calls.push(JsonValue::Object(vec![
-            ("id".into(), JsonValue::String(call.id.clone())),
-            ("type".into(), JsonValue::String("function".into())),
-            ("function".into(), JsonValue::Object(vec![
-                ("name".into(), JsonValue::String(call.name.clone())),
-                ("arguments".into(), JsonValue::String(call.arguments.clone())),
-            ])),
-        ]));
+
+    fn process_delta(&mut self, delta: &[(String, JsonValue)]) -> Result<(), String> {
+        for (field, value) in delta {
+            if value == &JsonValue::Null {
+                continue;
+            }
+            match field.as_str() {
+                "role" => {
+                    if value.as_str().ok_or("INVALID_ROLE")? != "assistant" {
+                        return Err("UNEXPECTED_ROLE".into());
+                    }
+                }
+                "function_call" => return Err("LEGACY_FUNCTION_CALL".into()),
+                "content" => {
+                    let text = value.as_str().ok_or("INVALID_CONTENT")?;
+                    if text.len() > MAX_CONTENT_BYTES - self.content.len() {
+                        return Err("CONTENT_LIMIT_EXCEEDED".into());
+                    }
+                    self.content.push_str(text);
+                }
+                "reasoning_content" | "reasoning" => {
+                    let text = value.as_str().ok_or("INVALID_REASONING")?;
+                    self.reasoning_content
+                        .get_or_insert_with(String::new)
+                        .push_str(text);
+                }
+                "tool_calls" => {
+                    self.process_tool_calls(value.as_array().ok_or("TOOL_CALLS_NOT_ARRAY")?)?
+                }
+                _ => (),
+            }
+        }
+        Ok(())
     }
-    let mut assistant = vec![
-        ("role".into(), JsonValue::String("assistant".into())),
-        ("content".into(), JsonValue::String(self.content.clone())),
-        ("tool_calls".into(), JsonValue::Array(calls)),
-    ];
-    if let Some(reasoning) = &self.reasoning_content {
-        assistant.push(("reasoning_content".into(), JsonValue::String(reasoning.clone())));
+    fn process_tool_calls(&mut self, calls: &[JsonValue]) -> Result<(), String> {
+        for call_val in calls {
+            let call_obj = call_val
+                .as_object()
+                .ok_or_else(|| "TOOL_CALL_NOT_OBJECT".to_string())?;
+            let mut idx_opt: Option<u64> = None;
+            let mut type_opt: Option<&str> = None;
+            let mut id_opt: Option<&str> = None;
+            let mut func_opt: Option<&[(String, JsonValue)]> = None;
+            for (k, v) in call_obj {
+                if k != "index" && v == &JsonValue::Null {
+                    continue;
+                }
+                match k.as_str() {
+                    "index" => {
+                        let idx = v.as_u64().ok_or_else(|| "INVALID_TOOL_INDEX".to_string())?;
+                        if idx >= MAX_TOOL_CALLS as u64 {
+                            return Err("TOOL_INDEX_OUT_OF_RANGE".to_string());
+                        }
+                        idx_opt = Some(idx);
+                    }
+                    "type" => {
+                        let ty = v.as_str().ok_or_else(|| "INVALID_TOOL_TYPE".to_string())?;
+                        if ty != "function" {
+                            return Err("INVALID_TOOL_TYPE".to_string());
+                        }
+                        type_opt = Some(ty);
+                    }
+                    "id" => {
+                        let id_str = v.as_str().ok_or_else(|| "INVALID_TOOL_ID".to_string())?;
+                        id_opt = Some(id_str);
+                    }
+                    "function" => {
+                        let func_obj = v
+                            .as_object()
+                            .ok_or_else(|| "INVALID_TOOL_FUNCTION".to_string())?;
+                        func_opt = Some(func_obj.as_slice());
+                    }
+                    _ => {}
+                }
+            }
+            let idx = idx_opt.ok_or_else(|| "MISSING_TOOL_INDEX".to_string())?;
+            if !self.tool_accumulators.contains_key(&idx) {
+                if self.tool_accumulators.len() >= MAX_TOOL_CALLS {
+                    return Err("MAX_TOOL_CALLS_EXCEEDED".to_string());
+                }
+                self.tool_accumulators.insert(
+                    idx,
+                    ToolAccumulator {
+                        id: String::new(),
+                        name: String::new(),
+                        arguments: String::new(),
+                        had_type_function: false,
+                    },
+                );
+            }
+            let acc = self.tool_accumulators.get_mut(&idx).unwrap();
+            if let Some(_ty) = type_opt {
+                acc.had_type_function = true;
+            }
+            if let Some(id_chunk) = id_opt {
+                let current_chars = acc.id.chars().count();
+                let add_chars = id_chunk.chars().count();
+                if current_chars + add_chars > MAX_TOOL_ID_CHARS {
+                    return Err("TOOL_ID_LIMIT_EXCEEDED".to_string());
+                }
+                acc.id.push_str(id_chunk);
+            }
+            if let Some(func_fields) = func_opt {
+                for (fk, fv) in func_fields {
+                    if fv == &JsonValue::Null {
+                        continue;
+                    }
+                    match fk.as_str() {
+                        "name" => {
+                            let name_chunk =
+                                fv.as_str().ok_or_else(|| "INVALID_TOOL_NAME".to_string())?;
+                            let current_chars = acc.name.chars().count();
+                            let add_chars = name_chunk.chars().count();
+                            if current_chars + add_chars > MAX_TOOL_NAME_CHARS {
+                                return Err("TOOL_NAME_LIMIT_EXCEEDED".to_string());
+                            }
+                            acc.name.push_str(name_chunk);
+                        }
+                        "arguments" => {
+                            let args_chunk = fv
+                                .as_str()
+                                .ok_or_else(|| "INVALID_TOOL_ARGUMENTS".to_string())?;
+                            if acc
+                                .arguments
+                                .len()
+                                .checked_add(args_chunk.len())
+                                .map_or(true, |l| l > MAX_TOOL_ARGUMENTS_BYTES)
+                            {
+                                return Err("TOOL_ARGUMENTS_LIMIT_EXCEEDED".to_string());
+                            }
+                            acc.arguments.push_str(args_chunk);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
     }
-    #[cfg(all(feature = "study-fused-verify", feature = "study-batch-complete"))]
-    if completion { return crate::tool_json_recovery::RejectedTurn::from_completion_wire(JsonValue::Object(assistant), usage, tools); }
-    #[cfg(not(all(feature = "study-fused-verify", feature = "study-batch-complete")))]
-    let _ = completion;
-    crate::tool_json_recovery::RejectedTurn::from_wire(JsonValue::Object(assistant), usage, tools)
+    #[cfg(feature = "study-json-recovery")]
+    pub(crate) fn rejected_json(
+        &self,
+        tools: &JsonValue,
+    ) -> Option<crate::tool_json_recovery::RejectedTurn> {
+        self.rejected_wire(tools, false)
+    }
+    #[cfg(all(
+        feature = "study-json-recovery",
+        feature = "study-fused-verify",
+        feature = "study-batch-complete"
+    ))]
+    pub(crate) fn rejected_completion(
+        &self,
+        tools: &JsonValue,
+    ) -> Result<Option<crate::tool_json_recovery::RejectedTurn>, &'static str> {
+        let Ok(turn) = self.clone().finish() else {
+            return Ok(None);
+        };
+        if !crate::fused_verify::misplaced_completion(&turn, tools) {
+            return Ok(None);
+        }
+        self.rejected_wire(tools, true)
+            .map(Some)
+            .ok_or("INCOMPLETE_USAGE")
+    }
+    #[cfg(feature = "study-json-recovery")]
+    fn rejected_wire(
+        &self,
+        tools: &JsonValue,
+        completion: bool,
+    ) -> Option<crate::tool_json_recovery::RejectedTurn> {
+        if self.poisoned
+            || !self.received_done
+            || self.terminal_finish_reason.as_deref() != Some("tool_calls")
+        {
+            return None;
+        }
+        let usage = self.usage.clone()?;
+        let mut calls = Vec::new();
+        for index in 0..self.tool_accumulators.len() as u64 {
+            let call = self.tool_accumulators.get(&index)?;
+            if !call.had_type_function {
+                return None;
+            }
+            calls.push(JsonValue::Object(vec![
+                ("id".into(), JsonValue::String(call.id.clone())),
+                ("type".into(), JsonValue::String("function".into())),
+                (
+                    "function".into(),
+                    JsonValue::Object(vec![
+                        ("name".into(), JsonValue::String(call.name.clone())),
+                        (
+                            "arguments".into(),
+                            JsonValue::String(call.arguments.clone()),
+                        ),
+                    ]),
+                ),
+            ]));
+        }
+        let mut assistant = vec![
+            ("role".into(), JsonValue::String("assistant".into())),
+            ("content".into(), JsonValue::String(self.content.clone())),
+            ("tool_calls".into(), JsonValue::Array(calls)),
+        ];
+        if let Some(reasoning) = &self.reasoning_content {
+            assistant.push((
+                "reasoning_content".into(),
+                JsonValue::String(reasoning.clone()),
+            ));
+        }
+        #[cfg(all(feature = "study-fused-verify", feature = "study-batch-complete"))]
+        if completion {
+            return crate::tool_json_recovery::RejectedTurn::from_completion_wire(
+                JsonValue::Object(assistant),
+                usage,
+                tools,
+            );
+        }
+        #[cfg(not(all(feature = "study-fused-verify", feature = "study-batch-complete")))]
+        let _ = completion;
+        crate::tool_json_recovery::RejectedTurn::from_wire(
+            JsonValue::Object(assistant),
+            usage,
+            tools,
+        )
+    }
+    pub fn finish(mut self) -> Result<Turn, String> {
+        if self.poisoned {
+            return Err("ASSEMBLER_POISONED".to_string());
+        }
+        if !self.received_done {
+            self.poisoned = true;
+            return Err("MISSING_DONE".to_string());
+        }
+        let finish_reason = match self.terminal_finish_reason.take() {
+            Some(fr) => fr,
+            None => {
+                self.poisoned = true;
+                return Err("MISSING_FINISH_REASON".to_string());
+            }
+        };
+        if matches!(finish_reason.as_str(), "content_filter" | "refusal") {
+            return Ok(Turn {
+                content: String::new(),
+                reasoning_content: None,
+                tool_calls: Vec::new(),
+                finish_reason,
+                usage: self.usage,
+            });
+        }
+        if finish_reason == "length" {
+            self.tool_accumulators.clear();
+            return Ok(Turn {
+                content: self.content,
+                reasoning_content: self.reasoning_content,
+                tool_calls: Vec::new(),
+                finish_reason,
+                usage: self.usage,
+            });
+        }
+        if finish_reason == "stop" {
+            if !self.tool_accumulators.is_empty() {
+                self.poisoned = true;
+                return Err("TOOL_CALLS_ON_STOP".to_string());
+            }
+            return Ok(Turn {
+                content: self.content,
+                reasoning_content: self.reasoning_content,
+                tool_calls: Vec::new(),
+                finish_reason,
+                usage: self.usage,
+            });
+        }
+        if finish_reason == "tool_calls" {
+            if self.tool_accumulators.is_empty() {
+                self.poisoned = true;
+                return Err("NO_TOOL_CALLS_ON_TOOL_CALLS_FINISH".to_string());
+            }
+            let num_tools = self.tool_accumulators.len();
+            let mut final_tool_calls = Vec::with_capacity(num_tools);
+            let mut seen_ids = std::collections::HashSet::new();
+            for expected_idx in 0..num_tools as u64 {
+                let acc = match self.tool_accumulators.remove(&expected_idx) {
+                    Some(a) => a,
+                    None => {
+                        self.poisoned = true;
+                        return Err("NONCONTIGUOUS_TOOL_INDICES".to_string());
+                    }
+                };
+                if !acc.had_type_function {
+                    self.poisoned = true;
+                    return Err("TOOL_MISSING_TYPE_FUNCTION".to_string());
+                }
+                if acc.id.is_empty() {
+                    self.poisoned = true;
+                    return Err("EMPTY_TOOL_ID".to_string());
+                }
+                if !seen_ids.insert(acc.id.clone()) {
+                    self.poisoned = true;
+                    return Err("DUPLICATE_TOOL_ID".to_string());
+                }
+                if acc.name.is_empty() {
+                    self.poisoned = true;
+                    return Err("EMPTY_TOOL_NAME".to_string());
+                }
+                if !acc
+                    .name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    self.poisoned = true;
+                    return Err("INVALID_TOOL_NAME_CHARS".to_string());
+                }
+                let parsed_args = match Parser::new(&acc.arguments).and_then(|mut p| p.parse()) {
+                    Ok(val) => val,
+                    Err(_) => {
+                        self.poisoned = true;
+                        return Err("INVALID_TOOL_ARGUMENTS_JSON".to_string());
+                    }
+                };
+                if parsed_args.as_object().is_none() {
+                    self.poisoned = true;
+                    return Err("TOOL_ARGUMENTS_NOT_OBJECT".to_string());
+                }
+                final_tool_calls.push(ToolCall {
+                    index: expected_idx,
+                    id: acc.id,
+                    name: acc.name,
+                    arguments: parsed_args,
+                });
+            }
+            return Ok(Turn {
+                content: self.content,
+                reasoning_content: self.reasoning_content,
+                tool_calls: final_tool_calls,
+                finish_reason,
+                usage: self.usage,
+            });
+        }
+        self.poisoned = true;
+        Err("INVALID_FINISH_REASON".to_string())
+    }
 }
-pub fn finish(mut self)-> Result<Turn,String>{if self.poisoned{return Err("ASSEMBLER_POISONED".to_string());}if !self.received_done{self.poisoned = true;return Err("MISSING_DONE".to_string());}let finish_reason = match self.terminal_finish_reason.take(){Some(fr)=> fr,None =>{self.poisoned = true;return Err("MISSING_FINISH_REASON".to_string());}};if matches!(finish_reason.as_str(), "content_filter" | "refusal") {
-    return Ok(Turn { content: String::new(), reasoning_content: None, tool_calls: Vec::new(), finish_reason, usage: self.usage });
-}
-if finish_reason == "length"{self.tool_accumulators.clear();return Ok(Turn{content:self.content,reasoning_content:self.reasoning_content,tool_calls:Vec::new(),finish_reason,usage:self.usage,});}if finish_reason == "stop"{if !self.tool_accumulators.is_empty(){self.poisoned = true;return Err("TOOL_CALLS_ON_STOP".to_string());}return Ok(Turn{content:self.content,reasoning_content:self.reasoning_content,tool_calls:Vec::new(),finish_reason,usage:self.usage,});}if finish_reason == "tool_calls"{if self.tool_accumulators.is_empty(){self.poisoned = true;return Err("NO_TOOL_CALLS_ON_TOOL_CALLS_FINISH".to_string());}let num_tools = self.tool_accumulators.len();let mut final_tool_calls = Vec::with_capacity(num_tools);let mut seen_ids = std::collections::HashSet::new();for expected_idx in 0..num_tools as u64{let acc = match self.tool_accumulators.remove(&expected_idx){Some(a)=> a,None =>{self.poisoned = true;return Err("NONCONTIGUOUS_TOOL_INDICES".to_string());}};if !acc.had_type_function{self.poisoned = true;return Err("TOOL_MISSING_TYPE_FUNCTION".to_string());}if acc.id.is_empty(){self.poisoned = true;return Err("EMPTY_TOOL_ID".to_string());}if !seen_ids.insert(acc.id.clone()){self.poisoned = true;return Err("DUPLICATE_TOOL_ID".to_string());}if acc.name.is_empty(){self.poisoned = true;return Err("EMPTY_TOOL_NAME".to_string());}if !acc.name.chars().all(|c| c.is_ascii_alphanumeric()|| c == '_'){self.poisoned = true;return Err("INVALID_TOOL_NAME_CHARS".to_string());}let parsed_args = match Parser::new(&acc.arguments).and_then(|mut p| p.parse()){Ok(val)=> val,Err(_)=>{self.poisoned = true;return Err("INVALID_TOOL_ARGUMENTS_JSON".to_string());}};if parsed_args.as_object().is_none(){self.poisoned = true;return Err("TOOL_ARGUMENTS_NOT_OBJECT".to_string());}final_tool_calls.push(ToolCall{index:expected_idx,id:acc.id,name:acc.name,arguments:parsed_args,});}return Ok(Turn{content:self.content,reasoning_content:self.reasoning_content,tool_calls:final_tool_calls,finish_reason,usage:self.usage,});}self.poisoned = true;Err("INVALID_FINISH_REASON".to_string())}}
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn frame(data: &str) -> Event { Event { event: None, data: data.into() } }
-
-    const TOOL_FINISH: &str = r#"{"choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"tool_calls","native_finish_reason":"tool_calls"}]}"#;
-    const TRAILER_CHOICE: &str = r#"{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"tool_calls"}"#;
-    const PARTICLE_USAGE: &str = r#"{"prompt_tokens":3212,"completion_tokens":111,"total_tokens":3323,"cached_tokens":256,"reasoning_tokens":1,"prompt_tokens_details":{"cached_tokens":256}}"#;
-
-    fn trailer(choices: &str, usage: &str) -> String {
-        format!(r#"{{"choices":[{choices}],"usage":{usage}}}"#)
-    }
-
-    #[test]
-    fn repeated_tool_finish_preserves_call_and_exact_usage() {
-        let mut a = Assembler::new();
-        a.accept(frame(r#"{"choices":[{"index":0,"delta":{"reasoning":null,"tool_calls":[{"index":0,"id":"t","type":"function","function":{"name":"read","arguments":"{}"}}]}}]}"#)).unwrap();
-        a.accept(frame(TOOL_FINISH)).unwrap();
-        a.accept(frame(&trailer(TRAILER_CHOICE, PARTICLE_USAGE))).unwrap();
-        a.accept(frame("[DONE]")).unwrap();
-        let turn = a.finish().unwrap();
-        assert_eq!(turn.finish_reason, "tool_calls");
-        assert!(turn.content.is_empty());
-        assert!(turn.reasoning_content.is_none());
-        assert_eq!(turn.tool_calls, vec![ToolCall {
-            index: 0, id: "t".into(), name: "read".into(), arguments: JsonValue::Object(vec![]),
-        }]);
-        assert_eq!(turn.usage, Some(Parser::new(PARTICLE_USAGE).unwrap().parse().unwrap()));
-    }
-
-    #[test]
-    fn repeated_finish_rejects_late_payload_and_mismatched_metadata() {
-        for choice in [
-            TRAILER_CHOICE.replace(r#""content":"""#, r#""content":"late""#),
-            TRAILER_CHOICE.replace(r#""content":"""#, r#""content":"","tool_calls":[]"#),
-            TRAILER_CHOICE.replace(r#""content":"""#, r#""content":"","reasoning":"late""#),
-            TRAILER_CHOICE.replace("assistant", "user"),
-            TRAILER_CHOICE.replace("tool_calls", "stop"),
-            TRAILER_CHOICE.replace(r#""index":0"#, r#""index":1"#),
-            TRAILER_CHOICE.replace(r#""index":0"#, r#""index":0,"message":{}"#),
-            format!("{TRAILER_CHOICE},{TRAILER_CHOICE}"),
-        ] {
-            let mut a = Assembler::new();
-            a.accept(frame(TOOL_FINISH)).unwrap();
-            assert_eq!(a.accept(frame(&trailer(&choice, PARTICLE_USAGE))).unwrap_err(),
-                       "CHOICE_AFTER_TERMINAL", "{choice}");
-            assert_eq!(a.finish().unwrap_err(), "ASSEMBLER_POISONED");
-        }
-    }
-
-    #[test]
-    fn repeated_finish_requires_valid_consistent_usage() {
-        let mut a = Assembler::new();
-        a.accept(frame(TOOL_FINISH)).unwrap();
-        for data in [
-            r#"{"choices":[{"index":0,"delta":{},"finish_reason":null}]}"#,
-            r#"{"choices":[{"index":0,"delta":{},"finish_reason":null}],"usage":null}"#,
-        ] { a.accept(frame(data)).unwrap(); }
-        for (data, error) in [
-            (format!(r#"{{"choices":[{TRAILER_CHOICE}]}}"#), "CHOICE_AFTER_TERMINAL"),
-            (trailer(TRAILER_CHOICE, "null"), "CHOICE_AFTER_TERMINAL"),
-            (trailer(TRAILER_CHOICE, "{}"), "CHOICE_AFTER_TERMINAL"),
-            (trailer(TRAILER_CHOICE, "5"), "USAGE_NOT_OBJECT"),
-            (trailer(TRAILER_CHOICE, r#"{"total_tokens":-1}"#), "INVALID_USAGE_TOKENS"),
-        ] {
-            assert_eq!(a.clone().accept(frame(&data)).unwrap_err(), error, "{data}");
-        }
-        a.accept(frame(&trailer(TRAILER_CHOICE, PARTICLE_USAGE))).unwrap();
-        a.accept(frame(&trailer(TRAILER_CHOICE, PARTICLE_USAGE))).unwrap();
-        let conflicting = PARTICLE_USAGE.replace("3323", "3324");
-        assert_eq!(a.accept(frame(&trailer(TRAILER_CHOICE, &conflicting))).unwrap_err(), "CONFLICTING_USAGE");
-    }
-
-    #[test]
-    fn nested_usage_identity_conflicts_and_estimation() {
-        let mut a = Assembler::new();
-        let original = r#"{"choices":[],"usage":{"prompt_tokens_details":{"cached_tokens":42,"audio_tokens":0},"estimated":true}}"#;
-        let reordered = r#"{"choices":[],"usage":{"estimated":false,"prompt_tokens_details":{"audio_tokens":0,"cached_tokens":42}}}"#;
-        a.accept(frame(original)).unwrap();
-        a.accept(frame(reordered)).unwrap();
-        assert_eq!(a.usage.as_ref().unwrap().get("estimated"),Some(&JsonValue::Bool(true)));
-        assert_eq!(a.accept(frame(&reordered.replace("42", "41"))).unwrap_err(),"CONFLICTING_USAGE");
-    }
-
-    #[test]
-    fn refusal_keeps_usage_and_discards_partial_output() {
-        let mut assembler = Assembler::new();
-        for row in [
-            r#"{"choices":[{"index":0,"delta":{"content":"partial","tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}]}"#,
-            r#"{"choices":[{"index":0,"delta":{"refusal":"declined"},"finish_reason":null}]}"#,
-            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
-            r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5}}"#, "[DONE]",
-        ] {
-            assembler.accept(frame(row)).unwrap();
-        }
-        let turn = assembler.finish().unwrap();
-        assert_eq!(turn.finish_reason, "refusal");
-        assert!(turn.content.is_empty() && turn.reasoning_content.is_none() && turn.tool_calls.is_empty());
-        assert_eq!(turn.usage.unwrap().get("completion_tokens").and_then(JsonValue::as_u64), Some(5));
-    }
-
-    #[test]
-    fn filtered_response_disposes_partial_tools_and_preserves_usage() {
-        for terminal in [
-            r#"{"choices":[{"index":0,"delta":{"refusal":"blocked"},"finish_reason":"content_filter"}]}"#,
-            r#"{"choices":[],"prompt_filter_results":[{"prompt_index":0,"content_filter_results":{"violence":{"filtered":true}}}]}"#,
-        ] {
-            let mut a = Assembler::new();
-            for text in [
-                r#"{"choices":[{"index":0,"delta":{"content":"partial","tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}]}"#,
-                terminal,
-                r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20}}"#,
-                "[DONE]",
-            ] { a.accept(frame(text)).unwrap(); }
-            let turn = a.finish().unwrap();
-            assert!(turn.tool_calls.is_empty() && turn.content.is_empty());
-            assert_eq!(turn.finish_reason,"content_filter");
-            assert_eq!(turn.usage.unwrap().get("prompt_tokens").unwrap().as_u64(),Some(100));
-        }
-    }
-
-    #[test]
-    fn safe_annotation_and_null_delta_fields_preserve_tool_continuations() {
-        let mut a = Assembler::new();
-        for text in [
-            r#"{"choices":[],"usage":null,"prompt_filter_results":[{"prompt_index":0,"content_filter_results":{"hate":{"filtered":false}}}]}"#,
-            r#"{"choices":[{"index":0,"delta":{"role":null,"tool_calls":null,"function_call":null,"reasoning_content":null}}]}"#,
-            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","id":"t","function":{"name":"read","arguments":"{"}}]}}]}"#,
-            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":null,"id":null,"function":{"name":null,"arguments":"}"}}]},"finish_reason":"tool_calls"}]}"#,
-            "[DONE]",
-        ] { a.accept(frame(text)).unwrap(); }
-        let call = a.finish().unwrap().tool_calls.remove(0);
-        assert_eq!((call.id.as_str(),call.name.as_str()),("t","read"));
-        assert_eq!(call.arguments,JsonValue::Object(vec![]));
-        for text in [r#"{"choices":[]}"#,r#"{"choices":[],"prompt_filter_results":[]}"#,
-            r#"{"choices":[],"prompt_filter_results":[{"prompt_index":0,"content_filter_results":{"hate":{}}}]}"#] {
-            assert!(Assembler::new().accept(frame(text)).is_err());
-        }
-    }
-
-    #[test]
-    fn test_stream_turn_basic_content() {
-        let mut assembler = Assembler::new();
-        let ev1 = Event {
-            event: None,
-            data: r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"Hello world"},"finish_reason":null}]}"#.to_string(),
-        };
-        let ev2 = Event {
-            event: None,
-            data: r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#.to_string(),
-        };
-        let ev_done = Event {
-            event: None,
-            data: "[DONE]".to_string(),
-        };
-
-        assembler.accept(ev1).unwrap();
-        assembler.accept(ev2).unwrap();
-        assembler.accept(ev_done).unwrap();
-
-        let turn = assembler.finish().unwrap();
-        assert_eq!(turn.content, "Hello world");
-        assert_eq!(turn.finish_reason, "stop");
-        assert!(turn.tool_calls.is_empty());
-    }
-
-    #[test]
-    fn test_stream_turn_tool_call() {
-        let mut assembler = Assembler::new();
-        let ev1 = Event {
-            event: None,
-            data: r#"{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":"}}]},"finish_reason":null}]}"#.to_string(),
-        };
-        let ev2 = Event {
-            event: None,
-            data: r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"Cargo.toml\"}"}}]},"finish_reason":"tool_calls"}]}"#.to_string(),
-        };
-        let ev_done = Event {
-            event: None,
-            data: "[DONE]".to_string(),
-        };
-
-        assembler.accept(ev1).unwrap();
-        assembler.accept(ev2).unwrap();
-        assembler.accept(ev_done).unwrap();
-
-        let turn = assembler.finish().unwrap();
-        assert_eq!(turn.finish_reason, "tool_calls");
-        assert_eq!(turn.tool_calls.len(), 1);
-        assert_eq!(turn.tool_calls[0].id, "call_1");
-        assert_eq!(turn.tool_calls[0].name, "read_file");
-        let obj = turn.tool_calls[0].arguments.as_object().unwrap();
-        assert_eq!(obj[0].0, "path");
-        assert_eq!(obj[0].1, JsonValue::String("Cargo.toml".to_string()));
-    }
-
-    #[test]
-    fn test_stream_turn_validation_errors() {
-        let mut assembler = Assembler::new();
-        // Missing choice index
-        let ev_missing_idx = Event {
-            event: None,
-            data: r#"{"choices":[{"delta":{"content":"hi"}}]}"#.to_string(),
-        };
-        assert_eq!(assembler.accept(ev_missing_idx).unwrap_err(), "MISSING_CHOICE_INDEX");
-
-        // Tool calls not array
-        let mut assembler2 = Assembler::new();
-        let ev_tool_object = Event {
-            event: None,
-            data: r#"{"choices":[{"index":0,"delta":{"tool_calls":{}}}]}"#.to_string(),
-        };
-        assert_eq!(assembler2.accept(ev_tool_object).unwrap_err(), "TOOL_CALLS_NOT_ARRAY");
-
-        // Non-string reasoning is invalid
-        let mut assembler3 = Assembler::new();
-        let ev_reasoning_number = Event {
-            event: None,
-            data: r#"{"choices":[{"index":0,"delta":{"reasoning":7}}]}"#.to_string(),
-        };
-        assert_eq!(assembler3.accept(ev_reasoning_number).unwrap_err(), "INVALID_REASONING");
-    }
-}
-
-#[cfg(all(test, feature = "study-stream-budget"))]
-mod stream_budget_regression {
-    use super::*;
-    #[test]
-    fn accepts_fragmented_reasoning_over_old_wire_budget() {
-        let data = format!(r#"{{"choices":[{{"index":0,"delta":{{"reasoning_content":"{}"}},"finish_reason":null}}]}}"#, "x".repeat(4096));
-        let mut assembler = Assembler::new();
-        for _ in 0..300 { assembler.accept(Event { event: None, data: data.clone() }).unwrap(); }
-        assembler.accept(Event { event: None, data: r#"{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}"#.into() }).unwrap();
-        assembler.accept(Event { event: None, data: "[DONE]".into() }).unwrap();
-        assert_eq!(assembler.finish().unwrap().content, "ok");
-    }
-    #[test]
-    fn retains_finite_wire_budget_and_poison_on_overflow() {
-        let data = format!(r#"{{"choices":[{{"index":0,"delta":{{"reasoning_content":"{}"}},"finish_reason":null}}]}}"#, "x".repeat(4096));
-        let mut assembler = Assembler::new();
-        let mut overflow = None;
-        for _ in 0..3000 {
-            if let Err(e) = assembler.accept(Event { event: None, data: data.clone() }) { overflow = Some(e);break; }
-        }
-        assert_eq!(overflow.as_deref(), Some("CUMULATIVE_LIMIT_EXCEEDED"));
-        assert_eq!(assembler.finish().unwrap_err(), "ASSEMBLER_POISONED");
-    }
-}
-
-#[cfg(test)]
-mod reasoning_history_tests {
-    use super::*;
-    #[test]
-    fn fragmented_reasoning_and_truncation_retain_progress_without_partial_tool_execution() {
-        let mut a = Assembler::new();
-        for text in [r#"{"choices":[{"index":0,"delta":{"reasoning_content":"First "},"finish_reason":null}]}"#,
-                     r#"{"choices":[{"index":0,"delta":{"reasoning_content":"second","content":"Partial answer"},"finish_reason":null}]}"#,
-                     r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"x","type":"function","function":{"name":"code_write","arguments":"{unfinished"}}]},"finish_reason":"length"}]}"#,
-                     "[DONE]"] {
-            a.accept(Event {event:None,data:text.into()}).unwrap();
-        }
-        let turn=a.finish().unwrap();
-        assert_eq!(turn.reasoning_content.as_deref(),Some("First second"));
-        assert_eq!(turn.content,"Partial answer");
-        assert!(turn.tool_calls.is_empty());
-    }
-}
+mod tests;

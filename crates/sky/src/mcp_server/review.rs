@@ -10,7 +10,12 @@ struct Pending {
 }
 
 fn object(fields: Vec<(&str, JsonValue)>) -> JsonValue {
-    JsonValue::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    JsonValue::Object(
+        fields
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    )
 }
 
 fn set_object_field(value: &mut JsonValue, key: &str, field: JsonValue) {
@@ -146,9 +151,13 @@ pub(super) fn respond(
         let name = format!("PARENT-FEEDBACK-{round_number:04}.json");
         let audit = Root::open(job)?;
         match audit.read(&name, bytes.len())? {
-            None => { audit.create(&name, bytes.as_bytes(), 0o600)?; }
+            None => {
+                audit.create(&name, bytes.as_bytes(), 0o600)?;
+            }
             Some(saved) if saved.bytes == bytes.as_bytes() => {}
-            Some(_) => return Err("A different decision was already recorded for this round".into()),
+            Some(_) => {
+                return Err("A different decision was already recorded for this round".into());
+            }
         }
     }
     pending
@@ -164,7 +173,11 @@ mod tests {
     #[test]
     fn feedback_resumes_only_the_same_recorded_decision() {
         let temp = std::env::temp_dir().canonicalize().unwrap();
-        let install = temp.join(format!("sky-feedback-retry-{}-{}", std::process::id(), super::super::live_log::now_ms()));
+        let install = temp.join(format!(
+            "sky-feedback-retry-{}-{}",
+            std::process::id(),
+            super::super::live_log::now_ms()
+        ));
         let job = install.join("job");
         let run = install.join("runs").join("run-test");
         let state = run.join("state");
@@ -172,23 +185,49 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         let candidate = Root::open(&workspace).unwrap().path.clone();
         std::fs::create_dir(&job).unwrap();
-        let channel = object(vec![("run", JsonValue::String(run.display().to_string())),
-            ("state", JsonValue::String(state.display().to_string()))]);
+        let channel = object(vec![
+            ("run", JsonValue::String(run.display().to_string())),
+            ("state", JsonValue::String(state.display().to_string())),
+        ]);
         std::fs::write(job.join("PARENT-CHANNEL.json"), stringify(&channel)).unwrap();
-        let request = stringify(&object(vec![("round", JsonValue::Number("1".into())),
-            ("candidate", JsonValue::String(candidate.display().to_string()))]));
+        let request = stringify(&object(vec![
+            ("round", JsonValue::Number("1".into())),
+            (
+                "candidate",
+                JsonValue::String(candidate.display().to_string()),
+            ),
+        ]));
         std::fs::write(state.join("parent-review-0001.request.json"), &request).unwrap();
-        let decision = object(vec![("round", JsonValue::Number("1".into())),
-            ("request_sha256", JsonValue::String(crate::sha256::hex(request.as_bytes()))),
-            ("decision", JsonValue::String("accept".into())), ("feedback", JsonValue::String(String::new()))]);
-        let review = respond(&job, install.to_str().unwrap(), "sky_review", &JsonValue::Null).unwrap();
-        assert_eq!(review.get("candidate").and_then(JsonValue::as_str), candidate.to_str());
+        let decision = object(vec![
+            ("round", JsonValue::Number("1".into())),
+            (
+                "request_sha256",
+                JsonValue::String(crate::sha256::hex(request.as_bytes())),
+            ),
+            ("decision", JsonValue::String("accept".into())),
+            ("feedback", JsonValue::String(String::new())),
+        ]);
+        let review = respond(
+            &job,
+            install.to_str().unwrap(),
+            "sky_review",
+            &JsonValue::Null,
+        )
+        .unwrap();
+        assert_eq!(
+            review.get("candidate").and_then(JsonValue::as_str),
+            candidate.to_str()
+        );
         let audit = stringify(&decision);
         std::fs::write(job.join("PARENT-FEEDBACK-0001.json"), &audit).unwrap();
         let mut args = decision;
         set_object_field(&mut args, "request_id", JsonValue::String("case".into()));
         let mut conflict = args.clone();
-        set_object_field(&mut conflict, "decision", JsonValue::String("reject".into()));
+        set_object_field(
+            &mut conflict,
+            "decision",
+            JsonValue::String("reject".into()),
+        );
         let reply = state.join("parent-review-0001.reply.json");
         assert!(respond(&job, install.to_str().unwrap(), "sky_feedback", &conflict).is_err());
         assert!(!reply.exists());

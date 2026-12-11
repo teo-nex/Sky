@@ -23,7 +23,9 @@ const GUIDE: &str = concat!(
     "Inspect the project only to resolve missing scope or checks. Never apply the candidate here. ",
     "Request IDs identify a job within its canonical project. For status, result or cancel, pass project when the same ID exists in multiple projects."
 );
-const MAX_RPC: usize = 131072;
+use sky::mcp_server::rpc::{read_frame,parse_frame,error_response,result_response};
+#[cfg(test)]
+use sky::mcp_server::rpc::{Frame,MAX_MESSAGE_BYTES as MAX_RPC};
 
 fn read(reader: &mut impl BufRead, max: usize) -> Result<Option<JsonValue>, String> {
     let mut buf = Vec::new();
@@ -41,101 +43,6 @@ fn read(reader: &mut impl BufRead, max: usize) -> Result<Option<JsonValue>, Stri
     json::parse_control(text)
         .map(Some)
         .map_err(|_| "Invalid MCP JSON".into())
-}
-
-// ---- Client-facing JSON-RPC framing, validation, and response writing.
-// Mirrors the fixed-policy server: malformed frames are answered per the
-// protocol and never terminate the process, and stdout carries only
-// JSON-RPC response objects.
-
-struct RpcRequest {
-    id: Option<JsonValue>,
-    method: String,
-    params: JsonValue,
-}
-
-fn validate_envelope(value: &JsonValue) -> Result<RpcRequest, String> {
-    if value.as_object().is_none() {
-        return Err("Invalid JSON-RPC request".into());
-    }
-    if value.get("jsonrpc").and_then(JsonValue::as_str) != Some("2.0") {
-        return Err("Invalid JSON-RPC request".into());
-    }
-    let method = value
-        .get("method")
-        .and_then(JsonValue::as_str)
-        .ok_or("Invalid JSON-RPC request")?
-        .to_string();
-    let params = match value.get("params") {
-        None => JsonValue::Object(vec![]),
-        Some(params) if params.as_object().is_some() => params.clone(),
-        Some(_) => return Err("Expected object params".into()),
-    };
-    let id = match value.get("id") {
-        None | Some(JsonValue::Null) => None,
-        Some(id @ JsonValue::String(_)) => Some(id.clone()),
-        Some(id @ JsonValue::Number(_)) if id.as_integer_lexeme().is_some() => Some(id.clone()),
-        Some(_) => return Err("Invalid JSON-RPC id".into()),
-    };
-    Ok(RpcRequest { id, method, params })
-}
-
-struct Frame {
-    bytes: Vec<u8>,
-    oversized: bool,
-}
-
-fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Frame>> {
-    let mut bytes = Vec::new();
-    let n = reader
-        .take(MAX_RPC as u64 + 1)
-        .read_until(b'\n', &mut bytes)?;
-    if n == 0 {
-        return Ok(None);
-    }
-    Ok(Some(Frame {
-        oversized: bytes.len() > MAX_RPC,
-        bytes,
-    }))
-}
-
-fn error_response(id: JsonValue, code: i32, message: &str) -> JsonValue {
-    util::obj(vec![
-        ("jsonrpc", util::s("2.0")),
-        ("id", id),
-        (
-            "error",
-            util::obj(vec![
-                ("code", JsonValue::Number(code.to_string())),
-                ("message", util::s(message)),
-            ]),
-        ),
-    ])
-}
-
-fn result_response(id: JsonValue, result: JsonValue) -> JsonValue {
-    util::obj(vec![
-        ("jsonrpc", util::s("2.0")),
-        ("id", id),
-        ("result", result),
-    ])
-}
-
-/// One raw client frame becomes either a validated request or the exact
-/// JSON-RPC error response the client is owed; malformed input is never fatal.
-fn parse_frame(frame: &Frame) -> Result<RpcRequest, JsonValue> {
-    if frame.oversized || frame.bytes.last() != Some(&b'\n') {
-        return Err(error_response(
-            JsonValue::Null,
-            -32700,
-            "MCP message exceeds the framing limit",
-        ));
-    }
-    let text = std::str::from_utf8(&frame.bytes)
-        .map_err(|_| error_response(JsonValue::Null, -32700, "Parse error"))?;
-    let value = json::parse_control(text)
-        .map_err(|_| error_response(JsonValue::Null, -32700, "Parse error"))?;
-    validate_envelope(&value).map_err(|message| error_response(JsonValue::Null, -32600, &message))
 }
 
 fn write_response(response: &JsonValue) -> Result<(), ()> {

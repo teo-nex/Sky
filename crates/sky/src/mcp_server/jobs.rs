@@ -35,9 +35,14 @@ fn guard_file(root: &Path, name: &str) -> Result<File, String> {
 fn guard_file(root: &Path, name: &str) -> Result<File, String> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     let _root = crate::native_fs::Root::open(root)?;
-    let guard = fs::OpenOptions::new().read(true).write(true).create(true)
-        .truncate(false).custom_flags(0x00200000) // FILE_FLAG_OPEN_REPARSE_POINT
-        .open(root.join(name)).map_err(|e| e.to_string())?;
+    let guard = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(0x00200000) // FILE_FLAG_OPEN_REPARSE_POINT
+        .open(root.join(name))
+        .map_err(|e| e.to_string())?;
     let meta = guard.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
         return Err("Invalid guard file".into());
@@ -118,16 +123,11 @@ pub(super) fn open(
                 ("state".into(), JsonValue::String("INTERRUPTED".into())),
                 (
                     "error".into(),
-                    JsonValue::String(
-                        "The MCP server stopped before saving a final result".into(),
-                    ),
+                    JsonValue::String("The MCP server stopped before saving a final result".into()),
                 ),
                 (
                     "usage".into(),
-                    JsonValue::Object(vec![(
-                        "state".into(),
-                        JsonValue::String("unknown".into()),
-                    )]),
+                    JsonValue::Object(vec![("state".into(), JsonValue::String("unknown".into()))]),
                 ),
                 (
                     "finished_at".into(),
@@ -212,7 +212,9 @@ mod tests {
             )
             .unwrap();
         }
-        let lease = try_guard(&root.join("job-live"), "WORKER.guard").unwrap().unwrap();
+        let lease = try_guard(&root.join("job-live"), "WORKER.guard")
+            .unwrap()
+            .unwrap();
         let (guard, jobs) = open(&root, "f00").unwrap();
         let live = &jobs["live"];
         assert!(

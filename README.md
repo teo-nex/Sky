@@ -54,6 +54,8 @@ The [4.6 release](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.6) r
 
 With shared registration, the parent calls `sky_delegate` with the active project and task scope. Sky returns a candidate for explicit review. The [project-local MCP setup](docs/sky-rs-port.md#task-and-mcp-commands) lets the operator pin scope, checks and budgets ahead of time.
 
+In a source build, [configure a local Responses gateway](docs/sky-rs-port.md#local-responses-gateway) once per Sky installation. Codex, Pi, Oh My Pi, DSH, Hermes, OpenCode and Command Code can use the same worker settings. Each worker gets its own cache key.
+
 For short questions that can be answered from the conversation, the parent can answer directly when delegation is optional. For a requested Sky task, pass the scope and acceptance check once. A terminal receipt identifies the candidate and the checks that ran. Verify the delivered content against any additional user requirements.
 
 ## How it works

@@ -29,6 +29,7 @@ pub struct Conversation {
     retained: usize,
     cache_key: Option<String>,
     affinity: Affinity,
+    loopback_responses: bool,
     misses: u8,
     previous_input_tokens: Option<u64>,
     credential: Option<[u8; 32]>,
@@ -49,6 +50,7 @@ impl Default for Conversation {
             cache_key: std::env::var("SKY_PROMPT_CACHE_KEY").ok()
                 .filter(|s| !s.is_empty()),
             affinity: Affinity::Automatic,
+            loopback_responses: false,
             misses: 0,
             previous_input_tokens: None,
             credential: None,
@@ -365,17 +367,52 @@ impl Conversation {
         deadline: Instant,
         trace: Option<&Path>,
     ) -> Result<(u16, Vec<u8>), u16> {
-        let worker: JsonValue = json::parse_control(std::str::from_utf8(body).map_err(|_| 400u16)?)
-            .map_err(|_| 400u16)?;
+        let worker = Self::parse_worker(body)?;
         let key = super::oauth::access_token_sync(base).map_err(|error| error.status)?;
+        let url = super::net::parse_url("https://api.openai.com/v1/responses").map_err(|_| 500u16)?;
         self.bind_credential(&key);
-        let (request, history) = self.request(&worker)?;
+        self.dispatch(&url, &key, &worker, deadline, trace)
+    }
+
+    fn parse_worker(body: &[u8]) -> Result<JsonValue, u16> {
+        json::parse_control(std::str::from_utf8(body).map_err(|_| 400u16)?).map_err(|_| 400)
+    }
+
+    pub(super) fn gateway_turn(
+        &mut self,
+        url: &super::net::Url,
+        key: &str,
+        body: &[u8],
+        deadline: Instant,
+        trace: Option<&Path>,
+    ) -> Result<(u16, Vec<u8>), u16> {
+        let worker = Self::parse_worker(body)?;
+        self.bind_credential(key);
+        // Each bridge owns one worker. Never turn a process-wide prompt key
+        // into a shared gateway session ID. Credential rotation resets both.
+        if !self.loopback_responses {
+            let mut bytes = [0; 16];
+            sky::secutil::fill_random(&mut bytes).map_err(|_| 500u16)?;
+            self.cache_key = Some(sky::sha256::hex(&bytes));
+            self.loopback_responses = true;
+        }
+        self.dispatch(url, key, &worker, deadline, trace)
+    }
+
+    fn dispatch(
+        &mut self,
+        url: &super::net::Url,
+        key: &str,
+        worker: &JsonValue,
+        deadline: Instant,
+        trace: Option<&Path>,
+    ) -> Result<(u16, Vec<u8>), u16> {
+        let (request, history) = self.request(worker)?;
         let data = json::stringify(&request).into_bytes();
         if data.len() > MAX_WIRE {
             return Err(400);
         }
-        let url = super::net::parse_url("https://api.openai.com/v1/responses").map_err(|_| 500u16)?;
-        self.send(&url, &key, (&request, &data), history, deadline, trace)
+        self.send(url, key, (&request, &data), history, deadline, trace)
     }
 
     fn bind_credential(&mut self, key: &str) {
@@ -447,13 +484,16 @@ impl Conversation {
         let tools = fingerprint("tools");
         let reasoning = fingerprint("reasoning");
         let model = fingerprint("model");
-        let previous = self.previous.as_ref();
+        let prior = self.previous.take();
+        let previous = prior.as_ref();
         self.dispatches += 1;
         let ordinal = self.dispatches;
         let matching = previous.map_or(0, |p| p.items.iter().zip(&items).take_while(|(a, b)| a == b).count());
         let comparable = previous.is_some_and(|p| !p.items.is_empty() && p.items.len() == matching &&
             p.model == model && p.tools == tools && p.reasoning == reasoning);
-        if !comparable { self.misses = 0; self.affinity = Affinity::Automatic; self.turn_state = None; }
+        if !comparable || (self.loopback_responses && matching == items.len()) {
+            self.reset_affinity();
+        }
         if let Some(trace) = trace { super::runner::run_event(trace, "responses_prefix", vec![
             ("request", n(ordinal)),
             ("input_items", n(items.len() as u64)),
@@ -505,9 +545,14 @@ impl Conversation {
         let reply = self.exchange_once(transport, url, key, data, history, deadline, &mut usage);
         if matches!(reply, Ok((200, _))) {
             self.observe_cache(comparable, &usage);
+            // The local Responses gateway forwards provider-issued turn hints.
+            // Reuse a completed turn immediately. bind_turn and record_prefix
+            // discard the hint before a different turn, credential or prefix.
+            if self.loopback_responses && self.turn_state.is_some() && self.affinity == Affinity::Automatic {
+                self.affinity = Affinity::Trying;
+            }
         } else {
-            self.misses = 0;
-            self.previous_input_tokens = None;
+            self.reset_affinity();
         }
         if let Some(path) = trace {
             use super::util::n;
@@ -542,6 +587,9 @@ impl Conversation {
             ("content-type".to_string(), "application/json".to_string()),
             ("accept".to_string(), "text/event-stream".to_string()),
         ];
+        if self.loopback_responses && let Some(id) = &self.cache_key {
+            headers.push(("session_id".into(), id.clone()));
+        }
         if self.affinity == Affinity::Trying && let Some(state) = &self.turn_state {
             headers.push(("x-codex-turn-state".into(), state.clone()));
         }
@@ -600,6 +648,7 @@ impl Conversation {
                             })
                             .or_else(|| msg.get("code").and_then(JsonValue::as_str));
                         return Err(match code {
+                            Some("model_cooldown") if self.loopback_responses => 429,
                             Some("subscription_sharing_usage_limit_exceeded") => 429,
                             Some("subscription_sharing_usage_unavailable") => 403,
                             _ => 502,
@@ -610,6 +659,9 @@ impl Conversation {
                     }
                 };
                 let out = self.completion(&result, length, history, key)?;
+                if length {
+                    self.reset_affinity();
+                }
                 return Ok((200, out));
             }
         }
@@ -623,12 +675,12 @@ mod audit_request_tests {
     fn read_fixture_request(socket: &mut std::net::TcpStream) -> super::super::net::RequestHead {
         use std::io::Read;
         socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let head = super::super::net::read_request_head(socket, 8192).unwrap();
+        let mut head = super::super::net::read_request_head(socket, 8192).unwrap();
         let (_, value) = head.headers.iter().find(|(k, _)| k == "content-length").unwrap();
         let size: usize = std::str::from_utf8(value).unwrap().parse().unwrap();
         let remaining = size.checked_sub(head.rest.len()).unwrap();
-        let read = std::io::copy(&mut socket.take(remaining as u64), &mut std::io::sink()).unwrap();
-        assert_eq!(read, remaining as u64);
+        socket.take(remaining as u64).read_to_end(&mut head.rest).unwrap();
+        assert_eq!(head.rest.len(), size);
         head
     }
 
@@ -771,17 +823,42 @@ mod audit_request_tests {
 
     #[test]
     fn only_a_continuation_replays_the_first_server_routing_token() {
+        check_routing_headers(false, [false,false,false,true,true,false,false,false]);
+    }
+
+    #[test]
+    fn loopback_gateway_reuses_only_completed_same_turn_hints() {
+        check_routing_headers(true, [false,true,true,false,false,false,false,false]);
+    }
+
+    fn check_routing_headers(gateway: bool, expected_headers: [bool; 8]) {
         use std::{io::Write, net::TcpListener, thread};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = super::super::net::parse_url(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
         let peer = thread::spawn(move || {
-            for (index, expected) in [None, None, None, Some("route-A"), Some("route-A"), None, None, None].into_iter().enumerate() {
+            let mut session = None;
+            for (index, expected) in expected_headers.map(|sent| sent.then_some("route-A")).into_iter().enumerate() {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                 let head = read_fixture_request(&mut socket);
                 let sent = head.headers.iter().find(|(k,_)| k == "x-codex-turn-state")
                     .map(|(_, v)| std::str::from_utf8(v).unwrap());
                 assert_eq!(sent, expected);
+                let id = head.headers.iter().find(|(k, _)| k == "session_id")
+                    .map(|(_, v)| std::str::from_utf8(v).unwrap());
+                if gateway {
+                    let request = parse(std::str::from_utf8(&head.rest).unwrap());
+                    let key = request.get("prompt_cache_key").and_then(JsonValue::as_str).unwrap();
+                    assert_eq!(id, Some(key));
+                    assert_eq!(key.len(), 64);
+                    match index {
+                        0 => session = Some(key.to_owned()),
+                        7 => assert_ne!(session.as_deref(), id),
+                        _ => assert_eq!(session.as_deref(), id),
+                    }
+                } else {
+                    assert!(id.is_none());
+                }
                 let next = if expected.is_some() { "ignored-rotation" } else { "route-A" };
                 let cached = if index == 7 { 2048 } else { 0 };
                 let body = format!(r#"data: {{"type":"response.completed","response":{{"status":"completed","output":[],"usage":{{"input_tokens":3200,"output_tokens":5,"input_tokens_details":{{"cached_tokens":{cached}}}}}}}}}
@@ -797,21 +874,90 @@ mod audit_request_tests {
         let mut messages = vec![parse(r#"{"role":"user","content":"first task"}"#)];
         for step in 0..8 {
             let key = if step == 7 { "second-credential" } else { "first-credential" };
-            adapter.bind_credential(key);
             if step == 6 { messages.push(parse(r#"{"role":"user","content":"follow-up task"}"#)); }
-            let (request, history) = adapter.request(&worker(messages.clone())).unwrap();
-            let wire = json::stringify(&request);
-            adapter.send(&url, key, (&request, wire.as_bytes()), history, Instant::now()+Duration::from_secs(5), Some(&trace)).unwrap();
+            let input = worker(messages.clone());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            if gateway {
+                adapter.gateway_turn(&url, key, json::stringify(&input).as_bytes(), deadline, Some(&trace)).unwrap();
+            } else {
+                adapter.bind_credential(key);
+                let (request, history) = adapter.request(&input).unwrap();
+                let wire = json::stringify(&request);
+                adapter.send(&url, key, (&request, wire.as_bytes()), history, deadline, Some(&trace)).unwrap();
+            }
             messages.push(parse(r#"{"role":"assistant","content":"working"}"#));
         }
         peer.join().unwrap();
         let log = std::fs::read_to_string(trace).unwrap();
         assert!(!log.contains("route-A") && !log.contains("ignored-rotation") && !log.contains("credential"));
         let sent: Vec<bool> = log.lines().map(parse).filter_map(|row| row.get("turn_state_sent").and_then(JsonValue::as_bool)).collect();
-        assert_eq!(sent, [false,false,false,true,true,false,false,false]);
+        assert_eq!(sent, expected_headers);
         let ordinals: Vec<_> = log.lines().map(parse).filter(|row| row.get("event").and_then(JsonValue::as_str) == Some("responses_usage"))
             .map(|r| r.get("request").unwrap().as_u64().unwrap()).collect();
         assert_eq!(ordinals, [1,2,3,4,5,6,7,8]);
+    }
+
+    #[test]
+    fn loopback_changes_to_request_settings_discard_the_hint() {
+        let user = parse(r#"{"role":"user","content":"fixture"}"#);
+        let output = parse(r#"{"role":"assistant","content":"working"}"#);
+        for (field, value) in [
+            ("model", parse(r#""other""#)),
+            ("tools", parse("[]")),
+            ("reasoning_effort", parse(r#""medium""#)),
+        ] {
+            let mut adapter = Conversation { loopback_responses: true, ..Conversation::default() };
+            let first = adapter.request(&worker(vec![user.clone()])).unwrap().0;
+            adapter.record_prefix(&first, None);
+            adapter.turn_state = Some("old-hint".into());
+            adapter.affinity = Affinity::Trying;
+            let mut next = worker(vec![user.clone(), output.clone()]);
+            super::super::util::set_field(&mut next, field, value);
+            let changed = adapter.request(&next).unwrap().0;
+            assert!(!adapter.record_prefix(&changed, None).1, "{field}");
+            assert!(adapter.turn_state.is_none(), "{field}");
+        }
+    }
+
+    #[test]
+    fn loopback_hints_do_not_cross_failed_partial_repeated_or_independent_requests() {
+        use std::{io::Write, net::TcpListener, thread};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = super::super::net::parse_url(&format!("http://{}/responses", listener.local_addr().unwrap())).unwrap();
+        let peer = thread::spawn(move || {
+            let mut first_session = None;
+            for step in 0..6 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let head = read_fixture_request(&mut socket);
+                let session = head.headers.iter().find(|(k, _)| k == "session_id").unwrap().1.clone();
+                if step == 0 { first_session = Some(session.clone()); }
+                assert_eq!(first_session.as_ref() == Some(&session), step != 5);
+                let sent = head.headers.iter().any(|(k, _)| k == "x-codex-turn-state");
+                assert_eq!(sent, step == 1, "step {step}");
+                let event = match step {
+                    1 => r#"{"type":"error","error":{"code":"model_cooldown"}}"#,
+                    2 => r#"{"type":"response.incomplete","response":{"status":"incomplete","output":[],"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+                    _ => r#"{"type":"response.completed","response":{"status":"completed","output":[]}}"#,
+                };
+                let body = format!("data: {event}\n\n");
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nX-Codex-Turn-State: hint\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let mut adapter = Conversation::default();
+        let mut messages = vec![parse(r#"{"role":"user","content":"fixture"}"#)];
+        for step in 0..6 {
+            if step == 5 { adapter = Conversation::default(); }
+            let input = json::stringify(&worker(messages.clone()));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let result = adapter.gateway_turn(&url, "fixture", input.as_bytes(), deadline, None);
+            if step == 1 {
+                assert_eq!(result.unwrap_err(), 429);
+            } else {
+                assert_eq!(result.unwrap().0, 200);
+            }
+            if step != 3 { messages.push(parse(r#"{"role":"assistant","content":"working"}"#)); }
+        }
+        peer.join().unwrap();
     }
 
     #[test]

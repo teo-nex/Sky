@@ -41,6 +41,7 @@ pub mod native_cli;
 pub mod tool_json_recovery;
 pub mod reasoning_routing;
 pub mod model_economy;
+mod tool_prefix;
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux", target_os = "windows")), path = "native_create_unsupported.rs")]
 #[cfg_attr(target_os = "windows", path = "native_create_windows.rs")]
 pub mod native_create;

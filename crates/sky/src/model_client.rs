@@ -660,7 +660,6 @@ mod tests {
         );
 
         // Credential in Number variant
-        let msg_num = JsonValue::Array(vec![JsonValue::Number(key.to_string())]);
         // Number validation fails first if key isn't a valid number, but if key is numeric:
         let num_key = "1234567";
         let msg_num_leak = JsonValue::Array(vec![JsonValue::Number("1234567".to_string())]);

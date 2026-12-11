@@ -1,0 +1,406 @@
+// Sky by NEXCORE · Created by Teo
+// Copyright (c) 2026 Teo
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+
+pub(super) fn print_result(result: &JsonValue, stdio: bool) {
+    if stdio {
+        println!(
+            "{}",
+            sky::json::stringify(&obj(vec![
+                ("v", n(1)),
+                ("type", s("result")),
+                ("result", result.clone())
+            ]))
+        );
+    } else {
+        println!("{}", sky::json::stringify(result));
+    }
+}
+
+fn terminal_error_code(error: &str) -> Option<&str> {
+    ((1..=64).contains(&error.len())
+        && error
+            .bytes()
+            .all(|byte| byte == b'_' || byte.is_ascii_uppercase() || byte.is_ascii_digit()))
+    .then_some(error)
+}
+
+pub(super) fn terminal_failure_result(
+    run: &Path,
+    config: &config::ConfigFile,
+    check_backend: &str,
+    started: Instant,
+    error: &str,
+) -> JsonValue {
+    let (attempts, worker_telemetry) =
+        worker_observations(&run.join("stderr.log"), Some(error), |_| {});
+    let usage = run_usage(run, &JsonValue::Null, attempts);
+    let seconds = started.elapsed().as_secs_f64();
+    let mut result = obj(vec![
+        ("ok", JsonValue::Bool(false)),
+        ("version", s(VERSION)),
+        ("submitted", JsonValue::Bool(false)),
+        ("applied", JsonValue::Bool(false)),
+        ("candidate", JsonValue::Null),
+        ("artifacts", s(run.display().to_string())),
+        ("seconds", JsonValue::Number(format!("{seconds:.3}"))),
+        ("error", s(error)),
+        ("model", s(config.model.clone())),
+        ("model_source", s(config.model_source)),
+        ("model_provider", s(&config.provider_name)),
+        (
+            "run_id",
+            s(run.file_name().unwrap_or_default().to_string_lossy()),
+        ),
+        ("check_backend", s(check_backend)),
+        ("telemetry_file", s("events.jsonl")),
+        ("worker_telemetry", worker_telemetry),
+        ("source_changed_without_apply", JsonValue::Null),
+        ("usage", usage),
+        ("status", s("FAILED")),
+    ]);
+    if let Some(code) = terminal_error_code(error) {
+        util::set_field(&mut result, "error_code", s(code));
+    }
+    result
+}
+
+pub(super) fn write_terminal_failure(
+    run: &Path,
+    trace: &Path,
+    config: &config::ConfigFile,
+    check_backend: &str,
+    started: Instant,
+    error: &str,
+    stdio: bool,
+) -> Result<(), String> {
+    let result = terminal_failure_result(run, config, check_backend, started, error);
+    let written = persist_terminal_failure(run, trace, &result);
+    if stdio {
+        print_result(&result, true);
+    }
+    written
+}
+
+pub(super) fn persist_terminal_failure(
+    run: &Path,
+    trace: &Path,
+    result: &JsonValue,
+) -> Result<(), String> {
+    let written = save_json(&run.join("RESULT.json"), result);
+    let elapsed_ms = match result.get("seconds") {
+        Some(JsonValue::Number(seconds)) => seconds.parse::<f64>().unwrap_or_default(),
+        _ => 0.0,
+    } * 1000.0;
+    run_event(
+        trace,
+        "run_done",
+        vec![
+            (
+                "status",
+                result.get("status").cloned().unwrap_or_else(|| s("FAILED")),
+            ),
+            (
+                "error_code",
+                result.get("error_code").cloned().unwrap_or(JsonValue::Null),
+            ),
+            ("submitted", JsonValue::Bool(false)),
+            ("applied", JsonValue::Bool(false)),
+            ("ok", JsonValue::Bool(false)),
+            (
+                "usage",
+                result.get("usage").cloned().unwrap_or(JsonValue::Null),
+            ),
+            ("elapsed_ms", n(elapsed_ms.round().max(0.0) as u64)),
+        ],
+    );
+    written
+}
+
+pub(super) fn record_cancel_source(result: &mut JsonValue, marker: Option<&Path>) {
+    if result.get("status").and_then(JsonValue::as_str) != Some("CANCELLED") {
+        return;
+    }
+    let source = marker
+        .and_then(|path| {
+            let root = sky::native_fs::Root::open(path.parent()?).ok()?;
+            let data = root.read(path.file_name()?.to_str()?, 32).ok()??;
+            match data.bytes.as_slice() {
+                b"mcp_client" => Some("mcp_client"),
+                b"server_shutdown" => Some("server_shutdown"),
+                _ => None,
+            }
+        })
+        .unwrap_or("unknown");
+    util::set_field(result, "cancel_source", s(source));
+}
+
+pub(super) fn before_worker_usage() -> JsonValue {
+    // At admission the worker has not been started. Zero use is known even
+    // though there are no per-request usage receipts.
+    let mut usage = super::usage::worker_usage(&JsonValue::Null, 0);
+    util::set_field(&mut usage, "state", s("complete"));
+    let mut known = Vec::new();
+    for field in ["input_tokens", "output_tokens", "cached_input_tokens"] {
+        util::set_field(&mut usage, field, n(0));
+        known.push((field.to_owned(), n(0)));
+    }
+    util::set_field(&mut usage, "known_tokens", JsonValue::Object(known));
+    usage
+}
+
+impl Run<'_> {
+    pub(super) fn finish(
+        &self,
+        docs: &contract::Documents,
+        response: &JsonValue,
+        exit: WorkerExit,
+    ) -> Result<Outcome, String> {
+        let Self {
+            run,
+            trace,
+            cancel_path,
+            ..
+        } = self;
+        let Plan {
+            project,
+            base,
+            config,
+            selection,
+            scope,
+            baselines,
+            ..
+        } = &self.plan;
+        let engine = self.plan.engine;
+        let (opts, started, check_backend) = (self.opts, self.started, self.check_backend);
+        let task_file = opts.one("task-file");
+        let interruption = exit.interruption();
+        let Assessment {
+            candidate: accepted,
+            error,
+            mut error_code,
+            status,
+            handoff,
+            checks_exceeded,
+        } = self.assess(docs, response, &exit);
+        let ok = accepted.is_some();
+        let mut applied = false;
+        let mut apply_error = None;
+        if let Some(value) = &accepted
+            && opts.flag("apply")
+        {
+            match receipt::apply(
+                project,
+                run,
+                &value.snapshots,
+                selection,
+                &value.receipt,
+                &scope.writable,
+                &scope.creates,
+            ) {
+                Ok(()) => {
+                    applied = true;
+                }
+                Err(failure) => apply_error = Some(failure),
+            }
+        }
+
+        let mut failed_checks = FailedChecks::new(&docs.check_ids);
+        let (attempts, worker_telemetry) =
+            worker_observations(&run.join("stderr.log"), error.as_deref(), |event| {
+                if !ok {
+                    failed_checks.observe_live(event);
+                }
+            });
+        let usage = run_usage(run, response, attempts);
+        let source_changed = if applied {
+            JsonValue::Bool(false)
+        } else {
+            sky::native_fs::Root::open(project)
+                .and_then(|root| selection.source_change(project, &root, &scope.creates))
+                .map(|change| JsonValue::Bool(change.is_some()))
+                .unwrap_or(JsonValue::Null)
+        };
+        let seconds = started.elapsed().as_secs_f64();
+        let candidate = run.join("state/prepared/workspace");
+        let result_ok = ok && apply_error.is_none();
+        let status = status.unwrap_or(if result_ok { "DONE" } else { "FAILED" });
+        let mut result = obj(vec![
+            ("ok", JsonValue::Bool(result_ok)),
+            ("status", s(status)),
+            ("version", s(VERSION)),
+            ("submitted", JsonValue::Bool(ok)),
+            ("applied", JsonValue::Bool(applied)),
+            (
+                "candidate",
+                if ok {
+                    s(candidate.display().to_string())
+                } else {
+                    JsonValue::Null
+                },
+            ),
+            ("artifacts", s(run.display().to_string())),
+            ("seconds", JsonValue::Number(format!("{seconds:.3}"))),
+            ("error", opt_s(apply_error.as_deref().or(error.as_deref()))),
+            ("model", s(config.model.clone())),
+            ("model_source", s(config.model_source)),
+            ("model_provider", s(&config.provider_name)),
+            (
+                "run_id",
+                s(run.file_name().unwrap_or_default().to_string_lossy()),
+            ),
+            ("check_backend", s(check_backend)),
+            ("telemetry_file", s("events.jsonl")),
+            ("worker_telemetry", worker_telemetry),
+            ("source_changed_without_apply", source_changed),
+            ("usage", usage),
+        ]);
+        if let Some((_, text)) = handoff {
+            util::set_field(&mut result, "handoff_text", s(text));
+        }
+        if error.as_deref() == Some(sky::checks::CHECK_EXECUTABLE_MISSING) {
+            error_code = Some(sky::checks::CHECK_EXECUTABLE_MISSING);
+            let diagnostic = result
+                .get("worker_telemetry")
+                .and_then(|v| v.get("diagnostic"));
+            // Accept only the check/tool pair declared by this sealed contract.
+            if let Some(row) = docs.policy.checks.iter().find(|row| {
+                diagnostic
+                    .and_then(|v| v.get("check_id"))
+                    .and_then(JsonValue::as_str)
+                    == Some(&row.id)
+                    && diagnostic
+                        .and_then(|v| v.get("executable"))
+                        .and_then(JsonValue::as_str)
+                        == row.argv.first().map(String::as_str)
+            }) {
+                util::set_field(&mut result, "check_id", s(&row.id));
+                util::set_field(&mut result, "executable", s(&row.argv[0]));
+            }
+            util::set_field(&mut result, "next_step", s(MISSING_TOOL_HINT));
+        }
+        if ok
+            && apply_error.is_none()
+            && let Some(report) = opts.one("workspace-report")
+            && accepted
+                .as_ref()
+                .is_some_and(|c| c.snapshots.contains_key(report))
+        {
+            let directory = if applied { project } else { &candidate };
+            util::set_field(
+                &mut result,
+                "report",
+                s(directory.join(report).display().to_string()),
+            );
+        }
+        if let Some(code) = error_code.or_else(|| {
+            apply_error
+                .as_deref()
+                .or(error.as_deref())
+                .and_then(|message| terminal_error_code(message.split(':').next()?))
+        }) {
+            util::set_field(&mut result, "error_code", s(code));
+            if code == "CHECK_BACKEND_FAILED" {
+                util::set_field(
+                    &mut result,
+                    "next_step",
+                    s("Run sky doctor and inspect check_start/check_done in the run events."),
+                );
+            }
+        }
+        if let Some(value) = &accepted {
+            let receipt = &value.receipt;
+            let writable_snaps = &value.snapshots;
+            util::set_field(
+                &mut result,
+                "candidate_revision",
+                s(receipt.revision.clone()),
+            );
+            util::set_field(
+                &mut result,
+                "candidate_receipt_sha256",
+                s(receipt.sha256.clone()),
+            );
+            let changed = scope
+                .writable
+                .iter()
+                .filter(|name| {
+                    selection.files.get(*name).map(|file| &file.sha256)
+                        != writable_snaps.get(*name).map(|file| &file.sha256)
+                })
+                .count();
+            util::set_field(&mut result, "changed_file_count", n(changed as u64));
+            let rows = value
+                .verification
+                .get("checks")
+                .and_then(JsonValue::as_array)
+                .into_iter()
+                .flatten()
+                .map(|check| {
+                    obj(vec![
+                        ("id", check.get("id").cloned().unwrap_or(JsonValue::Null)),
+                        (
+                            "passed",
+                            check.get("passed").cloned().unwrap_or(JsonValue::Null),
+                        ),
+                    ])
+                })
+                .collect();
+            util::set_field(&mut result, "checks", JsonValue::Array(rows));
+        }
+        if !ok {
+            if let Some(check) = failed_checks.last(response) {
+                util::set_field(&mut result, "last_failed_check", check);
+            }
+        }
+        if !checks_exceeded.is_empty() {
+            util::set_field(
+                &mut result,
+                "timed_out_checks",
+                JsonValue::Array(checks_exceeded.iter().map(|id| s(id.clone())).collect()),
+            );
+        }
+        if let Some(name) = task_file {
+            util::set_field(&mut result, "task_input_sha256", s(baselines[name].clone()));
+        }
+        if result_ok
+            && result.get("report").is_some()
+            && let Some(key) =
+                crate::work::record_key(opts, base, project, config, engine, selection, &result)
+        {
+            util::set_field(&mut result, "work_reuse_key_v1", s(key));
+        }
+        record_cancel_source(&mut result, cancel_path.as_deref());
+        save_json(&run.join("RESULT.json"), &result)?;
+        run_event(
+            trace,
+            "run_done",
+            vec![
+                ("status", s(status)),
+                (
+                    "error_code",
+                    result.get("error_code").cloned().unwrap_or(JsonValue::Null),
+                ),
+                ("submitted", JsonValue::Bool(ok)),
+                ("applied", JsonValue::Bool(applied)),
+                ("ok", JsonValue::Bool(result_ok)),
+                (
+                    "usage",
+                    result.get("usage").cloned().unwrap_or(JsonValue::Null),
+                ),
+                ("elapsed_ms", n((seconds * 1000.0).round().max(0.0) as u64)),
+            ],
+        );
+        print_result(&result, opts.flag("stdio"));
+        let code = if interruption.is_some() {
+            2
+        } else if result.get("ok") == Some(&JsonValue::Bool(true)) {
+            0
+        } else {
+            1
+        };
+        Ok((result, code))
+    }
+}

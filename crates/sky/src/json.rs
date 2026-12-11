@@ -110,8 +110,8 @@ impl JsonValue {
 }
 
 mod encoding;
-pub use encoding::{encoded_len,escaped_len,stringify};
-pub(crate) use encoding::{escape_str_into,write_request};
+pub use encoding::{encoded_len, escaped_len, stringify};
+pub(crate) use encoding::{escape_str_into, write_request};
 
 impl fmt::Display for JsonValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -239,10 +239,7 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
             }
         } else {
-            return Err(format!(
-                "invalid digit in number at offset {}",
-                self.pos
-            ));
+            return Err(format!("invalid digit in number at offset {}", self.pos));
         }
 
         if self.pos < self.chars.len() && self.chars[self.pos] == b'.' {
@@ -255,9 +252,13 @@ impl<'a> Parser<'a> {
             }
         }
 
-        if self.pos < self.chars.len() && (self.chars[self.pos] == b'e' || self.chars[self.pos] == b'E') {
+        if self.pos < self.chars.len()
+            && (self.chars[self.pos] == b'e' || self.chars[self.pos] == b'E')
+        {
             self.pos += 1;
-            if self.pos < self.chars.len() && (self.chars[self.pos] == b'+' || self.chars[self.pos] == b'-') {
+            if self.pos < self.chars.len()
+                && (self.chars[self.pos] == b'+' || self.chars[self.pos] == b'-')
+            {
                 self.pos += 1;
             }
             if self.pos >= self.chars.len() || !self.chars[self.pos].is_ascii_digit() {
@@ -338,14 +339,20 @@ impl<'a> Parser<'a> {
                                 self.pos += 2;
                                 let low = self.parse_u4()?;
                                 if (0xDC00..=0xDFFF).contains(&low) {
-                                    let combined = 0x10000 + (((codepoint - 0xD800) << 10) | (low - 0xDC00));
+                                    let combined =
+                                        0x10000 + (((codepoint - 0xD800) << 10) | (low - 0xDC00));
                                     if let Some(ch) = char::from_u32(combined) {
                                         out.push(ch);
                                     } else {
-                                        return Err(format!("invalid surrogate code point {:x}", combined));
+                                        return Err(format!(
+                                            "invalid surrogate code point {:x}",
+                                            combined
+                                        ));
                                     }
                                 } else {
-                                    return Err("high surrogate not followed by low surrogate".to_string());
+                                    return Err(
+                                        "high surrogate not followed by low surrogate".to_string()
+                                    );
                                 }
                             } else {
                                 return Err("lone high surrogate in string".to_string());
@@ -375,8 +382,12 @@ impl<'a> Parser<'a> {
                     }
                     self.pos += 1;
                 }
-                let text = std::str::from_utf8(&self.chars[start..self.pos])
-                    .map_err(|e| format!("invalid UTF-8 sequence in string at offset {}", start + e.valid_up_to()))?;
+                let text = std::str::from_utf8(&self.chars[start..self.pos]).map_err(|e| {
+                    format!(
+                        "invalid UTF-8 sequence in string at offset {}",
+                        start + e.valid_up_to()
+                    )
+                })?;
                 out.push_str(text);
             }
         }
@@ -394,7 +405,12 @@ impl<'a> Parser<'a> {
                 b'0'..=b'9' => (b - b'0') as u32,
                 b'a'..=b'f' => (b - b'a' + 10) as u32,
                 b'A'..=b'F' => (b - b'A' + 10) as u32,
-                _ => return Err(format!("invalid hex character in unicode escape: '{}'", b as char)),
+                _ => {
+                    return Err(format!(
+                        "invalid hex character in unicode escape: '{}'",
+                        b as char
+                    ));
+                }
             };
             val = (val << 4) | digit;
         }
@@ -431,7 +447,10 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 Some(other) => {
-                    return Err(format!("expected ',' or ']' in array, got '{}'", other as char));
+                    return Err(format!(
+                        "expected ',' or ']' in array, got '{}'",
+                        other as char
+                    ));
                 }
                 None => return Err("unterminated array".to_string()),
             }
@@ -487,7 +506,10 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 Some(other) => {
-                    return Err(format!("expected ',' or '}}' in object, got '{}'", other as char));
+                    return Err(format!(
+                        "expected ',' or '}}' in object, got '{}'",
+                        other as char
+                    ));
                 }
                 None => return Err("unterminated object".to_string()),
             }
@@ -571,9 +593,11 @@ mod tests {
 
     #[test]
     fn encrypted_event_allowance_is_bounded_and_excludes_ordinary_fields() {
-        let event = |opaque: &str, content: &str| format!(
-            r#"{{"choices":[{{"delta":{{"content":"{content}","reasoning_details":[{{"type":"reasoning.encrypted","data":"{opaque}"}}]}}}}]}}"#
-        );
+        let event = |opaque: &str, content: &str| {
+            format!(
+                r#"{{"choices":[{{"delta":{{"content":"{content}","reasoning_details":[{{"type":"reasoning.encrypted","data":"{opaque}"}}]}}}}]}}"#
+            )
+        };
         let overhead = event("", "").len();
         let opaque = "a".repeat(crate::sse::MAX_MODEL_EVENT_BYTES - overhead);
         let at_limit = event(&opaque, "");
@@ -583,7 +607,10 @@ mod tests {
         let ordinary = "b".repeat(MAX_JSON_BYTES - overhead);
         assert!(parse_model_event(&event("abc", &ordinary)).is_ok());
         assert!(parse_model_event(&event("abc", &(ordinary + "x"))).is_err());
-        assert!(parse_model_event(&at_limit.replace("reasoning.encrypted", "reasoning.plaintext")).is_err());
+        assert!(
+            parse_model_event(&at_limit.replace("reasoning.encrypted", "reasoning.plaintext"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -660,12 +687,10 @@ mod tests {
             ),
             (
                 "a".to_string(),
-                JsonValue::Array(vec![
-                    JsonValue::Object(vec![
-                        ("y".to_string(), JsonValue::Number("2".to_string())),
-                        ("x".to_string(), JsonValue::Number("1".to_string())),
-                    ]),
-                ]),
+                JsonValue::Array(vec![JsonValue::Object(vec![
+                    ("y".to_string(), JsonValue::Number("2".to_string())),
+                    ("x".to_string(), JsonValue::Number("1".to_string())),
+                ])]),
             ),
         ]);
         assert_eq!(
@@ -680,7 +705,11 @@ mod tests {
             parse(r#""До\u0020🌍\\後\"конец""#).unwrap(),
             JsonValue::String("До 🌍\\後\"конец".into()),
         );
-        assert!(parse("\"до\nпосле\"").unwrap_err().contains("unescaped control"));
+        assert!(
+            parse("\"до\nпосле\"")
+                .unwrap_err()
+                .contains("unescaped control")
+        );
     }
 
     #[test]
@@ -691,7 +720,8 @@ mod tests {
         assert_eq!(stringify(&val), format!("\"{}\"", s));
 
         // Short escapes: \b, \t, \n, \f, \r, \", \\
-        let controls_short = JsonValue::String("quote: \" backslash: \\ b:\x08 t:\t n:\n f:\x0C r:\r".to_string());
+        let controls_short =
+            JsonValue::String("quote: \" backslash: \\ b:\x08 t:\t n:\n f:\x0C r:\r".to_string());
         assert_eq!(
             stringify(&controls_short),
             r#""quote: \" backslash: \\ b:\b t:\t n:\n f:\f r:\r""#
@@ -699,10 +729,7 @@ mod tests {
 
         // Remaining C0 lowerhex \u00xx
         let c0 = JsonValue::String("\x00\x01\x1b\x1f".to_string());
-        assert_eq!(
-            stringify(&c0),
-            r#""\u0000\u0001\u001b\u001f""#
-        );
+        assert_eq!(stringify(&c0), r#""\u0000\u0001\u001b\u001f""#);
     }
 
     #[test]

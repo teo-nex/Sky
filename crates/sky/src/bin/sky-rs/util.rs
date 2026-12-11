@@ -23,7 +23,12 @@ pub fn strings(values: &[String]) -> JsonValue {
 }
 
 pub fn obj(fields: Vec<(&str, JsonValue)>) -> JsonValue {
-    JsonValue::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    JsonValue::Object(
+        fields
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    )
 }
 
 fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
@@ -100,8 +105,8 @@ pub fn parse_json(text: &str) -> Result<JsonValue, String> {
 
 pub fn read_text(path: &Path, max: usize) -> Result<String, String> {
     reject_symlink_components(path)?;
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
     if !meta.file_type().is_file() || meta.file_type().is_symlink() {
         return Err(format!("'{}' must be an ordinary file", path.display()));
     }
@@ -117,7 +122,10 @@ pub fn read_operator_file(path: &Path, max: usize) -> Result<Option<(Vec<u8>, u3
     Ok(read_operator_handle(path, max)?.map(|(_, bytes, mode)| (bytes, mode)))
 }
 
-fn read_operator_handle(path: &Path, max: usize) -> Result<Option<(fs::File, Vec<u8>, u32)>, String> {
+fn read_operator_handle(
+    path: &Path,
+    max: usize,
+) -> Result<Option<(fs::File, Vec<u8>, u32)>, String> {
     reject_symlink_components(path)?;
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => (),
@@ -129,8 +137,8 @@ fn read_operator_handle(path: &Path, max: usize) -> Result<Option<(fs::File, Vec
     options.read(true);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        use std::os::unix::fs::OpenOptionsExt;
         use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
     }
     let file = options.open(path).map_err(|e| e.to_string())?;
@@ -142,7 +150,10 @@ fn read_operator_handle(path: &Path, max: usize) -> Result<Option<(fs::File, Vec
         return Err(format!("'{}' exceeds {max} bytes", path.display()));
     }
     let mut bytes = Vec::new();
-    (&file).take(max as u64 + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    (&file)
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
     if bytes.len() > max {
         return Err(format!("'{}' exceeds {max} bytes", path.display()));
     }
@@ -174,7 +185,8 @@ pub fn write_operator_file(
     let parent = path.parent().ok_or("Invalid settings destination")?;
     require_real_dir(parent)?;
     let current = || -> Result<(u32, sky::file_xattrs::FileXattrs), String> {
-        let (file, previous, mode) = read_operator_handle(path, max)?.ok_or("Settings disappeared")?;
+        let (file, previous, mode) =
+            read_operator_handle(path, max)?.ok_or("Settings disappeared")?;
         if sky::sha256::hex(&previous) != expected {
             return Err("Settings changed during registration; retry".into());
         }
@@ -219,7 +231,13 @@ pub fn save_json_unsynced(path: &Path, value: &JsonValue) -> Result<(), String> 
     write_new_unsynced(path, &data, 0o600)
 }
 
-fn stage_file(parent: &Path, bytes: &[u8], mode: u32, sync: bool, attrs: Option<&sky::file_xattrs::FileXattrs>) -> Result<PathBuf, String> {
+fn stage_file(
+    parent: &Path,
+    bytes: &[u8],
+    mode: u32,
+    sync: bool,
+    attrs: Option<&sky::file_xattrs::FileXattrs>,
+) -> Result<PathBuf, String> {
     for _ in 0..8 {
         let temporary = parent.join(format!(".sky-stage-{}", random_suffix()?));
         let mut options = OpenOptions::new();
@@ -343,17 +361,25 @@ pub fn ensure_dir(path: &Path, mode: u32) -> Result<(), String> {
     reject_symlink_components(path)?;
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => return Ok(()),
-        Ok(_) => return Err(format!("'{}' exists and is not a directory", path.display())),
+        Ok(_) => {
+            return Err(format!(
+                "'{}' exists and is not a directory",
+                path.display()
+            ));
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot stat '{}': {e}", path.display())),
     }
     fs::create_dir_all(path).map_err(|e| format!("cannot create '{}': {e}", path.display()))?;
     // A pre-existing/racing link must never be treated as the created directory.
     reject_symlink_components(path)?;
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
     if !meta.is_dir() {
-        return Err(format!("'{}' exists and is not a directory", path.display()));
+        return Err(format!(
+            "'{}' exists and is not a directory",
+            path.display()
+        ));
     }
     set_mode(path, mode)
 }
@@ -366,7 +392,9 @@ pub fn windows_owner_sid(csv: &[u8]) -> Result<&str, String> {
         .trim()
         .trim_matches('"');
     let valid = sid.strip_prefix("S-1-").is_some_and(|parts| {
-        parts.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        parts
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
     });
     if valid {
         Ok(sid)
@@ -378,7 +406,10 @@ pub fn windows_owner_sid(csv: &[u8]) -> Result<&str, String> {
 #[cfg(test)]
 #[test]
 fn windows_owner_sid_ignores_non_utf8_account_name() {
-    assert_eq!(windows_owner_sid(b"\"users\\\x96\x97\",\"S-1-5-21-66\"\r\n").unwrap(), "S-1-5-21-66");
+    assert_eq!(
+        windows_owner_sid(b"\"users\\\x96\x97\",\"S-1-5-21-66\"\r\n").unwrap(),
+        "S-1-5-21-66"
+    );
     assert!(windows_owner_sid(b"a,\"S-1-5-\"").is_err());
 }
 
@@ -462,10 +493,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("sky-rs-util-{label}-{}-{nanos}", std::process::id()));
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sky-rs-util-{label}-{}-{nanos}",
+            std::process::id()
+        ));
         fs::create_dir(&root).unwrap();
         root
     }

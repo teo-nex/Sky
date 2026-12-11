@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 
 use sky::native_fs::{FileSnapshot, Root};
 
-pub use sky::candidate_delivery::{MAX_FILE, MAX_FILES, MAX_TOTAL};
 pub use sky::admission::{MAX_CHECKS, MAX_TASK_CHARS, parse_command, validate_input};
 use sky::admission::{MAX_WRITABLE, excluded_component, is_media_file};
+pub use sky::candidate_delivery::{MAX_FILE, MAX_FILES, MAX_TOTAL};
 
 /// Launcher-local Unicode casefold completion for the security projection.
 /// contract.rs already lowercases and handles the expansion characters used by
@@ -73,7 +73,9 @@ impl Selection {
         }
         for name in creates {
             if root.read(name, MAX_FILE as usize)?.is_some() {
-                return Ok(Some(format!("Create destination appeared during run: {name}")));
+                return Ok(Some(format!(
+                    "Create destination appeared during run: {name}"
+                )));
             }
         }
         Ok(None)
@@ -121,8 +123,16 @@ impl Selection {
         creates: &[String],
         candidates: &BTreeMap<String, FileSnapshot>,
     ) -> Result<BTreeMap<String, (String, u32, u64, u64)>, String> {
-        let created: Vec<_> = creates.iter().filter(|name| candidates.contains_key(*name)).cloned().collect();
-        let deleted: Vec<_> = writable.iter().filter(|name| self.files.contains_key(*name) && !candidates.contains_key(*name)).cloned().collect();
+        let created: Vec<_> = creates
+            .iter()
+            .filter(|name| candidates.contains_key(*name))
+            .cloned()
+            .collect();
+        let deleted: Vec<_> = writable
+            .iter()
+            .filter(|name| self.files.contains_key(*name) && !candidates.contains_key(*name))
+            .cloned()
+            .collect();
         if !self.tree_names_match(project, &created, &deleted)? {
             return Err("Selected source paths changed during apply; refusing success".into());
         }
@@ -130,26 +140,39 @@ impl Selection {
         for (name, before) in &self.files {
             if deleted.contains(name) {
                 if root.read(name, MAX_FILE as usize)?.is_some() {
-                    return Err(format!("Deleted source file reappeared during apply: {name}"));
+                    return Err(format!(
+                        "Deleted source file reappeared during apply: {name}"
+                    ));
                 }
                 continue;
             }
-            let expected_sha = candidates.get(name).map_or(&before.sha256, |candidate| &candidate.sha256);
+            let expected_sha = candidates
+                .get(name)
+                .map_or(&before.sha256, |candidate| &candidate.sha256);
             let current = root
                 .read(name, MAX_FILE as usize)?
                 .ok_or_else(|| format!("Source file disappeared during apply: {name}"))?;
             if &current.sha256 != expected_sha || current.mode != before.mode {
-                return Err(format!("Source changed during apply; refusing success: {name}"));
+                return Err(format!(
+                    "Source changed during apply; refusing success: {name}"
+                ));
             }
             observed.insert(
                 name.clone(),
-                (current.sha256.clone(), current.mode, current.dev, current.inode),
+                (
+                    current.sha256.clone(),
+                    current.mode,
+                    current.dev,
+                    current.inode,
+                ),
             );
         }
         for name in creates {
             let Some(candidate) = candidates.get(name) else {
                 if root.read(name, MAX_FILE as usize)?.is_some() {
-                    return Err(format!("Unused create destination appeared during apply: {name}"));
+                    return Err(format!(
+                        "Unused create destination appeared during apply: {name}"
+                    ));
                 }
                 continue;
             };
@@ -157,26 +180,53 @@ impl Selection {
                 .read(name, MAX_FILE as usize)?
                 .ok_or_else(|| format!("Created file disappeared during apply: {name}"))?;
             if current.sha256 != candidate.sha256 || current.mode != 0o644 {
-                return Err(format!("Created file changed during apply; refusing success: {name}"));
+                return Err(format!(
+                    "Created file changed during apply; refusing success: {name}"
+                ));
             }
             observed.insert(
                 name.clone(),
-                (current.sha256.clone(), current.mode, current.dev, current.inode),
+                (
+                    current.sha256.clone(),
+                    current.mode,
+                    current.dev,
+                    current.inode,
+                ),
             );
         }
         Ok(observed)
     }
 
-    fn tree_names_match(&self, project: &Path, created: &[String], deleted: &[String]) -> Result<bool, String> {
+    fn tree_names_match(
+        &self,
+        project: &Path,
+        created: &[String],
+        deleted: &[String],
+    ) -> Result<bool, String> {
         if self.scoped {
             return Ok(true);
         }
         let mut names = Vec::new();
         walk_filtered(project, "", &mut names, 0, self.exclude_media)?;
-        names.extend(self.build.iter().filter(|name| !deleted.contains(*name)).cloned());
+        names.extend(
+            self.build
+                .iter()
+                .filter(|name| !deleted.contains(*name))
+                .cloned(),
+        );
         names.sort();
-        let mut expected: Vec<String> = self.files.keys().filter(|name| !deleted.contains(*name)).cloned().collect();
-        expected.extend(created.iter().filter(|name| !(self.exclude_media && is_media_file(name))).cloned());
+        let mut expected: Vec<String> = self
+            .files
+            .keys()
+            .filter(|name| !deleted.contains(*name))
+            .cloned()
+            .collect();
+        expected.extend(
+            created
+                .iter()
+                .filter(|name| !(self.exclude_media && is_media_file(name)))
+                .cloned(),
+        );
         expected.sort();
         expected.dedup();
         Ok(names == expected)
@@ -508,9 +558,15 @@ mod tests {
         let root = Root::open(project).unwrap();
         let candidate = root.read("chart.PNG", MAX_FILE as usize).unwrap().unwrap();
         let candidates = BTreeMap::from([("chart.PNG".into(), candidate)]);
-        selection.verify_applied_source(project, &root, &names, &names, &candidates).unwrap();
+        selection
+            .verify_applied_source(project, &root, &names, &names, &candidates)
+            .unwrap();
         fs::write(project.join("chart.PNG"), b"changed").unwrap();
-        assert!(selection.verify_applied_source(project, &root, &names, &names, &candidates).is_err());
+        assert!(
+            selection
+                .verify_applied_source(project, &root, &names, &names, &candidates)
+                .is_err()
+        );
     }
 
     #[test]
@@ -520,19 +576,34 @@ mod tests {
         let project = temp.path();
         fs::write(project.join("data.txt"), b"input").unwrap();
         let names = ["data.txt".into()];
-        for (explicit, filter, scope) in [(None, false, "project"), (None, true, "project-without-media"),
-            (Some(names.as_slice()), false, "explicit")] {
+        for (explicit, filter, scope) in [
+            (None, false, "project"),
+            (None, true, "project-without-media"),
+            (Some(names.as_slice()), false, "explicit"),
+        ] {
             let selection = select_with(project, explicit, filter, &[]).unwrap();
             for (engine, dependencies) in [
                 (Engine::Host, "local host toolchain"),
                 (Engine::NativeMacos, "local macOS toolchain"),
                 (Engine::Docker, "operator-pinned image; offline at runtime"),
-                (Engine::Podman, "operator-pinned image; offline at runtime")
+                (Engine::Podman, "operator-pinned image; offline at runtime"),
             ] {
-                let row = super::super::contract::selection_document(project, &[], selection.snapshot_scope(), &[], engine);
+                let row = super::super::contract::selection_document(
+                    project,
+                    &[],
+                    selection.snapshot_scope(),
+                    &[],
+                    engine,
+                );
                 assert_eq!(row.get("snapshot_scope").unwrap().as_str(), Some(scope));
-                assert_eq!(row.get("execution_engine").unwrap().as_str(), Some(engine.name()));
-                assert_eq!(row.get("dependency_source").unwrap().as_str(), Some(dependencies));
+                assert_eq!(
+                    row.get("execution_engine").unwrap().as_str(),
+                    Some(engine.name())
+                );
+                assert_eq!(
+                    row.get("dependency_source").unwrap().as_str(),
+                    Some(dependencies)
+                );
             }
         }
     }

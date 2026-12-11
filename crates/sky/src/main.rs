@@ -11,24 +11,31 @@ use sky::contract::{
     parse_contract, parse_operator, read_control_file, validate_filesystem, validate_operator_caps,
 };
 use sky::envelope;
-use sky::json::{parse as parse_json, stringify, JsonValue};
-use sky::sealed::{
-    parse_draft, parse_policy, validate_draft_authority, validate_draft_filesystem,
-};
+use sky::json::{JsonValue, parse as parse_json, stringify};
+use sky::sealed::{parse_draft, parse_policy, validate_draft_authority, validate_draft_filesystem};
 use sky::session::Session;
 
-const VERSION_LINE: &str = concat!("Sky by NEXCORE · Created by Teo ", env!("CARGO_PKG_VERSION"));
+const VERSION_LINE: &str = concat!(
+    "Sky by NEXCORE · Created by Teo ",
+    env!("CARGO_PKG_VERSION")
+);
 const MAX_LINE_BYTES: usize = 256_000;
 
 fn print_usage_and_exit(msg: &str) -> ! {
     let escaped = JsonValue::String(msg.to_string()).to_string();
-    println!("{{\"ok\":false,\"code\":\"USAGE\",\"message\":{}}}", escaped);
+    println!(
+        "{{\"ok\":false,\"code\":\"USAGE\",\"message\":{}}}",
+        escaped
+    );
     exit(2);
 }
 
 fn print_invalid_and_exit(msg: &str) -> ! {
     let escaped = JsonValue::String(msg.to_string()).to_string();
-    println!("{{\"ok\":false,\"code\":\"INVALID_CONTRACT\",\"message\":{}}}", escaped);
+    println!(
+        "{{\"ok\":false,\"code\":\"INVALID_CONTRACT\",\"message\":{}}}",
+        escaped
+    );
     exit(2);
 }
 
@@ -154,7 +161,14 @@ fn run_tools_cli(
     exit(0);
 }
 
-fn parse_subcommand_args(args: &[String]) -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
+fn parse_subcommand_args(
+    args: &[String],
+) -> (
+    Option<PathBuf>,
+    Option<PathBuf>,
+    Option<PathBuf>,
+    Option<PathBuf>,
+) {
     let mut contract_opt: Option<PathBuf> = None;
     let mut project_opt: Option<PathBuf> = None;
     let mut operator_opt: Option<PathBuf> = None;
@@ -241,7 +255,7 @@ fn parse_subcommand_args(args: &[String]) -> (Option<PathBuf>, Option<PathBuf>, 
 }
 
 fn check_model_route(path: &std::path::Path) -> i32 {
-    use sky::model_client::{check_route, Config, ERR_INVALID_CONFIG};
+    use sky::model_client::{Config, ERR_INVALID_CONFIG, check_route};
 
     let result = read_control_file(path)
         .map_err(|_| ERR_INVALID_CONFIG.to_string())
@@ -307,15 +321,34 @@ fn main() {
     }
     if args.len() == 1 && args[0] == "capabilities" {
         #[cfg(target_os = "windows")]
-        println!("{{\"os\":\"windows\",\"arch\":\"{}\",\"native_agent_process\":true,\"native_agent_execution\":false,\"execution_backend\":\"linux-oci-via-installed-helper\",\"untrusted_host_execution\":false,\"native_rooted_files\":true,\"native_contract_seal\":true,\"workspace_mutation\":\"exclusive-in-place\",\"crash_atomic_replace\":false,\"source_apply\":false,\"platform_build\":\"{}\"}}", std::env::consts::ARCH, env!("CARGO_PKG_VERSION"));
+        println!(
+            "{{\"os\":\"windows\",\"arch\":\"{}\",\"native_agent_process\":true,\"native_agent_execution\":false,\"execution_backend\":\"linux-oci-via-installed-helper\",\"untrusted_host_execution\":false,\"native_rooted_files\":true,\"native_contract_seal\":true,\"workspace_mutation\":\"exclusive-in-place\",\"crash_atomic_replace\":false,\"source_apply\":false,\"platform_build\":\"{}\"}}",
+            std::env::consts::ARCH,
+            env!("CARGO_PKG_VERSION")
+        );
         #[cfg(not(target_os = "windows"))]
-        println!("{{\"os\":\"{}\",\"arch\":\"{}\",\"native_agent_execution\":{},\"platform_build\":\"{}\"}}", std::env::consts::OS, std::env::consts::ARCH, cfg!(target_os = "macos"), env!("CARGO_PKG_VERSION"));
+        println!(
+            "{{\"os\":\"{}\",\"arch\":\"{}\",\"native_agent_execution\":{},\"platform_build\":\"{}\"}}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            cfg!(target_os = "macos"),
+            env!("CARGO_PKG_VERSION")
+        );
         return;
     }
     #[cfg(not(target_os = "macos"))]
-    if matches!(args.first().map(String::as_str), Some("plan" | "runtime" | "computer-host")) ||
-        (!cfg!(any(target_os = "windows", target_os = "linux")) && matches!(args.first().map(String::as_str),Some("contract"|"model"|"tools"))) {
-        println!("{{\"ok\":false,\"code\":\"UNSUPPORTED_PLATFORM\",\"execution_authority\":false}}");
+    if matches!(
+        args.first().map(String::as_str),
+        Some("plan" | "runtime" | "computer-host")
+    ) || (!cfg!(any(target_os = "windows", target_os = "linux"))
+        && matches!(
+            args.first().map(String::as_str),
+            Some("contract" | "model" | "tools")
+        ))
+    {
+        println!(
+            "{{\"ok\":false,\"code\":\"UNSUPPORTED_PLATFORM\",\"execution_authority\":false}}"
+        );
         exit(2);
     }
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
@@ -330,12 +363,18 @@ fn main() {
         println!("  sky capabilities");
         #[cfg(not(target_os = "macos"))]
         println!("Use sky capabilities for platform and protected execution backend limits.");
-        println!("  sky contract <seal|draft-validate|validate> --contract PATH --project PATH --operator PATH");
-        println!("  sky model --contract PATH --project PATH --operator PATH --state PATH --config PATH --request PATH [--native-profile PATH --deliver-native]");
+        println!(
+            "  sky contract <seal|draft-validate|validate> --contract PATH --project PATH --operator PATH"
+        );
+        println!(
+            "  sky model --contract PATH --project PATH --operator PATH --state PATH --config PATH --request PATH [--native-profile PATH --deliver-native]"
+        );
         println!("  sky tools --contract PATH --project PATH --operator PATH --state PATH");
         println!("  sky ui-host             (operator JSON config on stdin)");
         println!("  sky computer-host       (macOS AX; operator JSON config on stdin)");
-        println!("  sky runtime init --home ABS --stage ABS --journal ABS --language python|node|rust --output ABS [--allow-download]");
+        println!(
+            "  sky runtime init --home ABS --stage ABS --journal ABS --language python|node|rust --output ABS [--allow-download]"
+        );
         println!("  sky plan ... (operator-owned plan)");
         println!();
         println!("Callers seal task contracts and operator permissions.");
@@ -374,7 +413,8 @@ fn main() {
     }
 
     if args[0] == "tools" {
-        let (contract_opt, project_opt, operator_opt, state_opt) = parse_subcommand_args(&args[1..]);
+        let (contract_opt, project_opt, operator_opt, state_opt) =
+            parse_subcommand_args(&args[1..]);
         let contract_path = match contract_opt {
             Some(p) => p,
             None => print_usage_and_exit("missing required --contract option"),
@@ -399,7 +439,8 @@ fn main() {
         print_usage_and_exit(&format!("unknown command '{}'", args[0]));
     }
 
-    if args.len() < 2 || (args[1] != "validate" && args[1] != "draft-validate" && args[1] != "seal") {
+    if args.len() < 2 || (args[1] != "validate" && args[1] != "draft-validate" && args[1] != "seal")
+    {
         print_usage_and_exit("expected 'contract validate'");
     }
 
@@ -500,9 +541,10 @@ fn main() {
     };
 
     let schema_ver = match &contract_json {
-        JsonValue::Object(fields) => {
-            fields.iter().find(|(k, _)| k == "schema_version").map(|(_, v)| v)
-        }
+        JsonValue::Object(fields) => fields
+            .iter()
+            .find(|(k, _)| k == "schema_version")
+            .map(|(_, v)| v),
         _ => print_invalid_and_exit("contract root must be a JSON object"),
     };
 
@@ -632,22 +674,33 @@ fn model_cli_input_paths<'a>(
 ) -> Result<(&'a std::path::Path, &'a str, &'a str), &'static str> {
     const INVALID_INPUT: &str = "INVALID_INPUT";
 
-    #[cfg(target_os="windows")]
+    #[cfg(target_os = "windows")]
     {
-        let cp=std::path::Path::new(config);
-        let rp=std::path::Path::new(request);
-        for raw in [config,request] {
-            if raw.is_empty() || raw.len()>4096 || raw.chars().any(char::is_control) { return Err(INVALID_INPUT); }
-            sky::private_state::validate_lexical_path(std::path::Path::new(raw)).map_err(|_|INVALID_INPUT)?;
+        let cp = std::path::Path::new(config);
+        let rp = std::path::Path::new(request);
+        for raw in [config, request] {
+            if raw.is_empty() || raw.len() > 4096 || raw.chars().any(char::is_control) {
+                return Err(INVALID_INPUT);
+            }
+            sky::private_state::validate_lexical_path(std::path::Path::new(raw))
+                .map_err(|_| INVALID_INPUT)?;
         }
-        let c_parent=cp.parent().ok_or(INVALID_INPUT)?;
-        let r_parent=rp.parent().ok_or(INVALID_INPUT)?;
-        let c_leaf=cp.file_name().and_then(|v|v.to_str()).ok_or(INVALID_INPUT)?;
-        let r_leaf=rp.file_name().and_then(|v|v.to_str()).ok_or(INVALID_INPUT)?;
-        if c_parent!=r_parent || c_leaf.eq_ignore_ascii_case(r_leaf) { return Err(INVALID_INPUT); }
+        let c_parent = cp.parent().ok_or(INVALID_INPUT)?;
+        let r_parent = rp.parent().ok_or(INVALID_INPUT)?;
+        let c_leaf = cp
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or(INVALID_INPUT)?;
+        let r_leaf = rp
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or(INVALID_INPUT)?;
+        if c_parent != r_parent || c_leaf.eq_ignore_ascii_case(r_leaf) {
+            return Err(INVALID_INPUT);
+        }
         // Root applies the strict local-drive/no-reparse native admission.
-        sky::native_fs::Root::open(c_parent).map_err(|_|INVALID_INPUT)?;
-        return Ok((c_parent,c_leaf,r_leaf));
+        sky::native_fs::Root::open(c_parent).map_err(|_| INVALID_INPUT)?;
+        return Ok((c_parent, c_leaf, r_leaf));
     }
     if config.is_empty() || config.len() > 4096 || request.is_empty() || request.len() > 4096 {
         return Err(INVALID_INPUT);
@@ -697,8 +750,14 @@ fn model_cli_input_paths<'a>(
     let c_parent = cp.parent().ok_or(INVALID_INPUT)?;
     let r_parent = rp.parent().ok_or(INVALID_INPUT)?;
 
-    let c_leaf = cp.file_name().and_then(|n| n.to_str()).ok_or(INVALID_INPUT)?;
-    let r_leaf = rp.file_name().and_then(|n| n.to_str()).ok_or(INVALID_INPUT)?;
+    let c_leaf = cp
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(INVALID_INPUT)?;
+    let r_leaf = rp
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(INVALID_INPUT)?;
 
     if c_leaf != c_last || r_leaf != r_last {
         return Err(INVALID_INPUT);
@@ -754,9 +813,8 @@ fn model_cli_prepare(
         sky::model_cli_args::Route::Catalog { path, .. } => path,
     };
 
-    let (parent_dir, route_leaf, request_leaf) =
-        model_cli_input_paths(route_path, opts.request)
-            .map_err(|e| report_startup_failure("validate_input_paths", e))?;
+    let (parent_dir, route_leaf, request_leaf) = model_cli_input_paths(route_path, opts.request)
+        .map_err(|e| report_startup_failure("validate_input_paths", e))?;
 
     let root = sky::native_fs::Root::open(parent_dir)
         .map_err(|e| report_startup_failure("open_input_root", &e))?;
@@ -767,7 +825,8 @@ fn model_cli_prepare(
         .map_err(|_| report_startup_failure("decode_request", ""))?;
     let mut parser = sky::json::Parser::new(req_text)
         .map_err(|_| report_startup_failure("parse_request", ""))?;
-    let req_val = parser.parse()
+    let req_val = parser
+        .parse()
         .map_err(|_| report_startup_failure("parse_request", ""))?;
     let request_error = |error| {
         if error == CONTEXT_LIMIT {
@@ -780,17 +839,17 @@ fn model_cli_prepare(
         .map_err(request_error)?;
 
     let inputs = match opts.route {
-        sky::model_cli_args::Route::Config(_) => {
-            sky::model_cli_input::load(
-                &root,
-                route_leaf,
-                request_leaf,
-                &validated.draft.budgets,
-                &policy.budgets,
-            )
-            .map_err(|e| report_startup_failure("load_route_and_request", e))?
-        }
-        sky::model_cli_args::Route::Catalog { model, reasoning, .. } => {
+        sky::model_cli_args::Route::Config(_) => sky::model_cli_input::load(
+            &root,
+            route_leaf,
+            request_leaf,
+            &validated.draft.budgets,
+            &policy.budgets,
+        )
+        .map_err(|e| report_startup_failure("load_route_and_request", e))?,
+        sky::model_cli_args::Route::Catalog {
+            model, reasoning, ..
+        } => {
             let cat_snap = sky::model_cli_input::read_public_input(&root, route_leaf, 16384)
                 .map_err(|_| INVALID_INPUT)?;
             if (cat_snap.dev, cat_snap.inode) == (req_snap.dev, req_snap.inode) {
@@ -806,7 +865,13 @@ fn model_cli_prepare(
                 &validated.draft.budgets,
                 &policy.budgets,
             )
-            .map_err(|e| if e == CONTEXT_LIMIT { CONTEXT_LIMIT } else { INVALID_INPUT })?;
+            .map_err(|e| {
+                if e == CONTEXT_LIMIT {
+                    CONTEXT_LIMIT
+                } else {
+                    INVALID_INPUT
+                }
+            })?;
             let cat_snap_fresh = sky::model_cli_input::read_public_input(&root, route_leaf, 16384)
                 .map_err(|_| INVALID_INPUT)?;
             if cat_snap != cat_snap_fresh {
@@ -826,7 +891,7 @@ fn model_cli_prepare(
         .map_err(request_error)?;
 
     Ok((project_path.to_path_buf(), contract_text, policy, inputs))
-}// END SKY MODEL INPUT PREPARATION
+} // END SKY MODEL INPUT PREPARATION
 // BEGIN SKY MODEL CLI OUTPUT
 const OUTPUT_LIMIT: &str = "OUTPUT_LIMIT";
 const INVALID_OUTPUT: &str = "INVALID_OUTPUT";
@@ -835,7 +900,11 @@ fn output_escaped_str_len(s: &str, remaining: usize) -> Result<usize, &'static s
     sky::json::escaped_len(s, remaining).ok_or(OUTPUT_LIMIT)
 }
 
-fn output_canonical_json_len(val: &JsonValue, depth: usize, budget: usize) -> Result<usize, &'static str> {
+fn output_canonical_json_len(
+    val: &JsonValue,
+    depth: usize,
+    budget: usize,
+) -> Result<usize, &'static str> {
     let remaining = 64usize.checked_sub(depth).ok_or(OUTPUT_LIMIT)?;
     sky::json::encoded_len(val, budget, remaining).ok_or(OUTPUT_LIMIT)
 }
@@ -882,10 +951,16 @@ fn prescan_outcome(
 
     // Lower bound structural check:
     let min_turn_count = outcome.turns.len();
-    let min_turns_overhead = 2usize.checked_add(
-        if min_turn_count == 0 { 0 } else { min_turn_count.saturating_mul(10).saturating_sub(1) }
-    ).ok_or(OUTPUT_LIMIT)?;
-    let base_overhead = 50usize.checked_add(min_turns_overhead).ok_or(OUTPUT_LIMIT)?;
+    let min_turns_overhead = 2usize
+        .checked_add(if min_turn_count == 0 {
+            0
+        } else {
+            min_turn_count.saturating_mul(10).saturating_sub(1)
+        })
+        .ok_or(OUTPUT_LIMIT)?;
+    let base_overhead = 50usize
+        .checked_add(min_turns_overhead)
+        .ok_or(OUTPUT_LIMIT)?;
     if base_overhead > max_bytes {
         return Err(OUTPUT_LIMIT);
     }
@@ -1075,9 +1150,13 @@ fn prescan_outcome(
             return Err(OUTPUT_LIMIT);
         }
         // tool_calls array: depth 4
-        let tc_min = 2usize.checked_add(
-            if turn.tool_calls.is_empty() { 0 } else { turn.tool_calls.len().saturating_mul(10).saturating_sub(1) }
-        ).ok_or(OUTPUT_LIMIT)?;
+        let tc_min = 2usize
+            .checked_add(if turn.tool_calls.is_empty() {
+                0
+            } else {
+                turn.tool_calls.len().saturating_mul(10).saturating_sub(1)
+            })
+            .ok_or(OUTPUT_LIMIT)?;
         let rem = max_bytes.checked_sub(total).ok_or(OUTPUT_LIMIT)?;
         if tc_min > rem {
             return Err(OUTPUT_LIMIT);
@@ -1173,9 +1252,13 @@ fn prescan_outcome(
             return Err(OUTPUT_LIMIT);
         }
         // tool_results array: depth 4
-        let tr_min = 2usize.checked_add(
-            if turn.tool_results.is_empty() { 0 } else { turn.tool_results.len().saturating_sub(1) }
-        ).ok_or(OUTPUT_LIMIT)?;
+        let tr_min = 2usize
+            .checked_add(if turn.tool_results.is_empty() {
+                0
+            } else {
+                turn.tool_results.len().saturating_sub(1)
+            })
+            .ok_or(OUTPUT_LIMIT)?;
         let rem = max_bytes.checked_sub(total).ok_or(OUTPUT_LIMIT)?;
         if tr_min > rem {
             return Err(OUTPUT_LIMIT);
@@ -1219,14 +1302,22 @@ fn prescan_outcome(
             }
         };
         total = total.checked_add(ulen).ok_or(OUTPUT_LIMIT)?;
-        if total > max_bytes { return Err(OUTPUT_LIMIT); }
+        if total > max_bytes {
+            return Err(OUTPUT_LIMIT);
+        }
         if let Some(record) = &turn.rejected_tool_turn {
             total = total.checked_add(1).ok_or(OUTPUT_LIMIT)?;
             let rem = max_bytes.checked_sub(total).ok_or(OUTPUT_LIMIT)?;
-            total = total.checked_add(output_escaped_str_len("rejected_tool_turn", rem)? + 1).ok_or(OUTPUT_LIMIT)?;
+            total = total
+                .checked_add(output_escaped_str_len("rejected_tool_turn", rem)? + 1)
+                .ok_or(OUTPUT_LIMIT)?;
             let rem = max_bytes.checked_sub(total).ok_or(OUTPUT_LIMIT)?;
-            total = total.checked_add(output_canonical_json_len(record.raw_assistant(), 4, rem)?).ok_or(OUTPUT_LIMIT)?;
-            if total > max_bytes { return Err(OUTPUT_LIMIT); }
+            total = total
+                .checked_add(output_canonical_json_len(record.raw_assistant(), 4, rem)?)
+                .ok_or(OUTPUT_LIMIT)?;
+            if total > max_bytes {
+                return Err(OUTPUT_LIMIT);
+            }
         }
     }
 
@@ -1247,21 +1338,33 @@ pub fn model_cli_encode(
     }
 
     let ok = outcome.error.is_none();
-    let error_val = outcome.error.map(JsonValue::String).unwrap_or(JsonValue::Null);
+    let error_val = outcome
+        .error
+        .map(JsonValue::String)
+        .unwrap_or(JsonValue::Null);
 
     let turns_vec = outcome
         .turns
         .into_iter()
         .map(|turn| {
-            let content_val = turn.content.map(JsonValue::String).unwrap_or(JsonValue::Null);
-            let finish_reason_val = turn.finish_reason.map(JsonValue::String).unwrap_or(JsonValue::Null);
+            let content_val = turn
+                .content
+                .map(JsonValue::String)
+                .unwrap_or(JsonValue::Null);
+            let finish_reason_val = turn
+                .finish_reason
+                .map(JsonValue::String)
+                .unwrap_or(JsonValue::Null);
             let usage_val = turn.usage.unwrap_or(JsonValue::Null);
             let tool_calls_val = JsonValue::Array(
                 turn.tool_calls
                     .into_iter()
                     .map(|call| {
                         JsonValue::Object(vec![
-                            ("index".to_string(), JsonValue::Number(call.index.to_string())),
+                            (
+                                "index".to_string(),
+                                JsonValue::Number(call.index.to_string()),
+                            ),
                             ("id".to_string(), JsonValue::String(call.id)),
                             ("name".to_string(), JsonValue::String(call.name)),
                             ("arguments".to_string(), call.arguments),
@@ -1291,7 +1394,10 @@ pub fn model_cli_encode(
         ("ok".to_string(), JsonValue::Bool(ok)),
         ("error".to_string(), error_val),
         ("turns".to_string(), JsonValue::Array(turns_vec)),
-        ("tools_used".to_string(), JsonValue::Number(tools_used.to_string())),
+        (
+            "tools_used".to_string(),
+            JsonValue::Number(tools_used.to_string()),
+        ),
         ("terminal".to_string(), JsonValue::Bool(terminal)),
     ]);
 
@@ -1319,7 +1425,9 @@ fn model_cli_run(args: &[String]) -> i32 {
                     2
                 }
                 Err(_) => {
-                    println!("{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+                    println!(
+                        "{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+                    );
                     1
                 }
             };
@@ -1340,7 +1448,9 @@ fn model_cli_run(args: &[String]) -> i32 {
                     2
                 }
                 Err(_) => {
-                    println!("{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+                    println!(
+                        "{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+                    );
                     1
                 }
             };
@@ -1352,8 +1462,17 @@ fn model_cli_run(args: &[String]) -> i32 {
 
     let (outcome, tools_used, terminal, exit_code) = match run_res {
         Ok(rt_outcome) => {
-            let code = if rt_outcome.outcome.error.is_some() { 1 } else { 0 };
-            (rt_outcome.outcome, rt_outcome.tools_used, rt_outcome.terminal, code)
+            let code = if rt_outcome.outcome.error.is_some() {
+                1
+            } else {
+                0
+            };
+            (
+                rt_outcome.outcome,
+                rt_outcome.tools_used,
+                rt_outcome.terminal,
+                code,
+            )
         }
         Err(err) => {
             let outcome = sky::model_loop::Outcome {
@@ -1371,13 +1490,14 @@ fn model_cli_run(args: &[String]) -> i32 {
             exit_code
         }
         Err(_) => {
-            println!("{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+            println!(
+                "{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+            );
             1
         }
     }
 }
 // END SKY MODEL RUNTIME CLI
-
 
 fn validate_profile_components(s: &str) -> Result<&str, &'static str> {
     const INVALID_INPUT: &str = "INVALID_INPUT";
@@ -1423,7 +1543,9 @@ fn model_cli_run_backend(args: &[String]) -> i32 {
                         2
                     }
                     Err(_) => {
-                        println!("{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+                        println!(
+                            "{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+                        );
                         1
                     }
                 };
@@ -1441,13 +1563,19 @@ fn model_cli_run_backend(args: &[String]) -> i32 {
                         2
                     }
                     Err(_) => {
-                        println!("{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+                        println!(
+                            "{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+                        );
                         1
                     }
                 };
             }
             let val = &args[i + 1];
-            if val.is_empty() || val.len() > 4096 || val.starts_with('-') || val.chars().any(|c| c.is_control()) {
+            if val.is_empty()
+                || val.len() > 4096
+                || val.starts_with('-')
+                || val.chars().any(|c| c.is_control())
+            {
                 let outcome = sky::model_loop::Outcome {
                     messages: JsonValue::Null,
                     turns: Vec::new(),
@@ -1459,7 +1587,9 @@ fn model_cli_run_backend(args: &[String]) -> i32 {
                         2
                     }
                     Err(_) => {
-                        println!("{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+                        println!(
+                            "{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+                        );
                         1
                     }
                 };
@@ -1489,7 +1619,9 @@ fn model_cli_run_backend(args: &[String]) -> i32 {
                 2
             }
             Err(_) => {
-                println!("{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+                println!(
+                    "{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+                );
                 1
             }
         }
@@ -1519,10 +1651,11 @@ fn model_cli_run_backend(args: &[String]) -> i32 {
         None => return emit_err("INVALID_INPUT"),
     };
 
-    let (expected_parent, route_leaf, request_leaf) = match model_cli_input_paths(route_path, opts.request) {
-        Ok(res) => res,
-        Err(e) => return emit_err(e),
-    };
+    let (expected_parent, route_leaf, request_leaf) =
+        match model_cli_input_paths(route_path, opts.request) {
+            Ok(res) => res,
+            Err(e) => return emit_err(e),
+        };
 
     if prof_parent != expected_parent || prof_leaf == route_leaf || prof_leaf == request_leaf {
         return emit_err("INVALID_INPUT");
@@ -1582,14 +1715,25 @@ fn model_cli_run_backend(args: &[String]) -> i32 {
     };
 
     let state_path = std::path::Path::new(opts.state);
-    let run_res = sky::model_cli_runtime::run_native(&project, &sealed, &policy, inputs, state_path, prof_text);
+    let run_res = sky::model_cli_runtime::run_native(
+        &project, &sealed, &policy, inputs, state_path, prof_text,
+    );
 
     drop(root);
 
     let (outcome, tools_used, terminal, exit_code) = match run_res {
         Ok(rt_outcome) => {
-            let code = if rt_outcome.outcome.error.is_some() { 1 } else { 0 };
-            (rt_outcome.outcome, rt_outcome.tools_used, rt_outcome.terminal, code)
+            let code = if rt_outcome.outcome.error.is_some() {
+                1
+            } else {
+                0
+            };
+            (
+                rt_outcome.outcome,
+                rt_outcome.tools_used,
+                rt_outcome.terminal,
+                code,
+            )
         }
         Err(err) => {
             let outcome = sky::model_loop::Outcome {
@@ -1607,7 +1751,9 @@ fn model_cli_run_backend(args: &[String]) -> i32 {
             exit_code
         }
         Err(_) => {
-            println!("{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+            println!(
+                "{{\"ok\":false,\"error\":\"OUTPUT_LIMIT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+            );
             1
         }
     }
@@ -1661,7 +1807,9 @@ fn model_cli_run_delivery_backend(args: &[String]) -> i32 {
                 2
             }
             Err(_) => {
-                println!("{{\"ok\":false,\"model_ok\":false,\"error\":\"OUTPUT_LIMIT\",\"delivery\":null,\"delivery_error\":\"INVALID_ARGUMENT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+                println!(
+                    "{{\"ok\":false,\"model_ok\":false,\"error\":\"OUTPUT_LIMIT\",\"delivery\":null,\"delivery_error\":\"INVALID_ARGUMENT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+                );
                 1
             }
         };
@@ -1697,7 +1845,9 @@ fn model_cli_run_delivery_native(args: &[String]) -> i32 {
                         2
                     }
                     Err(_) => {
-                        println!("{{\"ok\":false,\"model_ok\":false,\"error\":\"OUTPUT_LIMIT\",\"delivery\":null,\"delivery_error\":\"INVALID_ARGUMENT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+                        println!(
+                            "{{\"ok\":false,\"model_ok\":false,\"error\":\"OUTPUT_LIMIT\",\"delivery\":null,\"delivery_error\":\"INVALID_ARGUMENT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+                        );
                         1
                     }
                 };
@@ -1722,13 +1872,19 @@ fn model_cli_run_delivery_native(args: &[String]) -> i32 {
                         2
                     }
                     Err(_) => {
-                        println!("{{\"ok\":false,\"model_ok\":false,\"error\":\"OUTPUT_LIMIT\",\"delivery\":null,\"delivery_error\":\"INVALID_ARGUMENT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+                        println!(
+                            "{{\"ok\":false,\"model_ok\":false,\"error\":\"OUTPUT_LIMIT\",\"delivery\":null,\"delivery_error\":\"INVALID_ARGUMENT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+                        );
                         1
                     }
                 };
             }
             let val = &args[i + 1];
-            if val.is_empty() || val.len() > 4096 || val.starts_with('-') || val.chars().any(|c| c.is_control()) {
+            if val.is_empty()
+                || val.len() > 4096
+                || val.starts_with('-')
+                || val.chars().any(|c| c.is_control())
+            {
                 let outcome = sky::model_loop::Outcome {
                     messages: JsonValue::Null,
                     turns: Vec::new(),
@@ -1747,7 +1903,9 @@ fn model_cli_run_delivery_native(args: &[String]) -> i32 {
                         2
                     }
                     Err(_) => {
-                        println!("{{\"ok\":false,\"model_ok\":false,\"error\":\"OUTPUT_LIMIT\",\"delivery\":null,\"delivery_error\":\"INVALID_ARGUMENT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+                        println!(
+                            "{{\"ok\":false,\"model_ok\":false,\"error\":\"OUTPUT_LIMIT\",\"delivery\":null,\"delivery_error\":\"INVALID_ARGUMENT\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+                        );
                         1
                     }
                 };
@@ -1779,7 +1937,9 @@ fn model_cli_run_delivery_native(args: &[String]) -> i32 {
                 2
             }
             Err(_) => {
-                println!("{{\"ok\":false,\"model_ok\":false,\"error\":\"OUTPUT_LIMIT\",\"delivery\":null,\"delivery_error\":\"NATIVE_DELIVERY_NOT_ELIGIBLE\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+                println!(
+                    "{{\"ok\":false,\"model_ok\":false,\"error\":\"OUTPUT_LIMIT\",\"delivery\":null,\"delivery_error\":\"NATIVE_DELIVERY_NOT_ELIGIBLE\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+                );
                 1
             }
         }
@@ -1814,10 +1974,11 @@ fn model_cli_run_delivery_native(args: &[String]) -> i32 {
         None => return emit_err("INVALID_INPUT"),
     };
 
-    let (expected_parent, route_leaf, request_leaf) = match model_cli_input_paths(route_path, opts.request) {
-        Ok(res) => res,
-        Err(e) => return emit_err(e),
-    };
+    let (expected_parent, route_leaf, request_leaf) =
+        match model_cli_input_paths(route_path, opts.request) {
+            Ok(res) => res,
+            Err(e) => return emit_err(e),
+        };
 
     if prof_parent != expected_parent || prof_leaf == route_leaf || prof_leaf == request_leaf {
         return emit_err("INVALID_INPUT");
@@ -1878,12 +2039,7 @@ fn model_cli_run_delivery_native(args: &[String]) -> i32 {
 
     let state_path = std::path::Path::new(opts.state);
     let run_res = sky::model_cli_runtime::run_native_delivery(
-        &project,
-        &sealed,
-        &policy,
-        inputs,
-        state_path,
-        prof_text,
+        &project, &sealed, &policy, inputs, state_path, prof_text,
     );
 
     drop(root);
@@ -1929,17 +2085,33 @@ fn model_cli_run_delivery_native(args: &[String]) -> i32 {
                 turns: Vec::new(),
                 error: Some(err.to_string()),
             };
-            (outcome, 0, false, None, Some("NATIVE_DELIVERY_NOT_ELIGIBLE".to_string()), 2)
+            (
+                outcome,
+                0,
+                false,
+                None,
+                Some("NATIVE_DELIVERY_NOT_ELIGIBLE".to_string()),
+                2,
+            )
         }
     };
 
-    match model_cli_encode_delivery(outcome, tools_used, terminal, delivery, delivery_error, 4194304) {
+    match model_cli_encode_delivery(
+        outcome,
+        tools_used,
+        terminal,
+        delivery,
+        delivery_error,
+        4194304,
+    ) {
         Ok(json) => {
             println!("{}", json);
             exit_code
         }
         Err(_) => {
-            println!("{{\"ok\":false,\"model_ok\":false,\"error\":\"OUTPUT_LIMIT\",\"delivery\":null,\"delivery_error\":\"NATIVE_DELIVERY_NOT_ELIGIBLE\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}");
+            println!(
+                "{{\"ok\":false,\"model_ok\":false,\"error\":\"OUTPUT_LIMIT\",\"delivery\":null,\"delivery_error\":\"NATIVE_DELIVERY_NOT_ELIGIBLE\",\"turns\":[],\"tools_used\":0,\"terminal\":false}}"
+            );
             1
         }
     }
@@ -2034,7 +2206,9 @@ fn model_cli_encode_delivery(
     let overall_ok = model_ok && delivery_error.is_none() && receipt_applied;
 
     let delivery_val = delivery.unwrap_or(JsonValue::Null);
-    let delivery_err_val = delivery_error.map(JsonValue::String).unwrap_or(JsonValue::Null);
+    let delivery_err_val = delivery_error
+        .map(JsonValue::String)
+        .unwrap_or(JsonValue::Null);
 
     let mut new_fields = Vec::with_capacity(parsed.len() + 3);
     for (k, v) in parsed {

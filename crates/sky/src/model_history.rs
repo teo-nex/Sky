@@ -107,8 +107,15 @@ fn tool_call_bytes(call: &JsonValue) -> Result<usize, &'static str> {
     let arguments = arguments_val.ok_or(INVALID_ARGUMENT)?;
 
     // Three call keys plus two nested function keys, object braces and commas.
-    let mut bytes = 2 + 2 + key_bytes("id") + key_bytes("type") + key_bytes("function")
-        + 2 + 1 + key_bytes("name") + key_bytes("arguments");
+    let mut bytes = 2
+        + 2
+        + key_bytes("id")
+        + key_bytes("type")
+        + key_bytes("function")
+        + 2
+        + 1
+        + key_bytes("name")
+        + key_bytes("arguments");
     bytes = add_bytes(bytes, exact_str_len(id)?)?;
     bytes = add_bytes(bytes, exact_str_len(call_type)?)?;
     bytes = add_bytes(bytes, exact_str_len(name)?)?;
@@ -179,11 +186,14 @@ fn assistant_message_bytes(item: &JsonValue) -> Result<usize, &'static str> {
         bytes = add_bytes(bytes, key_bytes("tool_calls"))?;
     }
     bytes = add_bytes(bytes, exact_str_len("assistant")?)?;
-    bytes = add_bytes(bytes, match content_val.ok_or(INVALID_ARGUMENT)? {
-        JsonValue::Null => 4,
-        JsonValue::String(text) => exact_str_len(text)?,
-        _ => return Err(INVALID_ARGUMENT),
-    })?;
+    bytes = add_bytes(
+        bytes,
+        match content_val.ok_or(INVALID_ARGUMENT)? {
+            JsonValue::Null => 4,
+            JsonValue::String(text) => exact_str_len(text)?,
+            _ => return Err(INVALID_ARGUMENT),
+        },
+    )?;
     if let Some(reasoning) = reasoning_val {
         bytes = add_bytes(bytes, exact_str_len(reasoning)?)?;
     }
@@ -235,11 +245,18 @@ pub fn validate_initial(messages: &JsonValue, max_bytes: usize) -> Result<(), &'
     validate_prefix(messages, max_bytes, 64)
 }
 
-pub(crate) fn validate_compiled(messages: &JsonValue, max_bytes: usize) -> Result<(), &'static str> {
+pub(crate) fn validate_compiled(
+    messages: &JsonValue,
+    max_bytes: usize,
+) -> Result<(), &'static str> {
     validate_prefix(messages, max_bytes, 66)
 }
 
-fn validate_prefix(messages: &JsonValue, max_bytes: usize, max_messages: usize) -> Result<(), &'static str> {
+fn validate_prefix(
+    messages: &JsonValue,
+    max_bytes: usize,
+    max_messages: usize,
+) -> Result<(), &'static str> {
     if max_bytes < 1 || max_bytes > MAX_HISTORY_BYTES {
         return Err(INVALID_ARGUMENT);
     }
@@ -343,8 +360,10 @@ fn validate_prefix(messages: &JsonValue, max_bytes: usize, max_messages: usize) 
         let content_len = escaped_str_len(content_str, rem_content)?;
 
         let msg_bytes = 20usize
-            .checked_add(role_len).ok_or(CONTEXT_LIMIT)?
-            .checked_add(content_len).ok_or(CONTEXT_LIMIT)?;
+            .checked_add(role_len)
+            .ok_or(CONTEXT_LIMIT)?
+            .checked_add(content_len)
+            .ok_or(CONTEXT_LIMIT)?;
 
         total_bytes = total_bytes.checked_add(msg_bytes).ok_or(CONTEXT_LIMIT)?;
 
@@ -380,7 +399,9 @@ pub fn validate_resume_layout(
             None => return Err(INVALID_ARGUMENT),
         };
 
-        if arr[idx].get("role").and_then(JsonValue::as_str) == Some("assistant") { break; }
+        if arr[idx].get("role").and_then(JsonValue::as_str) == Some("assistant") {
+            break;
+        }
         if entries.len() == 2 {
             // Check prefix message
             let mut role_val: Option<&str> = None;
@@ -441,21 +462,26 @@ pub fn validate_resume_layout(
     let mut seen_ids: Vec<&str> = Vec::new();
 
     while idx < arr.len() {
-
         // Assistant message
         let entries = match arr[idx].as_object() {
             Some(e) => e,
             None => return Err(INVALID_ARGUMENT),
         };
         if entries.len() == 2 && arr[idx].get("role").and_then(JsonValue::as_str) == Some("user") {
-            if !entries.iter().all(|(k,_)| k == "role" || k == "content")
-                || arr[idx].get("content").and_then(JsonValue::as_str).is_none_or(|s| s.is_empty() || s.len() > MAX_HISTORY_BYTES) {
+            if !entries.iter().all(|(k, _)| k == "role" || k == "content")
+                || arr[idx]
+                    .get("content")
+                    .and_then(JsonValue::as_str)
+                    .is_none_or(|s| s.is_empty() || s.len() > MAX_HISTORY_BYTES)
+            {
                 return Err(INVALID_ARGUMENT);
             }
             idx += 1;
             continue;
         }
-        if !(2..=4).contains(&entries.len()) { return Err(INVALID_ARGUMENT); }
+        if !(2..=4).contains(&entries.len()) {
+            return Err(INVALID_ARGUMENT);
+        }
         let mut reasoning_seen = false;
         let mut role_seen = false;
         let mut content_seen = false;
@@ -488,7 +514,9 @@ pub fn validate_resume_layout(
                     }
                 }
                 "reasoning_content" => {
-                    if reasoning_seen || v.as_str().is_none_or(|s| s.len() > MAX_HISTORY_BYTES) { return Err(INVALID_ARGUMENT); }
+                    if reasoning_seen || v.as_str().is_none_or(|s| s.len() > MAX_HISTORY_BYTES) {
+                        return Err(INVALID_ARGUMENT);
+                    }
                     reasoning_seen = true;
                 }
                 "tool_calls" => {
@@ -514,12 +542,16 @@ pub fn validate_resume_layout(
 
         let tool_calls = match tool_calls_val {
             Some(tc) => tc,
-            None => { idx += 1; continue; }
+            None => {
+                idx += 1;
+                continue;
+            }
         };
 
         let group_calls_len = tool_calls.len();
         if max_tool_calls != usize::MAX
-            && (total_calls + group_calls_len > 128 || total_calls + group_calls_len > max_tool_calls)
+            && (total_calls + group_calls_len > 128
+                || total_calls + group_calls_len > max_tool_calls)
         {
             return Err(INVALID_ARGUMENT);
         }
@@ -609,8 +641,9 @@ pub fn validate_resume_layout(
                             None => return Err(INVALID_ARGUMENT),
                         };
                         match n {
-                            "code_read" | "code_search" | "code_change" | "code_write" | "code_run"
-                            | "code_verify" | "code_task" | "code_browser" | "code_computer" | "code_tools" | "code_compute" => name_seen = true,
+                            "code_read" | "code_search" | "code_change" | "code_write"
+                            | "code_run" | "code_verify" | "code_task" | "code_browser"
+                            | "code_computer" | "code_tools" | "code_compute" => name_seen = true,
                             _ => return Err(INVALID_ARGUMENT),
                         }
                     }
@@ -759,7 +792,10 @@ fn parse_lex_key(bytes: &[u8], pos: &mut usize) -> Result<&'static str, &'static
     }
 }
 
-fn parse_lex_string<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<(&'a str, usize), &'static str> {
+fn parse_lex_string<'a>(
+    bytes: &'a [u8],
+    pos: &mut usize,
+) -> Result<(&'a str, usize), &'static str> {
     if *pos >= bytes.len() || bytes[*pos] != b'"' {
         return Err(INVALID_ARGUMENT);
     }
@@ -870,7 +906,11 @@ pub fn validate_resume_arguments(
     #[cfg(feature = "study-atomic-edits")]
     if name == "code_change" {
         let parsed = crate::json::parse(arguments).map_err(|_| INVALID_ARGUMENT)?;
-        if parsed.get("action").and_then(crate::json::JsonValue::as_str) == Some("batch_replace") {
+        if parsed
+            .get("action")
+            .and_then(crate::json::JsonValue::as_str)
+            == Some("batch_replace")
+        {
             if crate::json::stringify(&parsed) != arguments {
                 return Err(INVALID_ARGUMENT);
             }
@@ -881,16 +921,20 @@ pub fn validate_resume_arguments(
             if crate::json::stringify(&parsed) != arguments {
                 return Err(INVALID_ARGUMENT);
             }
-            let (single, _) = crate::atomic_edits::single_with_hash(&parsed)
-                .map_err(|_| INVALID_ARGUMENT)?;
+            let (single, _) =
+                crate::atomic_edits::single_with_hash(&parsed).map_err(|_| INVALID_ARGUMENT)?;
             return validate_resume_arguments(name, &crate::json::stringify(&single), max_bytes);
         }
     }
 
     if name == "code_compute" {
         let parsed = crate::json::parse(arguments).map_err(|_| INVALID_ARGUMENT)?;
-        if crate::json::stringify(&parsed) != arguments { return Err(INVALID_ARGUMENT); }
-        return crate::model_compute::arguments(&parsed).map(|_| ()).map_err(|_| INVALID_ARGUMENT);
+        if crate::json::stringify(&parsed) != arguments {
+            return Err(INVALID_ARGUMENT);
+        }
+        return crate::model_compute::arguments(&parsed)
+            .map(|_| ())
+            .map_err(|_| INVALID_ARGUMENT);
     }
 
     if name == "code_tools" {
@@ -898,7 +942,8 @@ pub fn validate_resume_arguments(
         if crate::json::stringify(&parsed) != arguments {
             return Err(INVALID_ARGUMENT);
         }
-        return crate::model_economy::validate_load_arguments(&parsed).map_err(|_| INVALID_ARGUMENT);
+        return crate::model_economy::validate_load_arguments(&parsed)
+            .map_err(|_| INVALID_ARGUMENT);
     }
 
     if let Some(kind) = match name {
@@ -910,11 +955,13 @@ pub fn validate_resume_arguments(
         if crate::json::stringify(&parsed) != arguments {
             return Err(INVALID_ARGUMENT);
         }
-        return crate::ui_guard::validate_tool_arguments(kind, &parsed).map_err(|_| INVALID_ARGUMENT);
+        return crate::ui_guard::validate_tool_arguments(kind, &parsed)
+            .map_err(|_| INVALID_ARGUMENT);
     }
 
     match name {
-        "code_read" | "code_search" | "code_change" | "code_write" | "code_run" | "code_verify" | "code_task" => {}
+        "code_read" | "code_search" | "code_change" | "code_write" | "code_run" | "code_verify"
+        | "code_task" => {}
         _ => return Err(INVALID_ARGUMENT),
     }
 
@@ -1011,8 +1058,10 @@ pub fn validate_resume_arguments(
             }
             if let Some(value) = get_val("cursor") {
                 match value {
-                    LexVal::Str(raw, _) if crate::tool_text::ReadCursor::parse(raw).is_ok()
-                        && get_val("start").is_none() && get_val("end").is_none() => {},
+                    LexVal::Str(raw, _)
+                        if crate::tool_text::ReadCursor::parse(raw).is_ok()
+                            && get_val("start").is_none()
+                            && get_val("end").is_none() => {}
                     _ => return Err(INVALID_ARGUMENT),
                 }
             }
@@ -1110,12 +1159,10 @@ pub fn validate_resume_arguments(
 
             match action {
                 "create" => Ok(()),
-                "replace" => {
-                    match old_str {
-                        Some(s) if !s.is_empty() => Ok(()),
-                        _ => Err(INVALID_ARGUMENT),
-                    }
-                }
+                "replace" => match old_str {
+                    Some(s) if !s.is_empty() => Ok(()),
+                    _ => Err(INVALID_ARGUMENT),
+                },
                 "delete" => {
                     if !new_str.is_empty() {
                         return Err(INVALID_ARGUMENT);
@@ -1161,12 +1208,10 @@ pub fn validate_resume_arguments(
 
             match action {
                 "status" | "diff" | "finish" => Ok(()),
-                "request_context" | "blocked" => {
-                    match text_str {
-                        Some(s) if !s.is_empty() => Ok(()),
-                        _ => Err(INVALID_ARGUMENT),
-                    }
-                }
+                "request_context" | "blocked" => match text_str {
+                    Some(s) if !s.is_empty() => Ok(()),
+                    _ => Err(INVALID_ARGUMENT),
+                },
                 _ => Err(INVALID_ARGUMENT),
             }
         }
@@ -1215,7 +1260,10 @@ pub fn validate_resume(
             is_first = false;
         }
 
-        let role = item.get("role").and_then(JsonValue::as_str).ok_or(INVALID_ARGUMENT)?;
+        let role = item
+            .get("role")
+            .and_then(JsonValue::as_str)
+            .ok_or(INVALID_ARGUMENT)?;
         let msg_bytes = match role {
             "assistant" => assistant_message_bytes(item)?,
             "tool" => tool_message_bytes(item)?,
@@ -1238,10 +1286,19 @@ pub fn validate_resume(
             if let Some(tool_calls) = item.get("tool_calls").and_then(|v| v.as_array()) {
                 let call_count = tool_calls.len();
                 for (call_idx, tc) in tool_calls.iter().enumerate() {
-                    let tc_id = tc.get("id").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
+                    let tc_id = tc
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .ok_or(INVALID_ARGUMENT)?;
                     let func_obj = tc.get("function").ok_or(INVALID_ARGUMENT)?;
-                    let fn_name = func_obj.get("name").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
-                    let fn_args = func_obj.get("arguments").and_then(|v| v.as_str()).ok_or(INVALID_ARGUMENT)?;
+                    let fn_name = func_obj
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .ok_or(INVALID_ARGUMENT)?;
+                    let fn_args = func_obj
+                        .get("arguments")
+                        .and_then(|v| v.as_str())
+                        .ok_or(INVALID_ARGUMENT)?;
 
                     let mut rejected_valid = false;
                     let ui_kind = match fn_name {
@@ -1255,14 +1312,21 @@ pub fn validate_resume(
                         if result_idx < arr.len() {
                             let res_msg = &arr[result_idx];
                             if res_msg.get("role").and_then(|v| v.as_str()) == Some("tool")
-                                && res_msg.get("tool_call_id").and_then(|v| v.as_str()) == Some(tc_id)
+                                && res_msg.get("tool_call_id").and_then(|v| v.as_str())
+                                    == Some(tc_id)
                             {
-                                if let Some(content_str) = res_msg.get("content").and_then(|v| v.as_str()) {
+                                if let Some(content_str) =
+                                    res_msg.get("content").and_then(|v| v.as_str())
+                                {
                                     if let Ok(res_val) = crate::json::parse(content_str) {
                                         if crate::json::stringify(&res_val) == content_str
-                                            && crate::ui_guard::validate_tool_result(tc_id, kind, &res_val).is_ok()
+                                            && crate::ui_guard::validate_tool_result(
+                                                tc_id, kind, &res_val,
+                                            )
+                                            .is_ok()
                                             && res_val.get("ok") == Some(&JsonValue::Bool(false))
-                                            && res_val.get("code").and_then(|v| v.as_str()) == Some("INVALID_ARGUMENTS")
+                                            && res_val.get("code").and_then(|v| v.as_str())
+                                                == Some("INVALID_ARGUMENTS")
                                         {
                                             if let Ok(arg_val) = crate::json::parse(fn_args) {
                                                 if crate::json::stringify(&arg_val) == fn_args {
@@ -1316,16 +1380,20 @@ mod review_history_tests {
     use super::*;
     #[test]
     fn retains_reasoning_and_parent_review_without_permitting_orphan_tools() {
-        let parse=|s| crate::json::Parser::new(s).unwrap().parse().unwrap();
-        let valid=parse(r#"[{"role":"user","content":"task"},{"role":"assistant","content":"partial","reasoning_content":"plan"},{"role":"user","content":"Continue"}]"#);
-        assert!(validate_resume_layout(&valid,96).is_ok());
-        let orphan=parse(r#"[{"role":"user","content":"task"},{"role":"assistant","content":"partial","reasoning_content":"plan"},{"role":"tool","tool_call_id":"x","content":"{}"}]"#);
-        assert!(validate_resume_layout(&orphan,96).is_err());
+        let parse = |s| crate::json::Parser::new(s).unwrap().parse().unwrap();
+        let valid = parse(
+            r#"[{"role":"user","content":"task"},{"role":"assistant","content":"partial","reasoning_content":"plan"},{"role":"user","content":"Continue"}]"#,
+        );
+        assert!(validate_resume_layout(&valid, 96).is_ok());
+        let orphan = parse(
+            r#"[{"role":"user","content":"task"},{"role":"assistant","content":"partial","reasoning_content":"plan"},{"role":"tool","tool_call_id":"x","content":"{}"}]"#,
+        );
+        assert!(validate_resume_layout(&orphan, 96).is_err());
     }
 
     #[test]
     fn validate_resume_accepts_every_layout_permitted_reasoning_shape_at_exact_bytes() {
-        let parse=|s| crate::json::Parser::new(s).unwrap().parse().unwrap();
+        let parse = |s| crate::json::Parser::new(s).unwrap().parse().unwrap();
         let cases = [
             // Two fields: role plus content; null content is valid for a tool-less assistant.
             r#"[{"role":"user","content":"task"},{"role":"assistant","content":null},{"role":"user","content":"continue"}]"#,
@@ -1341,13 +1409,17 @@ mod review_history_tests {
             assert!(validate_resume_layout(&value, 96).is_ok(), "{raw}");
             let exact = crate::json::stringify(&value).len();
             assert!(validate_resume(&value, exact, 96).is_ok(), "{raw}");
-            assert_eq!(validate_resume(&value, exact - 1, 96), Err(CONTEXT_LIMIT), "{raw}");
+            assert_eq!(
+                validate_resume(&value, exact - 1, 96),
+                Err(CONTEXT_LIMIT),
+                "{raw}"
+            );
         }
     }
 
     #[test]
     fn validate_resume_still_rejects_malformed_reasoning_and_tool_shapes() {
-        let parse=|s| crate::json::Parser::new(s).unwrap().parse().unwrap();
+        let parse = |s| crate::json::Parser::new(s).unwrap().parse().unwrap();
         let cases = [
             // reasoning_content must be a string.
             r#"[{"role":"user","content":"task"},{"role":"assistant","content":"partial","reasoning_content":3},{"role":"user","content":"continue"}]"#,
@@ -1364,7 +1436,11 @@ mod review_history_tests {
         ];
         for raw in cases {
             let value = parse(raw);
-            assert_eq!(validate_resume(&value, 192000, 96), Err(INVALID_ARGUMENT), "{raw}");
+            assert_eq!(
+                validate_resume(&value, 192000, 96),
+                Err(INVALID_ARGUMENT),
+                "{raw}"
+            );
         }
     }
 }

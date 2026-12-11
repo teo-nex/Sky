@@ -23,9 +23,9 @@ const GUIDE: &str = concat!(
     "Inspect the project only to resolve missing scope or checks. Never apply the candidate here. ",
     "Request IDs identify a job within its canonical project. For status, result or cancel, pass project when the same ID exists in multiple projects."
 );
-use sky::mcp_server::rpc::{read_frame,parse_frame,error_response,result_response};
 #[cfg(test)]
-use sky::mcp_server::rpc::{Frame,MAX_MESSAGE_BYTES as MAX_RPC};
+use sky::mcp_server::rpc::{Frame, MAX_MESSAGE_BYTES as MAX_RPC};
+use sky::mcp_server::rpc::{error_response, parse_frame, read_frame, result_response};
 
 fn read(reader: &mut impl BufRead, max: usize) -> Result<Option<JsonValue>, String> {
     let mut buf = Vec::new();
@@ -167,12 +167,15 @@ impl SessionGrants {
     }
 
     fn default_context(&self) -> u64 {
-        self.context_ceiling.min(sky::sealed::DEFAULT_CONTEXT_BUDGET)
+        self.context_ceiling
+            .min(sky::sealed::DEFAULT_CONTEXT_BUDGET)
     }
 
     fn authorize(&self, args: &JsonValue, default_context: u64) -> Result<(), String> {
         if let Some(model) = args.get("model")
-            && !model.as_str().is_some_and(|m| self.models.iter().any(|allowed| allowed == m))
+            && !model
+                .as_str()
+                .is_some_and(|m| self.models.iter().any(|allowed| allowed == m))
         {
             return Err("Model override requires an operator grant for this exact model".into());
         }
@@ -181,7 +184,10 @@ impl SessionGrants {
             None => default_context,
         };
         if !(1..=self.context_ceiling).contains(&bytes) {
-            return Err(format!("max_context_bytes must be within the operator limit of 1..{}", self.context_ceiling));
+            return Err(format!(
+                "max_context_bytes must be within the operator limit of 1..{}",
+                self.context_ceiling
+            ));
         }
         Ok(())
     }
@@ -194,7 +200,8 @@ fn guide_with_model(base: &Path, client: sky::mcp_server::ClientGuide) -> String
     }
     match super::config::load(base) {
         Ok(config) => format!(
-            "{guide} Configured worker model: {} ({}).", config.model, config.provider_name
+            "{guide} Configured worker model: {} ({}).",
+            config.model, config.provider_name
         ),
         Err(_) => guide,
     }
@@ -206,10 +213,7 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
         ("pattern", util::s("^[A-Za-z0-9_-]{1,64}$")),
     ]);
     let string = util::obj(vec![("type", util::s("string"))]);
-    let paths = util::obj(vec![
-        ("type", util::s("array")),
-        ("items", string.clone()),
-    ]);
+    let paths = util::obj(vec![("type", util::s("array")), ("items", string.clone())]);
     let mut out = vec![util::obj(vec![
         ("name", util::s("sky_delegate")),
         ("description", util::s(guide_with_model(base, client))),
@@ -218,50 +222,83 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
             util::obj(vec![
                 ("type", util::s("object")),
                 ("additionalProperties", JsonValue::Bool(false)),
-                (
-                    "properties",
-                    {
-                        let mut properties = util::obj(vec![
-                            ("request_id", id.clone()),
-                            ("task", util::obj(vec![
+                ("properties", {
+                    let mut properties = util::obj(vec![
+                        ("request_id", id.clone()),
+                        (
+                            "task",
+                            util::obj(vec![
                                 ("type", util::s("string")),
                                 ("minLength", util::n(1)),
                                 ("maxLength", util::n(selection::MAX_TASK_CHARS as u64)),
-                                ("description", util::s("Describe the goal briefly. Put longer instructions in a selected read-only file and reference its path.")),
-                            ])),
-                            ("project", string),
-                            ("read", paths.clone()),
-                            ("write", paths.clone()),
-                            ("create", paths.clone()),
-                            ("check_inputs", paths.clone()),
-                            ("return_file", util::obj(vec![
+                                (
+                                    "description",
+                                    util::s(
+                                        "Describe the goal briefly. Put longer instructions in a selected read-only file and reference its path.",
+                                    ),
+                                ),
+                            ]),
+                        ),
+                        ("project", string),
+                        ("read", paths.clone()),
+                        ("write", paths.clone()),
+                        ("create", paths.clone()),
+                        ("check_inputs", paths.clone()),
+                        (
+                            "return_file",
+                            util::obj(vec![
                                 ("type", util::s("string")),
-                                ("description", util::s("Name one exact write or create path for a short text deliverable. On success use verified_artifact.untrusted_content from this receipt if present (UTF-8, up to 4096 bytes).")),
-                            ])),
-                            ("checks", util::obj(vec![
+                                (
+                                    "description",
+                                    util::s(
+                                        "Name one exact write or create path for a short text deliverable. On success use verified_artifact.untrusted_content from this receipt if present (UTF-8, up to 4096 bytes).",
+                                    ),
+                                ),
+                            ]),
+                        ),
+                        (
+                            "checks",
+                            util::obj(vec![
                                 ("type", util::s("array")),
                                 ("items", util::obj(vec![("type", util::s("string"))])),
                                 ("maxItems", util::n(16)),
-                                ("description", util::s("Executable check commands in the configured check environment, one command per string, e.g. python3 -m py_compile app.py. Put prose acceptance criteria in task. Commands use argv with POSIX quoting.")),
-                            ])),
-                            ("max_context_bytes", util::obj(vec![
+                                (
+                                    "description",
+                                    util::s(
+                                        "Executable check commands in the configured check environment, one command per string, e.g. python3 -m py_compile app.py. Put prose acceptance criteria in task. Commands use argv with POSIX quoting.",
+                                    ),
+                                ),
+                            ]),
+                        ),
+                        (
+                            "max_context_bytes",
+                            util::obj(vec![
                                 ("type", util::s("integer")),
                                 ("minimum", util::n(1)),
                                 ("maximum", util::n(grants.context_ceiling)),
                                 ("default", util::n(grants.default_context())),
                                 ("description", util::s("Worker context limit in bytes.")),
-                            ])),
-                        ]);
-                        if !grants.models.is_empty() {
-                            util::set_field(&mut properties, "model", util::obj(vec![
+                            ]),
+                        ),
+                    ]);
+                    if !grants.models.is_empty() {
+                        util::set_field(
+                            &mut properties,
+                            "model",
+                            util::obj(vec![
                                 ("type", util::s("string")),
                                 ("enum", util::strings(&grants.models)),
-                                ("description", util::s("Operator-approved worker model for this request. Omit to use the configured model.")),
-                            ]));
-                        }
-                        properties
-                    },
-                ),
+                                (
+                                    "description",
+                                    util::s(
+                                        "Operator-approved worker model for this request. Omit to use the configured model.",
+                                    ),
+                                ),
+                            ]),
+                        );
+                    }
+                    properties
+                }),
                 (
                     "required",
                     JsonValue::Array(vec![
@@ -310,11 +347,13 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
 /// Path.home() behavior.
 fn home_dir() -> Option<PathBuf> {
     if cfg!(windows) {
-        return std::env::var_os("USERPROFILE").map(PathBuf::from).or_else(|| {
-            let drive = std::env::var_os("HOMEDRIVE")?;
-            let path = std::env::var_os("HOMEPATH")?;
-            Some(PathBuf::from(drive).join(path))
-        });
+        return std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .or_else(|| {
+                let drive = std::env::var_os("HOMEDRIVE")?;
+                let path = std::env::var_os("HOMEPATH")?;
+                Some(PathBuf::from(drive).join(path))
+            });
     }
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         if home.is_absolute() {
@@ -373,9 +412,16 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
         opts.values.insert(k.into(), vec![v.into()]);
     }
     let mut canonical = args.clone();
-    util::set_field(&mut canonical, "project", util::s(project.to_str().ok_or("Non-Unicode project")?));
+    util::set_field(
+        &mut canonical,
+        "project",
+        util::s(project.to_str().ok_or("Non-Unicode project")?),
+    );
     let fingerprint = sky::sha256::hex(json::stringify(&canonical).as_bytes());
-    opts.values.insert("session-identity".into(), vec![format!("request-{fingerprint}")]);
+    opts.values.insert(
+        "session-identity".into(),
+        vec![format!("request-{fingerprint}")],
+    );
     if args.as_object().is_none_or(|m| {
         m.iter().any(|(k, _)| {
             !matches!(
@@ -484,7 +530,11 @@ fn content(result: Result<JsonValue, String>, compact_receipt: bool) -> JsonValu
     let text = match result {
         Ok(v) => {
             use sky::mcp_server::ReplyView;
-            let view = if compact_receipt { ReplyView::Receipt } else { ReplyView::Full };
+            let view = if compact_receipt {
+                ReplyView::Receipt
+            } else {
+                ReplyView::Full
+            };
             return view.render(&v);
         }
         Err(e) => e,
@@ -501,16 +551,23 @@ fn content(result: Result<JsonValue, String>, compact_receipt: bool) -> JsonValu
     ])
 }
 fn terminal(result: &JsonValue) -> bool {
-    matches!(result.get("state").and_then(JsonValue::as_str),
-        Some("SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"))
+    matches!(
+        result.get("state").and_then(JsonValue::as_str),
+        Some("SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED")
+    )
 }
 
 fn saved_tool(registration: &JsonValue, name: &str, args: &JsonValue) -> Result<JsonValue, String> {
-    Connection::start(registration)?.tool(name, args.clone()).map_err(saved_error)
+    Connection::start(registration)?
+        .tool(name, args.clone())
+        .map_err(saved_error)
 }
 
 fn saved_error(error: String) -> String {
-    if matches!(error.as_str(), "Unknown request identity" | "Unknown request ID") {
+    if matches!(
+        error.as_str(),
+        "Unknown request identity" | "Unknown request ID"
+    ) {
         "Saved session request has no recoverable worker record; inspect its policy and job evidence".into()
     } else {
         error
@@ -536,21 +593,38 @@ impl Replay {
         }
     }
 
-    fn wait(&self, request: &requests::Request, args: &JsonValue, closed: &AtomicBool) -> Result<JsonValue, String> {
+    fn wait(
+        &self,
+        request: &requests::Request,
+        args: &JsonValue,
+        closed: &AtomicBool,
+    ) -> Result<JsonValue, String> {
         if self.connection.lock().unwrap().is_none() {
             loop {
                 self.check(closed)?;
-                if request.try_lock()? { break; }
+                if request.try_lock()? {
+                    break;
+                }
                 thread::sleep(Duration::from_millis(50));
             }
-            let reg = request.lookup(Some(args))?.ok_or("No saved job for reserved request")?;
+            let reg = request
+                .lookup(Some(args))?
+                .ok_or("No saved job for reserved request")?;
             *self.connection.lock().unwrap() = Some(Connection::start(&reg)?);
         }
         loop {
             self.check(closed)?;
-            let result = self.connection.lock().unwrap().as_mut().ok_or("Worker stopped")?
-                .delegated_result(&self.key.1).map_err(saved_error)?;
-            if terminal(&result) { return Ok(result); }
+            let result = self
+                .connection
+                .lock()
+                .unwrap()
+                .as_mut()
+                .ok_or("Worker stopped")?
+                .delegated_result(&self.key.1)
+                .map_err(saved_error)?;
+            if terminal(&result) {
+                return Ok(result);
+            }
             thread::sleep(Duration::from_millis(100));
         }
     }
@@ -562,7 +636,7 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
     let compact_replies = opts.flag("compact-replies");
     let mut reader = io::stdin().lock();
     let mut client_guide = None;
-    let mut jobs = BTreeMap::<(String,String), Job>::new();
+    let mut jobs = BTreeMap::<(String, String), Job>::new();
     let catalog = Catalog::default();
     let mut waiters = Vec::new();
     let mut replays = Vec::<Replay>::new();
@@ -605,7 +679,8 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
         let params = request.params;
         let response = match request.method.as_str() {
             "initialize" => {
-                client_guide.get_or_insert_with(|| sky::mcp_server::ClientGuide::from_initialize(&params));
+                client_guide
+                    .get_or_insert_with(|| sky::mcp_server::ClientGuide::from_initialize(&params));
                 result_response(
                     id,
                     util::obj(vec![
@@ -616,18 +691,28 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                                 ("version", util::s(super::VERSION)),
                             ]),
                         ),
-                        ("protocolVersion", util::s(sky::mcp_server::negotiate_protocol(
-                            params.get("protocolVersion").and_then(JsonValue::as_str),
-                        ))),
+                        (
+                            "protocolVersion",
+                            util::s(sky::mcp_server::negotiate_protocol(
+                                params.get("protocolVersion").and_then(JsonValue::as_str),
+                            )),
+                        ),
                         (
                             "capabilities",
                             util::obj(vec![("tools", util::obj(vec![]))]),
                         ),
-                        ("instructions", util::s("Use sky_delegate for a project task and wait for its terminal receipt.")),
+                        (
+                            "instructions",
+                            util::s(
+                                "Use sky_delegate for a project task and wait for its terminal receipt.",
+                            ),
+                        ),
                     ]),
                 )
             }
-            _ if client_guide.is_none() => error_response(id, -32600, "Initialize before using tools"),
+            _ if client_guide.is_none() => {
+                error_response(id, -32600, "Initialize before using tools")
+            }
             "ping" => result_response(id, util::obj(vec![])),
             "tools/list" => result_response(id, tools(&base, &grants, client_guide.unwrap())),
             "tools/call" => {
@@ -647,17 +732,31 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                                     .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
                         })
                         .ok_or("Invalid request ID")?;
-                    if !matches!(name, "sky_delegate" | "sky_result" | "sky_status" | "sky_cancel") {
+                    if !matches!(
+                        name,
+                        "sky_delegate" | "sky_result" | "sky_status" | "sky_cancel"
+                    ) {
                         return Err("Unknown tool".into());
                     }
                     let delegate = name == "sky_delegate";
-                    let task = util::get_str(args,"task").unwrap_or("");
-                    if delegate { selection::validate_task(task)?; }
-                    let explicit = args.get("project").map(|v| v.as_str().ok_or("Invalid project")).transpose()?;
+                    let task = util::get_str(args, "task").unwrap_or("");
+                    if delegate {
+                        selection::validate_task(task)?;
+                    }
+                    let explicit = args
+                        .get("project")
+                        .map(|v| v.as_str().ok_or("Invalid project"))
+                        .transpose()?;
                     let request = catalog.request(&base, ident, explicit, delegate)?;
-                    let key = (request.project.clone(),ident.to_owned());
-                    let worker_args = JsonValue::Object(args.as_object().ok_or("Invalid arguments")?.iter()
-                        .filter(|(k,_)| k != "project").cloned().collect());
+                    let key = (request.project.clone(), ident.to_owned());
+                    let worker_args = JsonValue::Object(
+                        args.as_object()
+                            .ok_or("Invalid arguments")?
+                            .iter()
+                            .filter(|(k, _)| k != "project")
+                            .cloned()
+                            .collect(),
+                    );
                     if !delegate && let Some(job) = jobs.get(&key) {
                         let mut conn = job.connection.lock().map_err(|_| "Worker stopped")?;
                         if let Some(conn) = conn.as_mut() {
@@ -677,12 +776,23 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                     if !locked && !delegate {
                         return Err("Request is being handled by another session".into());
                     }
-                    let existing = if locked { request.lookup(delegate.then_some(args))? } else { None };
-                    let start_replay = |request, connection, waiters: &mut Vec<thread::JoinHandle<()>>,
-                                        replays: &mut Vec<Replay>| -> Result<Option<JsonValue>, String> {
-                        if waiters.len() >= 64 { return Err("Too many pending delegation calls".into()); }
+                    let existing = if locked {
+                        request.lookup(delegate.then_some(args))?
+                    } else {
+                        None
+                    };
+                    let start_replay = |request,
+                                        connection,
+                                        waiters: &mut Vec<thread::JoinHandle<()>>,
+                                        replays: &mut Vec<Replay>|
+                     -> Result<Option<JsonValue>, String> {
+                        if waiters.len() >= 64 {
+                            return Err("Too many pending delegation calls".into());
+                        }
                         let replay = Replay {
-                            key: key.clone(), rpc_id: id.clone(), cancelled: Arc::new(Mutex::new(false)),
+                            key: key.clone(),
+                            rpc_id: id.clone(),
+                            cancelled: Arc::new(Mutex::new(false)),
                             connection: Arc::new(Mutex::new(connection)),
                         };
                         replays.push(replay.clone());
@@ -692,8 +802,13 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                             // Release the fixed server before releasing the request lease.
                             drop(replay.connection.lock().unwrap().take());
                             drop(request);
-                            let cancelled = replay.cancelled.lock().unwrap_or_else(|e| e.into_inner());
-                            let result = if *cancelled { Err("Delegation waiter cancelled".into()) } else { result };
+                            let cancelled =
+                                replay.cancelled.lock().unwrap_or_else(|e| e.into_inner());
+                            let result = if *cancelled {
+                                Err("Delegation waiter cancelled".into())
+                            } else {
+                                result
+                            };
                             send(&replay.rpc_id, content(result, compact_replies));
                         }));
                         Ok(None)
@@ -710,8 +825,18 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                         let mut conn = Connection::start(&reg)?;
                         match conn.delegated_result(ident) {
                             Ok(result) if terminal(&result) => return Ok(Some(result)),
-                            Ok(_) => return start_replay(request, Some(conn), &mut waiters, &mut replays),
-                            Err(error) if error == "Unknown request identity" && request.may_submit(&reg)? => {
+                            Ok(_) => {
+                                return start_replay(
+                                    request,
+                                    Some(conn),
+                                    &mut waiters,
+                                    &mut replays,
+                                );
+                            }
+                            Err(error)
+                                if error == "Unknown request identity"
+                                    && request.may_submit(&reg)? =>
+                            {
                                 // This reservation can still spend quota. Recheck its immutable
                                 // execution policy against the current operator grants.
                                 let policy = conn.tool("sky_policy", util::obj(vec![]))?;
@@ -719,20 +844,29 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                             }
                             Err(error) => return Err(error),
                         }
-                        if at_capacity { return Err("Session job budget exhausted".into()); }
+                        if at_capacity {
+                            return Err("Session job budget exhausted".into());
+                        }
                         conn
                     } else {
-                        if !delegate {return Err("Unknown request ID".into());}
-                        if at_capacity { return Err("Session job budget exhausted".into()); }
+                        if !delegate {
+                            return Err("Unknown request ID".into());
+                        }
+                        if at_capacity {
+                            return Err("Session job budget exhausted".into());
+                        }
                         // Pin the already resolved project, even if an input alias changes concurrently.
                         let mut canonical = args.clone();
-                        util::set_field(&mut canonical,"project",util::s(&request.project));
+                        util::set_field(&mut canonical, "project", util::s(&request.project));
                         grants.authorize(&canonical, grants.default_context())?;
                         let mut opts = scope(&base, &canonical)?;
                         if canonical.get("max_context_bytes").is_none()
                             && grants.default_context() < sky::sealed::DEFAULT_CONTEXT_BUDGET
                         {
-                            opts.values.insert("max-context-bytes".into(), vec![grants.default_context().to_string()]);
+                            opts.values.insert(
+                                "max-context-bytes".into(),
+                                vec![grants.default_context().to_string()],
+                            );
                         }
                         let reg = agent::init(&base, &opts)?;
                         request.save(&reg, &canonical)?;
@@ -767,9 +901,12 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                                         .as_mut()
                                         .ok_or("Worker stopped")?
                                         .delegated_result(&ident);
-                                    let running = result.as_ref().ok()
+                                    let running = result
+                                        .as_ref()
+                                        .ok()
                                         .and_then(|reply| reply.get("state"))
-                                        .and_then(JsonValue::as_str) == Some("RUNNING");
+                                        .and_then(JsonValue::as_str)
+                                        == Some("RUNNING");
                                     if !running {
                                         // Reap before releasing the lock, so a query cannot
                                         // reopen the saved job while this child owns it.
@@ -780,8 +917,7 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                             match result {
                                 Ok(r)
                                     if r.get("state").and_then(JsonValue::as_str)
-                                        == Some("RUNNING")
-                                        =>
+                                        == Some("RUNNING") =>
                                 {
                                     thread::sleep(Duration::from_millis(250))
                                 }
@@ -797,7 +933,8 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                 match action {
                     Ok(None) => continue,
                     Ok(Some(v)) => {
-                        let delegate = params.get("name").and_then(JsonValue::as_str) == Some("sky_delegate");
+                        let delegate =
+                            params.get("name").and_then(JsonValue::as_str) == Some("sky_delegate");
                         result_response(id, content(Ok(v), compact_replies && delegate))
                     }
                     Err(e) => result_response(id, content(Err(e), false)),
@@ -864,27 +1001,59 @@ mod tests {
         let mut opts = Opts::default();
         for (allow, ceiling) in [(false, 192_000), (true, 512_000), (true, 100_000)] {
             if allow {
-                opts.values.insert("allow-model".into(), vec!["granted".into()]);
-                opts.values.insert("max-context-bytes".into(), vec![ceiling.to_string()]);
+                opts.values
+                    .insert("allow-model".into(), vec!["granted".into()]);
+                opts.values
+                    .insert("max-context-bytes".into(), vec![ceiling.to_string()]);
             }
             let grants = SessionGrants::new(base.path(), &opts).unwrap();
             let schema = tools(base.path(), &grants, sky::mcp_server::ClientGuide::Codex);
             let properties = schema.get("tools").unwrap().as_array().unwrap()[0]
-                .get("inputSchema").unwrap().get("properties").unwrap();
+                .get("inputSchema")
+                .unwrap()
+                .get("properties")
+                .unwrap();
             assert_eq!(properties.get("model").is_some(), allow);
             if allow {
-                assert_eq!(properties.get("model").unwrap().get("enum"), Some(&util::strings(&["granted".into()])));
+                assert_eq!(
+                    properties.get("model").unwrap().get("enum"),
+                    Some(&util::strings(&["granted".into()]))
+                );
             }
             let limit = properties.get("max_context_bytes").unwrap();
             assert_eq!(limit.get("maximum").unwrap().as_u64(), Some(ceiling));
-            assert_eq!(limit.get("default").unwrap().as_u64(), Some(192_000.min(ceiling)));
-            let args = util::obj(vec![("model", util::s("granted")), ("max_context_bytes", util::n(ceiling))]);
-            assert_eq!(grants.authorize(&args, grants.default_context()).is_ok(), allow);
-            assert!(grants.authorize(&util::obj(vec![("model", util::s("other"))]), 1).is_err());
+            assert_eq!(
+                limit.get("default").unwrap().as_u64(),
+                Some(192_000.min(ceiling))
+            );
+            let args = util::obj(vec![
+                ("model", util::s("granted")),
+                ("max_context_bytes", util::n(ceiling)),
+            ]);
+            assert_eq!(
+                grants.authorize(&args, grants.default_context()).is_ok(),
+                allow
+            );
+            assert!(
+                grants
+                    .authorize(&util::obj(vec![("model", util::s("other"))]), 1)
+                    .is_err()
+            );
             for bytes in [0, ceiling + 1] {
-                assert!(grants.authorize(&util::obj(vec![("max_context_bytes", util::n(bytes))]), grants.default_context()).is_err());
+                assert!(
+                    grants
+                        .authorize(
+                            &util::obj(vec![("max_context_bytes", util::n(bytes))]),
+                            grants.default_context()
+                        )
+                        .is_err()
+                );
             }
-            assert!(grants.authorize(&util::obj(vec![]), grants.default_context()).is_ok());
+            assert!(
+                grants
+                    .authorize(&util::obj(vec![]), grants.default_context())
+                    .is_ok()
+            );
         }
     }
 
@@ -938,10 +1107,7 @@ mod tests {
             error_message(&response),
             Some("MCP message exceeds the framing limit")
         );
-        for response in [
-            rejection(&invalid_utf8),
-            rejection(&malformed_json),
-        ] {
+        for response in [rejection(&invalid_utf8), rejection(&malformed_json)] {
             assert_eq!(
                 response.get("jsonrpc").and_then(JsonValue::as_str),
                 Some("2.0")
@@ -959,18 +1125,12 @@ mod tests {
                 "Invalid JSON-RPC request",
             ),
             ("42", "Invalid JSON-RPC request"),
-            (
-                "{\"method\":\"ping\",\"id\":1}",
-                "Invalid JSON-RPC request",
-            ),
+            ("{\"method\":\"ping\",\"id\":1}", "Invalid JSON-RPC request"),
             (
                 "{\"jsonrpc\":\"1.0\",\"method\":\"ping\",\"id\":1}",
                 "Invalid JSON-RPC request",
             ),
-            (
-                "{\"jsonrpc\":\"2.0\",\"id\":1}",
-                "Invalid JSON-RPC request",
-            ),
+            ("{\"jsonrpc\":\"2.0\",\"id\":1}", "Invalid JSON-RPC request"),
             (
                 "{\"jsonrpc\":\"2.0\",\"method\":42,\"id\":1}",
                 "Invalid JSON-RPC request",
@@ -1019,10 +1179,7 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"abc\"}",
         ))
         .unwrap();
-        assert_eq!(
-            request.id.as_ref().and_then(JsonValue::as_str),
-            Some("abc")
-        );
+        assert_eq!(request.id.as_ref().and_then(JsonValue::as_str), Some("abc"));
         let request = parse_frame(&request_frame(
             "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":{\"a\":1},\"id\":1}",
         ))

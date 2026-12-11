@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 
 use sky::json::JsonValue;
 use sky::model_cli_input;
-use sky::sealed::{parse_policy, Policy};
+use sky::sealed::{Policy, parse_policy};
 
-use super::util::{n, obj, opt_s, s};
 use super::Opts;
+use super::util::{n, obj, opt_s, s};
 
 const WORKER_OUTPUT_LIMIT: usize = 4_194_304;
 const OUTPUT_LIMIT_JSON: &str = concat!(
@@ -110,28 +110,21 @@ fn startup_outcome(error: &str) -> sky::model_loop::Outcome {
     }
 }
 
-fn prepare(run: &Path) -> Result<
-    (
-        PathBuf,
-        String,
-        Policy,
-        model_cli_input::Inputs,
-    ),
-    &'static str,
-> {
+fn prepare(run: &Path) -> Result<(PathBuf, String, Policy, model_cli_input::Inputs), &'static str> {
     let project = run.join("project");
     let contract_text = sky::contract::read_control_file(&run.join("task.contract"))
         .map_err(|error| sky::model_cli_runtime::report_startup_failure("read_contract", &error))?;
     let operator_text = sky::contract::read_control_file(&run.join("operator.json"))
         .map_err(|error| sky::model_cli_runtime::report_startup_failure("read_operator", &error))?;
-    let policy = parse_policy(&operator_text)
-        .map_err(|error| sky::model_cli_runtime::report_startup_failure("parse_operator", &error))?;
-    let validated = sky::envelope::validate(&project, &contract_text, &policy).map_err(|error| {
-        sky::model_cli_runtime::report_startup_failure("validate_envelope", &error)
+    let policy = parse_policy(&operator_text).map_err(|error| {
+        sky::model_cli_runtime::report_startup_failure("parse_operator", &error)
     })?;
-    let root = sky::native_fs::Root::open(run).map_err(|error| {
-        sky::model_cli_runtime::report_startup_failure("open_run_root", &error)
-    })?;
+    let validated =
+        sky::envelope::validate(&project, &contract_text, &policy).map_err(|error| {
+            sky::model_cli_runtime::report_startup_failure("validate_envelope", &error)
+        })?;
+    let root = sky::native_fs::Root::open(run)
+        .map_err(|error| sky::model_cli_runtime::report_startup_failure("open_run_root", &error))?;
     let inputs = model_cli_input::load(
         &root,
         "config.json",
@@ -175,11 +168,14 @@ mod tests {
     fn encoded_len_matches_the_json_writer() {
         let value = obj(vec![
             ("text", s("unicode 😀 escapes \"\\\"\n\u{0001}")),
-            ("nested", JsonValue::Array(vec![
-                JsonValue::Null,
-                JsonValue::Bool(false),
-                JsonValue::Number("123".into()),
-            ])),
+            (
+                "nested",
+                JsonValue::Array(vec![
+                    JsonValue::Null,
+                    JsonValue::Bool(false),
+                    JsonValue::Number("123".into()),
+                ]),
+            ),
         ]);
         assert_eq!(json_encoded_len(&value), sky::json::stringify(&value).len());
     }
@@ -194,10 +190,8 @@ mod tests {
 
     #[test]
     fn prepare_errors_are_sanitized_before_stdout() {
-        let missing = std::env::temp_dir().join(format!(
-            "sky-rs-worker-missing-{}",
-            std::process::id()
-        ));
+        let missing =
+            std::env::temp_dir().join(format!("sky-rs-worker-missing-{}", std::process::id()));
         let error = match prepare(&missing) {
             Ok(_) => panic!("missing run unexpectedly prepared"),
             Err(error) => error,

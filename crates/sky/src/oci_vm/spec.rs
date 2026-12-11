@@ -29,15 +29,15 @@ impl OciSpecSnapshot {
     }
 }
 
-fn oci_spec_is_hex_lower(s: &str) -> bool {
+fn is_hex_lower(s: &str) -> bool {
     s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn oci_spec_valid_argv_str(s: &str) -> bool {
+fn valid_argv_str(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| (0x20..=0x7e).contains(&b))
 }
 
-fn oci_spec_has_only_keys(obj: &[(String, crate::json::JsonValue)], allowed: &[&str]) -> bool {
+fn has_only_keys(obj: &[(String, crate::json::JsonValue)], allowed: &[&str]) -> bool {
     for (k, _) in obj {
         if !allowed.contains(&k.as_str()) {
             return false;
@@ -46,7 +46,7 @@ fn oci_spec_has_only_keys(obj: &[(String, crate::json::JsonValue)], allowed: &[&
     true
 }
 
-fn oci_spec_get_opt_field<'a>(
+fn get_opt_field<'a>(
     obj: &'a [(String, crate::json::JsonValue)],
     key: &str,
 ) -> Option<&'a crate::json::JsonValue> {
@@ -58,7 +58,7 @@ fn oci_spec_get_opt_field<'a>(
     None
 }
 
-fn oci_spec_check_mapping(arr: &[crate::json::JsonValue], expected: [(u64, u64, u64); 3]) -> bool {
+fn check_mapping(arr: &[crate::json::JsonValue], expected: [(u64, u64, u64); 3]) -> bool {
     if arr.len() != 3 {
         return false;
     }
@@ -66,13 +66,13 @@ fn oci_spec_check_mapping(arr: &[crate::json::JsonValue], expected: [(u64, u64, 
         let Some(obj) = item.as_object() else {
             return false;
         };
-        if obj.len() != 3 || !oci_spec_has_only_keys(obj, &["containerID", "hostID", "size"]) {
+        if obj.len() != 3 || !has_only_keys(obj, &["containerID", "hostID", "size"]) {
             return false;
         }
         let (c, h, s) = expected[idx];
-        let cid = oci_spec_get_opt_field(obj, "containerID").and_then(|v| v.as_u64());
-        let hid = oci_spec_get_opt_field(obj, "hostID").and_then(|v| v.as_u64());
-        let sz = oci_spec_get_opt_field(obj, "size").and_then(|v| v.as_u64());
+        let cid = get_opt_field(obj, "containerID").and_then(|v| v.as_u64());
+        let hid = get_opt_field(obj, "hostID").and_then(|v| v.as_u64());
+        let sz = get_opt_field(obj, "size").and_then(|v| v.as_u64());
         if cid != Some(c) || hid != Some(h) || sz != Some(s) {
             return false;
         }
@@ -88,7 +88,7 @@ struct OciMountRule<'a> {
     allowed_opts: &'a [&'a str],
 }
 
-fn oci_spec_validate_mount(
+fn validate_mount(
     mount_val: &crate::json::JsonValue,
     rules: &[OciMountRule<'_>],
     seen_dest: &mut [bool; 16],
@@ -96,19 +96,19 @@ fn oci_spec_validate_mount(
     let Some(obj) = mount_val.as_object() else {
         return false;
     };
-    if !oci_spec_has_only_keys(obj, &["destination", "type", "source", "options"]) {
+    if !has_only_keys(obj, &["destination", "type", "source", "options"]) {
         return false;
     }
-    let Some(dst) = oci_spec_get_opt_field(obj, "destination").and_then(|v| v.as_str()) else {
+    let Some(dst) = get_opt_field(obj, "destination").and_then(|v| v.as_str()) else {
         return false;
     };
-    let Some(typ) = oci_spec_get_opt_field(obj, "type").and_then(|v| v.as_str()) else {
+    let Some(typ) = get_opt_field(obj, "type").and_then(|v| v.as_str()) else {
         return false;
     };
-    let Some(src) = oci_spec_get_opt_field(obj, "source").and_then(|v| v.as_str()) else {
+    let Some(src) = get_opt_field(obj, "source").and_then(|v| v.as_str()) else {
         return false;
     };
-    let Some(opts_arr) = oci_spec_get_opt_field(obj, "options").and_then(|v| v.as_array()) else {
+    let Some(opts_arr) = get_opt_field(obj, "options").and_then(|v| v.as_array()) else {
         return false;
     };
     if opts_arr.is_empty() || opts_arr.len() > 16 {
@@ -161,6 +161,46 @@ pub fn validate_oci_spec(
     capture: &crate::oci_probe::Capture,
     expected: &OciSpecExpected<'_>,
 ) -> Result<OciSpecSnapshot, &'static str> {
+    validate_inputs(capture, expected)?;
+    let Ok(stdout_str) = std::str::from_utf8(&capture.stdout) else {
+        return Err(INVALID_OCI_SPEC);
+    };
+    let Ok(root_json) = crate::json::parse(stdout_str) else {
+        return Err(INVALID_OCI_SPEC);
+    };
+    let Some(root_obj) = root_json.as_object() else {
+        return Err(INVALID_OCI_SPEC);
+    };
+
+    validate_root(root_obj, expected)?;
+    validate_process(root_obj, expected)?;
+    let Some(linux_obj) = get_opt_field(root_obj, "linux").and_then(|v| v.as_object()) else {
+        return Err(INVALID_OCI_SPEC);
+    };
+    validate_resources(linux_obj)?;
+    validate_namespaces(linux_obj)?;
+    validate_seccomp(linux_obj, expected)?;
+    validate_mounts(root_obj, expected)?;
+    validate_paths(linux_obj)?;
+    let stdout_digest = crate::sha256::digest(&capture.stdout);
+    let mut cid_bytes = [0u8; 64];
+    cid_bytes.copy_from_slice(expected.cid.as_bytes());
+    let mut nonce_bytes = [0u8; 32];
+    nonce_bytes.copy_from_slice(expected.nonce.as_bytes());
+
+    Ok(OciSpecSnapshot {
+        stdout_digest,
+        cid_bytes,
+        nonce_bytes,
+    })
+}
+
+type Object<'a> = &'a [(String, crate::json::JsonValue)];
+
+fn validate_inputs(
+    capture: &crate::oci_probe::Capture,
+    expected: &OciSpecExpected<'_>,
+) -> Result<(), &'static str> {
     let stdout_len = capture.stdout.len();
     if stdout_len < 1 || stdout_len > 65536 {
         return Err(OCI_SPEC_BOUNDS);
@@ -200,13 +240,13 @@ pub fn validate_oci_spec(
         total_argv_len = sum;
     }
 
-    if cid_len != 64 || !oci_spec_is_hex_lower(expected.cid) {
+    if cid_len != 64 || !is_hex_lower(expected.cid) {
         return Err(INVALID_OCI_SPEC);
     }
-    if nonce_len != 32 || !oci_spec_is_hex_lower(expected.nonce) {
+    if nonce_len != 32 || !is_hex_lower(expected.nonce) {
         return Err(INVALID_OCI_SPEC);
     }
-    if sec_len != 64 || !oci_spec_is_hex_lower(expected.seccomp_digest) {
+    if sec_len != 64 || !is_hex_lower(expected.seccomp_digest) {
         return Err(INVALID_OCI_SPEC);
     }
     if expected.argv[0] != "/usr/local/cargo/bin/cargo"
@@ -224,7 +264,7 @@ pub fn validate_oci_spec(
         }
     } else {
         for arg in expected.argv {
-            if !oci_spec_valid_argv_str(arg) {
+            if !valid_argv_str(arg) {
                 return Err(INVALID_OCI_SPEC);
             }
         }
@@ -247,31 +287,24 @@ pub fn validate_oci_spec(
         return Err(INVALID_OCI_SPEC);
     }
 
-    let Ok(stdout_str) = std::str::from_utf8(&capture.stdout) else {
-        return Err(INVALID_OCI_SPEC);
-    };
-    let Ok(root_json) = crate::json::parse(stdout_str) else {
-        return Err(INVALID_OCI_SPEC);
-    };
-    let Some(root_obj) = root_json.as_object() else {
-        return Err(INVALID_OCI_SPEC);
-    };
+    Ok(())
+}
 
-    let Some(oci_ver) = oci_spec_get_opt_field(root_obj, "ociVersion").and_then(|v| v.as_str())
-    else {
+fn validate_root(root_obj: Object<'_>, expected: &OciSpecExpected<'_>) -> Result<(), &'static str> {
+    let Some(oci_ver) = get_opt_field(root_obj, "ociVersion").and_then(|v| v.as_str()) else {
         return Err(INVALID_OCI_SPEC);
     };
     if oci_ver != "1.3.0" {
         return Err(INVALID_OCI_SPEC);
     }
 
-    let Some(root_fs) = oci_spec_get_opt_field(root_obj, "root").and_then(|v| v.as_object()) else {
+    let Some(root_fs) = get_opt_field(root_obj, "root").and_then(|v| v.as_object()) else {
         return Err(INVALID_OCI_SPEC);
     };
-    if oci_spec_get_opt_field(root_fs, "readonly").and_then(|v| v.as_bool()) != Some(true) {
+    if get_opt_field(root_fs, "readonly").and_then(|v| v.as_bool()) != Some(true) {
         return Err(INVALID_OCI_SPEC);
     }
-    let Some(root_path) = oci_spec_get_opt_field(root_fs, "path").and_then(|v| v.as_str()) else {
+    let Some(root_path) = get_opt_field(root_fs, "path").and_then(|v| v.as_str()) else {
         return Err(INVALID_OCI_SPEC);
     };
     let prefix = "/var/home/core/.local/share/containers/storage/overlay/";
@@ -282,11 +315,11 @@ pub fn validate_oci_spec(
     else {
         return Err(INVALID_OCI_SPEC);
     };
-    if mid.len() != 64 || !oci_spec_is_hex_lower(mid) {
+    if mid.len() != 64 || !is_hex_lower(mid) {
         return Err(INVALID_OCI_SPEC);
     }
 
-    if let Some(hooks_val) = oci_spec_get_opt_field(root_obj, "hooks") {
+    if let Some(hooks_val) = get_opt_field(root_obj, "hooks") {
         match hooks_val {
             crate::json::JsonValue::Null => {}
             crate::json::JsonValue::Object(entries) => {
@@ -299,7 +332,7 @@ pub fn validate_oci_spec(
     }
 
     let cid_12 = &expected.cid[..12];
-    if let Some(hn_val) = oci_spec_get_opt_field(root_obj, "hostname") {
+    if let Some(hn_val) = get_opt_field(root_obj, "hostname") {
         let Some(hn_str) = hn_val.as_str() else {
             return Err(INVALID_OCI_SPEC);
         };
@@ -308,38 +341,42 @@ pub fn validate_oci_spec(
         }
     }
 
-    let Some(proc_obj) = oci_spec_get_opt_field(root_obj, "process").and_then(|v| v.as_object())
-    else {
+    Ok(())
+}
+
+fn validate_process(
+    root_obj: Object<'_>,
+    expected: &OciSpecExpected<'_>,
+) -> Result<(), &'static str> {
+    let Some(proc_obj) = get_opt_field(root_obj, "process").and_then(|v| v.as_object()) else {
         return Err(INVALID_OCI_SPEC);
     };
-    if let Some(t_val) = oci_spec_get_opt_field(proc_obj, "terminal") {
+    if let Some(t_val) = get_opt_field(proc_obj, "terminal") {
         if t_val.as_bool() != Some(false) {
             return Err(INVALID_OCI_SPEC);
         }
     }
-    if oci_spec_get_opt_field(proc_obj, "noNewPrivileges").and_then(|v| v.as_bool()) != Some(true) {
+    if get_opt_field(proc_obj, "noNewPrivileges").and_then(|v| v.as_bool()) != Some(true) {
         return Err(INVALID_OCI_SPEC);
     }
-    if oci_spec_get_opt_field(proc_obj, "cwd").and_then(|v| v.as_str()) != Some("/work") {
+    if get_opt_field(proc_obj, "cwd").and_then(|v| v.as_str()) != Some("/work") {
         return Err(INVALID_OCI_SPEC);
     }
 
-    let Some(user_obj) = oci_spec_get_opt_field(proc_obj, "user").and_then(|v| v.as_object())
-    else {
+    let Some(user_obj) = get_opt_field(proc_obj, "user").and_then(|v| v.as_object()) else {
         return Err(INVALID_OCI_SPEC);
     };
-    if oci_spec_get_opt_field(user_obj, "uid").and_then(|v| v.as_u64()) != Some(501)
-        || oci_spec_get_opt_field(user_obj, "gid").and_then(|v| v.as_u64()) != Some(501)
+    if get_opt_field(user_obj, "uid").and_then(|v| v.as_u64()) != Some(501)
+        || get_opt_field(user_obj, "gid").and_then(|v| v.as_u64()) != Some(501)
     {
         return Err(INVALID_OCI_SPEC);
     }
-    if let Some(umask_val) = oci_spec_get_opt_field(user_obj, "umask") {
+    if let Some(umask_val) = get_opt_field(user_obj, "umask") {
         if umask_val.as_u64() != Some(18) {
             return Err(INVALID_OCI_SPEC);
         }
     }
-    let Some(add_gids) =
-        oci_spec_get_opt_field(user_obj, "additionalGids").and_then(|v| v.as_array())
+    let Some(add_gids) = get_opt_field(user_obj, "additionalGids").and_then(|v| v.as_array())
     else {
         return Err(INVALID_OCI_SPEC);
     };
@@ -353,12 +390,10 @@ pub fn validate_oci_spec(
         return Err(INVALID_OCI_SPEC);
     }
 
-    let Some(caps_obj) =
-        oci_spec_get_opt_field(proc_obj, "capabilities").and_then(|v| v.as_object())
-    else {
+    let Some(caps_obj) = get_opt_field(proc_obj, "capabilities").and_then(|v| v.as_object()) else {
         return Err(INVALID_OCI_SPEC);
     };
-    if !oci_spec_has_only_keys(
+    if !has_only_keys(
         caps_obj,
         &[
             "bounding",
@@ -380,7 +415,7 @@ pub fn validate_oci_spec(
     }
 
     let gate_lit = "set -eu\nIFS= read -r SKY_GATE_TOKEN\ntest \"$SKY_GATE_TOKEN\" = \"$1\" || exit 125\nshift\nexec \"$@\"\n";
-    let Some(args_arr) = oci_spec_get_opt_field(proc_obj, "args").and_then(|v| v.as_array()) else {
+    let Some(args_arr) = get_opt_field(proc_obj, "args").and_then(|v| v.as_array()) else {
         return Err(INVALID_OCI_SPEC);
     };
     if args_arr.len() != 5 + expected.argv.len() {
@@ -398,13 +433,13 @@ pub fn validate_oci_spec(
         }
     }
 
-    let Some(env_arr) = oci_spec_get_opt_field(proc_obj, "env").and_then(|v| v.as_array()) else {
+    let Some(env_arr) = get_opt_field(proc_obj, "env").and_then(|v| v.as_array()) else {
         return Err(INVALID_OCI_SPEC);
     };
     if env_arr.len() != 9 {
         return Err(INVALID_OCI_SPEC);
     }
-    let exp_hostname = format!("HOSTNAME={}", cid_12);
+    let exp_hostname = format!("HOSTNAME={}", &expected.cid[..12]);
     let exp_envs = [
         "TMPDIR=/tmp",
         "LANG=C.UTF-8",
@@ -437,38 +472,36 @@ pub fn validate_oci_spec(
         }
     }
 
-    let Some(linux_obj) = oci_spec_get_opt_field(root_obj, "linux").and_then(|v| v.as_object())
-    else {
+    Ok(())
+}
+
+fn validate_resources(linux_obj: Object<'_>) -> Result<(), &'static str> {
+    let Some(res_obj) = get_opt_field(linux_obj, "resources").and_then(|v| v.as_object()) else {
         return Err(INVALID_OCI_SPEC);
     };
-    let Some(res_obj) = oci_spec_get_opt_field(linux_obj, "resources").and_then(|v| v.as_object())
-    else {
+    let Some(mem_obj) = get_opt_field(res_obj, "memory").and_then(|v| v.as_object()) else {
         return Err(INVALID_OCI_SPEC);
     };
-    let Some(mem_obj) = oci_spec_get_opt_field(res_obj, "memory").and_then(|v| v.as_object())
-    else {
-        return Err(INVALID_OCI_SPEC);
-    };
-    if oci_spec_get_opt_field(mem_obj, "limit").and_then(|v| v.as_u64()) != Some(536870912)
-        || oci_spec_get_opt_field(mem_obj, "swap").and_then(|v| v.as_u64()) != Some(536870912)
+    if get_opt_field(mem_obj, "limit").and_then(|v| v.as_u64()) != Some(536870912)
+        || get_opt_field(mem_obj, "swap").and_then(|v| v.as_u64()) != Some(536870912)
     {
         return Err(INVALID_OCI_SPEC);
     }
-    let Some(cpu_obj) = oci_spec_get_opt_field(res_obj, "cpu").and_then(|v| v.as_object()) else {
+    let Some(cpu_obj) = get_opt_field(res_obj, "cpu").and_then(|v| v.as_object()) else {
         return Err(INVALID_OCI_SPEC);
     };
-    if oci_spec_get_opt_field(cpu_obj, "quota").and_then(|v| v.as_u64()) != Some(100000)
-        || oci_spec_get_opt_field(cpu_obj, "period").and_then(|v| v.as_u64()) != Some(100000)
+    if get_opt_field(cpu_obj, "quota").and_then(|v| v.as_u64()) != Some(100000)
+        || get_opt_field(cpu_obj, "period").and_then(|v| v.as_u64()) != Some(100000)
     {
         return Err(INVALID_OCI_SPEC);
     }
-    let Some(pids_obj) = oci_spec_get_opt_field(res_obj, "pids").and_then(|v| v.as_object()) else {
+    let Some(pids_obj) = get_opt_field(res_obj, "pids").and_then(|v| v.as_object()) else {
         return Err(INVALID_OCI_SPEC);
     };
-    if oci_spec_get_opt_field(pids_obj, "limit").and_then(|v| v.as_u64()) != Some(128) {
+    if get_opt_field(pids_obj, "limit").and_then(|v| v.as_u64()) != Some(128) {
         return Err(INVALID_OCI_SPEC);
     }
-    if let Some(rdev) = oci_spec_get_opt_field(res_obj, "devices") {
+    if let Some(rdev) = get_opt_field(res_obj, "devices") {
         let Some(arr) = rdev.as_array() else {
             return Err(INVALID_OCI_SPEC);
         };
@@ -476,7 +509,7 @@ pub fn validate_oci_spec(
             return Err(INVALID_OCI_SPEC);
         }
     }
-    if let Some(ldev) = oci_spec_get_opt_field(linux_obj, "devices") {
+    if let Some(ldev) = get_opt_field(linux_obj, "devices") {
         let Some(arr) = ldev.as_array() else {
             return Err(INVALID_OCI_SPEC);
         };
@@ -484,7 +517,7 @@ pub fn validate_oci_spec(
             return Err(INVALID_OCI_SPEC);
         }
     }
-    if let Some(sysctl) = oci_spec_get_opt_field(linux_obj, "sysctl") {
+    if let Some(sysctl) = get_opt_field(linux_obj, "sysctl") {
         let Some(obj) = sysctl.as_object() else {
             return Err(INVALID_OCI_SPEC);
         };
@@ -492,14 +525,17 @@ pub fn validate_oci_spec(
             return Err(INVALID_OCI_SPEC);
         }
     }
-    if let Some(prop) = oci_spec_get_opt_field(linux_obj, "rootfsPropagation") {
+    if let Some(prop) = get_opt_field(linux_obj, "rootfsPropagation") {
         if prop.as_str() != Some("rprivate") {
             return Err(INVALID_OCI_SPEC);
         }
     }
 
-    let Some(ns_arr) = oci_spec_get_opt_field(linux_obj, "namespaces").and_then(|v| v.as_array())
-    else {
+    Ok(())
+}
+
+fn validate_namespaces(linux_obj: Object<'_>) -> Result<(), &'static str> {
+    let Some(ns_arr) = get_opt_field(linux_obj, "namespaces").and_then(|v| v.as_array()) else {
         return Err(INVALID_OCI_SPEC);
     };
     if ns_arr.len() != 7 {
@@ -511,13 +547,13 @@ pub fn validate_oci_spec(
         let Some(ns_obj) = ns_item.as_object() else {
             return Err(INVALID_OCI_SPEC);
         };
-        if !oci_spec_has_only_keys(ns_obj, &["type", "path"]) {
+        if !has_only_keys(ns_obj, &["type", "path"]) {
             return Err(INVALID_OCI_SPEC);
         }
-        let Some(typ) = oci_spec_get_opt_field(ns_obj, "type").and_then(|v| v.as_str()) else {
+        let Some(typ) = get_opt_field(ns_obj, "type").and_then(|v| v.as_str()) else {
             return Err(INVALID_OCI_SPEC);
         };
-        if let Some(path_val) = oci_spec_get_opt_field(ns_obj, "path") {
+        if let Some(path_val) = get_opt_field(ns_obj, "path") {
             if path_val.as_str() != Some("") {
                 return Err(INVALID_OCI_SPEC);
             }
@@ -538,43 +574,45 @@ pub fn validate_oci_spec(
         }
     }
 
-    let Some(uid_arr) = oci_spec_get_opt_field(linux_obj, "uidMappings").and_then(|v| v.as_array())
-    else {
+    let Some(uid_arr) = get_opt_field(linux_obj, "uidMappings").and_then(|v| v.as_array()) else {
         return Err(INVALID_OCI_SPEC);
     };
-    if !oci_spec_check_mapping(uid_arr, [(0, 1, 501), (501, 0, 1), (502, 502, 999499)]) {
+    if !check_mapping(uid_arr, [(0, 1, 501), (501, 0, 1), (502, 502, 999499)]) {
         return Err(INVALID_OCI_SPEC);
     }
-    let Some(gid_arr) = oci_spec_get_opt_field(linux_obj, "gidMappings").and_then(|v| v.as_array())
-    else {
+    let Some(gid_arr) = get_opt_field(linux_obj, "gidMappings").and_then(|v| v.as_array()) else {
         return Err(INVALID_OCI_SPEC);
     };
-    if !oci_spec_check_mapping(gid_arr, [(0, 1, 1000), (1000, 0, 1), (1001, 1001, 999000)]) {
+    if !check_mapping(gid_arr, [(0, 1, 1000), (1000, 0, 1), (1001, 1001, 999000)]) {
         return Err(INVALID_OCI_SPEC);
     }
 
-    let Some(seccomp_val) = oci_spec_get_opt_field(linux_obj, "seccomp") else {
+    Ok(())
+}
+
+fn validate_seccomp(
+    linux_obj: Object<'_>,
+    expected: &OciSpecExpected<'_>,
+) -> Result<(), &'static str> {
+    let Some(seccomp_val) = get_opt_field(linux_obj, "seccomp") else {
         return Err(INVALID_OCI_SPEC);
     };
     let Some(seccomp_obj) = seccomp_val.as_object() else {
         return Err(INVALID_OCI_SPEC);
     };
-    if oci_spec_get_opt_field(seccomp_obj, "defaultAction").and_then(|v| v.as_str())
+    if get_opt_field(seccomp_obj, "defaultAction").and_then(|v| v.as_str())
         != Some("SCMP_ACT_ERRNO")
     {
         return Err(INVALID_OCI_SPEC);
     }
-    let Some(errno_ret) =
-        oci_spec_get_opt_field(seccomp_obj, "defaultErrnoRet").and_then(|v| v.as_u64())
+    let Some(errno_ret) = get_opt_field(seccomp_obj, "defaultErrnoRet").and_then(|v| v.as_u64())
     else {
         return Err(INVALID_OCI_SPEC);
     };
     if !(1..=4095).contains(&errno_ret) {
         return Err(INVALID_OCI_SPEC);
     }
-    let Some(archs) =
-        oci_spec_get_opt_field(seccomp_obj, "architectures").and_then(|v| v.as_array())
-    else {
+    let Some(archs) = get_opt_field(seccomp_obj, "architectures").and_then(|v| v.as_array()) else {
         return Err(INVALID_OCI_SPEC);
     };
     if archs.len() != 2
@@ -583,8 +621,7 @@ pub fn validate_oci_spec(
     {
         return Err(INVALID_OCI_SPEC);
     }
-    let Some(syscalls) = oci_spec_get_opt_field(seccomp_obj, "syscalls").and_then(|v| v.as_array())
-    else {
+    let Some(syscalls) = get_opt_field(seccomp_obj, "syscalls").and_then(|v| v.as_array()) else {
         return Err(INVALID_OCI_SPEC);
     };
     if syscalls.is_empty() || syscalls.len() > 64 {
@@ -594,8 +631,7 @@ pub fn validate_oci_spec(
         let Some(rule_obj) = rule.as_object() else {
             return Err(INVALID_OCI_SPEC);
         };
-        let Some(names) = oci_spec_get_opt_field(rule_obj, "names").and_then(|v| v.as_array())
-        else {
+        let Some(names) = get_opt_field(rule_obj, "names").and_then(|v| v.as_array()) else {
             return Err(INVALID_OCI_SPEC);
         };
         if names.is_empty() || names.len() > 512 {
@@ -609,7 +645,7 @@ pub fn validate_oci_spec(
                 return Err(INVALID_OCI_SPEC);
             }
         }
-        if let Some(args_val) = oci_spec_get_opt_field(rule_obj, "args") {
+        if let Some(args_val) = get_opt_field(rule_obj, "args") {
             let Some(arr) = args_val.as_array() else {
                 return Err(INVALID_OCI_SPEC);
             };
@@ -626,8 +662,14 @@ pub fn validate_oci_spec(
         return Err(INVALID_OCI_SPEC);
     }
 
-    let Some(mounts_arr) = oci_spec_get_opt_field(root_obj, "mounts").and_then(|v| v.as_array())
-    else {
+    Ok(())
+}
+
+fn validate_mounts(
+    root_obj: Object<'_>,
+    expected: &OciSpecExpected<'_>,
+) -> Result<(), &'static str> {
+    let Some(mounts_arr) = get_opt_field(root_obj, "mounts").and_then(|v| v.as_array()) else {
         return Err(INVALID_OCI_SPEC);
     };
     if mounts_arr.len() != 16 {
@@ -811,7 +853,7 @@ pub fn validate_oci_spec(
 
     let mut seen_dest = [false; 16];
     for m in mounts_arr {
-        if !oci_spec_validate_mount(m, &mount_rules, &mut seen_dest) {
+        if !validate_mount(m, &mount_rules, &mut seen_dest) {
             return Err(INVALID_OCI_SPEC);
         }
     }
@@ -819,8 +861,11 @@ pub fn validate_oci_spec(
         return Err(INVALID_OCI_SPEC);
     }
 
-    let Some(masked_arr) =
-        oci_spec_get_opt_field(linux_obj, "maskedPaths").and_then(|v| v.as_array())
+    Ok(())
+}
+
+fn validate_paths(linux_obj: Object<'_>) -> Result<(), &'static str> {
+    let Some(masked_arr) = get_opt_field(linux_obj, "maskedPaths").and_then(|v| v.as_array())
     else {
         return Err(INVALID_OCI_SPEC);
     };
@@ -862,9 +907,7 @@ pub fn validate_oci_spec(
         return Err(INVALID_OCI_SPEC);
     }
 
-    let Some(ro_arr) =
-        oci_spec_get_opt_field(linux_obj, "readonlyPaths").and_then(|v| v.as_array())
-    else {
+    let Some(ro_arr) = get_opt_field(linux_obj, "readonlyPaths").and_then(|v| v.as_array()) else {
         return Err(INVALID_OCI_SPEC);
     };
     if ro_arr.len() != 6 {
@@ -902,15 +945,5 @@ pub fn validate_oci_spec(
         return Err(INVALID_OCI_SPEC);
     }
 
-    let stdout_digest = crate::sha256::digest(&capture.stdout);
-    let mut cid_bytes = [0u8; 64];
-    cid_bytes.copy_from_slice(expected.cid.as_bytes());
-    let mut nonce_bytes = [0u8; 32];
-    nonce_bytes.copy_from_slice(expected.nonce.as_bytes());
-
-    Ok(OciSpecSnapshot {
-        stdout_digest,
-        cid_bytes,
-        nonce_bytes,
-    })
+    Ok(())
 }

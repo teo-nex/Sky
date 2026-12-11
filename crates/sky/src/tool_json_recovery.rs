@@ -224,7 +224,11 @@ impl RejectedTurn {
         Self::from_wire_kind(assistant, usage, tools, false)
     }
 
-    #[cfg(all(feature = "study-fused-verify", feature = "study-batch-complete"))]
+    #[cfg(all(
+        feature = "study-json-recovery",
+        feature = "study-fused-verify",
+        feature = "study-batch-complete"
+    ))]
     pub(crate) fn from_completion_wire(assistant: J, usage: J, tools: &J) -> Option<Self> {
         Self::from_wire_kind(assistant, usage, tools, true)
     }

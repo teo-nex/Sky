@@ -9,25 +9,7 @@ pub const CONTEXT_LIMIT: &str = "CONTEXT_LIMIT";
 const MAX_HISTORY_BYTES: usize = crate::sealed::MAX_CONTEXT_BUDGET as usize;
 
 fn escaped_str_len(s: &str, remaining: usize) -> Result<usize, &'static str> {
-    if s.len() > remaining {
-        return Err(CONTEXT_LIMIT);
-    }
-    let mut len: usize = 2;
-    if len > remaining {
-        return Err(CONTEXT_LIMIT);
-    }
-    for ch in s.chars() {
-        let esc = match ch {
-            '"' | '\\' | '\x08' | '\t' | '\n' | '\x0C' | '\r' => 2usize,
-            c if (c as u32) <= 0x1f => 6usize,
-            c => c.len_utf8(),
-        };
-        len = len.checked_add(esc).ok_or(CONTEXT_LIMIT)?;
-        if len > remaining {
-            return Err(CONTEXT_LIMIT);
-        }
-    }
-    Ok(len)
+    crate::json::escaped_len(s, remaining).ok_or(CONTEXT_LIMIT)
 }
 
 fn exact_str_len(s: &str) -> Result<usize, &'static str> {

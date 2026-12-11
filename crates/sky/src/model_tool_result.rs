@@ -334,24 +334,10 @@ pub fn escaped_len(text: &str, max_bytes: usize) -> Result<usize, &'static str> 
     admit_raw_len(text.len(), max_bytes)?;
     compute_escaped_len(text, max_bytes)
 }
-fn compute_escaped_len(text: &str, remaining: usize) -> Result<usize, &'static str> {
-    let mut total: usize = 2;
-    if total > remaining {
-        return Err(CONTEXT_LIMIT);
-    }
-    for &b in text.as_bytes() {
-        let cost = match b {
-            b'"' | b'\\' | 0x08 | 0x09 | 0x0A | 0x0C | 0x0D => 2,
-            0x00..=0x1F => 6,
-            _ => 1,
-        };
-        total = total.checked_add(cost).ok_or(CONTEXT_LIMIT)?;
-        if total > remaining {
-            return Err(CONTEXT_LIMIT);
-        }
-    }
-    Ok(total)
+fn compute_escaped_len(s: &str, remaining: usize) -> Result<usize, &'static str> {
+    crate::json::escaped_len(s, remaining).ok_or(CONTEXT_LIMIT)
 }
+
 pub fn canonical_len(
     value: &crate::json::JsonValue,
     max_bytes: usize,

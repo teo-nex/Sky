@@ -109,71 +109,9 @@ impl JsonValue {
     }
 }
 
-fn escape_str_into(s: &str, out: &mut String) {
-    use std::fmt::Write;
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\x08' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\x0C' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            c if (c as u32) <= 0x1f => {
-                let _ = write!(out, "\\u00{:02x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-fn stringify_into(value: &JsonValue, out: &mut String) {
-    match value {
-        JsonValue::Null => out.push_str("null"),
-        JsonValue::Bool(b) => {
-            if *b {
-                out.push_str("true");
-            } else {
-                out.push_str("false");
-            }
-        }
-        JsonValue::Number(n) => out.push_str(n),
-        JsonValue::String(s) => escape_str_into(s, out),
-        JsonValue::Array(arr) => {
-            out.push('[');
-            for (i, v) in arr.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                stringify_into(v, out);
-            }
-            out.push(']');
-        }
-        JsonValue::Object(map) => {
-            out.push('{');
-            let mut entries: Vec<&(String, JsonValue)> = map.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            for (i, (k, v)) in entries.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                escape_str_into(k, out);
-                out.push(':');
-                stringify_into(v, out);
-            }
-            out.push('}');
-        }
-    }
-}
-
-pub fn stringify(value: &JsonValue) -> String {
-    let mut out = String::new();
-    stringify_into(value, &mut out);
-    out
-}
+mod encoding;
+pub use encoding::{encoded_len,escaped_len,stringify};
+pub(crate) use encoding::{escape_str_into,write_request};
 
 impl fmt::Display for JsonValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

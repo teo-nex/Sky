@@ -832,113 +832,12 @@ const OUTPUT_LIMIT: &str = "OUTPUT_LIMIT";
 const INVALID_OUTPUT: &str = "INVALID_OUTPUT";
 
 fn output_escaped_str_len(s: &str, remaining: usize) -> Result<usize, &'static str> {
-    if s.len() > remaining {
-        return Err(OUTPUT_LIMIT);
-    }
-    let mut len: usize = 2; // for quotes ""
-    if len > remaining {
-        return Err(OUTPUT_LIMIT);
-    }
-    for ch in s.chars() {
-        let esc = match ch {
-            '"' | '\\' | '\x08' | '\t' | '\n' | '\x0C' | '\r' => 2usize,
-            c if (c as u32) <= 0x1f => 6usize,
-            c => c.len_utf8(),
-        };
-        len = len.checked_add(esc).ok_or(OUTPUT_LIMIT)?;
-        if len > remaining {
-            return Err(OUTPUT_LIMIT);
-        }
-    }
-    Ok(len)
+    sky::json::escaped_len(s, remaining).ok_or(OUTPUT_LIMIT)
 }
 
 fn output_canonical_json_len(val: &JsonValue, depth: usize, budget: usize) -> Result<usize, &'static str> {
-    if depth > 64 {
-        return Err(OUTPUT_LIMIT);
-    }
-    match val {
-        JsonValue::Null => {
-            if budget < 4 {
-                Err(OUTPUT_LIMIT)
-            } else {
-                Ok(4)
-            }
-        }
-        JsonValue::Bool(b) => {
-            let len = if *b { 4 } else { 5 };
-            if budget < len {
-                Err(OUTPUT_LIMIT)
-            } else {
-                Ok(len)
-            }
-        }
-        JsonValue::Number(n) => {
-            if budget < n.len() {
-                Err(OUTPUT_LIMIT)
-            } else {
-                Ok(n.len())
-            }
-        }
-        JsonValue::String(s) => output_escaped_str_len(s, budget),
-        JsonValue::Array(arr) => {
-            // Lower structural bound before iterating
-            let min_len = 2usize.checked_add(
-                if arr.is_empty() { 0 } else { arr.len().saturating_sub(1) }
-            ).ok_or(OUTPUT_LIMIT)?;
-            if min_len > budget {
-                return Err(OUTPUT_LIMIT);
-            }
-            let mut total: usize = 2; // '[' + ']'
-            for (idx, elem) in arr.iter().enumerate() {
-                if idx > 0 {
-                    total = total.checked_add(1).ok_or(OUTPUT_LIMIT)?;
-                    if total > budget {
-                        return Err(OUTPUT_LIMIT);
-                    }
-                }
-                let rem = budget.checked_sub(total).ok_or(OUTPUT_LIMIT)?;
-                let elem_len = output_canonical_json_len(elem, depth + 1, rem)?;
-                total = total.checked_add(elem_len).ok_or(OUTPUT_LIMIT)?;
-                if total > budget {
-                    return Err(OUTPUT_LIMIT);
-                }
-            }
-            Ok(total)
-        }
-        JsonValue::Object(entries) => {
-            // Lower structural bound before iterating
-            let min_len = 2usize.checked_add(
-                if entries.is_empty() { 0 } else { entries.len().saturating_mul(2).saturating_sub(1) }
-            ).ok_or(OUTPUT_LIMIT)?;
-            if min_len > budget {
-                return Err(OUTPUT_LIMIT);
-            }
-            let mut total: usize = 2; // '{' + '}'
-            for (i, (k, v)) in entries.iter().enumerate() {
-                if i > 0 {
-                    total = total.checked_add(1).ok_or(OUTPUT_LIMIT)?;
-                    if total > budget {
-                        return Err(OUTPUT_LIMIT);
-                    }
-                }
-                let rem_for_k = budget.checked_sub(total).ok_or(OUTPUT_LIMIT)?;
-                let k_len = output_escaped_str_len(k, rem_for_k)?;
-                total = total.checked_add(k_len).ok_or(OUTPUT_LIMIT)?;
-                total = total.checked_add(1).ok_or(OUTPUT_LIMIT)?; // ':'
-                if total > budget {
-                    return Err(OUTPUT_LIMIT);
-                }
-                let rem_for_v = budget.checked_sub(total).ok_or(OUTPUT_LIMIT)?;
-                let v_len = output_canonical_json_len(v, depth + 1, rem_for_v)?;
-                total = total.checked_add(v_len).ok_or(OUTPUT_LIMIT)?;
-                if total > budget {
-                    return Err(OUTPUT_LIMIT);
-                }
-            }
-            Ok(total)
-        }
-    }
+    let remaining = 64usize.checked_sub(depth).ok_or(OUTPUT_LIMIT)?;
+    sky::json::encoded_len(val, budget, remaining).ok_or(OUTPUT_LIMIT)
 }
 
 fn output_u64_len(mut val: u64) -> usize {

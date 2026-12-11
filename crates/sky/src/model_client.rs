@@ -536,19 +536,7 @@ fn calculate_request_body_size(
 }
 
 fn escaped_string_size(s: &str) -> Result<usize, String> {
-    // Each byte can expand to at most 6 bytes (e.g. ASCII control char -> \u00xx), plus 2 quotes.
-    // For s.len() <= 256_000, 2 + 256_000 * 6 = 1_536_002 <= usize::MAX.
-    let mut size: usize = 2; // quotes
-    for ch in s.chars() {
-        let delta = match ch {
-            '"' | '\\' => 2,
-            '\x08' | '\t' | '\n' | '\x0C' | '\r' => 2,
-            c if (c as u32) <= 0x1f => 6, // \u00xx
-            c => c.len_utf8(),
-        };
-        size = size.checked_add(delta).ok_or_else(|| ERR_REQUEST_OVERSIZE.to_string())?;
-    }
-    Ok(size)
+    crate::json::escaped_len(s, usize::MAX).ok_or_else(|| ERR_REQUEST_OVERSIZE.to_string())
 }
 
 fn validate_json_number(s: &str) -> Result<(), String> {
@@ -971,68 +959,7 @@ fn serialize_request(value: &JsonValue) -> String {
     out
 }
 
-// Byte-identical copy of the private escape_str_into in crate::json, which is
-// not exported. Duplicating the exact escaping rules here avoids allocating a
-// temporary String per scalar and per object key while keeping the wire format
-// bit-for-bit stable. Cross-file note: exporting escape_str_into from json.rs
-// would remove this copy.
-fn escape_json_string_into(s: &str, out: &mut String) {
-    use std::fmt::Write;
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\x08' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\x0C' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            c if (c as u32) <= 0x1f => {
-                let _ = write!(out, "\\u00{:02x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-fn serialize_request_into(value: &JsonValue, out: &mut String) {
-    match value {
-        JsonValue::Null => out.push_str("null"),
-        JsonValue::Bool(b) => {
-            if *b {
-                out.push_str("true");
-            } else {
-                out.push_str("false");
-            }
-        }
-        JsonValue::Number(n) => out.push_str(n),
-        JsonValue::String(s) => escape_json_string_into(s, out),
-        JsonValue::Array(arr) => {
-            out.push('[');
-            for (i, v) in arr.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                serialize_request_into(v, out);
-            }
-            out.push(']');
-        }
-        JsonValue::Object(map) => {
-            out.push('{');
-            for (i, (k, v)) in map.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                escape_json_string_into(k, out);
-                out.push(':');
-                serialize_request_into(v, out);
-            }
-            out.push('}');
-        }
-    }
-}
+use crate::json::{escape_str_into as escape_json_string_into, write_request as serialize_request_into};
 
 // Serialize the chat-completions request body directly from borrowed inputs.
 // serialize_request iterates object entries in insertion order, so this byte

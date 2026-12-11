@@ -26,51 +26,8 @@ const OUTPUT_LIMIT_JSON: &str = concat!(
     "\"terminal\":false}"
 );
 
-fn escaped_char_len(ch: char) -> usize {
-    match ch {
-        '"' | '\\' | '\x08' | '\t' | '\n' | '\x0C' | '\r' => 2,
-        c if (c as u32) <= 0x1f => 6,
-        c => c.len_utf8(),
-    }
-}
-
-fn escaped_str_len(text: &str) -> usize {
-    text.chars().fold(2usize, |total, ch| {
-        total.saturating_add(escaped_char_len(ch))
-    })
-}
-
 fn json_encoded_len(value: &JsonValue) -> usize {
-    match value {
-        JsonValue::Null => 4,
-        JsonValue::Bool(true) => 4,
-        JsonValue::Bool(false) => 5,
-        JsonValue::Number(number) => number.len(),
-        JsonValue::String(text) => escaped_str_len(text),
-        JsonValue::Array(items) => {
-            let mut total = 1usize;
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    total = total.saturating_add(1);
-                }
-                total = total.saturating_add(json_encoded_len(item));
-            }
-            total.saturating_add(1)
-        }
-        JsonValue::Object(fields) => {
-            let mut total = 1usize;
-            for (index, (key, item)) in fields.iter().enumerate() {
-                if index > 0 {
-                    total = total.saturating_add(1);
-                }
-                total = total
-                    .saturating_add(escaped_str_len(key))
-                    .saturating_add(1)
-                    .saturating_add(json_encoded_len(item));
-            }
-            total.saturating_add(1)
-        }
-    }
+    sky::json::encoded_len(value, WORKER_OUTPUT_LIMIT, usize::MAX).unwrap_or(usize::MAX)
 }
 
 fn encode(outcome: sky::model_loop::Outcome, tools_used: u64, terminal: bool) -> JsonValue {

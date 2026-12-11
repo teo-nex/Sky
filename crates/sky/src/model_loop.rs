@@ -46,20 +46,7 @@ fn escaped_char_len(ch: char) -> usize {
 }
 
 fn escaped_str_len(s: &str, remaining: usize) -> Result<usize, &'static str> {
-    if s.len() > remaining {
-        return Err(CONTEXT_LIMIT);
-    }
-    let mut len: usize = 2;
-    if len > remaining {
-        return Err(CONTEXT_LIMIT);
-    }
-    for ch in s.chars() {
-        len = len.checked_add(escaped_char_len(ch)).ok_or(CONTEXT_LIMIT)?;
-        if len > remaining {
-            return Err(CONTEXT_LIMIT);
-        }
-    }
-    Ok(len)
+    crate::json::escaped_len(s, remaining).ok_or(CONTEXT_LIMIT)
 }
 
 // Providers that use plaintext reasoning need it back for tool-calling
@@ -95,84 +82,8 @@ fn committed_reasoning(reasoning: &str) -> Cow<'_, str> {
 }
 
 fn canonical_json_len(val: &JsonValue, depth: usize, budget: usize) -> Result<usize, &'static str> {
-    if depth > 64 {
-        return Err(CONTEXT_LIMIT);
-    }
-    match val {
-        JsonValue::Null => {
-            if budget < 4 {
-                Err(CONTEXT_LIMIT)
-            } else {
-                Ok(4)
-            }
-        }
-        JsonValue::Bool(b) => {
-            let len = if *b { 4 } else { 5 };
-            if budget < len {
-                Err(CONTEXT_LIMIT)
-            } else {
-                Ok(len)
-            }
-        }
-        JsonValue::Number(n) => {
-            if budget < n.len() {
-                Err(CONTEXT_LIMIT)
-            } else {
-                Ok(n.len())
-            }
-        }
-        JsonValue::String(s) => escaped_str_len(s, budget),
-        JsonValue::Array(arr) => {
-            let mut total: usize = 2; // '[' + ']'
-            if total > budget {
-                return Err(CONTEXT_LIMIT);
-            }
-            for (idx, elem) in arr.iter().enumerate() {
-                if idx > 0 {
-                    total = total.checked_add(1).ok_or(CONTEXT_LIMIT)?;
-                    if total > budget {
-                        return Err(CONTEXT_LIMIT);
-                    }
-                }
-                let rem = budget.checked_sub(total).ok_or(CONTEXT_LIMIT)?;
-                let elem_len = canonical_json_len(elem, depth + 1, rem)?;
-                total = total.checked_add(elem_len).ok_or(CONTEXT_LIMIT)?;
-                if total > budget {
-                    return Err(CONTEXT_LIMIT);
-                }
-            }
-            Ok(total)
-        }
-        JsonValue::Object(entries) => {
-            let mut total: usize = 2; // '{' + '}'
-            if total > budget {
-                return Err(CONTEXT_LIMIT);
-            }
-            for (i, (k, v)) in entries.iter().enumerate() {
-                if i > 0 {
-                    total = total.checked_add(1).ok_or(CONTEXT_LIMIT)?;
-                    if total > budget {
-                        return Err(CONTEXT_LIMIT);
-                    }
-                }
-                // key escaped + ':'
-                let rem_for_k = budget.checked_sub(total).ok_or(CONTEXT_LIMIT)?;
-                let k_len = escaped_str_len(k, rem_for_k)?;
-                total = total.checked_add(k_len).ok_or(CONTEXT_LIMIT)?;
-                total = total.checked_add(1).ok_or(CONTEXT_LIMIT)?; // ':'
-                if total > budget {
-                    return Err(CONTEXT_LIMIT);
-                }
-                let rem_for_v = budget.checked_sub(total).ok_or(CONTEXT_LIMIT)?;
-                let v_len = canonical_json_len(v, depth + 1, rem_for_v)?;
-                total = total.checked_add(v_len).ok_or(CONTEXT_LIMIT)?;
-                if total > budget {
-                    return Err(CONTEXT_LIMIT);
-                }
-            }
-            Ok(total)
-        }
-    }
+    let remaining = 64usize.checked_sub(depth).ok_or(CONTEXT_LIMIT)?;
+    crate::json::encoded_len(val, budget, remaining).ok_or(CONTEXT_LIMIT)
 }
 
 // Count the JSON string actually sent in function arguments/tool content. A

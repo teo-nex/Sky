@@ -4,9 +4,7 @@
 
 //! Public project selection and writable-scope admission.
 //!
-//! The launcher mirrors `beta/runtime/general_project.py` for the public
-//! boundary, then relies on the core's `Root` for race-resistant reads. Check
-//! argv stays raw; this module only splits it into an argv vector.
+//! Admission rules live in sky::admission. This adapter captures actual file snapshots.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -15,61 +13,14 @@ use std::path::{Path, PathBuf};
 use sky::native_fs::{FileSnapshot, Root};
 
 pub use sky::candidate_delivery::{MAX_FILE, MAX_FILES, MAX_TOTAL};
-pub const MAX_WRITABLE: usize = 64;
-pub const MAX_CHECKS: usize = 16;
-pub const MAX_TASK_CHARS: usize = 1000;
-
-const FORBIDDEN: &[&str] = &[
-    "private",
-    "reference",
-    ".git",
-    ".hg",
-    ".svn",
-    "__pycache__",
-    ".env",
-    "credentials",
-    "secrets",
-    ".ssh",
-    ".aws",
-    ".azure",
-    ".gnupg",
-    ".npmrc",
-    ".pypirc",
-    ".netrc",
-    ".git-credentials",
-];
-const PUBLIC_DOT: &[&str] = &[
-    ".github",
-    ".cargo",
-    ".gitignore",
-    ".gitattributes",
-    ".editorconfig",
-    ".clippy.toml",
-    ".eslintrc.json",
-    ".eslintrc",
-    ".prettierrc",
-    ".prettierrc.json",
-    ".npmignore",
-];
-const IGNORED: &[&str] = &[
-    "node_modules",
-    "target",
-    "vendor",
-    ".venv",
-    "venv",
-    ".next",
-    ".cache",
-    "dist",
-    "build",
-    ".tox",
-    ".pytest_cache",
-];
+pub use sky::admission::{MAX_CHECKS, MAX_TASK_CHARS, parse_command, validate_input};
+use sky::admission::{MAX_WRITABLE, excluded_component, is_media_file};
 
 /// Launcher-local Unicode casefold completion for the security projection.
 /// contract.rs already lowercases and handles the expansion characters used by
 /// older callers. Python's str.casefold additionally folds the Greek sigma
 /// class and several simple compatibility aliases; keep those aliases here
-/// because contract.rs is owned by another change.
+/// when comparing launcher paths.
 fn launcher_security_name_fold(name: &str) -> String {
     sky::contract::security_name_fold(name)
         .chars()
@@ -258,70 +209,9 @@ pub struct Scope {
     pub writable: Vec<String>,
 }
 
-pub fn excluded_component(component: &str) -> bool {
-    let lower = component.to_lowercase();
-    (component.starts_with('.') && !PUBLIC_DOT.contains(&component))
-        || IGNORED.contains(&lower.as_str())
-        || FORBIDDEN.contains(&lower.as_str())
-        || lower.starts_with(".env.")
-        || lower.ends_with(".pem")
-        || lower.ends_with(".key")
-        || lower.ends_with(".p12")
-        || lower.ends_with(".pfx")
-}
-
 /// Mirrors the portable `relative()` boundary in `general_project.py`.
 pub fn validate_relative(name: &str) -> Result<(), String> {
     validate_input(name, false)
-}
-
-pub(super) fn validate_input(name: &str, allow_build: bool) -> Result<(), String> {
-    if name.is_empty()
-        || name.len() > 240
-        || name.contains('\\')
-        || name.contains(':')
-        || name.chars().any(|c| (c as u32) < 32)
-    {
-        return Err(format!("Invalid portable relative path: {name}"));
-    }
-    if name.starts_with('/') {
-        return Err(format!("Invalid portable relative path: {name}"));
-    }
-    let mut parts = name.split('/').peekable();
-    while let Some(component) = parts.next() {
-        if component.is_empty()
-            || component == "."
-            || component == ".."
-            || component.trim_end_matches([' ', '.']) != component
-            || (excluded_component(component)
-                && !(allow_build
-                    && component.eq_ignore_ascii_case("build")
-                    && parts.peek().is_some()))
-            || is_windows_reserved(component)
-        {
-            return Err(format!("Invalid portable relative path: {name}"));
-        }
-        if component.starts_with('.') && !PUBLIC_DOT.contains(&component) {
-            return Err(format!("Invalid portable relative path: {name}"));
-        }
-        if FORBIDDEN.contains(&component.to_lowercase().as_str()) {
-            return Err(format!("Unsafe/private/nonportable project path: {name}"));
-        }
-    }
-    Ok(())
-}
-
-fn is_windows_reserved(component: &str) -> bool {
-    let stem = component
-        .split('.')
-        .next()
-        .unwrap_or(component)
-        .to_lowercase();
-    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
-        || (stem.len() == 4
-            && (stem.starts_with("com") || stem.starts_with("lpt"))
-            && stem.as_bytes()[3].is_ascii_digit()
-            && stem.as_bytes()[3] != b'0')
 }
 
 pub(super) fn walk(
@@ -331,15 +221,6 @@ pub(super) fn walk(
     depth: usize,
 ) -> Result<(), String> {
     walk_filtered(project, relative, out, depth, false)
-}
-
-fn is_media_file(name: &str) -> bool {
-    Path::new(name).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-        matches!(ext.to_ascii_lowercase().as_str(),
-            "aac" | "avif" | "bmp" | "flac" | "gif" | "ico" | "jpeg" | "jpg" |
-            "m4a" | "m4v" | "mkv" | "mov" | "mp3" | "mp4" | "ogg" | "ogv" |
-            "png" | "tif" | "tiff" | "wav" | "webm" | "webp")
-    })
 }
 
 fn walk_filtered(
@@ -587,92 +468,8 @@ pub fn validate_scope(
 }
 
 /// Splits a check with POSIX shell quoting rules, matching `shlex.split`.
-pub fn parse_command(text: &str) -> Result<Vec<String>, String> {
-    let mut argv = Vec::new();
-    let mut token = String::new();
-    let mut started = false;
-    let mut single = false;
-    let mut double = false;
-    let mut escaped = false;
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\0' {
-            return Err("Check must be a bounded argv command".into());
-        }
-        if escaped {
-            token.push(ch);
-            started = true;
-            escaped = false;
-            continue;
-        }
-        if single {
-            if ch == '\'' {
-                single = false;
-            } else {
-                token.push(ch);
-            }
-            continue;
-        }
-        if double {
-            match ch {
-                '"' => double = false,
-                '\\' if matches!(chars.peek(), Some('"' | '\\')) => escaped = true,
-                _ => token.push(ch),
-            }
-            continue;
-        }
-        match ch {
-            '\\' => {
-                escaped = true;
-                started = true;
-            }
-            '\'' => {
-                single = true;
-                started = true;
-            }
-            '"' => {
-                double = true;
-                started = true;
-            }
-            ' ' | '\t' | '\r' | '\n' => {
-                if started {
-                    argv.push(std::mem::take(&mut token));
-                    started = false;
-                }
-            }
-            c => {
-                token.push(c);
-                started = true;
-            }
-        }
-    }
-    if escaped || single || double {
-        return Err("Check has an unterminated quote or escape".into());
-    }
-    if started {
-        argv.push(token);
-    }
-    if argv.is_empty() || argv.len() > 48 || argv.iter().map(String::len).sum::<usize>() > 2000 {
-        return Err("Check must be a bounded argv command".into());
-    }
-    let bin = &mut argv[0];
-    if bin.is_empty()
-        || bin.contains('/')
-        || bin.contains('\\')
-        || !bin
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
-    {
-        return Err("Use a tool basename in the pinned image PATH".into());
-    }
-    if bin == "python" {
-        *bin = "python3".to_string();
-    }
-    Ok(argv)
-}
-
 pub fn validate_task(task: &str) -> Result<(), String> {
-    if task.trim().is_empty() || task.chars().count() > MAX_TASK_CHARS || task.contains('\0') {
+    if !sky::admission::valid_task(task) {
         return Err(format!(
             "Task must contain 1-{MAX_TASK_CHARS} Unicode characters of nonblank text, without NUL"
         ));

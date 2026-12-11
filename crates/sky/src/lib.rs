@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
+pub mod admission;
 pub mod apply_plan;
 #[cfg(feature = "study-atomic-edits")]
 pub mod atomic_edits;

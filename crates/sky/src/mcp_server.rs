@@ -21,8 +21,10 @@ use std::os::unix::process::ExitStatusExt;
 
 use crate::json::{parse_control as parse_json, stringify, JsonValue};
 use crate::live_log;
-use crate::sealed::{
-    Budgets, Draft, DraftContext, Policy as WorkerContractPolicy, PolicyRow, Requirement,
+use crate::admission::{
+    self, MAX_CHECKS, MAX_TASK_CHARS, MAX_WRITABLE as MAX_WRITABLE_PATHS, MIN_RUN_DISK_BYTES,
+    available_space, excluded_component as excluded_project_component, is_media_file as media_file,
+    parse_command as parse_check_command, valid_task, validate_input as validate_project_path,
 };
 use crate::sha256;
 
@@ -38,11 +40,7 @@ pub fn negotiate_protocol(requested: Option<&str>) -> &str {
 }
 
 const MAX_MESSAGE_BYTES: usize = 131_072;
-const MAX_TASK_CHARS: usize = 1000;
 const MAX_PLAN_STEPS: usize = 8;
-const MAX_WRITABLE_PATHS: usize = 64;
-const MAX_CHECKS: usize = 16;
-const MIN_RUN_DISK_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 const JOB_STDERR_CAPTURE_BYTES: usize = MAX_MESSAGE_BYTES + 1;
 
 pub const NATIVE_PINS: &[(&str, &str)] = &[
@@ -486,11 +484,6 @@ fn valid_request_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn valid_task(task: &str) -> bool {
-    !task.trim().is_empty() && task.chars().count() <= MAX_TASK_CHARS && !task.contains('\0')
-}
-
-/// Seconds since the epoch as a sortable JSON number lexeme.
 pub fn epoch_seconds_lexeme() -> String {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -955,134 +948,6 @@ const SELECT_MAX_FILE: u64 = crate::candidate_delivery::MAX_FILE;
 const SELECT_MAX_TOTAL: u64 = crate::candidate_delivery::MAX_TOTAL;
 const SELECT_MAX_FILES: usize = crate::candidate_delivery::MAX_FILES;
 
-const FORBIDDEN_COMPONENTS: &[&str] = &[
-    "private",
-    "reference",
-    ".git",
-    ".hg",
-    ".svn",
-    "__pycache__",
-    ".env",
-    "credentials",
-    "secrets",
-    ".ssh",
-    ".aws",
-    ".azure",
-    ".gnupg",
-    ".npmrc",
-    ".pypirc",
-    ".netrc",
-    ".git-credentials",
-];
-const PUBLIC_DOT_COMPONENTS: &[&str] = &[
-    ".github",
-    ".cargo",
-    ".gitignore",
-    ".gitattributes",
-    ".editorconfig",
-    ".clippy.toml",
-    ".eslintrc.json",
-    ".eslintrc",
-    ".prettierrc",
-    ".prettierrc.json",
-    ".npmignore",
-];
-const IGNORED_COMPONENTS: &[&str] = &[
-    "node_modules",
-    "target",
-    "vendor",
-    ".venv",
-    "venv",
-    ".next",
-    ".cache",
-    "dist",
-    "build",
-    ".tox",
-    ".pytest_cache",
-];
-
-fn excluded_project_component(component: &str) -> bool {
-    let lower = component.to_lowercase();
-    (component.starts_with('.') && !PUBLIC_DOT_COMPONENTS.contains(&component))
-        || IGNORED_COMPONENTS.contains(&lower.as_str())
-        || FORBIDDEN_COMPONENTS.contains(&lower.as_str())
-        || lower.starts_with(".env.")
-        || lower.ends_with(".pem")
-        || lower.ends_with(".key")
-        || lower.ends_with(".p12")
-        || lower.ends_with(".pfx")
-}
-
-fn windows_reserved(component: &str) -> bool {
-    let stem = component.split('.').next().unwrap_or(component).to_lowercase();
-    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
-        || (stem.len() == 4
-            && (stem.starts_with("com") || stem.starts_with("lpt"))
-            && stem.as_bytes()[3].is_ascii_digit()
-            && stem.as_bytes()[3] != b'0')
-}
-
-fn validate_project_path(name: &str, allow_build: bool) -> Result<(), String> {
-    if name.is_empty()
-        || name.len() > 240
-        || name.contains('\\')
-        || name.contains(':')
-        || name.chars().any(|c| (c as u32) < 32)
-        || name.starts_with('/')
-    {
-        return Err(format!("Invalid portable relative path: {name}"));
-    }
-    let mut parts = name.split('/').peekable();
-    while let Some(component) = parts.next() {
-        if component.is_empty()
-            || component == "."
-            || component == ".."
-            || component.trim_end_matches([' ', '.']) != component
-            || (excluded_project_component(component)
-                && !(allow_build
-                    && component.eq_ignore_ascii_case("build")
-                    && parts.peek().is_some()))
-            || windows_reserved(component)
-        {
-            return Err(format!("Invalid portable relative path: {name}"));
-        }
-    }
-    Ok(())
-}
-
-fn media_file(name: &str) -> bool {
-    Path::new(name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| {
-            matches!(
-                s.to_ascii_lowercase().as_str(),
-                "aac"
-                    | "avif"
-                    | "bmp"
-                    | "flac"
-                    | "gif"
-                    | "ico"
-                    | "jpeg"
-                    | "jpg"
-                    | "m4a"
-                    | "m4v"
-                    | "mkv"
-                    | "mov"
-                    | "mp3"
-                    | "mp4"
-                    | "ogg"
-                    | "ogv"
-                    | "png"
-                    | "tif"
-                    | "tiff"
-                    | "wav"
-                    | "webm"
-                    | "webp"
-            )
-        })
-}
-
 fn walk_project_files(
     project: &Path,
     relative: &str,
@@ -1317,194 +1182,6 @@ fn validate_job_scope(
     Ok(writable)
 }
 
-fn parse_check_command(text: &str) -> Result<Vec<String>, String> {
-    let mut argv = Vec::new();
-    let mut token = String::new();
-    let mut started = false;
-    let mut single = false;
-    let mut double = false;
-    let mut escaped = false;
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\0' {
-            return Err("Check must be a bounded argv command".into());
-        }
-        if escaped {
-            token.push(ch);
-            started = true;
-            escaped = false;
-            continue;
-        }
-        if single {
-            if ch == '\'' {
-                single = false;
-            } else {
-                token.push(ch);
-            }
-            continue;
-        }
-        if double {
-            match ch {
-                '"' => double = false,
-                '\\' if matches!(chars.peek(), Some('"' | '\\')) => escaped = true,
-                _ => token.push(ch),
-            }
-            continue;
-        }
-        match ch {
-            '\\' => {
-                escaped = true;
-                started = true;
-            }
-            '\'' => {
-                single = true;
-                started = true;
-            }
-            '"' => {
-                double = true;
-                started = true;
-            }
-            ' ' | '\t' | '\r' | '\n' => {
-                if started {
-                    argv.push(std::mem::take(&mut token));
-                    started = false;
-                }
-            }
-            c => {
-                token.push(c);
-                started = true;
-            }
-        }
-    }
-    if escaped || single || double {
-        return Err("Check has an unterminated quote or escape".into());
-    }
-    if started {
-        argv.push(token);
-    }
-    if argv.is_empty() || argv.len() > 48 || argv.iter().map(String::len).sum::<usize>() > 2000 {
-        return Err("Check must be a bounded argv command".into());
-    }
-    let bin = &mut argv[0];
-    if bin.is_empty()
-        || bin.contains('/')
-        || bin.contains('\\')
-        || !bin
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
-    {
-        return Err("Use a tool basename in the pinned image PATH".into());
-    }
-    if bin == "python" {
-        *bin = "python3".to_string();
-    }
-    Ok(argv)
-}
-
-fn contract_budgets(context_chars: u64) -> Budgets {
-    Budgets {
-        model_calls: 32,
-        tool_calls: 96,
-        seconds: 600,
-        context_chars,
-    }
-}
-
-const VERIFY_CANDIDATE: &str = "When the full candidate is ready, call code_verify with complete=true. It runs all declared checks. If a check fails, use its diagnostic to repair the candidate in this session and verify again.";
-
-fn contract_documents(
-    files: &[String],
-    writable: &[String],
-    commands: &[Vec<String>],
-    timeout: u64,
-    context_chars: u64,
-    task: &str,
-) -> Result<(Draft, WorkerContractPolicy), String> {
-    if commands.is_empty() || commands.len() > MAX_CHECKS {
-        return Err("Declare 1-16 acceptance checks".into());
-    }
-    let goal = format!(
-        "{task}\nRead selected files yourself. Only edit within the sealed writable scope. {VERIFY_CANDIDATE}"
-    );
-    if goal.trim().is_empty() || goal.chars().count() > 4000 {
-        return Err("Goal must contain 1-4000 characters".into());
-    }
-    let check_ids: Vec<String> = if commands.len() == 1 {
-        vec!["acceptance".to_string()]
-    } else {
-        (0..commands.len()).map(|i| format!("check{}", i + 1)).collect()
-    };
-    let command_ids: Vec<String> = check_ids.iter().map(|id| format!("run_{id}")).collect();
-    let rows: Vec<PolicyRow> = commands
-        .iter()
-        .zip(check_ids.iter())
-        .map(|(argv, id)| PolicyRow {
-            id: id.clone(),
-            argv: argv.clone(),
-            cwd: ".".to_string(),
-            timeout,
-        })
-        .collect();
-    let command_rows: Vec<PolicyRow> = rows
-        .iter()
-        .zip(command_ids.iter())
-        .map(|(row, id)| PolicyRow {
-            id: id.clone(),
-            ..row.clone()
-        })
-        .collect();
-    let budget = contract_budgets(context_chars);
-    let draft = Draft {
-        schema_version: 2,
-        task_id: "beta-project".to_string(),
-        goal,
-        inputs: files.to_vec(),
-        write_scope: writable.to_vec(),
-        checks: check_ids.clone(),
-        commands: command_ids,
-        context: DraftContext {
-            summary: "Read selected project files; do not preload source.".to_string(),
-        },
-        requirements: vec![Requirement {
-            text: task.to_string(),
-            source: "user".to_string(),
-            checks: check_ids,
-        }],
-        budgets: budget.clone(),
-        raw_json: JsonValue::Null,
-    };
-    let policy = WorkerContractPolicy {
-        read: files.to_vec(),
-        write: writable.to_vec(),
-        checks: rows,
-        commands: command_rows,
-        budgets: budget,
-        raw_json: JsonValue::Null,
-    };
-    Ok((draft, policy))
-}
-
-fn available_space(path: &Path) -> Result<u64, String> {
-    #[cfg(unix)]
-    {
-        let stats = rustix::fs::statfs(path).map_err(|_| "cannot measure volume".to_string())?;
-        #[cfg(target_os = "macos")]
-        let unit = stats.f_bsize as u64;
-        #[cfg(not(target_os = "macos"))]
-        let unit = stats.f_frsize as u64;
-        return Ok(stats.f_bavail.saturating_mul(unit));
-    }
-    #[cfg(windows)]
-    {
-        crate::winffi::available_space(path)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = path;
-        Err("cannot measure volume on this platform".into())
-    }
-}
-
 fn preflight_job(policy: &Policy, task: &str) -> Result<(), String> {
     let installation = Path::new(&policy.installation);
     if available_space(installation)? < MIN_RUN_DISK_BYTES {
@@ -1533,17 +1210,17 @@ fn preflight_job(policy: &Policy, task: &str) -> Result<(), String> {
         }
     }
     let names: Vec<String> = files.keys().cloned().collect();
-    let (draft, worker_policy) = contract_documents(
-        &names,
-        &writable,
-        &commands,
-        policy.check_timeout,
-        policy
-            .max_context_bytes
-            .unwrap_or(crate::sealed::DEFAULT_CONTEXT_BUDGET),
-        task,
-    )?;
-    crate::envelope::seal(Path::new(&policy.project), &draft, &worker_policy)
+    let docs = admission::TaskSpec {
+        files: &names,
+        writable: &writable,
+        commands: &commands,
+        timeout: policy.check_timeout,
+        requirement: task,
+        requirement_source: "user",
+        goal: &admission::inline_goal(task),
+        context_bytes: policy.max_context_bytes.unwrap_or(crate::sealed::DEFAULT_CONTEXT_BUDGET),
+    }.build()?;
+    crate::envelope::seal(Path::new(&policy.project), &docs.draft, &docs.policy)
         .map_err(|e| format!("Contract rejected during preflight: {e}"))?;
     Ok(())
 }

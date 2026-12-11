@@ -305,7 +305,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     }
     let base_config = config::load(&base)?;
     let free_space = util::available_space(&base)?;
-    if free_space < 5 * 1024 * 1024 * 1024 {
+    if free_space < sky::admission::MIN_RUN_DISK_BYTES {
         return Err(format!(
             "Sky needs at least 5 GiB free on its installation volume ({:.2} GiB available at {})",
             free_space as f64 / 1024_f64.powi(3),
@@ -472,16 +472,16 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
         &contract::selection_document(&project, &baseline_pairs, selection.snapshot_scope(), &commands, engine),
     )?;
 
-    let docs = contract::build_with_context(
-        &selection.names(),
-        &scope.writable,
-        &commands,
+    let docs = contract::TaskSpec {
+        files: &selection.names(),
+        writable: &scope.writable,
+        commands: &commands,
         timeout,
-        task.unwrap_or(&goal),
-        task_file.unwrap_or("user"),
-        &goal,
-        max_context_bytes,
-    )?;
+        requirement: task.unwrap_or(&goal),
+        requirement_source: task_file.unwrap_or("user"),
+        goal: &goal,
+        context_bytes: max_context_bytes,
+    }.build()?;
     util::save_json_unsynced(&run.join("draft.json"), &docs.draft.to_json_value())?;
     util::save_json_unsynced(&run.join("operator.json"), &docs.policy.to_json_value())?;
     let seal_started = Instant::now();

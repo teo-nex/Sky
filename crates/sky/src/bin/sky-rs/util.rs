@@ -449,24 +449,7 @@ pub fn atomic_rename(from: &Path, to: &Path) -> Result<(), String> {
 /// Free bytes available to the current user on the volume containing `path`.
 pub fn available_space(path: &Path) -> Result<u64, String> {
     reject_symlink_components(path)?;
-    #[cfg(unix)]
-    {
-        let stats = rustix::fs::statfs(path).map_err(|_| "cannot measure volume".to_string())?;
-        #[cfg(target_os = "macos")]
-        let unit = stats.f_bsize as u64;
-        #[cfg(not(target_os = "macos"))]
-        let unit = stats.f_frsize as u64;
-        Ok(stats.f_bavail.saturating_mul(unit))
-    }
-    #[cfg(windows)]
-    {
-        sky::winffi::available_space(path)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = path;
-        Err("cannot measure volume on this platform".into())
-    }
+    sky::admission::available_space(path)
 }
 
 #[cfg(test)]

@@ -9,31 +9,13 @@
 
 use std::{collections::BTreeMap, path::Path};
 
+pub use sky::admission::{Documents, TaskSpec, VERIFY_CANDIDATE, inline_goal};
 use sky::json::JsonValue;
-use sky::sealed::{Budgets, Draft, DraftContext, Policy, PolicyRow, Requirement};
 
 use super::selection::Selection;
 use super::util::{n, obj, s, strings};
 
-pub const VERIFY_CANDIDATE: &str = "When the full candidate is ready, call code_verify with complete=true. \
-It runs all declared checks. If a check fails, use its diagnostic to repair the candidate in this \
-session and verify again.";
-
-pub struct Documents {
-    pub draft: Draft,
-    pub policy: Policy,
-    pub check_ids: Vec<String>,
-}
-
-fn budgets(context_chars: u64) -> Budgets {
-    Budgets {
-        model_calls: 32,
-        tool_calls: 96,
-        seconds: 600,
-        context_chars,
-    }
-}
-
+#[cfg(test)]
 pub fn build(
     files: &[String],
     writable: &[String],
@@ -43,7 +25,7 @@ pub fn build(
     requirement_source: &str,
     goal: &str,
 ) -> Result<Documents, String> {
-    build_with_context(
+    TaskSpec {
         files,
         writable,
         commands,
@@ -51,90 +33,9 @@ pub fn build(
         requirement,
         requirement_source,
         goal,
-        sky::sealed::DEFAULT_CONTEXT_BUDGET,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn build_with_context(
-    files: &[String],
-    writable: &[String],
-    commands: &[Vec<String>],
-    timeout: u64,
-    requirement: &str,
-    requirement_source: &str,
-    goal: &str,
-    context_chars: u64,
-) -> Result<Documents, String> {
-    if !(1..=sky::sealed::MAX_CONTEXT_BUDGET).contains(&context_chars) {
-        return Err(format!(
-            "--max-context-bytes must be in 1..{}",
-            sky::sealed::MAX_CONTEXT_BUDGET
-        ));
+        context_bytes: sky::sealed::DEFAULT_CONTEXT_BUDGET,
     }
-    if commands.is_empty() || commands.len() > 16 {
-        return Err("Declare 1-16 acceptance checks".into());
-    }
-    if !(1..=120).contains(&timeout) {
-        return Err("--check-timeout must be between 1 and 120 seconds".into());
-    }
-    if requirement.trim().is_empty() || requirement.chars().count() > 1000 {
-        return Err("Requirement must contain 1-1000 characters".into());
-    }
-    if goal.trim().is_empty() || goal.chars().count() > 4000 {
-        return Err("Goal must contain 1-4000 characters".into());
-    }
-
-    let check_ids: Vec<String> = if commands.len() == 1 {
-        vec!["acceptance".to_string()]
-    } else {
-        (0..commands.len()).map(|i| format!("check{}", i + 1)).collect()
-    };
-    let command_ids: Vec<String> = check_ids.iter().map(|id| format!("run_{id}")).collect();
-    let rows: Vec<PolicyRow> = commands
-        .iter()
-        .zip(check_ids.iter())
-        .map(|(argv, id)| PolicyRow {
-            id: id.clone(),
-            argv: argv.clone(),
-            cwd: ".".to_string(),
-            timeout,
-        })
-        .collect();
-    let command_rows: Vec<PolicyRow> = rows
-        .iter()
-        .zip(command_ids.iter())
-        .map(|(row, id)| PolicyRow { id: id.clone(), ..row.clone() })
-        .collect();
-    let budget = budgets(context_chars);
-    let draft = Draft {
-        schema_version: 2,
-        task_id: "beta-project".to_string(),
-        goal: goal.to_string(),
-        inputs: files.to_vec(),
-        write_scope: writable.to_vec(),
-        checks: check_ids.clone(),
-        commands: command_ids,
-        context: DraftContext {
-            summary: "Read selected project files; do not preload source.".to_string(),
-        },
-        requirements: vec![Requirement {
-            text: requirement.to_string(),
-            source: requirement_source.to_string(),
-            checks: check_ids.clone(),
-        }],
-        budgets: budget.clone(),
-        raw_json: JsonValue::Null,
-    };
-    let policy = Policy {
-        read: files.to_vec(),
-        write: writable.to_vec(),
-        checks: rows,
-        commands: command_rows,
-        budgets: budget,
-        raw_json: JsonValue::Null,
-    };
-    Ok(Documents { draft, policy, check_ids })
+    .build()
 }
 
 pub fn seal(
@@ -145,7 +46,9 @@ pub fn seal(
     let value = sky::envelope::seal(public_project, &docs.draft, &docs.policy)?;
     // Sealing already hashes the copied bytes. Compare that result with the
     // selected inputs before starting a worker.
-    let baselines = value.get("baseline").ok_or("Sealed contract has no baseline")?;
+    let baselines = value
+        .get("baseline")
+        .ok_or("Sealed contract has no baseline")?;
     for (name, expected) in expected_baselines {
         if baselines.get(name).and_then(JsonValue::as_str) != Some(expected.as_str()) {
             return Err(format!("Source file changed during snapshot: {name}"));
@@ -154,25 +57,25 @@ pub fn seal(
     Ok(sky::json::stringify(&value))
 }
 
-pub fn request(task_text: &str) -> JsonValue {
-    request_with_context(task_text, sky::sealed::DEFAULT_CONTEXT_BUDGET)
-}
-
 pub fn request_with_context(task_text: &str, max_context_bytes: u64) -> JsonValue {
+    let budget = sky::admission::budgets(max_context_bytes);
     obj(vec![
         (
             "messages",
-            JsonValue::Array(vec![obj(vec![("role", s("user")), ("content", s(task_text))])]),
+            JsonValue::Array(vec![obj(vec![
+                ("role", s("user")),
+                ("content", s(task_text)),
+            ])]),
         ),
         (
             "limits",
             obj(vec![
-                ("max_turns", n(32)),
-                ("max_tool_calls", n(96)),
+                ("max_turns", n(budget.model_calls)),
+                ("max_tool_calls", n(budget.tool_calls)),
                 ("max_context_bytes", n(max_context_bytes)),
             ]),
         ),
-        ("timeout_ms", n(600_000)),
+        ("timeout_ms", n(budget.seconds * 1000)),
         ("cancelled", JsonValue::Bool(false)),
     ])
 }
@@ -198,12 +101,6 @@ pub fn task_file_text<'a>(
     Ok(text)
 }
 
-pub fn inline_goal(task: &str) -> String {
-    format!(
-        "{task}\nRead selected files yourself. Only edit within the sealed writable scope. {VERIFY_CANDIDATE}"
-    )
-}
-
 pub fn task_input_document(name: &str, sha: &str) -> JsonValue {
     obj(vec![("path", s(name)), ("sha256", s(sha))])
 }
@@ -215,18 +112,11 @@ pub fn selection_document(
     commands: &[Vec<String>],
     engine: super::engine::Engine,
 ) -> JsonValue {
-    let selected = obj(
-        baselines
-            .iter()
-            .map(|(name, sha)| (name.as_str(), s(sha.clone())))
-            .collect(),
-    );
-    let checks = JsonValue::Array(
-        commands
-            .iter()
-            .map(|argv| strings(argv))
-            .collect(),
-    );
+    let selected = obj(baselines
+        .iter()
+        .map(|(name, sha)| (name.as_str(), s(sha.clone())))
+        .collect());
+    let checks = JsonValue::Array(commands.iter().map(|argv| strings(argv)).collect());
     use super::engine::Engine;
     let dependencies = match engine {
         Engine::Host => "local host toolchain",
@@ -240,7 +130,10 @@ pub fn selection_document(
         ("checks", checks),
         ("execution_engine", s(engine.name())),
         ("dependency_source", s(dependencies)),
-        ("build_workspace", s("private scratch or disposable workspace copy")),
+        (
+            "build_workspace",
+            s("private scratch or disposable workspace copy"),
+        ),
         ("preload_sources", JsonValue::Bool(false)),
     ])
 }
@@ -252,8 +145,12 @@ mod tests {
     #[test]
     fn sealing_requires_the_selected_snapshot_digest() {
         let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-            "sky-seal-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+            "sky-seal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
         ));
         std::fs::create_dir(&root).unwrap();
         let name = "answer.md";
@@ -261,12 +158,17 @@ mod tests {
         let docs = build(
             &[name.into()],
             &[name.into()],
-            &[vec!["sky-file-check".into(), "markdown".into(), name.into()]],
+            &[vec![
+                "sky-file-check".into(),
+                "markdown".into(),
+                name.into(),
+            ]],
             20,
             "write OK",
             "user",
             "write OK",
-        ).unwrap();
+        )
+        .unwrap();
         let baseline = BTreeMap::from([(name.into(), sky::sha256::hex(b"original"))]);
         assert!(seal(&root, &docs, &baseline).is_ok());
         std::fs::write(root.join(name), b"modified").unwrap();
@@ -297,7 +199,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(docs.policy.checks[0].argv, command);
-        assert!(!docs.policy.checks[0].argv.iter().any(|a| a.contains("check_runner")));
+        assert!(
+            !docs.policy.checks[0]
+                .argv
+                .iter()
+                .any(|a| a.contains("check_runner"))
+        );
     }
 
     #[test]

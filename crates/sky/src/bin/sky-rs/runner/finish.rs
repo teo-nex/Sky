@@ -4,18 +4,55 @@
 
 use super::*;
 
-pub(super) fn print_result(result: &JsonValue, stdio: bool) {
-    if stdio {
-        println!(
-            "{}",
-            sky::json::stringify(&obj(vec![
-                ("v", n(1)),
-                ("type", s("result")),
-                ("result", result.clone())
-            ]))
-        );
+fn write_result(mut out: impl Write, result: &JsonValue, stdio: bool) -> std::io::Result<()> {
+    let line = if stdio {
+        sky::json::stringify(&obj(vec![
+            ("v", n(1)),
+            ("type", s("result")),
+            ("result", result.clone()),
+        ]))
     } else {
-        println!("{}", sky::json::stringify(result));
+        sky::json::stringify(result)
+    };
+    writeln!(out, "{line}")?;
+    out.flush()
+}
+
+pub(super) fn print_result(result: &JsonValue, stdio: bool) -> std::io::Result<()> {
+    write_result(std::io::stdout().lock(), result, stdio)
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_output_handles_disconnected_readers_and_preserves_framing() {
+    struct Closed;
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let result = obj(vec![("ok", JsonValue::Bool(true))]);
+    for framed in [false, true] {
+        let mut bytes = Vec::new();
+        write_result(&mut bytes, &result, framed).unwrap();
+        let line = std::str::from_utf8(&bytes).unwrap();
+        assert!(line.ends_with('\n'));
+        assert_eq!(line.lines().count(), 1);
+        let value = sky::json::parse(line).unwrap();
+        if framed {
+            assert_eq!(value.get("type"), Some(&s("result")));
+            assert_eq!(value.get("v"), Some(&n(1)));
+            assert_eq!(value.get("result"), Some(&result));
+        } else {
+            assert_eq!(value, result);
+        }
+        let error = write_result(Closed, &result, framed).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
     }
 }
 
@@ -79,7 +116,8 @@ pub(super) fn write_terminal_failure(
     let result = terminal_failure_result(run, config, check_backend, started, error);
     let written = persist_terminal_failure(run, trace, &result);
     if stdio {
-        print_result(&result, true);
+        // Preserve the original failure and the outcome of persisting it even if the relay left.
+        let _ = print_result(&result, true);
     }
     written
 }
@@ -391,7 +429,6 @@ impl Run<'_> {
                 ("elapsed_ms", n((seconds * 1000.0).round().max(0.0) as u64)),
             ],
         );
-        print_result(&result, opts.flag("stdio"));
         let code = if interruption.is_some() {
             2
         } else if result.get("ok") == Some(&JsonValue::Bool(true)) {

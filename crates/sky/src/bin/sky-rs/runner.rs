@@ -97,7 +97,12 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     let active = Run::start(plan, opts, started)?;
     let outcome = active.execute(route);
     match outcome {
-        Ok(value) => Ok(value),
+        Ok((result, code)) => {
+            // The run is committed. A disconnected reader must not rewrite its evidence
+            // as a failed execution, or trigger a second run_done event.
+            let delivered = print_result(&result, opts.flag("stdio"));
+            Ok((result, if delivered.is_ok() { code } else { 2 }))
+        }
         Err(error) => {
             // beta/sky.py can orphan a run when provider setup or another
             // mid-run operation fails after run_start. This port intentionally

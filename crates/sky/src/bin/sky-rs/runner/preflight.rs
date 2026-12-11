@@ -61,8 +61,8 @@ impl Run<'_> {
         } = self;
         let Plan { base, config, .. } = &self.plan;
         let engine = self.plan.engine;
-        let (started, check_backend, opts, run_deadline) =
-            (self.started, self.check_backend, self.opts, self.deadline());
+        let (started, check_backend, run_deadline) =
+            (self.started, self.check_backend, self.deadline());
         if matches!(engine, Engine::Podman | Engine::Docker)
             && docs
                 .policy
@@ -138,9 +138,7 @@ impl Run<'_> {
             if let Some((mut result, exit)) = failure {
                 util::set_field(&mut result, "usage", before_worker_usage());
                 record_cancel_source(&mut result, cancel_path.as_deref());
-                let written = persist_terminal_failure(run, trace, &result);
-                print_result(&result, opts.flag("stdio"));
-                written?;
+                persist_terminal_failure(run, trace, &result)?;
                 return Ok(Some((result, exit)));
             }
         }

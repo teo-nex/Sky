@@ -91,12 +91,14 @@ fn create_install_stage(prefix: &Path) -> Result<PathBuf, String> {
         sky::secutil::fill_random(&mut random).map_err(|_| "Cannot allocate install stage")?;
         let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
         let stage = prefix.with_file_name(format!("{name}.install-{suffix}"));
-        let mut dir = fs::DirBuilder::new();
+        let dir = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let dir = {
             use std::os::unix::fs::DirBuilderExt;
-            dir.mode(0o700);
-        }
+            let mut b = dir;
+            b.mode(0o700);
+            b
+        };
         match dir.create(&stage) {
             Ok(()) => {
                 if let Err(error) = util::set_mode(&stage, 0o700) {

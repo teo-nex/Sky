@@ -156,6 +156,8 @@ fn validate_candidate_workspace_mode(
         }
         return Ok(());
     }
+    #[cfg(not(unix))]
+    let _ = selection;
     #[cfg(unix)]
     if let Some(original) = selection.files.get(name) {
         // The launcher's public snapshot normalizes source files exactly like

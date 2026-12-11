@@ -2,6 +2,7 @@
 
 //! Metadata required to replace or recreate a source inode.
 use crate::file_xattrs::FileXattrs;
+#[cfg(unix)]
 use std::fs::File;
 
 /// A source publication whose inverse is bound to the returned inode and access metadata.

@@ -47,7 +47,7 @@ fn fixture() -> PathBuf {
 fn paths(root: &std::path::Path) -> CommandPaths {
     let source = Root::open(&root.join("project")).unwrap();
     let ws = sky::private_state::create(&source, &root.join("workspace")).unwrap();
-    let scratch = sky::private_state::create(&source, &root.join("scratch")).unwrap();
+    let _scratch = sky::private_state::create(&source, &root.join("scratch")).unwrap();
     for name in ["TASK.md", "solution.py", "acceptance.py"] {
         ws.create(
             name,

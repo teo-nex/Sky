@@ -4,11 +4,16 @@
 
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
+#[cfg(unix)]
 use std::thread::sleep;
+#[cfg(unix)]
 use std::time::Duration;
 
 use crate::native_fs::Root;
+#[cfg(unix)]
 use crate::oci_probe::CANCELLED;
 
 const INVALID_NATIVE_SCOPE: &str = "INVALID_NATIVE_SCOPE";

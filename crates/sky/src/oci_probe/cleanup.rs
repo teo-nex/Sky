@@ -8,8 +8,9 @@ use super::attach::{
     check_boot_uuid, native_attach_barrier_collect_with_budget,
     native_attach_barrier_validate_with_budget, native_attach_preflight_with_budget,
 };
-use super::capture::{collect_child, collect_gated_child_with_budget};
-use super::{Capture, CaptureStatus, guest_command, podman_command, valid_home};
+use super::{Capture, CaptureStatus, capture::collect_gated_child_with_budget, podman_command};
+#[cfg(unix)]
+use super::{capture::collect_child, guest_command, valid_home};
 
 pub(super) const INVALID_NATIVE_SCOPE: &str = "INVALID_NATIVE_SCOPE";
 
@@ -380,7 +381,10 @@ pub(super) fn execute_fixed_cleanup_command(
 ) -> Result<Capture, &'static str> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (home, cmd_role, context, cid, local_cancel);
+        let _ = (home, context, cid, local_cancel);
+        if let FixedCleanupCmdRole::CgroupAbsent(target) = cmd_role {
+            let _ = target;
+        }
         return Err("INVALID_PROBE");
     }
 

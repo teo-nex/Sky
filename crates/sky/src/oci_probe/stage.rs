@@ -16,6 +16,7 @@ use super::scope::compute_boundary_digest;
 use super::{Capture, GuestRole, guest_probe};
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(target_os = "macos")]
 use std::fs::File;
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -73,6 +74,7 @@ pub(super) fn check_root_meta(
 ) -> Result<(), &'static str> {
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = (root, expected_uid, expected_gid, must_be_0700);
         Err(super::attach::UNSUPPORTED_PLATFORM)
     }
     #[cfg(target_os = "macos")]
@@ -174,6 +176,7 @@ fn verify_all_held_roots(
 fn sync_root_dir(root: &crate::native_fs::Root) -> Result<(), &'static str> {
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = root;
         Err(super::attach::UNSUPPORTED_PLATFORM)
     }
     #[cfg(target_os = "macos")]

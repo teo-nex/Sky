@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-use super::{
-    Capture, CaptureStatus, GateCapture, PipeState, ReadEvent, pending_capture, set_nonblocking,
-};
+use super::{Capture, GateCapture, pending_capture};
+#[cfg(unix)]
+use super::{CaptureStatus, PipeState, ReadEvent, set_nonblocking};
 
 const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(55);
 const TASK_LIMIT: std::time::Duration = std::time::Duration::from_secs(3600);
@@ -18,6 +18,7 @@ pub(crate) fn collect_child(
 }
 
 /// Extended-budget entry point; same mechanics with the 3600s cap.
+#[cfg(target_os = "macos")]
 pub(crate) fn collect_child_with_budget(
     child: std::process::Child,
     timeout: std::time::Duration,
@@ -31,11 +32,15 @@ pub(crate) fn collect_child_with_budget(
 /// `max_timeout` is the largest accepted timeout for the caller's budget class;
 /// a zero or oversized timeout falls back to `pending_capture` exactly as before.
 fn collect_child_with_max_timeout(
-    mut child: std::process::Child,
+    child: std::process::Child,
     timeout: std::time::Duration,
     cancel: &std::sync::atomic::AtomicBool,
     max_timeout: std::time::Duration,
 ) -> Capture {
+    #[cfg(unix)]
+    let mut child = child;
+    #[cfg(not(unix))]
+    let _ = cancel;
     let start = std::time::Instant::now();
 
     if timeout.is_zero() || timeout > max_timeout {
@@ -372,57 +377,64 @@ where
     F: FnOnce() -> Result<(), &'static str>,
 {
     let gate_start = std::time::Instant::now();
-    let mut barrier_calls: u8 = 0;
-    let mut gate_write_attempts: u8 = 0;
-    let mut gate_released = false;
-
-    macro_rules! gate_return_uncertain {
-        ($c:expr) => {
-            return GateCapture {
-                capture: pending_capture($c, gate_start),
-                barrier_calls,
-                gate_write_attempts,
-                gate_released,
-            }
+    #[cfg(not(unix))]
+    {
+        let _ = (timeout, nonce, cancel, before_release, max_timeout);
+        let _ = child.stdin.take();
+        return GateCapture {
+            capture: pending_capture(child, gate_start),
+            barrier_calls: 0,
+            gate_write_attempts: 0,
+            gate_released: false,
         };
     }
+    #[cfg(unix)]
+    {
+        let mut barrier_calls: u8 = 0;
+        let mut gate_write_attempts: u8 = 0;
+        let mut gate_released = false;
 
-    macro_rules! gate_settle_refusal {
-        ($mut_child:expr, $refusal_cause:expr) => {{
-            let _ = $mut_child.stdin.take();
-            if $mut_child.stdout.is_some() && $mut_child.stderr.is_some() {
-                let local_cancel = std::sync::atomic::AtomicBool::new(true);
-                let cleanup_timeout = std::time::Duration::from_millis(250);
-                let mut settled = collect_child_with_max_timeout(
-                    $mut_child,
-                    cleanup_timeout,
-                    &local_cancel,
-                    max_timeout,
-                );
-                settled.wall_seconds = gate_start.elapsed().as_secs_f64();
-                if settled.status != CaptureStatus::Uncertain && settled.unreaped_child.is_none() {
-                    settled.status = $refusal_cause;
-                }
+        macro_rules! gate_return_uncertain {
+            ($c:expr) => {
                 return GateCapture {
-                    capture: settled,
+                    capture: pending_capture($c, gate_start),
                     barrier_calls,
                     gate_write_attempts,
                     gate_released,
-                };
-            } else {
-                gate_return_uncertain!($mut_child);
-            }
-        }};
-    }
+                }
+            };
+        }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = child.stdin.take();
-        gate_return_uncertain!(child);
-    }
+        macro_rules! gate_settle_refusal {
+            ($mut_child:expr, $refusal_cause:expr) => {{
+                let _ = $mut_child.stdin.take();
+                if $mut_child.stdout.is_some() && $mut_child.stderr.is_some() {
+                    let local_cancel = std::sync::atomic::AtomicBool::new(true);
+                    let cleanup_timeout = std::time::Duration::from_millis(250);
+                    let mut settled = collect_child_with_max_timeout(
+                        $mut_child,
+                        cleanup_timeout,
+                        &local_cancel,
+                        max_timeout,
+                    );
+                    settled.wall_seconds = gate_start.elapsed().as_secs_f64();
+                    if settled.status != CaptureStatus::Uncertain
+                        && settled.unreaped_child.is_none()
+                    {
+                        settled.status = $refusal_cause;
+                    }
+                    return GateCapture {
+                        capture: settled,
+                        barrier_calls,
+                        gate_write_attempts,
+                        gate_released,
+                    };
+                } else {
+                    gate_return_uncertain!($mut_child);
+                }
+            }};
+        }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
         let min_bound = std::time::Duration::ZERO;
         if timeout <= min_bound || timeout > max_timeout {
             gate_settle_refusal!(child, CaptureStatus::IoError);

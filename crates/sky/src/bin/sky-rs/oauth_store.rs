@@ -83,12 +83,14 @@ impl Session {
             .canonicalize()
             .map_err(|_| "Missing installation")?
             .join("auth");
-        let mut builder = fs::DirBuilder::new();
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
+            let mut b = builder;
+            b.mode(0o700);
+            b
+        };
         match builder.create(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}

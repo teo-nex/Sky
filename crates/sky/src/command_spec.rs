@@ -4,8 +4,11 @@
 
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+#[cfg(any(test, target_os = "macos"))]
+use std::path::Path;
+use std::path::PathBuf;
 
+#[cfg(target_os = "macos")]
 use crate::json::{JsonValue, stringify};
 use crate::native_fs::Root;
 use crate::sealed::PolicyRow;
@@ -14,8 +17,10 @@ pub const INVALID_COMMAND: &str = "INVALID_COMMAND";
 pub const INVALID_PATH: &str = "INVALID_PATH";
 pub const UNSUPPORTED_PLATFORM: &str = "UNSUPPORTED_PLATFORM";
 
+#[cfg(target_os = "macos")]
 const FIXED_PATH_STR: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
+#[cfg(target_os = "macos")]
 const FIXED_PATH_DIRS: &[&str] = &[
     "/opt/homebrew/bin",
     "/usr/local/bin",
@@ -25,6 +30,7 @@ const FIXED_PATH_DIRS: &[&str] = &[
     "/sbin",
 ];
 
+#[cfg(target_os = "macos")]
 const TRUSTED_BIN_PREFIXES: &[&str] = &[
     "/System",
     "/usr",
@@ -41,6 +47,7 @@ const TRUSTED_BIN_PREFIXES: &[&str] = &[
 // deliberately excluded: nothing in the toolchain needs them, they can hold
 // operator service configuration and credentials, and every readable byte is
 // exfiltratable through check stdout.
+#[cfg(any(test, target_os = "macos"))]
 const TRUSTED_READ_DIRS: &[&str] = &[
     "/System",
     "/usr/bin",
@@ -114,10 +121,12 @@ impl Plan {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn json_quote(s: &str) -> String {
     stringify(&JsonValue::String(s.to_string()))
 }
 
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn validate_raw_path_string(p: &Path) -> Result<&str, String> {
     let s = p.to_str().ok_or_else(|| INVALID_PATH.to_string())?;
     if s.is_empty() || s.contains('\0') {
@@ -140,6 +149,7 @@ pub(crate) fn validate_raw_path_string(p: &Path) -> Result<&str, String> {
     Ok(s)
 }
 
+#[cfg(any(test, target_os = "macos"))]
 fn validate_metadata(row: &PolicyRow) -> Result<(), String> {
     if row.timeout < 1 || row.timeout > 120 {
         return Err(INVALID_COMMAND.to_string());
@@ -167,6 +177,7 @@ fn validate_metadata(row: &PolicyRow) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug)]
 struct RustToolchain {
     root: PathBuf,
@@ -176,6 +187,7 @@ struct RustToolchain {
     root_handle: Root,
 }
 
+#[cfg(target_os = "macos")]
 fn validate_toolchain_file(path: &Path) -> Result<(), ()> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -209,6 +221,7 @@ fn validate_toolchain_file(path: &Path) -> Result<(), ()> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn find_rust_toolchain() -> Option<RustToolchain> {
     let expected_chain = format!("stable-{}-apple-darwin", std::env::consts::ARCH);
 
@@ -256,10 +269,12 @@ fn find_rust_toolchain() -> Option<RustToolchain> {
     })
 }
 
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn is_component_aware_under(path: &Path, root: &Path) -> bool {
     path == root || path.starts_with(root)
 }
 
+#[cfg(target_os = "macos")]
 fn resolve_executable(
     argv0: &str,
     toolchain: Option<&RustToolchain>,

@@ -37,72 +37,75 @@ fn model_cli_input_paths<'a>(
         sky::native_fs::Root::open(c_parent).map_err(|_| INVALID_INPUT)?;
         return Ok((c_parent, c_leaf, r_leaf));
     }
-    if config.is_empty() || config.len() > 4096 || request.is_empty() || request.len() > 4096 {
-        return Err(INVALID_INPUT);
-    }
-    if !config.starts_with('/') || !request.starts_with('/') {
-        return Err(INVALID_INPUT);
-    }
-    for c in config.chars().chain(request.chars()) {
-        if c.is_control() {
+    #[cfg(not(target_os = "windows"))]
+    {
+        if config.is_empty() || config.len() > 4096 || request.is_empty() || request.len() > 4096 {
             return Err(INVALID_INPUT);
         }
-    }
-
-    let validate_components = |s: &'a str| -> Result<&'a str, &'static str> {
-        let parts = s.split('/');
-        let mut count = 0;
-        let mut last = "";
-        for (i, part) in parts.enumerate() {
-            if i == 0 {
-                if !part.is_empty() {
-                    return Err(INVALID_INPUT);
-                }
-                continue;
-            }
-            if part.is_empty() || part == "." || part == ".." {
+        if !config.starts_with('/') || !request.starts_with('/') {
+            return Err(INVALID_INPUT);
+        }
+        for c in config.chars().chain(request.chars()) {
+            if c.is_control() {
                 return Err(INVALID_INPUT);
             }
-            count += 1;
-            last = part;
         }
-        if count == 0 {
+
+        let validate_components = |s: &'a str| -> Result<&'a str, &'static str> {
+            let parts = s.split('/');
+            let mut count = 0;
+            let mut last = "";
+            for (i, part) in parts.enumerate() {
+                if i == 0 {
+                    if !part.is_empty() {
+                        return Err(INVALID_INPUT);
+                    }
+                    continue;
+                }
+                if part.is_empty() || part == "." || part == ".." {
+                    return Err(INVALID_INPUT);
+                }
+                count += 1;
+                last = part;
+            }
+            if count == 0 {
+                return Err(INVALID_INPUT);
+            }
+            Ok(last)
+        };
+
+        let c_last = validate_components(config)?;
+        let r_last = validate_components(request)?;
+
+        let cp = std::path::Path::new(config);
+        let rp = std::path::Path::new(request);
+
+        if !cp.is_absolute() || !rp.is_absolute() {
             return Err(INVALID_INPUT);
         }
-        Ok(last)
-    };
 
-    let c_last = validate_components(config)?;
-    let r_last = validate_components(request)?;
+        let c_parent = cp.parent().ok_or(INVALID_INPUT)?;
+        let r_parent = rp.parent().ok_or(INVALID_INPUT)?;
 
-    let cp = std::path::Path::new(config);
-    let rp = std::path::Path::new(request);
+        let c_leaf = cp
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(INVALID_INPUT)?;
+        let r_leaf = rp
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(INVALID_INPUT)?;
 
-    if !cp.is_absolute() || !rp.is_absolute() {
-        return Err(INVALID_INPUT);
+        if c_leaf != c_last || r_leaf != r_last {
+            return Err(INVALID_INPUT);
+        }
+
+        if c_parent != r_parent || c_leaf == r_leaf {
+            return Err(INVALID_INPUT);
+        }
+
+        Ok((c_parent, c_leaf, r_leaf))
     }
-
-    let c_parent = cp.parent().ok_or(INVALID_INPUT)?;
-    let r_parent = rp.parent().ok_or(INVALID_INPUT)?;
-
-    let c_leaf = cp
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or(INVALID_INPUT)?;
-    let r_leaf = rp
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or(INVALID_INPUT)?;
-
-    if c_leaf != c_last || r_leaf != r_last {
-        return Err(INVALID_INPUT);
-    }
-
-    if c_parent != r_parent || c_leaf == r_leaf {
-        return Err(INVALID_INPUT);
-    }
-
-    Ok((c_parent, c_leaf, r_leaf))
 }
 
 pub(super) fn model_cli_prepare(

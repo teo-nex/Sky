@@ -10,6 +10,7 @@
 
 use std::borrow::Cow;
 use std::ffi::CString;
+#[cfg(target_os = "macos")]
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::fs::File;

@@ -55,7 +55,7 @@ const MAX_PLAN_STEPS: usize = 8;
 const JOB_STDERR_CAPTURE_BYTES: usize = MAX_MESSAGE_BYTES + 1;
 
 mod policy;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use policy::worker_binary_sha;
 use policy::{Launcher, Policy};
 pub use policy::{NATIVE_PINS, NATIVE_WORKER_BINARY_PIN};

@@ -25,33 +25,46 @@
 #![allow(non_camel_case_types, non_upper_case_globals)]
 
 use crate::native_computer_engine::{
-    ComputerAction, ComputerBackend, ComputerBinding, ComputerCapture, ComputerNode, ComputerRole,
-    computer_capture_fingerprint,
+    ComputerAction, ComputerBackend, ComputerBinding, ComputerCapture,
 };
+#[cfg(target_os = "macos")]
+use crate::native_computer_engine::{ComputerNode, ComputerRole, computer_capture_fingerprint};
 use crate::sha256;
 use crate::ui_host::UiEngineCode;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const MAX_TRAVERSAL_VISITED: usize = 256;
-const MAX_TRAVERSAL_DEPTH: usize = 16;
-const MAX_CHILDREN_PER_NODE: usize = 128;
-const MAX_CONTROLS: usize = 128;
-const MAX_TEXTS: usize = 128;
-const MAX_TEXT_BYTES: usize = 4096;
-const MAX_UTF16_UNITS: usize = 4096;
-const MAX_SHARED_BUDGET: usize = 65_536;
-const MAX_VALUE_BYTES: usize = 2000;
-const MAX_ACTION_NAMES: usize = 16;
-const MAX_WINDOWS: usize = 32;
+#[cfg(target_os = "macos")]
+mod limits {
+    pub(super) const MAX_TRAVERSAL_VISITED: usize = 256;
+    pub(super) const MAX_TRAVERSAL_DEPTH: usize = 16;
+    pub(super) const MAX_CHILDREN_PER_NODE: usize = 128;
+    pub(super) const MAX_CONTROLS: usize = 128;
+    pub(super) const MAX_TEXTS: usize = 128;
+    pub(super) const MAX_TEXT_BYTES: usize = 4096;
+    pub(super) const MAX_UTF16_UNITS: usize = 4096;
+    pub(super) const MAX_SHARED_BUDGET: usize = 65_536;
+    pub(super) const MAX_VALUE_BYTES: usize = 2000;
+    pub(super) const MAX_ACTION_NAMES: usize = 16;
+    pub(super) const MAX_WINDOWS: usize = 32;
+    pub(super) const MAX_JS_SAFE_ID: u64 = 9_007_199_254_740_991;
+    pub(super) const MAX_SCOPE_IDENT_BYTES: usize = 128;
+    pub(super) const MAX_APP_ID_BYTES: usize = 256;
+    pub(super) const MAX_WINDOW_TITLE_BYTES: usize = 160;
+    pub(super) const MAX_FINGERPRINT_BYTES: usize = 128;
+    pub(super) const MAX_HASH_HEX_BYTES: usize = 128;
+}
+#[cfg(target_os = "macos")]
+use limits::{
+    MAX_ACTION_NAMES, MAX_APP_ID_BYTES, MAX_CHILDREN_PER_NODE, MAX_CONTROLS, MAX_FINGERPRINT_BYTES,
+    MAX_HASH_HEX_BYTES, MAX_JS_SAFE_ID, MAX_SCOPE_IDENT_BYTES, MAX_SHARED_BUDGET, MAX_TEXT_BYTES,
+    MAX_TEXTS, MAX_TRAVERSAL_DEPTH, MAX_TRAVERSAL_VISITED, MAX_UTF16_UNITS, MAX_VALUE_BYTES,
+    MAX_WINDOW_TITLE_BYTES, MAX_WINDOWS,
+};
 const MAX_TITLE_BYTES: usize = 160;
 const MAX_EXEC_BYTES: usize = 4096;
-const MAX_JS_SAFE_ID: u64 = 9_007_199_254_740_991;
-const MAX_SCOPE_IDENT_BYTES: usize = 128;
-const MAX_APP_ID_BYTES: usize = 256;
-const MAX_WINDOW_TITLE_BYTES: usize = 160;
-const MAX_FINGERPRINT_BYTES: usize = 128;
-const MAX_HASH_HEX_BYTES: usize = 128;
 
 /// Constructor configuration for [`MacComputerBackend`].
 pub struct MacComputerConfig {
@@ -661,9 +674,6 @@ impl Drop for Worker {
         }
     }
 }
-
-#[cfg(not(target_os = "macos"))]
-use std::marker::PhantomData as _NonMacosMarker;
 
 #[cfg(all(test, target_os = "macos"))]
 mod accessibility_regressions {

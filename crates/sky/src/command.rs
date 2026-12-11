@@ -150,7 +150,7 @@ pub use unix::{execute, execute_until};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod unix;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

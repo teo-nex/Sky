@@ -3,12 +3,18 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
+#[cfg(any(test, not(windows)))]
+use std::fs;
+#[cfg(target_os = "macos")]
+use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::io::Read;
 use std::path::Path;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
+#[cfg(target_os = "macos")]
+use std::os::unix::fs::OpenOptionsExt;
 
 use crate::json::parse_control as parse;
 
@@ -738,122 +744,125 @@ pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<()
         }
         return root.verify_visible_root();
     }
-    let root_meta = fs::symlink_metadata(project_dir).map_err(|e| {
-        format!(
-            "project directory '{}' does not exist or inaccessible: {e}",
-            project_dir.display()
-        )
-    })?;
+    #[cfg(not(target_os = "windows"))]
+    {
+        let root_meta = fs::symlink_metadata(project_dir).map_err(|e| {
+            format!(
+                "project directory '{}' does not exist or inaccessible: {e}",
+                project_dir.display()
+            )
+        })?;
 
-    if root_meta.file_type().is_symlink() {
-        return Err(format!(
-            "project directory '{}' is a symlink",
-            project_dir.display()
-        ));
-    }
-
-    if !root_meta.file_type().is_dir() {
-        return Err(format!(
-            "project directory '{}' is not a directory",
-            project_dir.display()
-        ));
-    }
-
-    let mut all_paths = Vec::new();
-    all_paths.extend(contract.inputs.iter());
-    for w in &contract.write_scope {
-        if !all_paths.contains(&w) {
-            all_paths.push(w);
+        if root_meta.file_type().is_symlink() {
+            return Err(format!(
+                "project directory '{}' is a symlink",
+                project_dir.display()
+            ));
         }
-    }
 
-    // Component-wise traversal for symlink detection and directory ancestry
-    for path_str in &all_paths {
-        let mut curr = project_dir.to_path_buf();
-        let segments: Vec<&str> = path_str.split('/').collect();
-        for (i, seg) in segments.iter().enumerate() {
-            curr.push(seg);
-            match fs::symlink_metadata(&curr) {
+        if !root_meta.file_type().is_dir() {
+            return Err(format!(
+                "project directory '{}' is not a directory",
+                project_dir.display()
+            ));
+        }
+
+        let mut all_paths = Vec::new();
+        all_paths.extend(contract.inputs.iter());
+        for w in &contract.write_scope {
+            if !all_paths.contains(&w) {
+                all_paths.push(w);
+            }
+        }
+
+        // Component-wise traversal for symlink detection and directory ancestry
+        for path_str in &all_paths {
+            let mut curr = project_dir.to_path_buf();
+            let segments: Vec<&str> = path_str.split('/').collect();
+            for (i, seg) in segments.iter().enumerate() {
+                curr.push(seg);
+                match fs::symlink_metadata(&curr) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            return Err(format!(
+                                "path '{}' component '{}' is a symlink",
+                                path_str, seg
+                            ));
+                        }
+                        if i < segments.len() - 1 && !meta.file_type().is_dir() {
+                            return Err(format!(
+                                "path '{}' component '{}' is not a directory",
+                                path_str, seg
+                            ));
+                        }
+                    }
+                    Err(_) => {
+                        // Component does not exist; stop checking further components for this path
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Validate public snapshots on Unix during sealing as well as at read time.
+        #[cfg(all(feature = "study-public-inputs", unix))]
+        {
+            let mut pinned = contract
+                .inputs
+                .iter()
+                .filter(|p| study_public_input_pins(p).is_some());
+            if let Some(first) = pinned.next() {
+                let root = crate::native_fs::Root::open(project_dir)?;
+                for input in std::iter::once(first).chain(pinned) {
+                    if root.read(input, 4_194_304)?.is_none() {
+                        return Err(format!("input '{input}' absent"));
+                    }
+                }
+            }
+        }
+
+        // Inputs must exist and be regular files
+        for inp in &contract.inputs {
+            let full = project_dir.join(inp);
+            let meta = fs::symlink_metadata(&full)
+                .map_err(|_| format!("declared input '{}' does not exist", inp))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!("input '{}' is a symlink", inp));
+            }
+            if !meta.file_type().is_file() {
+                return Err(format!("input '{}' is not a regular file", inp));
+            }
+        }
+
+        // Scope write validation: existing writable files must be in inputs
+        for wr in &contract.write_scope {
+            let full = project_dir.join(wr);
+            match fs::symlink_metadata(&full) {
                 Ok(meta) => {
                     if meta.file_type().is_symlink() {
+                        return Err(format!("write path '{}' is a symlink", wr));
+                    }
+                    if !meta.file_type().is_file() {
                         return Err(format!(
-                            "path '{}' component '{}' is a symlink",
-                            path_str, seg
+                            "write path '{}' exists but is not a regular file",
+                            wr
                         ));
                     }
-                    if i < segments.len() - 1 && !meta.file_type().is_dir() {
+                    if !contract.inputs.contains(wr) {
                         return Err(format!(
-                            "path '{}' component '{}' is not a directory",
-                            path_str, seg
+                            "existing writable file '{}' must also be declared in inputs",
+                            wr
                         ));
                     }
                 }
                 Err(_) => {
-                    // Component does not exist; stop checking further components for this path
-                    break;
+                    // Absent new output accepted because ancestors were already verified above
                 }
             }
         }
-    }
 
-    // Validate public snapshots on Unix during sealing as well as at read time.
-    #[cfg(all(feature = "study-public-inputs", unix))]
-    {
-        let mut pinned = contract
-            .inputs
-            .iter()
-            .filter(|p| study_public_input_pins(p).is_some());
-        if let Some(first) = pinned.next() {
-            let root = crate::native_fs::Root::open(project_dir)?;
-            for input in std::iter::once(first).chain(pinned) {
-                if root.read(input, 4_194_304)?.is_none() {
-                    return Err(format!("input '{input}' absent"));
-                }
-            }
-        }
+        Ok(())
     }
-
-    // Inputs must exist and be regular files
-    for inp in &contract.inputs {
-        let full = project_dir.join(inp);
-        let meta = fs::symlink_metadata(&full)
-            .map_err(|_| format!("declared input '{}' does not exist", inp))?;
-        if meta.file_type().is_symlink() {
-            return Err(format!("input '{}' is a symlink", inp));
-        }
-        if !meta.file_type().is_file() {
-            return Err(format!("input '{}' is not a regular file", inp));
-        }
-    }
-
-    // Scope write validation: existing writable files must be in inputs
-    for wr in &contract.write_scope {
-        let full = project_dir.join(wr);
-        match fs::symlink_metadata(&full) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(format!("write path '{}' is a symlink", wr));
-                }
-                if !meta.file_type().is_file() {
-                    return Err(format!(
-                        "write path '{}' exists but is not a regular file",
-                        wr
-                    ));
-                }
-                if !contract.inputs.contains(wr) {
-                    return Err(format!(
-                        "existing writable file '{}' must also be declared in inputs",
-                        wr
-                    ));
-                }
-            }
-            Err(_) => {
-                // Absent new output accepted because ancestors were already verified above
-            }
-        }
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1160,6 +1169,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("target.txt");
         fs::write(&target, "data").unwrap();
+        #[cfg(unix)]
         let link = dir.join("sym.txt");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &link).unwrap();
@@ -1193,7 +1203,7 @@ mod tests {
         fs::write(&file_path, "{\"test\": 123}").unwrap();
 
         let res = read_control_file(&file_path);
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         assert_eq!(res.unwrap(), "{\"test\": 123}");
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         assert!(res.is_err());

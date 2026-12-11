@@ -340,7 +340,7 @@ fn ephemeral_appcontainer_has_real_filesystem_and_job_isolation() {
         unsafe { CreatePipe(&mut pipe_read, &mut pipe_write, &sa, 0) },
         "pipe create",
     );
-    let mut reader = unsafe { File::from_raw_handle(pipe_read) };
+    let reader = unsafe { File::from_raw_handle(pipe_read) };
     let writer = unsafe { File::from_raw_handle(pipe_write) };
     check(
         unsafe { SetHandleInformation(reader.as_raw_handle(), 1, 0) },

@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
+#[cfg(target_os = "macos")]
 use super::connection::{ConnectedSnapshot, read_connected_constraints};
+#[cfg(target_os = "macos")]
 use super::stored::Expected;
 
 pub const HOST_BOUNDS: &str = "HOST_BOUNDS";

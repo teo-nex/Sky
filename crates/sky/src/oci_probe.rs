@@ -45,6 +45,7 @@ pub(crate) fn pending_capture(child: std::process::Child, start: std::time::Inst
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(unix)]
 pub(crate) enum ReadEvent {
     Data,
     Idle,
@@ -54,12 +55,14 @@ pub(crate) enum ReadEvent {
     IoError,
 }
 
+#[cfg(unix)]
 pub(crate) struct PipeState<R> {
     pub(crate) reader: Option<R>,
     pub(crate) buf: Vec<u8>,
     pub(crate) eof: bool,
 }
 
+#[cfg(unix)]
 impl<R: std::io::Read> PipeState<R> {
     pub(crate) fn new(reader: R) -> Self {
         Self {
@@ -169,6 +172,7 @@ pub(crate) fn valid_home(home: &std::path::Path) -> bool {
     has_normal
 }
 
+#[cfg(unix)]
 pub(crate) fn set_nonblocking(fd: std::ffi::c_int) -> Result<(), ()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
@@ -361,12 +365,11 @@ pub fn read_only_probe(
                     "image",
                     subcmd,
                 ];
-                if argv.len() != 7 {
-                    false
-                } else if !argv[..6]
-                    .iter()
-                    .zip(expected_prefix.iter())
-                    .all(|(a, &e)| a.as_str() == e)
+                if argv.len() != 7
+                    || !argv[..6]
+                        .iter()
+                        .zip(expected_prefix.iter())
+                        .all(|(a, &e)| a.as_str() == e)
                 {
                     false
                 } else {
@@ -425,6 +428,7 @@ pub enum GuestRole {
     MountInfo,
 }
 
+#[cfg(unix)]
 fn guest_command(
     home: &std::path::Path,
     args: &[&str],
@@ -461,6 +465,7 @@ fn podman_command(
     }
 }
 
+#[cfg(unix)]
 fn collect_guest(child: std::process::Child, cancel: &std::sync::atomic::AtomicBool) -> Capture {
     let capture = collect_child(child, std::time::Duration::from_secs(8), cancel);
     #[cfg(target_os = "macos")]
@@ -678,10 +683,14 @@ pub(crate) struct GateCapture {
 mod startup_wait_tests;
 
 mod capture;
-#[cfg(test)]
+#[cfg(unix)]
+pub(crate) use capture::collect_child;
+#[cfg(target_os = "macos")]
+pub(crate) use capture::collect_child_with_budget;
+#[cfg(all(test, unix))]
 use capture::collect_gated_child_with_budget;
-pub(crate) use capture::{collect_child, collect_child_with_budget};
 mod attach;
+#[cfg(any(test, unix))]
 pub(crate) use attach::CANCELLED;
 #[cfg(test)]
 use attach::{

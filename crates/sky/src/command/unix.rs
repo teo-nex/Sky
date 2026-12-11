@@ -2,15 +2,17 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
+#[cfg(target_os = "macos")]
+use super::SANDBOX_UNAVAILABLE;
 use super::{
-    COMMAND_FAILED, CommandPaths, CommandReceipt, OUTPUT_LIMIT, PolicyRow, SANDBOX_UNAVAILABLE,
-    checked_python,
+    COMMAND_FAILED, CommandPaths, CommandReceipt, OUTPUT_LIMIT, PolicyRow, checked_python,
 };
 
 use crate::child_exit::ChildExit;
 use rustix::process::Signal;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
+#[cfg(target_os = "macos")]
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
@@ -24,6 +26,7 @@ const MAX_TOTAL_OUTPUT_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB
 const MAX_UNICODE_CHARS: usize = 12000;
 
 unsafe extern "C" {
+    #[cfg(target_os = "macos")]
     fn fchdir(fd: i32) -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
 }
@@ -56,6 +59,7 @@ impl ProcessGroupGuard {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn stop_owned(
         &mut self,
         child: &mut std::process::Child,
@@ -211,6 +215,7 @@ fn check_execution(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn probe_sandbox_backend(
     plan: &crate::command_spec::Plan,
     cancel: &std::sync::atomic::AtomicBool,

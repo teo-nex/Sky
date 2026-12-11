@@ -3,7 +3,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
+#[cfg(target_os = "macos")]
+use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::io::Read;
 use std::path::Path;
 
@@ -15,7 +20,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
+#[cfg(target_os = "macos")]
+use std::os::unix::fs::OpenOptionsExt;
 
 use crate::contract::security_name_fold;
 use crate::sealed::{Draft, validate_draft_filesystem};
@@ -176,10 +183,15 @@ impl SecureRootDescriptor {
 struct FileMetaInfo {
     dev: u64,
     ino: u64,
+    #[cfg(unix)]
     size: u64,
+    #[cfg(unix)]
     mtime_sec: i64,
+    #[cfg(unix)]
     mtime_nsec: i64,
+    #[cfg(unix)]
     ctime_sec: i64,
+    #[cfg(unix)]
     ctime_nsec: i64,
 }
 
@@ -356,21 +368,16 @@ fn open_and_read_regular_file(
 ) -> Result<(Vec<u8>, FileMetaInfo), String> {
     #[cfg(target_os = "windows")]
     {
+        let _ = path;
         let value = _root
             .root
             .read(path_display, max_bytes as usize)?
             .ok_or("snapshot leaf absent")?;
-        let size = value.bytes.len() as u64;
         return Ok((
             value.bytes,
             FileMetaInfo {
                 dev: value.dev,
                 ino: value.inode,
-                size,
-                mtime_sec: 0,
-                mtime_nsec: 0,
-                ctime_sec: 0,
-                ctime_nsec: 0,
             },
         ));
     }
@@ -579,6 +586,7 @@ type ScanEntry = (String, Option<(String, u64, FileMetaInfo, bool)>);
 /// the verified content together with the proven-stable metadata of the exact
 /// inode the bytes were read from, and whether that metadata is settled enough
 /// to prove content identity without re-reading (see ctime_settled).
+#[cfg(unix)]
 struct PassFileProof {
     hash_hex: String,
     len: u64,
@@ -592,7 +600,9 @@ struct SnapshotPass {
     baseline: BTreeMap<String, Option<String>>,
     project_rules: Vec<ProjectRule>,
     rule_bytes: Vec<(String, Vec<u8>)>,
+    #[cfg(unix)]
     file_proofs: BTreeMap<String, PassFileProof>,
+    #[cfg(unix)]
     rule_proofs: BTreeMap<String, (FileMetaInfo, bool)>,
 }
 
@@ -698,22 +708,19 @@ where
     Ok(scanned)
 }
 
-/// Assemble the baseline map from scanned entries, enforcing the cross-path
-/// duplicate-inode hardlink denial and the total byte cap. Also retains the
-/// per-file proofs for a later metadata-only verification pass.
+struct Baseline {
+    files: BTreeMap<String, Option<String>>,
+    seen_inodes: BTreeMap<(u64, u64), String>,
+}
+
+/// Both passes enforce inode uniqueness and the aggregate size limit.
+/// Only the first Unix pass needs to retain metadata for later comparison.
 fn assemble_baseline(
     scanned: Vec<ScanEntry>,
-) -> Result<
-    (
-        BTreeMap<String, Option<String>>,
-        BTreeMap<(u64, u64), String>,
-        BTreeMap<String, PassFileProof>,
-    ),
-    String,
-> {
+    #[cfg(unix)] mut proofs: Option<&mut BTreeMap<String, PassFileProof>>,
+) -> Result<Baseline, String> {
     let mut baseline = BTreeMap::new();
     let mut seen_inodes: BTreeMap<(u64, u64), String> = BTreeMap::new();
-    let mut file_proofs = BTreeMap::new();
     let mut total_selected_bytes: u64 = 0;
 
     for (path_str, entry) in scanned {
@@ -740,15 +747,20 @@ fn assemble_baseline(
                     ));
                 }
 
-                file_proofs.insert(
-                    path_str.clone(),
-                    PassFileProof {
-                        hash_hex: hash_hex.clone(),
-                        len,
-                        info: meta_info,
-                        fastpath_ok,
-                    },
-                );
+                #[cfg(not(unix))]
+                let _ = fastpath_ok;
+                #[cfg(unix)]
+                if let Some(proofs) = &mut proofs {
+                    proofs.insert(
+                        path_str.clone(),
+                        PassFileProof {
+                            hash_hex: hash_hex.clone(),
+                            len,
+                            info: meta_info,
+                            fastpath_ok,
+                        },
+                    );
+                }
                 baseline.insert(path_str, Some(hash_hex));
             }
             None => {
@@ -756,7 +768,10 @@ fn assemble_baseline(
             }
         }
     }
-    Ok((baseline, seen_inodes, file_proofs))
+    Ok(Baseline {
+        files: baseline,
+        seen_inodes,
+    })
 }
 
 /// Discover applicable rule files.
@@ -877,7 +892,16 @@ fn collect_snapshot_once(
     };
 
     let scanned = scan_selected_paths(&union_paths, read_one)?;
-    let (baseline, mut seen_inodes, file_proofs) = assemble_baseline(scanned)?;
+    #[cfg(unix)]
+    let mut file_proofs = BTreeMap::new();
+    let Baseline {
+        files: baseline,
+        mut seen_inodes,
+    } = assemble_baseline(
+        scanned,
+        #[cfg(unix)]
+        Some(&mut file_proofs),
+    )?;
 
     // 3. Collect applicable rules
     let applicable_rule_sources = discover_rule_sources(project, &union_paths)?;
@@ -885,6 +909,7 @@ fn collect_snapshot_once(
     // Read and parse each rule file
     let mut project_rules = Vec::new();
     let mut rule_raw_bytes = Vec::new();
+    #[cfg(unix)]
     let mut rule_proofs = BTreeMap::new();
 
     for rule_rel in &applicable_rule_sources {
@@ -923,15 +948,13 @@ fn collect_snapshot_once(
                 bytes.len() as u64,
             );
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let fastpath_ok = false;
-
         project_rules.push(ProjectRule {
             source: rule_rel.clone(),
             sha256: hash_hex,
             text,
         });
         rule_raw_bytes.push((rule_rel.clone(), bytes));
+        #[cfg(unix)]
         rule_proofs.insert(rule_rel.clone(), (meta_info, fastpath_ok));
     }
 
@@ -939,7 +962,9 @@ fn collect_snapshot_once(
         baseline,
         project_rules,
         rule_bytes: rule_raw_bytes,
+        #[cfg(unix)]
         file_proofs,
+        #[cfg(unix)]
         rule_proofs,
     })
 }
@@ -1038,7 +1063,10 @@ fn verify_snapshot_meta(
     };
 
     let scanned = scan_selected_paths(&union_paths, verify_one)?;
-    let (baseline2, mut seen_inodes, _proofs2) = assemble_baseline(scanned)?;
+    let Baseline {
+        files: baseline2,
+        mut seen_inodes,
+    } = assemble_baseline(scanned, None)?;
 
     let applicable_rule_sources = discover_rule_sources(project, &union_paths)?;
 

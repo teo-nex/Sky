@@ -5,6 +5,7 @@
 //! Native Rust CLI subcommands: `doctor --native`, `watch`, and `mcp serve`.
 
 use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::time::Instant;
 

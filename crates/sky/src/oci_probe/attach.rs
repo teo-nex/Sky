@@ -2,9 +2,11 @@
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
+#[cfg(target_os = "macos")]
+use super::valid_home;
 use super::{
     Capture, CaptureStatus, GateCapture, GuestRole, guest_probe, probe_container_inspect,
-    probe_container_spec, valid_home,
+    probe_container_spec,
 };
 
 pub(crate) const NATIVE_ATTACH_BOUNDS: &str = "NATIVE_ATTACH_BOUNDS";
@@ -317,14 +319,17 @@ where
 // caller-owned slot before any validation, so on every error the observations
 // stay in the slots and only the scalar error is returned.
 
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn native_attach_preflight_with_budget(
+    _request: &NativeAttachRequest<'_>,
+) -> Result<crate::oci_vm::HostSnapshot, &'static str> {
+    Err(UNSUPPORTED_PLATFORM)
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn native_attach_preflight_with_budget(
     request: &NativeAttachRequest<'_>,
 ) -> Result<crate::oci_vm::HostSnapshot, &'static str> {
-    #[cfg(not(target_os = "macos"))]
-    {
-        return Err(UNSUPPORTED_PLATFORM);
-    }
-
     let home_raw = request.home.as_os_str().as_encoded_bytes();
     if home_raw.is_empty() || home_raw.len() > 4096 {
         return Err(NATIVE_ATTACH_BOUNDS);

@@ -179,9 +179,7 @@ pub fn wall_seconds(value: &crate::json::JsonValue, max_bytes: usize) -> Result<
             admit_raw_len(s.len(), max_bytes)?;
             validate_number_grammar(s.as_bytes())?;
             let v: f64 = s.parse().map_err(|_| PROTOCOL_ERROR)?;
-            if v.is_finite() && !v.is_sign_negative() {
-                Ok(())
-            } else if v.is_finite() && v == 0.0 {
+            if v.is_finite() && v >= 0.0 {
                 Ok(())
             } else {
                 Err(PROTOCOL_ERROR)

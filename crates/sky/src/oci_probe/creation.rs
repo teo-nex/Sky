@@ -3,8 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::attach::{
-    CANCELLED, INVALID_NATIVE_ATTACH, NATIVE_ATTACH_BOUNDS, UNSUPPORTED_PLATFORM,
-    check_argv_bounds, check_boot_uuid, check_capture_bounds, check_capture_metadata,
+    CANCELLED, NATIVE_ATTACH_BOUNDS, UNSUPPORTED_PLATFORM, check_argv_bounds, check_capture_bounds,
     check_context_bounds,
 };
 use super::capture::collect_child;
@@ -14,21 +13,32 @@ use super::initialization::{
     native_created_task_collect_with_watchdog,
 };
 use super::scope::{
-    NativeCreatedScopeBinding, NativeCreatedScopeRequest, compute_boundary_digest,
-    native_created_scope_bind, native_created_scope_cleanup_collect,
+    NativeCreatedScopeBinding, NativeCreatedScopeRequest, native_created_scope_bind,
+    native_created_scope_cleanup_collect,
 };
-use super::{Capture, GuestRole, guest_probe, podman_command, valid_home};
+use super::{Capture, GuestRole, guest_probe, podman_command};
+#[cfg(target_os = "macos")]
+use super::{
+    attach::{INVALID_NATIVE_ATTACH, check_boot_uuid, check_capture_metadata},
+    scope::compute_boundary_digest,
+    valid_home,
+};
 
 pub(crate) struct NativeCreationIntent {
     pub(super) filename: String,
     pub(super) record: crate::native_fs::FileSnapshot,
     pub(super) boot_uuid: String,
+    #[cfg(target_os = "macos")]
     boundary_digest: [u8; 32],
     pub(super) journal_path: std::path::PathBuf,
+    #[cfg(target_os = "macos")]
     journal_dev: u64,
+    #[cfg(target_os = "macos")]
     journal_inode: u64,
     pub(super) source_path: std::path::PathBuf,
+    #[cfg(target_os = "macos")]
     source_dev: u64,
+    #[cfg(target_os = "macos")]
     source_inode: u64,
 }
 
@@ -42,6 +52,7 @@ pub(crate) fn native_creation_intent_write(
 ) -> Result<NativeCreationIntent, &'static str> {
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = (journal, source, home, context, argv, boot);
         Err(UNSUPPORTED_PLATFORM)
     }
     #[cfg(target_os = "macos")]
@@ -154,11 +165,7 @@ pub(crate) fn native_creation_intent_write(
             let _ = write!(&mut boundary_hex, "{:02x}", b);
         }
 
-        let boot_uuid_bytes = if boot.stdout.len() == 37 && boot.stdout[36] == b'\n' {
-            &boot.stdout[..36]
-        } else {
-            &boot.stdout[..36]
-        };
+        let boot_uuid_bytes = boot.stdout.get(..36).ok_or(INVALID_NATIVE_ATTACH)?;
         let boot_uuid = std::str::from_utf8(boot_uuid_bytes)
             .map_err(|_| INVALID_NATIVE_ATTACH)?
             .to_ascii_lowercase();
@@ -439,6 +446,7 @@ fn validate_creation_inputs(
 ) -> Result<([u8; 32], String, String), &'static str> {
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = (journal, source, home, context, argv, boot, intent, cancel);
         Err(UNSUPPORTED_PLATFORM)
     }
     #[cfg(target_os = "macos")]
@@ -553,11 +561,7 @@ fn validate_creation_inputs(
             return Err(INVALID_NATIVE_SCOPE);
         }
 
-        let boot_uuid_bytes = if boot.stdout.len() == 37 && boot.stdout[36] == b'\n' {
-            &boot.stdout[..36]
-        } else {
-            &boot.stdout[..36]
-        };
+        let boot_uuid_bytes = boot.stdout.get(..36).ok_or(INVALID_NATIVE_ATTACH)?;
         let boot_uuid = std::str::from_utf8(boot_uuid_bytes)
             .map_err(|_| INVALID_NATIVE_ATTACH)?
             .to_ascii_lowercase();
@@ -666,6 +670,7 @@ fn check_pinned_permissions_clean(
 ) -> Result<(), &'static str> {
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = (journal, source, context, intent);
         Err(UNSUPPORTED_PLATFORM)
     }
     #[cfg(target_os = "macos")]
@@ -752,6 +757,7 @@ pub(crate) fn native_creation_attempt_claim(
 ) -> Result<NativeCreationAttempt, &'static str> {
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = (journal, source, home, context, argv, boot, intent, cancel);
         Err(UNSUPPORTED_PLATFORM)
     }
     #[cfg(target_os = "macos")]

@@ -264,10 +264,10 @@ pub(crate) fn native_stage_prepare<'a>(
 
     for entry in files {
         let p = entry.path;
-        if let Some(prev) = prev_path {
-            if p <= prev {
-                return Err(INVALID_NATIVE_SCOPE);
-            }
+        if let Some(prev) = prev_path
+            && p <= prev
+        {
+            return Err(INVALID_NATIVE_SCOPE);
         }
         prev_path = Some(p);
 

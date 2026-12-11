@@ -22,7 +22,7 @@ impl<'borrow, 'root> NativeRuntimeOwner<'borrow, 'root> {
             return false;
         }
         for &b in s.as_bytes() {
-            if !(b >= b'0' && b <= b'9' || b >= b'a' && b <= b'f') {
+            if !(b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
                 return false;
             }
         }
@@ -53,10 +53,10 @@ impl<'borrow, 'root> NativeRuntimeOwner<'borrow, 'root> {
     }
 
     fn has_child(cap: Option<&crate::oci_probe::Capture>) -> usize {
-        if let Some(c) = cap {
-            if c.unreaped_child.is_some() {
-                return 1;
-            }
+        if let Some(c) = cap
+            && c.unreaped_child.is_some()
+        {
+            return 1;
         }
         0
     }
@@ -135,7 +135,7 @@ impl<'borrow, 'root> NativeRuntimeOwner<'borrow, 'root> {
                     JsonValue::String("NATIVE_FAILURE_UNKNOWN".to_string())
                 } else if s
                     .bytes()
-                    .all(|b| (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_')
+                    .all(|b: u8| (b'A'..=b'Z').contains(&b) || b.is_ascii_digit() || b == b'_')
                 {
                     JsonValue::String(s.to_string())
                 } else {
@@ -258,12 +258,10 @@ impl<'borrow, 'root> NativeRuntimeOwner<'borrow, 'root> {
                             || read_snap.sha256 != expected_sha256
                         {
                             self.journal_failed = true;
-                            return;
                         }
                     }
                     _ => {
                         self.journal_failed = true;
-                        return;
                     }
                 }
             }
@@ -299,7 +297,6 @@ impl<'borrow, 'root> NativeRuntimeOwner<'borrow, 'root> {
 
                 if self.journal.verify_visible_root().is_err() {
                     self.journal_failed = true;
-                    return;
                 }
             }
         }
@@ -465,22 +462,20 @@ impl<'borrow, 'root> NativeRuntimeOwner<'borrow, 'root> {
                 }
             }
 
-            for slot in cmd_obs.slots().iter() {
-                if let Some(settlement) = slot {
-                    if !settlement.child_reaped() {
-                        return false;
-                    }
-                    if settlement.error().is_some() {
-                        return false;
-                    }
-                    if settlement.signals_before_reap() != 0 {
-                        return false;
-                    }
-                    if settlement.signals_after_reap() != 0 {
-                        return false;
-                    }
-                    total_reaped_settlements += 1;
+            for settlement in cmd_obs.slots().iter().flatten() {
+                if !settlement.child_reaped() {
+                    return false;
                 }
+                if settlement.error().is_some() {
+                    return false;
+                }
+                if settlement.signals_before_reap() != 0 {
+                    return false;
+                }
+                if settlement.signals_after_reap() != 0 {
+                    return false;
+                }
+                total_reaped_settlements += 1;
             }
         }
 

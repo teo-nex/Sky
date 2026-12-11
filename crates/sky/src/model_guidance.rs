@@ -48,7 +48,7 @@ pub fn dispatch(id: &str, args: &crate::json::JsonValue) -> crate::json::JsonVal
         _ => return crate::tool_protocol::error_response(Some(id), INVALID_ARGUMENTS),
     };
 
-    if action_str.len() < 1 || action_str.len() > 6 {
+    if action_str.is_empty() || action_str.len() > 6 {
         return crate::tool_protocol::error_response(Some(id), INVALID_ARGUMENTS);
     }
 
@@ -86,7 +86,7 @@ pub fn dispatch(id: &str, args: &crate::json::JsonValue) -> crate::json::JsonVal
                 Some(crate::json::JsonValue::String(s)) => s.as_str(),
                 _ => return crate::tool_protocol::error_response(Some(id), INVALID_ARGUMENTS),
             };
-            if family_str.len() < 1 || family_str.len() > 32 {
+            if family_str.is_empty() || family_str.len() > 32 {
                 return crate::tool_protocol::error_response(Some(id), INVALID_ARGUMENTS);
             }
 
@@ -137,7 +137,7 @@ pub fn dispatch(id: &str, args: &crate::json::JsonValue) -> crate::json::JsonVal
                 Some(crate::json::JsonValue::String(s)) => s.as_str(),
                 _ => return crate::tool_protocol::error_response(Some(id), INVALID_ARGUMENTS),
             };
-            if query_str.len() < 1 || query_str.len() > 512 {
+            if query_str.is_empty() || query_str.len() > 512 {
                 return crate::tool_protocol::error_response(Some(id), INVALID_ARGUMENTS);
             }
             crate::tool_protocol::error_response(Some(id), NO_DATA)

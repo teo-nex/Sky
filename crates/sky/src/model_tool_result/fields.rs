@@ -6,7 +6,7 @@ use super::budget::{CONTEXT_LIMIT, PROTOCOL_ERROR, admit_raw_len, validate_budge
 
 use crate::json::JsonValue;
 fn pr_is_hex_lower(b: u8) -> bool {
-    b.is_ascii_digit() || (b >= b'a' && b <= b'f')
+    b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
 }
 fn pr_is_check_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-'
@@ -78,11 +78,11 @@ pub fn pr_field<'a>(
     }
     Err(PROTOCOL_ERROR)
 }
-pub fn pr_string<'a>(
-    value: &'a crate::json::JsonValue,
+pub fn pr_string(
+    value: &crate::json::JsonValue,
     max_raw: usize,
     max_bytes: usize,
-) -> Result<&'a str, &'static str> {
+) -> Result<&str, &'static str> {
     validate_budget(max_bytes)?;
     let s = match value {
         JsonValue::String(s) => s.as_str(),
@@ -94,10 +94,7 @@ pub fn pr_string<'a>(
     }
     Ok(s)
 }
-pub fn pr_hex<'a>(
-    value: &'a crate::json::JsonValue,
-    max_bytes: usize,
-) -> Result<&'a str, &'static str> {
+pub fn pr_hex(value: &crate::json::JsonValue, max_bytes: usize) -> Result<&str, &'static str> {
     let s = pr_string(value, 64, max_bytes)?;
     if s.len() != 64 {
         return Err(PROTOCOL_ERROR);
@@ -109,10 +106,7 @@ pub fn pr_hex<'a>(
     }
     Ok(s)
 }
-pub fn pr_id<'a>(
-    value: &'a crate::json::JsonValue,
-    max_bytes: usize,
-) -> Result<&'a str, &'static str> {
+pub fn pr_id(value: &crate::json::JsonValue, max_bytes: usize) -> Result<&str, &'static str> {
     let s = pr_string(value, 256, max_bytes)?;
     match crate::tool_call_id::validate(s) {
         Ok(()) => Ok(s),

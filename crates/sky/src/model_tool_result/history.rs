@@ -185,7 +185,7 @@ pub fn ph_public_result(
         let code_str = pr_field(root_obj, "code").ok().and_then(|v| v.as_str());
         let is_ok_compact = pr_bool(pr_field(root_obj, "ok")?).unwrap_or(false);
         let is_compact_err = !is_ok_compact
-            && code_str.map_or(false, |c| c.starts_with("UI_") || c == "INVALID_ARGUMENTS");
+            && code_str.is_some_and(|c| c.starts_with("UI_") || c == "INVALID_ARGUMENTS");
         if is_ok_compact || is_compact_err {
             canonical_len(result, max)?;
             return crate::ui_guard::validate_tool_result(&call.id, kind, result)
@@ -236,7 +236,7 @@ pub fn ph_public_result(
             let cap_v = pr_field(fields, "capability")?;
             let _ = pr_string(id_v, 256, max)?;
             let _ = pr_string(code_v, 128, max)?;
-            let _ = pc_command_shape(cmd_v, max)?;
+            pc_command_shape(cmd_v, max)?;
             let _ = pr_string(rev_v, 64, max)?;
             let _ = pr_string(cap_v, 64, max)?;
             canonical_len(result, max)?;

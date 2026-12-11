@@ -139,10 +139,10 @@ pub fn run_watch(target: &Path, once: bool) -> Result<i32, String> {
             continue;
         }
         let finished = once || target.join("RESULT.json").is_file();
-        if let Err(error) = std::str::from_utf8(&line) {
-            if finished || error.error_len().is_some() {
-                return Err("Sky event log is not valid UTF-8".into());
-            }
+        if let Err(error) = std::str::from_utf8(&line)
+            && (finished || error.error_len().is_some())
+        {
+            return Err("Sky event log is not valid UTF-8".into());
         }
         if finished {
             return Ok(0);
@@ -195,7 +195,7 @@ mod tests {
     fn capped_reader_accepts_exact_limit_and_rejects_one_more() {
         let exact = vec![b'x'; MAX_EVENT_LINE_BYTES - 1]
             .into_iter()
-            .chain([b'\n'])
+            .chain(*b"\n")
             .collect::<Vec<_>>();
         let mut reader = BufReader::new(exact.as_slice());
         assert_eq!(
@@ -205,7 +205,7 @@ mod tests {
 
         let too_long = vec![b'x'; MAX_EVENT_LINE_BYTES + 1]
             .into_iter()
-            .chain([b'\n'])
+            .chain(*b"\n")
             .collect::<Vec<_>>();
         let mut reader = BufReader::new(too_long.as_slice());
         assert_eq!(

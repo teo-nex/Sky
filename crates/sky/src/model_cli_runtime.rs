@@ -120,7 +120,7 @@ pub fn run(
 
     // 4. Cancel file setup via Root::create
     let cancel_initial = session_private
-        .create("cancel", &[b'0'], 0o600)
+        .create("cancel", b"0", 0o600)
         .map_err(|e| report_startup_failure("create_cancel_file", &e))?;
 
     let pinned_dev = cancel_initial.dev;
@@ -153,28 +153,27 @@ pub fn run(
         ),
     );
 
-    if outcome.error.is_none() {
-        if let Some(turn) = outcome
+    if outcome.error.is_none()
+        && let Some(turn) = outcome
             .turns
             .last()
             .filter(|turn| crate::model_completion::verified(turn, &validated.draft.checks))
-        {
-            let proof = turn
-                .tool_results
-                .last()
-                .and_then(|verification| verification.get("revision").and_then(JsonValue::as_str))
-                .ok_or_else(|| "Missing verification revision".to_string())
-                .and_then(|revision| {
-                    let receipt = tools.candidate_receipt(revision)?;
-                    Root::open(state)?.create(
-                        "VERIFIED-CANDIDATE.json",
-                        crate::json::stringify(&receipt).as_bytes(),
-                        0o600,
-                    )
-                });
-            if proof.is_err() {
-                outcome.error = Some("INTEGRITY_ERROR".to_string());
-            }
+    {
+        let proof = turn
+            .tool_results
+            .last()
+            .and_then(|verification| verification.get("revision").and_then(JsonValue::as_str))
+            .ok_or_else(|| "Missing verification revision".to_string())
+            .and_then(|revision| {
+                let receipt = tools.candidate_receipt(revision)?;
+                Root::open(state)?.create(
+                    "VERIFIED-CANDIDATE.json",
+                    crate::json::stringify(&receipt).as_bytes(),
+                    0o600,
+                )
+            });
+        if proof.is_err() {
+            outcome.error = Some("INTEGRITY_ERROR".to_string());
         }
     }
 

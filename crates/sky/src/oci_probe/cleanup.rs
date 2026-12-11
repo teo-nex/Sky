@@ -266,7 +266,7 @@ pub(crate) fn native_owned_attach_collect(
     let mut running: Option<crate::oci_vm::OciRunningSnapshot> = None;
     let mut barrier_error: Option<&'static str> = None;
     let mut scope: Option<NativeScopeBinding> = None;
-    let nonce: &str = &request.context.nonce;
+    let nonce: &str = request.context.nonce;
     let gate = collect_gated_child_with_budget(child, remaining, nonce, request.cancel, || {
         if let Err(reason) = native_attach_barrier_collect_with_budget(
             request,
@@ -387,7 +387,7 @@ pub(super) fn execute_fixed_cleanup_command(
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let home_len = home.as_os_str().as_encoded_bytes().len();
-        if home_len < 1 || home_len > 4096 {
+        if !(1..=4096).contains(&home_len) {
             return Err(NATIVE_ATTACH_BOUNDS);
         }
         if !valid_home(home) {

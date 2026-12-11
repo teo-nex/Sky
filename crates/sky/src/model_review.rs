@@ -53,7 +53,7 @@ fn is_valid_code(s: &str) -> bool {
     if b.is_empty() || b.len() > 64 {
         return false;
     }
-    if !matches!(b[0], b'A'..=b'Z') {
+    if !b[0].is_ascii_uppercase() {
         return false;
     }
     let mut i = 1;

@@ -588,6 +588,12 @@ impl Decoder {
     }
 }
 
+impl Default for Decoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn is_valid_token(s: &[u8]) -> bool {
     s.iter().all(|&b| {
         b.is_ascii_alphanumeric()
@@ -612,7 +618,7 @@ fn is_valid_token(s: &[u8]) -> bool {
 }
 
 fn is_safe_ascii_or_ht(b: u8) -> bool {
-    b == b'\t' || (b >= 0x20 && b <= 0x7E)
+    b == b'\t' || (0x20..=0x7E).contains(&b)
 }
 
 fn trim_sp_ht(mut s: &[u8]) -> &[u8] {

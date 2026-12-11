@@ -754,10 +754,7 @@ impl Guard {
             bound.value.as_deref(),
         );
 
-        let act_bool = match act_res {
-            Ok(b) => b,
-            Err(e) => return Err(e),
-        };
+        let act_bool = act_res?;
 
         let post_res = adapter.observe(bound.kind, &bound.host, &bound.surface);
 
@@ -1074,6 +1071,12 @@ impl UiTools {
                 crate::tool_protocol::error_response(Some(id), whitelist_code(outcome.code))
             }
         }
+    }
+}
+
+impl Default for UiTools {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

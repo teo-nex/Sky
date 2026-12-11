@@ -67,6 +67,24 @@ pub(super) fn validate_and_normalize_argv(argv: &[String]) -> Result<Vec<String>
     Ok(normalized)
 }
 
+pub(super) fn is_native_argv(argv: &[String], schema_version: u32) -> bool {
+    if argv.is_empty() {
+        return false;
+    }
+    let a0 = argv[0].as_str();
+    match schema_version {
+        1 => {
+            a0 == "cargo"
+                || a0 == "rustc"
+                || a0 == "/usr/local/cargo/bin/cargo"
+                || a0 == "/usr/local/cargo/bin/rustc"
+        }
+        2 => a0 == "python3" || a0 == "/usr/bin/python3" || a0 == "/usr/local/bin/python3",
+        3 => a0 == "node" || a0 == "/usr/bin/node" || a0 == "/usr/local/bin/node",
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,23 +115,5 @@ mod tests {
 
         let bad_cargo = vec!["cargo".to_string(), "test".to_string()];
         assert!(validate_and_normalize_argv(&bad_cargo).is_err());
-    }
-}
-
-pub(super) fn is_native_argv(argv: &[String], schema_version: u32) -> bool {
-    if argv.is_empty() {
-        return false;
-    }
-    let a0 = argv[0].as_str();
-    match schema_version {
-        1 => {
-            a0 == "cargo"
-                || a0 == "rustc"
-                || a0 == "/usr/local/cargo/bin/cargo"
-                || a0 == "/usr/local/cargo/bin/rustc"
-        }
-        2 => a0 == "python3" || a0 == "/usr/bin/python3" || a0 == "/usr/local/bin/python3",
-        3 => a0 == "node" || a0 == "/usr/bin/node" || a0 == "/usr/local/bin/node",
-        _ => false,
     }
 }

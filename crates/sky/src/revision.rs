@@ -377,7 +377,7 @@ fn open_and_read_regular_file(
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let (file, info) = secure_open_stat_regular_file(path, path_display, max_bytes)?;
-        return finish_verified_read(file, info, path, path_display, max_bytes);
+        finish_verified_read(file, info, path, path_display, max_bytes)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
@@ -599,7 +599,7 @@ struct SnapshotPass {
 /// Check case aliases among all selected paths (union of inputs and
 /// write_scope) and return the sorted union together with the input set.
 /// Pure function of the draft: both snapshot passes must select identically.
-fn select_union_paths<'a>(draft: &'a Draft) -> Result<(Vec<String>, HashSet<&'a str>), String> {
+fn select_union_paths(draft: &Draft) -> Result<(Vec<String>, HashSet<&str>), String> {
     let mut selected_paths = HashSet::new();
     let mut case_check = HashSet::new();
     let mut inputs_set = HashSet::with_capacity(draft.inputs.len());
@@ -793,8 +793,11 @@ fn discover_rule_sources(project: &Path, union_paths: &[String]) -> Result<Vec<S
                 }
                 prefix.push_str(seg);
                 let rule_rel = format!("{}/AGENTS.md", prefix);
-                if !nested_sources.contains_key(&rule_rel) {
-                    let full_rule_path = project.join(&rule_rel);
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    nested_sources.entry(rule_rel)
+                {
+                    let rule_rel = entry.key();
+                    let full_rule_path = project.join(rule_rel);
                     match fs::symlink_metadata(&full_rule_path) {
                         Ok(meta) => {
                             if meta.file_type().is_symlink() {
@@ -806,7 +809,7 @@ fn discover_rule_sources(project: &Path, union_paths: &[String]) -> Result<Vec<S
                                     rule_rel
                                 ));
                             }
-                            nested_sources.insert(rule_rel, true);
+                            entry.insert(true);
                         }
                         Err(e) => {
                             if e.kind() != std::io::ErrorKind::NotFound {
@@ -1157,6 +1160,20 @@ pub fn snapshot(project: &Path, draft: &Draft) -> Result<Snapshot, String> {
         baseline: pass1.baseline,
         project_rules: pass1.project_rules,
     })
+}
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn secure_open(path: &Path, flags: i32) -> std::io::Result<std::fs::File> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_posix::open_nofollow(path, flags)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(0x2000_0000 | flags)
+            .open(path)
+    }
 }
 
 #[cfg(test)]
@@ -1616,19 +1633,5 @@ mod tests {
         assert_eq!(r4[0].text, "rule text changed");
 
         let _ = fs::remove_dir_all(&project);
-    }
-}
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn secure_open(path: &Path, flags: i32) -> std::io::Result<std::fs::File> {
-    #[cfg(target_os = "linux")]
-    {
-        crate::linux_posix::open_nofollow(path, flags)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(0x2000_0000 | flags)
-            .open(path)
     }
 }

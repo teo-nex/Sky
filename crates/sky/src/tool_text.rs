@@ -140,10 +140,10 @@ pub(crate) fn read_input_page(
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(ReadPageError::Code(INPUT_TOO_LARGE));
     }
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        if !bytes.contains(&0) {
-            return read_text_lines(text, bytes, start, end, cursor, max_chars);
-        }
+    if let Ok(text) = std::str::from_utf8(bytes)
+        && !bytes.contains(&0)
+    {
+        return read_text_lines(text, bytes, start, end, cursor, max_chars);
     }
 
     const ROW_BYTES: usize = 16;
@@ -548,7 +548,7 @@ mod tests {
         let stop = builder.push("f1.txt", content.as_bytes()).unwrap();
         assert!(!stop);
         let view = builder.finish();
-        assert_eq!(view.truncated, false);
+        assert!(!view.truncated);
 
         let mut builder2 = SearchBuilder::new("foo").unwrap();
         content.push_str("foo\n"); // 129 lines

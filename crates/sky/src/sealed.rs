@@ -723,14 +723,16 @@ fn parse_policy_row(val: &JsonValue, list_name: &str, idx: usize) -> Result<Poli
         if arg_str.contains('\0') {
             return Err(format!("item {} in 'argv' contains NUL byte", arg_idx));
         }
-        if arg_idx == 0 {
-            if arg_str.contains('/') || arg_str.contains('\\') || arg_str == "." || arg_str == ".."
-            {
-                return Err(format!(
-                    "argv[0] must be basename only (no '/', '\\', '.', '..'), got '{}'",
-                    arg_str
-                ));
-            }
+        if arg_idx == 0
+            && (arg_str.contains('/')
+                || arg_str.contains('\\')
+                || arg_str == "."
+                || arg_str == "..")
+        {
+            return Err(format!(
+                "argv[0] must be basename only (no '/', '\\', '.', '..'), got '{}'",
+                arg_str
+            ));
         }
         argv.push(arg_str.to_string());
     }

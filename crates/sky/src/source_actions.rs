@@ -204,15 +204,12 @@ fn compensate_and_fail(
     let mut has_failure = false;
     if let Some(ref row) = failed_row {
         let mut row_ok = false;
-        if plan.verify_locations(producer).is_ok() {
-            match source.read(row.path(), MAX_CAPTURE_PER_FILE) {
-                Ok(current_snap) => {
-                    if &current_snap == row.before() && plan.verify_locations(producer).is_ok() {
-                        row_ok = true;
-                    }
-                }
-                Err(_) => {}
-            }
+        if plan.verify_locations(producer).is_ok()
+            && let Ok(current_snap) = source.read(row.path(), MAX_CAPTURE_PER_FILE)
+            && &current_snap == row.before()
+            && plan.verify_locations(producer).is_ok()
+        {
+            row_ok = true;
         }
         if !row_ok {
             indeterminate_paths.push(row.path().to_string());

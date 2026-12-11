@@ -10,7 +10,7 @@ const STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 const URL_SAFE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 fn encode_with(bytes: &[u8], alphabet: &[u8; 64], padding: bool) -> String {
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = u32::from(chunk[0]);
         let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
@@ -51,7 +51,7 @@ fn decode_with(text: &str, alphabet: &[u8; 64], padding: bool) -> Result<Vec<u8>
         let pads = bytes.len() - body;
         if pads > 2
             || body % 4 == 1
-            || (body + pads) % 4 != 0
+            || !(body + pads).is_multiple_of(4)
             || !bytes[body..].iter().all(|&b| b == b'=')
         {
             return Err("invalid base64 padding".into());

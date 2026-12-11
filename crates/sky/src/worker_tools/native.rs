@@ -314,9 +314,11 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
             None => return Err(checks::CHECK_DENIED.to_string()),
         };
 
-        if self.native.as_ref().map_or(false, |b| {
-            is_native_argv(&row.argv, b.profile.schema_version)
-        }) {
+        if self
+            .native
+            .as_ref()
+            .is_some_and(|b| is_native_argv(&row.argv, b.profile.schema_version))
+        {
             let backend = match &mut self.native {
                 Some(b) => b,
                 None => return Err("native missing".to_string()),

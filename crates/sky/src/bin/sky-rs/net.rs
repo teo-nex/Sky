@@ -267,12 +267,11 @@ fn proxy_env(name_upper: &str) -> Option<String> {
     // lowercase spelling is still honored. HTTPS_PROXY has no such history in
     // urllib but applying the same guard is conservative and harmless.
     let cgi = std::env::var_os("REQUEST_METHOD").is_some();
-    if !cgi {
-        if let Ok(value) = std::env::var(name_upper) {
-            if !value.is_empty() {
-                return Some(value);
-            }
-        }
+    if !cgi
+        && let Ok(value) = std::env::var(name_upper)
+        && !value.is_empty()
+    {
+        return Some(value);
     }
     std::env::var(name_upper.to_lowercase())
         .ok()
@@ -1194,10 +1193,10 @@ mod exchange_tests {
                 if line == "\r\n" {
                     break;
                 }
-                if let Some((k, v)) = line.split_once(':') {
-                    if k.eq_ignore_ascii_case("content-length") {
-                        length = Some(v.trim().parse::<usize>().unwrap());
-                    }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    length = Some(v.trim().parse::<usize>().unwrap());
                 }
             }
             assert!(first.starts_with("POST /v1/chat/completions"), "{first}");

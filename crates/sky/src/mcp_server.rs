@@ -353,7 +353,7 @@ fn submit_job(
     write_new_control(
         &folder,
         "REQUEST.json",
-        &(stringify(&req_json) + "\n").as_bytes(),
+        (stringify(&req_json) + "\n").as_bytes(),
     )
     .map_err(|e| format!("Cannot persist REQUEST.json: {e}"))?;
     let status_file = folder.join("status.json");
@@ -458,7 +458,7 @@ fn exact_keys(args: &JsonValue, expected: &[&str]) -> bool {
     })
 }
 
-fn request_only<'a>(args: &'a JsonValue) -> Result<&'a str, String> {
+fn request_only(args: &JsonValue) -> Result<&str, String> {
     if !exact_keys(args, &["request_id"]) {
         return Err("Unknown tool or invalid arguments".into());
     }
@@ -652,10 +652,11 @@ fn cancel_notification(
         return;
     };
     let guard = shared.0.lock().unwrap();
-    if let Some(job) = guard.jobs.get(job_id) {
-        if job.final_receipt.is_none() && !job.folder.join("CANCEL").exists() {
-            let _ = write_new_control(&job.folder, "CANCEL", b"mcp_client");
-        }
+    if let Some(job) = guard.jobs.get(job_id)
+        && job.final_receipt.is_none()
+        && !job.folder.join("CANCEL").exists()
+    {
+        let _ = write_new_control(&job.folder, "CANCEL", b"mcp_client");
     }
 }
 

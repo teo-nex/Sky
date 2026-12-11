@@ -202,7 +202,7 @@ fn validate_inputs(
     expected: &OciSpecExpected<'_>,
 ) -> Result<(), &'static str> {
     let stdout_len = capture.stdout.len();
-    if stdout_len < 1 || stdout_len > 65536 {
+    if !(1..=65536).contains(&stdout_len) {
         return Err(OCI_SPEC_BOUNDS);
     }
     let stderr_len = capture.stderr.len();
@@ -210,25 +210,25 @@ fn validate_inputs(
         return Err(OCI_SPEC_BOUNDS);
     }
     let cid_len = expected.cid.len();
-    if cid_len < 1 || cid_len > 64 {
+    if !(1..=64).contains(&cid_len) {
         return Err(OCI_SPEC_BOUNDS);
     }
     let nonce_len = expected.nonce.len();
-    if nonce_len < 1 || nonce_len > 32 {
+    if !(1..=32).contains(&nonce_len) {
         return Err(OCI_SPEC_BOUNDS);
     }
     let sec_len = expected.seccomp_digest.len();
-    if sec_len < 1 || sec_len > 64 {
+    if !(1..=64).contains(&sec_len) {
         return Err(OCI_SPEC_BOUNDS);
     }
     let argv_len = expected.argv.len();
-    if argv_len < 1 || argv_len > 32 {
+    if !(1..=32).contains(&argv_len) {
         return Err(OCI_SPEC_BOUNDS);
     }
     let mut total_argv_len: usize = 0;
     for arg in expected.argv {
         let blen = arg.len();
-        if blen < 1 || blen > 1024 {
+        if !(1..=1024).contains(&blen) {
             return Err(OCI_SPEC_BOUNDS);
         }
         let Some(sum) = total_argv_len.checked_add(blen) else {
@@ -351,10 +351,10 @@ fn validate_process(
     let Some(proc_obj) = get_opt_field(root_obj, "process").and_then(|v| v.as_object()) else {
         return Err(INVALID_OCI_SPEC);
     };
-    if let Some(t_val) = get_opt_field(proc_obj, "terminal") {
-        if t_val.as_bool() != Some(false) {
-            return Err(INVALID_OCI_SPEC);
-        }
+    if let Some(t_val) = get_opt_field(proc_obj, "terminal")
+        && t_val.as_bool() != Some(false)
+    {
+        return Err(INVALID_OCI_SPEC);
     }
     if get_opt_field(proc_obj, "noNewPrivileges").and_then(|v| v.as_bool()) != Some(true) {
         return Err(INVALID_OCI_SPEC);
@@ -371,10 +371,10 @@ fn validate_process(
     {
         return Err(INVALID_OCI_SPEC);
     }
-    if let Some(umask_val) = get_opt_field(user_obj, "umask") {
-        if umask_val.as_u64() != Some(18) {
-            return Err(INVALID_OCI_SPEC);
-        }
+    if let Some(umask_val) = get_opt_field(user_obj, "umask")
+        && umask_val.as_u64() != Some(18)
+    {
+        return Err(INVALID_OCI_SPEC);
     }
     let Some(add_gids) = get_opt_field(user_obj, "additionalGids").and_then(|v| v.as_array())
     else {
@@ -525,10 +525,10 @@ fn validate_resources(linux_obj: Object<'_>) -> Result<(), &'static str> {
             return Err(INVALID_OCI_SPEC);
         }
     }
-    if let Some(prop) = get_opt_field(linux_obj, "rootfsPropagation") {
-        if prop.as_str() != Some("rprivate") {
-            return Err(INVALID_OCI_SPEC);
-        }
+    if let Some(prop) = get_opt_field(linux_obj, "rootfsPropagation")
+        && prop.as_str() != Some("rprivate")
+    {
+        return Err(INVALID_OCI_SPEC);
     }
 
     Ok(())
@@ -553,10 +553,10 @@ fn validate_namespaces(linux_obj: Object<'_>) -> Result<(), &'static str> {
         let Some(typ) = get_opt_field(ns_obj, "type").and_then(|v| v.as_str()) else {
             return Err(INVALID_OCI_SPEC);
         };
-        if let Some(path_val) = get_opt_field(ns_obj, "path") {
-            if path_val.as_str() != Some("") {
-                return Err(INVALID_OCI_SPEC);
-            }
+        if let Some(path_val) = get_opt_field(ns_obj, "path")
+            && path_val.as_str() != Some("")
+        {
+            return Err(INVALID_OCI_SPEC);
         }
         let mut found = false;
         for (i, &t) in exp_ns.iter().enumerate() {

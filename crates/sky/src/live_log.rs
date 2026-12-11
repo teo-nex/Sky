@@ -35,13 +35,12 @@ pub fn emit(mut fields: Vec<(String, JsonValue)>) {
     fields.insert(0, ("ts_ms".into(), JsonValue::Number(now_ms().to_string())));
     let line = stringify(&JsonValue::Object(fields));
     eprint_line(&line);
-    if let Ok(path) = std::env::var("SKY_EVENT_LOG") {
-        if !path.is_empty() {
-            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
-                let _ = writeln!(f, "{line}");
-                let _ = f.flush();
-            }
-        }
+    if let Ok(path) = std::env::var("SKY_EVENT_LOG")
+        && !path.is_empty()
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path)
+    {
+        let _ = writeln!(f, "{line}");
+        let _ = f.flush();
     }
 }
 
@@ -261,10 +260,10 @@ pub fn run_watch(target: &Path, once: bool) -> i32 {
                 println!("--- watching {} ---", canon.display());
             }
             if let Ok(mut file) = fs::File::open(&canon) {
-                if let Ok(meta) = file.metadata() {
-                    if meta.len() < offset {
-                        offset = 0;
-                    }
+                if let Ok(meta) = file.metadata()
+                    && meta.len() < offset
+                {
+                    offset = 0;
                 }
                 if file.seek(SeekFrom::Start(offset)).is_ok() {
                     let mut reader = BufReader::new(file);

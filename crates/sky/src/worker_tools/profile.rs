@@ -183,7 +183,7 @@ impl NativeProfile {
                     }
                     for c in s.chars() {
                         let cp = c as u32;
-                        if cp <= 0x1f || cp == 0x7f || (cp >= 0x80 && cp <= 0x9f) {
+                        if cp <= 0x1f || cp == 0x7f || (0x80..=0x9f).contains(&cp) {
                             return Err(err_msg.clone());
                         }
                     }
@@ -241,7 +241,7 @@ impl NativeProfile {
             0usize
         } else {
             let capacity_num = parse_u32("capacity")?;
-            if capacity_num < 1 || capacity_num > 64 {
+            if !(1..=64).contains(&capacity_num) {
                 return Err(err_msg.clone());
             }
             capacity_num as usize

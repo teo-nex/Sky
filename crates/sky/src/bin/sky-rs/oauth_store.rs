@@ -110,10 +110,10 @@ impl Session {
                 .mode(0o600)
                 .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
         }
-        if let Ok(info) = fs::symlink_metadata(&path) {
-            if !info.is_file() || !owner_only(&info) {
-                return Err("Unsafe credential lock".into());
-            }
+        if let Ok(info) = fs::symlink_metadata(&path)
+            && (!info.is_file() || !owner_only(&info))
+        {
+            return Err("Unsafe credential lock".into());
         }
         let lock = options
             .open(path)

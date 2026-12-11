@@ -257,7 +257,7 @@ fn validate_prefix(
     max_bytes: usize,
     max_messages: usize,
 ) -> Result<(), &'static str> {
-    if max_bytes < 1 || max_bytes > MAX_HISTORY_BYTES {
+    if !(1..=MAX_HISTORY_BYTES).contains(&max_bytes) {
         return Err(INVALID_ARGUMENT);
     }
 
@@ -453,7 +453,7 @@ pub fn validate_resume_layout(
     }
 
     let prefix_len = idx;
-    if prefix_len < 1 || prefix_len > 66 {
+    if !(1..=66).contains(&prefix_len) {
         return Err(INVALID_ARGUMENT);
     }
 
@@ -1077,10 +1077,10 @@ pub fn validate_resume_arguments(
                 Some(_) => return Err(INVALID_ARGUMENT),
                 None => None,
             };
-            if let (Some(s), Some(e)) = (s_num, e_num) {
-                if e < s {
-                    return Err(INVALID_ARGUMENT);
-                }
+            if let (Some(s), Some(e)) = (s_num, e_num)
+                && e < s
+            {
+                return Err(INVALID_ARGUMENT);
             }
             Ok(())
         }
@@ -1226,7 +1226,7 @@ pub fn validate_resume(
     max_bytes: usize,
     max_tool_calls: usize,
 ) -> Result<(), &'static str> {
-    if max_bytes < 1 || max_bytes > MAX_HISTORY_BYTES {
+    if !(1..=MAX_HISTORY_BYTES).contains(&max_bytes) {
         return Err(INVALID_ARGUMENT);
     }
     if max_tool_calls > 128 && max_tool_calls != usize::MAX {
@@ -1282,92 +1282,80 @@ pub fn validate_resume(
     let mut i = 0usize;
     while i < arr.len() {
         let item = &arr[i];
-        if item.get("role").and_then(|v| v.as_str()) == Some("assistant") {
-            if let Some(tool_calls) = item.get("tool_calls").and_then(|v| v.as_array()) {
-                let call_count = tool_calls.len();
-                for (call_idx, tc) in tool_calls.iter().enumerate() {
-                    let tc_id = tc
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .ok_or(INVALID_ARGUMENT)?;
-                    let func_obj = tc.get("function").ok_or(INVALID_ARGUMENT)?;
-                    let fn_name = func_obj
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .ok_or(INVALID_ARGUMENT)?;
-                    let fn_args = func_obj
-                        .get("arguments")
-                        .and_then(|v| v.as_str())
-                        .ok_or(INVALID_ARGUMENT)?;
+        if item.get("role").and_then(|v| v.as_str()) == Some("assistant")
+            && let Some(tool_calls) = item.get("tool_calls").and_then(|v| v.as_array())
+        {
+            let call_count = tool_calls.len();
+            for (call_idx, tc) in tool_calls.iter().enumerate() {
+                let tc_id = tc
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or(INVALID_ARGUMENT)?;
+                let func_obj = tc.get("function").ok_or(INVALID_ARGUMENT)?;
+                let fn_name = func_obj
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .ok_or(INVALID_ARGUMENT)?;
+                let fn_args = func_obj
+                    .get("arguments")
+                    .and_then(|v| v.as_str())
+                    .ok_or(INVALID_ARGUMENT)?;
 
-                    let mut rejected_valid = false;
-                    let ui_kind = match fn_name {
-                        "code_browser" => Some(crate::ui_guard::UiKind::Browser),
-                        "code_computer" => Some(crate::ui_guard::UiKind::Computer),
-                        _ => None,
-                    };
+                let mut rejected_valid = false;
+                let ui_kind = match fn_name {
+                    "code_browser" => Some(crate::ui_guard::UiKind::Browser),
+                    "code_computer" => Some(crate::ui_guard::UiKind::Computer),
+                    _ => None,
+                };
 
-                    if let Some(kind) = ui_kind {
-                        let result_idx = i + 1 + call_idx;
-                        if result_idx < arr.len() {
-                            let res_msg = &arr[result_idx];
-                            if res_msg.get("role").and_then(|v| v.as_str()) == Some("tool")
-                                && res_msg.get("tool_call_id").and_then(|v| v.as_str())
-                                    == Some(tc_id)
-                            {
-                                if let Some(content_str) =
-                                    res_msg.get("content").and_then(|v| v.as_str())
-                                {
-                                    if let Ok(res_val) = crate::json::parse(content_str) {
-                                        if crate::json::stringify(&res_val) == content_str
-                                            && crate::ui_guard::validate_tool_result(
-                                                tc_id, kind, &res_val,
-                                            )
-                                            .is_ok()
-                                            && res_val.get("ok") == Some(&JsonValue::Bool(false))
-                                            && res_val.get("code").and_then(|v| v.as_str())
-                                                == Some("INVALID_ARGUMENTS")
-                                        {
-                                            if let Ok(arg_val) = crate::json::parse(fn_args) {
-                                                if crate::json::stringify(&arg_val) == fn_args {
-                                                    if let Some(obj) = arg_val.as_object() {
-                                                        let mut unique = true;
-                                                        for j in 1..obj.len() {
-                                                            if obj[j].0 <= obj[j - 1].0 {
-                                                                unique = false;
-                                                                break;
-                                                            }
-                                                        }
-                                                        if unique {
-                                                            rejected_valid = true;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                if let Some(kind) = ui_kind {
+                    let result_idx = i + 1 + call_idx;
+                    if result_idx < arr.len() {
+                        let res_msg = &arr[result_idx];
+                        if res_msg.get("role").and_then(|v| v.as_str()) == Some("tool")
+                            && res_msg.get("tool_call_id").and_then(|v| v.as_str()) == Some(tc_id)
+                            && let Some(content_str) =
+                                res_msg.get("content").and_then(|v| v.as_str())
+                            && let Ok(res_val) = crate::json::parse(content_str)
+                            && crate::json::stringify(&res_val) == content_str
+                            && crate::ui_guard::validate_tool_result(tc_id, kind, &res_val).is_ok()
+                            && res_val.get("ok") == Some(&JsonValue::Bool(false))
+                            && res_val.get("code").and_then(|v| v.as_str())
+                                == Some("INVALID_ARGUMENTS")
+                            && let Ok(arg_val) = crate::json::parse(fn_args)
+                            && crate::json::stringify(&arg_val) == fn_args
+                            && let Some(obj) = arg_val.as_object()
+                        {
+                            let mut unique = true;
+                            for j in 1..obj.len() {
+                                if obj[j].0 <= obj[j - 1].0 {
+                                    unique = false;
+                                    break;
                                 }
+                            }
+                            if unique {
+                                rejected_valid = true;
                             }
                         }
                     }
-
-                    // Keep a rejected call in history so its arguments can be corrected.
-                    rejected_valid = rejected_valid
-                        || rejected::rejected_call_kept(
-                            fn_name,
-                            fn_args,
-                            tc_id,
-                            call_idx,
-                            arr.get(i + 1 + call_idx),
-                            max_bytes,
-                        );
-                    if !rejected_valid {
-                        validate_resume_arguments(fn_name, fn_args, max_bytes)?;
-                    }
                 }
-                i += 1 + call_count;
-                continue;
+
+                // Keep a rejected call in history so its arguments can be corrected.
+                rejected_valid = rejected_valid
+                    || rejected::rejected_call_kept(
+                        fn_name,
+                        fn_args,
+                        tc_id,
+                        call_idx,
+                        arr.get(i + 1 + call_idx),
+                        max_bytes,
+                    );
+                if !rejected_valid {
+                    validate_resume_arguments(fn_name, fn_args, max_bytes)?;
+                }
             }
+            i += 1 + call_count;
+            continue;
         }
         i += 1;
     }

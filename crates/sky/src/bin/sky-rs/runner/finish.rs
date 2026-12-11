@@ -350,10 +350,8 @@ impl Run<'_> {
                 .collect();
             util::set_field(&mut result, "checks", JsonValue::Array(rows));
         }
-        if !ok {
-            if let Some(check) = failed_checks.last(response) {
-                util::set_field(&mut result, "last_failed_check", check);
-            }
+        if !ok && let Some(check) = failed_checks.last(response) {
+            util::set_field(&mut result, "last_failed_check", check);
         }
         if !checks_exceeded.is_empty() {
             util::set_field(

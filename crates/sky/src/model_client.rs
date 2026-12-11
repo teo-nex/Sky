@@ -381,7 +381,7 @@ impl Client {
         ))]
         if let Some(record) = assembler
             .rejected_completion(tools)
-            .map_err(|e| protocol_failure("stream_finish", &e))?
+            .map_err(|e| protocol_failure("stream_finish", e))?
         {
             check_for_credential(record.raw_assistant(), &self.api_key)?;
             check_for_credential(&record.usage, &self.api_key)?;
@@ -394,7 +394,7 @@ impl Client {
             .map_err(|e| protocol_failure("stream_finish", &e))?;
         check_turn_for_secret(&turn, &self.api_key)?;
         check_cancel_and_deadline(cancel, deadline)?;
-        return Ok(turn);
+        Ok(turn)
     }
 }
 fn check_cancel_and_deadline(

@@ -22,7 +22,7 @@ pub(crate) fn native_command_capture_to_receipt(
     // Before ANY allocation or output conversion, admit:
     // 1. integer attach_budget in 35..=3595 seconds, no subsecond part
     let budget_secs = attach_budget.as_secs();
-    if attach_budget.subsec_nanos() != 0 || budget_secs < 35 || budget_secs > 3595 {
+    if attach_budget.subsec_nanos() != 0 || !(35..=3595).contains(&budget_secs) {
         return Err(NATIVE_ATTACH_BOUNDS);
     }
 
@@ -104,7 +104,7 @@ fn hex64(s: &str) -> bool {
         return false;
     }
     for &b in s.as_bytes() {
-        if !(b.is_ascii_digit() || (b >= b'a' && b <= b'f')) {
+        if !(b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
             return false;
         }
     }
@@ -455,10 +455,10 @@ pub(crate) fn native_command_receipt_from_capture(
         if p.is_empty() || p.len() > 1024 {
             return Err(NATIVE_ATTACH_BOUNDS);
         }
-        if let Some(pr) = prev_p {
-            if !(pr < p.as_str()) {
-                return Err(NATIVE_ATTACH_BOUNDS);
-            }
+        if let Some(pr) = prev_p
+            && !(pr < p.as_str())
+        {
+            return Err(NATIVE_ATTACH_BOUNDS);
         }
         prev_p = Some(p.as_str());
 

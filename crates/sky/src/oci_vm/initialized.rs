@@ -96,9 +96,9 @@ fn validate_capture(cap: &crate::oci_probe::Capture) -> Result<(), &'static str>
     Ok(())
 }
 
-fn get_first_object<'a>(
-    val: &'a crate::json::JsonValue,
-) -> Result<&'a [(String, crate::json::JsonValue)], &'static str> {
+fn get_first_object(
+    val: &crate::json::JsonValue,
+) -> Result<&[(String, crate::json::JsonValue)], &'static str> {
     let arr = match val.as_array() {
         Some(v) => v.as_slice(),
         None => return Err(INVALID_OCI_INIT),
@@ -269,19 +269,19 @@ fn validate_image_obj(
             _ => return Err(INVALID_OCI_INIT),
         };
         for prev in &repo_digests_arr[..i] {
-            if let Some(prev_s) = prev.as_str() {
-                if prev_s == s {
-                    return Err(INVALID_OCI_INIT);
-                }
+            if let Some(prev_s) = prev.as_str()
+                && prev_s == s
+            {
+                return Err(INVALID_OCI_INIT);
             }
         }
         if s == e.image {
             has_image = true;
         }
-        if let Some(rest) = s.strip_prefix(expected_repo_prefix) {
-            if rest == e.platform_digest {
-                has_platform = true;
-            }
+        if let Some(rest) = s.strip_prefix(expected_repo_prefix)
+            && rest == e.platform_digest
+        {
+            has_platform = true;
         }
     }
 
@@ -747,10 +747,10 @@ fn validate_command(cnt_obj: Object<'_>, e: &OciInitExpected<'_>) -> Result<(), 
             None => return Err(INVALID_OCI_INIT),
         };
         for prev in &env[..i] {
-            if let Some(prev_s) = prev.as_str() {
-                if prev_s == s {
-                    return Err(INVALID_OCI_INIT);
-                }
+            if let Some(prev_s) = prev.as_str()
+                && prev_s == s
+            {
+                return Err(INVALID_OCI_INIT);
             }
         }
     }
@@ -776,10 +776,10 @@ fn validate_command(cnt_obj: Object<'_>, e: &OciInitExpected<'_>) -> Result<(), 
             "TMPDIR=/tmp" => has_t = true,
             "LANG=C.UTF-8" => has_l = true,
             _ => {
-                if let Some(h) = s.strip_prefix("HOSTNAME=") {
-                    if h == expected_host {
-                        has_host = true;
-                    }
+                if let Some(h) = s.strip_prefix("HOSTNAME=")
+                    && h == expected_host
+                {
+                    has_host = true;
                 }
             }
         }

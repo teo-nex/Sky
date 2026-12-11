@@ -131,15 +131,14 @@ pub fn run_with_tool_limit(
     if crate::model_interface::duplicate_run(
         &tools.prepared().authority().draft,
         tools.prepared().policy(),
-    ) {
-        if let JsonValue::Array(items) = &mut tools_arg {
-            items.retain(|tool| {
-                tool.get("function")
-                    .and_then(|f| f.get("name"))
-                    .and_then(JsonValue::as_str)
-                    != Some("code_run")
-            });
-        }
+    ) && let JsonValue::Array(items) = &mut tools_arg
+    {
+        items.retain(|tool| {
+            tool.get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(JsonValue::as_str)
+                != Some("code_run")
+        });
     }
     let draft = &tools.prepared().authority().draft;
     let mut protected_documents = draft.write_scope.clone();

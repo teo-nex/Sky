@@ -192,7 +192,7 @@ pub fn accessibility_trusted() -> bool {
     #[cfg(target_os = "macos")]
     {
         // SAFETY: AXIsProcessTrusted is a pure query with no out-parameters.
-        return unsafe { ffi::AXIsProcessTrusted() != 0 };
+        unsafe { ffi::AXIsProcessTrusted() != 0 }
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -375,11 +375,11 @@ impl ComputerBackend for MacComputerBackend {
                 self.revoke_worker_grant(deadline, cancelled)?;
                 return Err(UiEngineCode::Denied);
             }
-            if let Some(vs) = binding.value_sha256.as_ref() {
-                if vs.len() > MAX_HASH_HEX_BYTES {
-                    self.revoke_worker_grant(deadline, cancelled)?;
-                    return Err(UiEngineCode::Denied);
-                }
+            if let Some(vs) = binding.value_sha256.as_ref()
+                && vs.len() > MAX_HASH_HEX_BYTES
+            {
+                self.revoke_worker_grant(deadline, cancelled)?;
+                return Err(UiEngineCode::Denied);
             }
             if binding.node_id == 0 || binding.node_id > MAX_JS_SAFE_ID {
                 self.revoke_worker_grant(deadline, cancelled)?;

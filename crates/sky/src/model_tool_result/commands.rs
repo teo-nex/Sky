@@ -32,7 +32,7 @@ fn pc_hex_str(s: &str) -> Result<(), &'static str> {
         return Err(PROTOCOL_ERROR);
     }
     for &b in s.as_bytes() {
-        let is_hex = (b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f');
+        let is_hex = b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
         if !is_hex {
             return Err(PROTOCOL_ERROR);
         }

@@ -554,12 +554,13 @@ pub fn execute_until(
                     stopped = Some((reason.into(), grace));
                 }
             }
-            if let Some((_, grace)) = &stopped {
-                if now >= *grace && !forced {
-                    guard.kill_group();
-                    waiter.signal(Signal::KILL);
-                    forced = true;
-                }
+            if let Some((_, grace)) = &stopped
+                && now >= *grace
+                && !forced
+            {
+                guard.kill_group();
+                waiter.signal(Signal::KILL);
+                forced = true;
             }
             if now >= hard_end {
                 guard.kill_group();

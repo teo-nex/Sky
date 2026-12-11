@@ -87,7 +87,7 @@ fn metadata_parts(meta: &std::fs::Metadata) -> (u64, u64, u32, u64, i64, i64, i6
     (
         meta.dev(),
         meta.ino(),
-        (meta.mode() & 0o777) as u32,
+        (meta.mode() & 0o777),
         meta.size(),
         meta.mtime(),
         meta.mtime_nsec(),

@@ -15,17 +15,16 @@ const OVERRIDE: &str = "AGENTS.override.md";
 const CONFIG: &str = ".codex/config.toml";
 
 pub(super) fn instructions_target(project: &Path, codex: bool) -> Result<&'static str, String> {
-    if codex {
-        if let Some((bytes, _)) = util::read_operator_file(&project.join(OVERRIDE), 1_048_576)? {
-            if std::str::from_utf8(&bytes)
-                .map_err(|_| "AGENTS.override.md must be UTF-8")?
-                .trim()
-                .is_empty()
-            {
-                return Err("AGENTS.override.md is empty; remove it or add project instructions before connecting Codex".into());
-            }
-            return Ok(OVERRIDE);
+    if codex && let Some((bytes, _)) = util::read_operator_file(&project.join(OVERRIDE), 1_048_576)?
+    {
+        if std::str::from_utf8(&bytes)
+            .map_err(|_| "AGENTS.override.md must be UTF-8")?
+            .trim()
+            .is_empty()
+        {
+            return Err("AGENTS.override.md is empty; remove it or add project instructions before connecting Codex".into());
         }
+        return Ok(OVERRIDE);
     }
     Ok(AGENTS)
 }
@@ -300,14 +299,12 @@ pub fn inspect(base: &Path, project: &str, remove: bool) -> Result<sky::json::Js
                 if let Some(text) = current
                     .as_ref()
                     .and_then(|(bytes, _)| std::str::from_utf8(bytes).ok())
+                    && !text.contains(MARKER)
+                    && !text.contains(END_MARKER)
+                    && !text.contains(WORKFLOW_SUFFIX)
                 {
-                    if !text.contains(MARKER)
-                        && !text.contains(END_MARKER)
-                        && !text.contains(WORKFLOW_SUFFIX)
-                    {
-                        // The operator already removed the block. Keep their merged file verbatim.
-                        continue;
-                    }
+                    // The operator already removed the block. Keep their merged file verbatim.
+                    continue;
                 }
                 return Err(format!(
                     "Managed {target} changed; remove the entire Sky policy block manually, keep your edits and run agent-remove --project again"

@@ -207,7 +207,7 @@ pub fn create(source: &Root, private: &Path) -> Result<Root, String> {
             ));
         }
 
-        let mode = meta.mode() as u32 & 0o777;
+        let mode = meta.mode() & 0o777;
         if mode != 0o700 {
             return Err(format!(
                 "private root '{}' mode is {:04o}, expected 0700",

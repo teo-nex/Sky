@@ -104,16 +104,13 @@ impl Plan {
             };
 
             // Copy approved after FileSnapshot
-            let after = match &ch.after {
-                Some(snap) => Some(FileSnapshot {
-                    bytes: snap.bytes.clone(),
-                    sha256: snap.sha256.clone(),
-                    mode: snap.mode,
-                    dev: snap.dev,
-                    inode: snap.inode,
-                }),
-                None => None,
-            };
+            let after = ch.after.as_ref().map(|snap| FileSnapshot {
+                bytes: snap.bytes.clone(),
+                sha256: snap.sha256.clone(),
+                mode: snap.mode,
+                dev: snap.dev,
+                inode: snap.inode,
+            });
 
             rows.push(Row {
                 path: ch.path.clone(),

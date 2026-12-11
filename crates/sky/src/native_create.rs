@@ -414,12 +414,10 @@ impl Root {
                     }
                 }
 
-                if published_leaf {
-                    if let Some(sync) = sync_parent {
-                        sync(parent_fd).map_err(|e| format!(
+                if published_leaf && let Some(sync) = sync_parent {
+                    sync(parent_fd).map_err(|e| format!(
                             "{orig_err}; cleanup of published '{path}' could not be made durable: {e}"
                         ))?;
-                    }
                 }
                 Err(orig_err)
             }
@@ -458,6 +456,85 @@ impl Root {
 
         Ok(current_fd_holder)
     }
+}
+
+pub(crate) fn copy_selected(
+    source: &Root,
+    destination: &Root,
+    path: &str,
+    expected: &FileSnapshot,
+) -> Result<FileSnapshot, String> {
+    validate_path_syntax(path, false)?;
+
+    source.verify_visible_root()?;
+    destination.verify_visible_root()?;
+
+    if source.dev == destination.dev && source.inode == destination.inode {
+        return Err("source and destination roots must not share identity".to_string());
+    }
+
+    let src_canon = std::fs::canonicalize(&source.path)
+        .map_err(|e| format!("failed to canonicalize source root: {}", e))?;
+    let dst_canon = std::fs::canonicalize(&destination.path)
+        .map_err(|e| format!("failed to canonicalize destination root: {}", e))?;
+
+    if dst_canon == src_canon
+        || dst_canon.starts_with(&src_canon)
+        || src_canon.starts_with(&dst_canon)
+    {
+        return Err("destination root must be independent and outside source".to_string());
+    }
+
+    if expected.bytes.len() > MAX_CREATE_LIMIT {
+        return Err(format!(
+            "bytes length {} exceeds maximum limit {}",
+            expected.bytes.len(),
+            MAX_CREATE_LIMIT
+        ));
+    }
+    if expected.mode > 0o777 {
+        return Err(format!("mode {:o} exceeds octal 0777", expected.mode));
+    }
+    if (expected.mode & 0o400) == 0 {
+        return Err("mode must include owner-read 0400".to_string());
+    }
+
+    let src_snap = source
+        .read_with_expected(path, MAX_CREATE_LIMIT, Some(expected))?
+        .ok_or_else(|| format!("source path '{}' does not exist", path))?;
+
+    if matches!(src_snap, Cow::Owned(actual) if &actual != expected) {
+        return Err("source snapshot does not match expected snapshot".to_string());
+    }
+
+    let segments: Vec<&str> = path.split('/').collect();
+    let dest_snap = destination.do_create(
+        path,
+        &segments,
+        &expected.bytes,
+        expected.mode,
+        None,
+        |_| Ok(()),
+    )?;
+
+    let post_source = source
+        .read_with_expected(path, MAX_CREATE_LIMIT, Some(expected))?
+        .ok_or_else(|| "source file vanished after copy".to_string())?;
+
+    if matches!(post_source, Cow::Owned(actual) if &actual != expected) {
+        return Err("source snapshot drifted during copy".to_string());
+    }
+
+    source.verify_visible_root()?;
+    destination.verify_visible_root()?;
+
+    // The disposable copy proved publication identity and mode. This digest
+    // compares the written payload with the expected source snapshot.
+    if dest_snap.sha256 != expected.sha256 {
+        return Err("destination snapshot does not match expected snapshot".to_string());
+    }
+
+    Ok(dest_snap)
 }
 
 #[cfg(test)]
@@ -576,83 +653,4 @@ mod tests {
 
         let _ = fs::remove_dir_all(&canonical_root);
     }
-}
-
-pub(crate) fn copy_selected(
-    source: &Root,
-    destination: &Root,
-    path: &str,
-    expected: &FileSnapshot,
-) -> Result<FileSnapshot, String> {
-    validate_path_syntax(path, false)?;
-
-    source.verify_visible_root()?;
-    destination.verify_visible_root()?;
-
-    if source.dev == destination.dev && source.inode == destination.inode {
-        return Err("source and destination roots must not share identity".to_string());
-    }
-
-    let src_canon = std::fs::canonicalize(&source.path)
-        .map_err(|e| format!("failed to canonicalize source root: {}", e))?;
-    let dst_canon = std::fs::canonicalize(&destination.path)
-        .map_err(|e| format!("failed to canonicalize destination root: {}", e))?;
-
-    if dst_canon == src_canon
-        || dst_canon.starts_with(&src_canon)
-        || src_canon.starts_with(&dst_canon)
-    {
-        return Err("destination root must be independent and outside source".to_string());
-    }
-
-    if expected.bytes.len() > MAX_CREATE_LIMIT {
-        return Err(format!(
-            "bytes length {} exceeds maximum limit {}",
-            expected.bytes.len(),
-            MAX_CREATE_LIMIT
-        ));
-    }
-    if expected.mode > 0o777 {
-        return Err(format!("mode {:o} exceeds octal 0777", expected.mode));
-    }
-    if (expected.mode & 0o400) == 0 {
-        return Err("mode must include owner-read 0400".to_string());
-    }
-
-    let src_snap = source
-        .read_with_expected(path, MAX_CREATE_LIMIT, Some(expected))?
-        .ok_or_else(|| format!("source path '{}' does not exist", path))?;
-
-    if matches!(src_snap, Cow::Owned(actual) if &actual != expected) {
-        return Err("source snapshot does not match expected snapshot".to_string());
-    }
-
-    let segments: Vec<&str> = path.split('/').collect();
-    let dest_snap = destination.do_create(
-        path,
-        &segments,
-        &expected.bytes,
-        expected.mode,
-        None,
-        |_| Ok(()),
-    )?;
-
-    let post_source = source
-        .read_with_expected(path, MAX_CREATE_LIMIT, Some(expected))?
-        .ok_or_else(|| "source file vanished after copy".to_string())?;
-
-    if matches!(post_source, Cow::Owned(actual) if &actual != expected) {
-        return Err("source snapshot drifted during copy".to_string());
-    }
-
-    source.verify_visible_root()?;
-    destination.verify_visible_root()?;
-
-    // The disposable copy proved publication identity and mode. This digest
-    // compares the written payload with the expected source snapshot.
-    if dest_snap.sha256 != expected.sha256 {
-        return Err("destination snapshot does not match expected snapshot".to_string());
-    }
-
-    Ok(dest_snap)
 }

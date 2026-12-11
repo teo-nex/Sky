@@ -138,7 +138,7 @@ pub(super) fn open(
             write_new_control(
                 &folder,
                 "FINAL.json",
-                &(crate::json::stringify(&receipt) + "\n").as_bytes(),
+                (crate::json::stringify(&receipt) + "\n").as_bytes(),
             )?;
             receipt
         };

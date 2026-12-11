@@ -165,7 +165,7 @@ fn find_field<'a>(
 
 pub fn validate(text: &str, policy: &Policy) -> Result<JsonValue, &'static str> {
     let tlen = text.len();
-    if tlen < 1 || tlen > 16384 {
+    if !(1..=16384).contains(&tlen) {
         return Err(INVALID_PLAN);
     }
 
@@ -232,7 +232,7 @@ pub fn validate(text: &str, policy: &Policy) -> Result<JsonValue, &'static str> 
         check_no_duplicate_keys(scope_obj.as_slice())?;
         let scope_write = find_field(scope_obj.as_slice(), "write")?;
         let write_arr = scope_write.as_array().ok_or(INVALID_PLAN)?;
-        if write_arr.len() < 1 || write_arr.len() > 64 {
+        if write_arr.is_empty() || write_arr.len() > 64 {
             return Err(INVALID_PLAN);
         }
         for item in write_arr {
@@ -242,7 +242,7 @@ pub fn validate(text: &str, policy: &Policy) -> Result<JsonValue, &'static str> 
 
         let d_checks = find_field(draft_obj.as_slice(), "checks")?;
         let checks_arr = d_checks.as_array().ok_or(INVALID_PLAN)?;
-        if checks_arr.len() < 1 || checks_arr.len() > 16 {
+        if checks_arr.is_empty() || checks_arr.len() > 16 {
             return Err(INVALID_PLAN);
         }
         for item in checks_arr {
@@ -272,7 +272,7 @@ pub fn validate(text: &str, policy: &Policy) -> Result<JsonValue, &'static str> 
 
         let d_requirements = find_field(draft_obj.as_slice(), "requirements")?;
         let reqs_arr = d_requirements.as_array().ok_or(INVALID_PLAN)?;
-        if reqs_arr.len() < 1 || reqs_arr.len() > 24 {
+        if reqs_arr.is_empty() || reqs_arr.len() > 24 {
             return Err(INVALID_PLAN);
         }
         for req in reqs_arr {
@@ -292,7 +292,7 @@ pub fn validate(text: &str, policy: &Policy) -> Result<JsonValue, &'static str> 
 
             let r_checks = find_field(req_obj.as_slice(), "checks")?;
             let r_checks_arr = r_checks.as_array().ok_or(INVALID_PLAN)?;
-            if r_checks_arr.len() < 1 || r_checks_arr.len() > 16 {
+            if r_checks_arr.is_empty() || r_checks_arr.len() > 16 {
                 return Err(INVALID_PLAN);
             }
             for rc in r_checks_arr {
@@ -352,7 +352,7 @@ pub fn validate(text: &str, policy: &Policy) -> Result<JsonValue, &'static str> 
 
         let req_inputs_val = find_field(root_obj.as_slice(), "requested_inputs")?;
         let req_inputs_arr = req_inputs_val.as_array().ok_or(INVALID_PLAN)?;
-        if req_inputs_arr.len() < 1 || req_inputs_arr.len() > 16 {
+        if req_inputs_arr.is_empty() || req_inputs_arr.len() > 16 {
             return Err(INVALID_PLAN);
         }
 

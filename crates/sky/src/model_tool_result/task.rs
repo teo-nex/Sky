@@ -104,8 +104,8 @@ pub fn rt_task_action(
         _ => Err(PROTOCOL_ERROR),
     }
 }
-fn tp_base_fields<'a>(
-    fields: &'a [(String, crate::json::JsonValue)],
+fn tp_base_fields(
+    fields: &[(String, crate::json::JsonValue)],
     max_bytes: usize,
 ) -> Result<(), &'static str> {
     let id = pr_field(fields, "id")?;

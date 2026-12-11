@@ -52,7 +52,7 @@ impl HostSnapshot {
 }
 
 fn host_contains_backslash(p: &std::path::Path) -> bool {
-    p.as_os_str().as_encoded_bytes().iter().any(|&b| b == b'\\')
+    p.as_os_str().as_encoded_bytes().contains(&b'\\')
 }
 
 fn host_is_valid_share_tag(tag: &str) -> bool {
@@ -70,24 +70,24 @@ pub fn read_host_constraints(
     expected: &HostExpected<'_>,
 ) -> Result<HostSnapshot, &'static str> {
     let home_enc_len = home.as_os_str().as_encoded_bytes().len();
-    if home_enc_len < 1 || home_enc_len > 4096 {
+    if !(1..=4096).contains(&home_enc_len) {
         return Err(HOST_BOUNDS);
     }
 
     let stage_enc_len = expected.host_stage.as_os_str().as_encoded_bytes().len();
-    if stage_enc_len < 1 || stage_enc_len > 4096 {
+    if !(1..=4096).contains(&stage_enc_len) {
         return Err(HOST_BOUNDS);
     }
 
     let tag_enc_len = expected.share_tag.len();
-    if tag_enc_len < 1 || tag_enc_len > 36 {
+    if !(1..=36).contains(&tag_enc_len) {
         return Err(HOST_BOUNDS);
     }
 
     let machine_literal_len = "/.local/share/containers/podman/machine/machine".len();
     if home_enc_len
         .checked_add(machine_literal_len)
-        .map_or(true, |sum| sum > 4096)
+        .is_none_or(|sum| sum > 4096)
     {
         return Err(HOST_BOUNDS);
     }

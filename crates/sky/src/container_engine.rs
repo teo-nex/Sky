@@ -151,10 +151,7 @@ fn field<'a>(
     value.and_then(|value| value.get(key))
 }
 
-fn index<'a>(
-    value: &'a crate::json::JsonValue,
-    index: usize,
-) -> Option<&'a crate::json::JsonValue> {
+fn index(value: &crate::json::JsonValue, index: usize) -> Option<&crate::json::JsonValue> {
     value.as_array().and_then(|items| items.get(index))
 }
 
@@ -1011,16 +1008,15 @@ pub fn missing_check_executable<'a>(
         if receipt.exit_code == Some(0) && receipt.stdout == "available\n" {
             return Ok(None);
         }
-        if receipt.exit_code == Some(42) {
-            if let Some(row) = receipt
+        if receipt.exit_code == Some(42)
+            && let Some(row) = receipt
                 .stdout
                 .strip_prefix("missing ")
                 .and_then(|s| s.strip_suffix('\n'))
                 .and_then(|s| s.parse::<usize>().ok())
                 .and_then(|index| candidates.get(index))
-            {
-                return Ok(Some(*row));
-            }
+        {
+            return Ok(Some(*row));
         }
     }
     Err("Invalid OCI executable preflight result".into())

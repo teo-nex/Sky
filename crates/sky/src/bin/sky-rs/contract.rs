@@ -191,7 +191,7 @@ mod tests {
         let docs = build(
             &["answer.md".into()],
             &["answer.md".into()],
-            &[command.clone()],
+            std::slice::from_ref(&command),
             30,
             "write OK",
             "user",

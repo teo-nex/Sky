@@ -211,7 +211,7 @@ pub fn validate(
     if let Some(kind) = rv_ui_kind(&call.name) {
         let code_str = pr_field(root_kvs, "code").ok().and_then(|v| v.as_str());
         let is_compact_error =
-            !is_ok && code_str.map_or(false, |c| c.starts_with("UI_") || c == "INVALID_ARGUMENTS");
+            !is_ok && code_str.is_some_and(|c| c.starts_with("UI_") || c == "INVALID_ARGUMENTS");
         if is_ok || is_compact_error {
             canonical_len(result, max_bytes)?;
             return crate::ui_guard::validate_tool_result(&call.id, kind, result)
@@ -359,7 +359,7 @@ fn admit_success_shape<'a>(
                 return Err(PROTOCOL_ERROR);
             }
             let cmd = pr_field(kvs, "command")?;
-            let _ = pc_command_shape(cmd, max_bytes)?;
+            pc_command_shape(cmd, max_bytes)?;
             let rev_len = rv_str_len(pr_field(kvs, "revision")?)?;
             admit_raw_len(rev_len, max_bytes)?;
             if rev_len != 64 {
@@ -392,7 +392,7 @@ fn admit_success_shape<'a>(
                 return Err(CONTEXT_LIMIT);
             }
             for item in chk_arr {
-                let _ = pc_receipt_shape(item, max_bytes)?;
+                pc_receipt_shape(item, max_bytes)?;
             }
             let rev_len = rv_str_len(pr_field(kvs, "revision")?)?;
             admit_raw_len(rev_len, max_bytes)?;
@@ -446,7 +446,7 @@ fn admit_error_shape(
                 let m_len = rv_str_len(pr_field(kvs, "message")?)?;
                 admit_raw_len(m_len, max_bytes)?;
                 let cmd = pr_field(kvs, "command")?;
-                let _ = pc_command_shape(cmd, max_bytes)?;
+                pc_command_shape(cmd, max_bytes)?;
                 let rev_len = rv_str_len(pr_field(kvs, "revision")?)?;
                 admit_raw_len(rev_len, max_bytes)?;
                 if rev_len != 64 {

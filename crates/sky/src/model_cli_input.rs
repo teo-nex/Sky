@@ -63,8 +63,8 @@ pub fn load(
     draft: &crate::sealed::Budgets,
     policy: &crate::sealed::Budgets,
 ) -> Result<Inputs, &'static str> {
-    let route_len = route_name.as_bytes().len();
-    let request_len = request_name.as_bytes().len();
+    let route_len = route_name.len();
+    let request_len = request_name.len();
     if !(1..=128).contains(&route_len) || !(1..=128).contains(&request_len) {
         return Err(INVALID_INPUT);
     }

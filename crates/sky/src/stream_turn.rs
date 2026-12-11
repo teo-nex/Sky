@@ -87,7 +87,7 @@ impl Assembler {
         if self
             .cumulative_event_data_bytes
             .checked_add(data_len)
-            .map_or(true, |v| v > MAX_CUMULATIVE_EVENT_BYTES)
+            .is_none_or(|v| v > MAX_CUMULATIVE_EVENT_BYTES)
         {
             return Err("CUMULATIVE_LIMIT_EXCEEDED".to_string());
         }
@@ -215,11 +215,10 @@ impl Assembler {
         if let Some(value) = delta_val
             .and_then(|delta| delta.get("refusal"))
             .filter(|v| *v != &JsonValue::Null)
+            && !value.as_str().ok_or("INVALID_REFUSAL")?.is_empty()
         {
-            if !value.as_str().ok_or("INVALID_REFUSAL")?.is_empty() {
-                self.terminal_finish_reason = Some("refusal".into());
-                return Ok(());
-            }
+            self.terminal_finish_reason = Some("refusal".into());
+            return Ok(());
         }
         if let Some(delta) = delta_val {
             let delta_obj = delta
@@ -227,18 +226,18 @@ impl Assembler {
                 .ok_or_else(|| "DELTA_NOT_OBJECT".to_string())?;
             self.process_delta(delta_obj)?;
         }
-        if let Some(fr) = finish_reason_val {
-            if fr != &JsonValue::Null {
-                let fr_str = fr
-                    .as_str()
-                    .ok_or_else(|| "INVALID_FINISH_REASON".to_string())?;
-                match fr_str {
-                    "stop" | "tool_calls" | "length" => {
-                        self.terminal_finish_reason = Some(fr_str.to_string());
-                    }
-                    _ => {
-                        return Err("INCOMPLETE_TURN".to_string());
-                    }
+        if let Some(fr) = finish_reason_val
+            && fr != &JsonValue::Null
+        {
+            let fr_str = fr
+                .as_str()
+                .ok_or_else(|| "INVALID_FINISH_REASON".to_string())?;
+            match fr_str {
+                "stop" | "tool_calls" | "length" => {
+                    self.terminal_finish_reason = Some(fr_str.to_string());
+                }
+                _ => {
+                    return Err("INCOMPLETE_TURN".to_string());
                 }
             }
         }
@@ -456,7 +455,7 @@ impl Assembler {
                                 .arguments
                                 .len()
                                 .checked_add(args_chunk.len())
-                                .map_or(true, |l| l > MAX_TOOL_ARGUMENTS_BYTES)
+                                .is_none_or(|l| l > MAX_TOOL_ARGUMENTS_BYTES)
                             {
                                 return Err("TOOL_ARGUMENTS_LIMIT_EXCEEDED".to_string());
                             }
@@ -671,6 +670,12 @@ impl Assembler {
         }
         self.poisoned = true;
         Err("INVALID_FINISH_REASON".to_string())
+    }
+}
+
+impl Default for Assembler {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

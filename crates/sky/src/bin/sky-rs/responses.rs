@@ -154,11 +154,11 @@ impl Conversation {
         for message in field(worker, "messages")?.as_array().ok_or(400u16)? {
             let role = text_field(message, "role")?;
             hash_message(&mut history, message)?;
-            if role == "assistant" {
-                if let Some((_, items)) = self.outputs.get(history.clone().finish().as_ref()) {
-                    input.extend(items.iter().cloned());
-                    continue;
-                }
+            if role == "assistant"
+                && let Some((_, items)) = self.outputs.get(history.clone().finish().as_ref())
+            {
+                input.extend(items.iter().cloned());
+                continue;
             }
             if role == "tool" {
                 input.push(object(vec![
@@ -733,10 +733,9 @@ impl Conversation {
                             | "response.cancelled"
                             | "error"
                     )
-                ) {
-                    if let Some(raw) = result.get("usage") {
-                        *usage = sky::usage::Counts::from_provider(raw);
-                    }
+                ) && let Some(raw) = result.get("usage")
+                {
+                    *usage = sky::usage::Counts::from_provider(raw);
                 }
                 let length = match kind {
                     Some("response.completed")

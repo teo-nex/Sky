@@ -149,7 +149,7 @@ fn validate_metadata(row: &PolicyRow) -> Result<(), String> {
     }
     for arg in &row.argv {
         let char_count = arg.chars().count();
-        if char_count < 1 || char_count > 4000 || arg.contains('\0') {
+        if !(1..=4000).contains(&char_count) || arg.contains('\0') {
             return Err(INVALID_COMMAND.to_string());
         }
     }
@@ -270,60 +270,59 @@ fn resolve_executable(
     }
     #[cfg(target_os = "macos")]
     {
-        if argv0 == "cargo" || argv0 == "rustc" || argv0 == "rustdoc" {
-            if let Some(tc) = toolchain {
-                let p = match argv0 {
-                    "cargo" => &tc.cargo,
-                    "rustc" => &tc.rustc,
-                    "rustdoc" => &tc.rustdoc,
-                    _ => unreachable!(),
-                };
-                if validate_toolchain_file(p).is_ok() {
-                    return Ok((p.clone(), true));
-                }
+        if (argv0 == "cargo" || argv0 == "rustc" || argv0 == "rustdoc")
+            && let Some(tc) = toolchain
+        {
+            let p = match argv0 {
+                "cargo" => &tc.cargo,
+                "rustc" => &tc.rustc,
+                "rustdoc" => &tc.rustdoc,
+                _ => unreachable!(),
+            };
+            if validate_toolchain_file(p).is_ok() {
+                return Ok((p.clone(), true));
             }
         }
 
-        if argv0 == "python3" {
-            if let Some(path) = std::env::var_os("SKY_NATIVE_PYTHON") {
-                let chosen = crate::command::checked_python(Path::new(&path))?;
-                return Ok((
-                    chosen
-                        .canonicalize()
-                        .map_err(|e| format!("{}: {e}", chosen.display()))?,
-                    false,
-                ));
-            }
+        if argv0 == "python3"
+            && let Some(path) = std::env::var_os("SKY_NATIVE_PYTHON")
+        {
+            let chosen = crate::command::checked_python(Path::new(&path))?;
+            return Ok((
+                chosen
+                    .canonicalize()
+                    .map_err(|e| format!("{}: {e}", chosen.display()))?,
+                false,
+            ));
         }
 
         for dir in FIXED_PATH_DIRS {
             let candidate = Path::new(dir).join(argv0);
-            if std::fs::symlink_metadata(&candidate).is_ok() {
-                if let Ok(canonical) = std::fs::canonicalize(&candidate) {
-                    if let Ok(canon_meta) = std::fs::symlink_metadata(&canonical) {
-                        let single_or_root_shim = canon_meta.nlink() == 1
-                            || (canon_meta.uid() == 0
-                                && (is_component_aware_under(&canonical, Path::new("/usr/bin"))
-                                    || is_component_aware_under(&canonical, Path::new("/bin"))
-                                    || is_component_aware_under(&canonical, Path::new("/sbin"))));
-                        if canon_meta.file_type().is_file() && single_or_root_shim {
-                            #[cfg(unix)]
-                            let is_exec = (canon_meta.mode() & 0o111) != 0;
-                            #[cfg(not(unix))]
-                            let is_exec = true;
+            if std::fs::symlink_metadata(&candidate).is_ok()
+                && let Ok(canonical) = std::fs::canonicalize(&candidate)
+                && let Ok(canon_meta) = std::fs::symlink_metadata(&canonical)
+            {
+                let single_or_root_shim = canon_meta.nlink() == 1
+                    || (canon_meta.uid() == 0
+                        && (is_component_aware_under(&canonical, Path::new("/usr/bin"))
+                            || is_component_aware_under(&canonical, Path::new("/bin"))
+                            || is_component_aware_under(&canonical, Path::new("/sbin"))));
+                if canon_meta.file_type().is_file() && single_or_root_shim {
+                    #[cfg(unix)]
+                    let is_exec = (canon_meta.mode() & 0o111) != 0;
+                    #[cfg(not(unix))]
+                    let is_exec = true;
 
-                            if is_exec {
-                                let in_trusted = TRUSTED_BIN_PREFIXES.iter().any(|prefix| {
-                                    let prefix_path = Path::new(prefix);
-                                    is_component_aware_under(&canonical, prefix_path)
-                                });
+                    if is_exec {
+                        let in_trusted = TRUSTED_BIN_PREFIXES.iter().any(|prefix| {
+                            let prefix_path = Path::new(prefix);
+                            is_component_aware_under(&canonical, prefix_path)
+                        });
 
-                                if in_trusted {
-                                    let is_rust =
-                                        argv0 == "cargo" || argv0 == "rustc" || argv0 == "rustdoc";
-                                    return Ok((canonical, is_rust));
-                                }
-                            }
+                        if in_trusted {
+                            let is_rust =
+                                argv0 == "cargo" || argv0 == "rustc" || argv0 == "rustdoc";
+                            return Ok((canonical, is_rust));
                         }
                     }
                 }
@@ -369,20 +368,22 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
 
         let mut cur = paths.scratch.as_path();
         while let Some(parent) = cur.parent() {
-            if let Ok(meta) = std::fs::symlink_metadata(parent) {
-                if meta.dev() == workspace_root.dev && meta.ino() == workspace_root.inode {
-                    return Err(INVALID_PATH.to_string());
-                }
+            if let Ok(meta) = std::fs::symlink_metadata(parent)
+                && meta.dev() == workspace_root.dev
+                && meta.ino() == workspace_root.inode
+            {
+                return Err(INVALID_PATH.to_string());
             }
             cur = parent;
         }
 
         let mut cur = paths.workspace.as_path();
         while let Some(parent) = cur.parent() {
-            if let Ok(meta) = std::fs::symlink_metadata(parent) {
-                if meta.dev() == scratch_root.dev && meta.ino() == scratch_root.inode {
-                    return Err(INVALID_PATH.to_string());
-                }
+            if let Ok(meta) = std::fs::symlink_metadata(parent)
+                && meta.dev() == scratch_root.dev
+                && meta.ino() == scratch_root.inode
+            {
+                return Err(INVALID_PATH.to_string());
             }
             cur = parent;
         }
@@ -402,11 +403,12 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
             let mut found = false;
             let mut cur = cwd_path.as_path();
             while let Some(parent) = cur.parent() {
-                if let Ok(meta) = std::fs::symlink_metadata(parent) {
-                    if meta.dev() == workspace_root.dev && meta.ino() == workspace_root.inode {
-                        found = true;
-                        break;
-                    }
+                if let Ok(meta) = std::fs::symlink_metadata(parent)
+                    && meta.dev() == workspace_root.dev
+                    && meta.ino() == workspace_root.inode
+                {
+                    found = true;
+                    break;
                 }
                 cur = parent;
             }
@@ -517,28 +519,25 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
         } else {
             resolve_executable(&row.argv[0], rust_toolchain.as_ref())?
         };
-        if row.argv[0] == "python3" && !crate::command::uses_macos_sandbox() {
-            if let Some(py_root) = executable.parent().and_then(|p| p.parent()) {
-                let in_trusted = TRUSTED_READ_DIRS
-                    .iter()
-                    .any(|p| is_component_aware_under(py_root, Path::new(p)));
-                if !in_trusted {
-                    if let Ok(py_str) = validate_raw_path_string(py_root) {
-                        extra_read_dirs.push(py_str.to_string());
-                    }
-                }
+        if row.argv[0] == "python3"
+            && !crate::command::uses_macos_sandbox()
+            && let Some(py_root) = executable.parent().and_then(|p| p.parent())
+        {
+            let in_trusted = TRUSTED_READ_DIRS
+                .iter()
+                .any(|p| is_component_aware_under(py_root, Path::new(p)));
+            if !in_trusted && let Ok(py_str) = validate_raw_path_string(py_root) {
+                extra_read_dirs.push(py_str.to_string());
             }
         }
 
         let mut path_val = FIXED_PATH_STR.to_string();
-        if row.argv[0] == "python3" {
-            if let Some(py_bin) = executable.parent() {
-                if let Some(py_bin_str) = py_bin.to_str() {
-                    if !FIXED_PATH_DIRS.contains(&py_bin_str) {
-                        path_val = format!("{}:{}", py_bin_str, FIXED_PATH_STR);
-                    }
-                }
-            }
+        if row.argv[0] == "python3"
+            && let Some(py_bin) = executable.parent()
+            && let Some(py_bin_str) = py_bin.to_str()
+            && !FIXED_PATH_DIRS.contains(&py_bin_str)
+        {
+            path_val = format!("{}:{}", py_bin_str, FIXED_PATH_STR);
         }
         let mut env: Vec<(String, String)> = Vec::new();
         env.push(("PATH".to_string(), path_val));
@@ -595,19 +594,18 @@ pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
             json_quote(sc_str)
         ));
 
-        if is_rust {
-            if let Some(tc) = &rust_toolchain {
-                if let Some(s) = tc.root.to_str() {
-                    profile.push_str(&format!("(allow file-read* (subpath {}))\n", json_quote(s)));
-                }
-            }
+        if is_rust
+            && let Some(tc) = &rust_toolchain
+            && let Some(s) = tc.root.to_str()
+        {
+            profile.push_str(&format!("(allow file-read* (subpath {}))\n", json_quote(s)));
         }
 
         // Pinned runtime_roots for toolchain
-        if let Some(tc) = rust_toolchain {
-            if is_rust || toolchain_dir_granted {
-                runtime_roots.push(tc.root_handle);
-            }
+        if let Some(tc) = rust_toolchain
+            && (is_rust || toolchain_dir_granted)
+        {
+            runtime_roots.push(tc.root_handle);
         }
 
         for d in &extra_read_dirs {

@@ -261,10 +261,10 @@ pub fn remove(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
         .map_err(|err| err.to_string())?
         .join("policies");
     let file = format!("{hash}.json");
-    if let Some(path) = opts.one("policy") {
-        if Path::new(path) != folder.join(&file) {
-            return Err("Policy is outside this installation or its name does not match".into());
-        }
+    if let Some(path) = opts.one("policy")
+        && Path::new(path) != folder.join(&file)
+    {
+        return Err("Policy is outside this installation or its name does not match".into());
     }
     // Only remove the content-addressed operator policy; retained runs belong
     // to the operator and revocation does not cancel an already running job.

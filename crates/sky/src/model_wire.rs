@@ -305,10 +305,10 @@ fn contract_copies(messages: &J) -> Vec<(String, String, String)> {
         }
     }
     for (path, text) in sources {
-        if let Ok(view) = crate::tool_text::read_view(text.as_bytes(), None, None) {
-            if !view.truncated {
-                copies.push((path, crate::sha256::hex(text.as_bytes()), view.text));
-            }
+        if let Ok(view) = crate::tool_text::read_view(text.as_bytes(), None, None)
+            && !view.truncated
+        {
+            copies.push((path, crate::sha256::hex(text.as_bytes()), view.text));
         }
     }
     copies
@@ -345,8 +345,8 @@ pub(crate) fn render_in_place(view: &mut J) {
                             .get("function")
                             .and_then(|f| f.get("name"))
                             .and_then(J::as_str);
-                        if let (Some(id), Some(name)) = (call.get("id").and_then(J::as_str), name) {
-                            if matches!(
+                        if let (Some(id), Some(name)) = (call.get("id").and_then(J::as_str), name)
+                            && matches!(
                                 name,
                                 "code_read"
                                     | "code_change"
@@ -356,9 +356,9 @@ pub(crate) fn render_in_place(view: &mut J) {
                                     | "code_verify"
                                     | "code_task"
                                     | "code_compute"
-                            ) {
-                                calls.push((id.to_string(), name.to_string()));
-                            }
+                            )
+                        {
+                            calls.push((id.to_string(), name.to_string()));
                         }
                     }
                 }
@@ -456,10 +456,10 @@ pub(crate) fn render_in_place(view: &mut J) {
                 {
                     continue;
                 }
-                if let J::Object(fields) = message {
-                    if let Some((_, value)) = fields.iter_mut().find(|(key, _)| key == "content") {
-                        *value = literal;
-                    }
+                if let J::Object(fields) = message
+                    && let Some((_, value)) = fields.iter_mut().find(|(key, _)| key == "content")
+                {
+                    *value = literal;
                 }
             }
             _ => calls.clear(),
@@ -673,14 +673,14 @@ mod tests {
         );
         assert_eq!(render(&failed), failed);
         let mut unrelated = messages("code_read", receipt("literal"));
-        if let J::Array(items) = &mut unrelated {
-            if let J::Object(fields) = &mut items[2] {
-                fields
-                    .iter_mut()
-                    .find(|(k, _)| k == "tool_call_id")
-                    .unwrap()
-                    .1 = J::String("foreign".into());
-            }
+        if let J::Array(items) = &mut unrelated
+            && let J::Object(fields) = &mut items[2]
+        {
+            fields
+                .iter_mut()
+                .find(|(k, _)| k == "tool_call_id")
+                .unwrap()
+                .1 = J::String("foreign".into());
         }
         assert_eq!(render(&unrelated), unrelated);
     }

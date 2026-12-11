@@ -19,8 +19,8 @@ fn is_exact_36_lowercase_hex(tag: &str) -> bool {
     let mut idx = 0;
     while idx < 36 {
         let b = bytes[idx];
-        let is_digit = b >= b'0' && b <= b'9';
-        let is_lower_hex = b >= b'a' && b <= b'f';
+        let is_digit = b.is_ascii_digit();
+        let is_lower_hex = (b'a'..=b'f').contains(&b);
         if !is_digit && !is_lower_hex {
             return false;
         }
@@ -263,7 +263,7 @@ pub fn validate_stored_constraints(
     check_str_eq(ssh.get("RemoteUsername"), "core")?;
     match ssh.get("Port") {
         Some(val) => match val.as_u64() {
-            Some(port) if port >= 1 && port <= 65535 => {}
+            Some(port) if (1..=65535).contains(&port) => {}
             _ => return Err(INVALID_CONFIG),
         },
         None => return Err(INVALID_CONFIG),
@@ -319,12 +319,9 @@ pub fn read_stored_constraints(
     let stage_len = expected.host_stage.len();
     let tag_len = expected.share_tag.len();
 
-    if home_len < 1
-        || home_len > 4096
-        || stage_len < 1
-        || stage_len > 4096
-        || tag_len < 1
-        || tag_len > 36
+    if !(1..=4096).contains(&home_len)
+        || !(1..=4096).contains(&stage_len)
+        || !(1..=36).contains(&tag_len)
     {
         return Err(CONFIG_BOUNDS);
     }

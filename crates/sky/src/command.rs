@@ -274,7 +274,7 @@ mod truncate_unicode_lossy_tests {
 
     #[test]
     fn deterministic_byte_matrix_matches_legacy() {
-        let mut seed = 0x1234_5678_9abc_defu64;
+        let mut seed = 0x0123_4567_89ab_cdef_u64;
         let mut next_byte = || {
             seed ^= seed << 13;
             seed ^= seed >> 7;

@@ -384,7 +384,7 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
         // token directories and data files retain the previous rejection policy.
         let is_lexical_source = is_terminal
             && seg.is_ascii()
-            && seg_lower.rsplit_once('.').map_or(false, |(stem, ext)| {
+            && seg_lower.rsplit_once('.').is_some_and(|(stem, ext)| {
                 (matches!(stem, "tokenize" | "tokenizer" | "tokenization")
                     || matches!(
                         stem.strip_prefix('_').unwrap_or(stem),
@@ -409,7 +409,7 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
         let is_component_password_source = !is_write
             && is_terminal
             && seg.is_ascii()
-            && seg.rsplit_once('.').map_or(false, |(stem, ext)| {
+            && seg.rsplit_once('.').is_some_and(|(stem, ext)| {
                 matches!(ext, "tsx" | "jsx")
                     && stem
                         .as_bytes()
@@ -426,7 +426,7 @@ fn validate_path(p: &str, is_write: bool, _is_private_directory: bool) -> Result
 
         let has_config = seg_lower.contains("config");
         let is_allowed_config = if has_config && is_terminal && seg.is_ascii() {
-            (!is_write && seg == ".editorconfig") || seg.rsplit('.').next().map_or(false, |ext| {
+            (!is_write && seg == ".editorconfig") || seg.rsplit('.').next().is_some_and(|ext| {
                 SOURCE_EXTS.iter().any(|&e| ext.eq_ignore_ascii_case(e)) || matches!(seg, "tsconfig.json" | "jsconfig.json")
                     // Read-only specifications follow the existing JSON input
                     // exception. This does not admit credential keywords,
@@ -781,13 +781,11 @@ pub fn validate_filesystem(project_dir: &Path, contract: &Contract) -> Result<()
                             path_str, seg
                         ));
                     }
-                    if i < segments.len() - 1 {
-                        if !meta.file_type().is_dir() {
-                            return Err(format!(
-                                "path '{}' component '{}' is not a directory",
-                                path_str, seg
-                            ));
-                        }
+                    if i < segments.len() - 1 && !meta.file_type().is_dir() {
+                        return Err(format!(
+                            "path '{}' component '{}' is not a directory",
+                            path_str, seg
+                        ));
                     }
                 }
                 Err(_) => {
@@ -1271,7 +1269,7 @@ mod tests {
         assert!(read_control_file(&big).is_err());
 
         let bad_utf8 = dir.join("bad.json");
-        fs::write(&bad_utf8, &[0xff, 0xfe, 0xfd]).unwrap();
+        fs::write(&bad_utf8, [0xff, 0xfe, 0xfd]).unwrap();
         assert!(read_control_file(&bad_utf8).is_err());
 
         assert!(read_control_file(&dir).is_err());

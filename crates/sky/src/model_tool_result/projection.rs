@@ -21,10 +21,11 @@ pub(super) fn trusted_error_hint(
     message: Option<&str>,
 ) -> Option<String> {
     #[cfg(feature = "study-atomic-edits")]
-    if call.name == "code_change" && code == "PATCH_NOT_UNIQUE" {
-        if let Some(hint) = crate::atomic_edits::trusted_failure_message(&call.arguments, message) {
-            return Some(hint);
-        }
+    if call.name == "code_change"
+        && code == "PATCH_NOT_UNIQUE"
+        && let Some(hint) = crate::atomic_edits::trusted_failure_message(&call.arguments, message)
+    {
+        return Some(hint);
     }
     if call.name == "code_change"
         && code == "INVALID_ARGUMENTS"
@@ -77,10 +78,10 @@ pub fn project(
     max_bytes: usize,
 ) -> Result<JsonValue, &'static str> {
     validate(call, result, public_checks, max_bytes)?;
-    if let Some(kind) = rv_ui_kind(&call.name) {
-        if crate::ui_guard::validate_tool_result(&call.id, kind, result).is_ok() {
-            return Ok(result.clone());
-        }
+    if let Some(kind) = rv_ui_kind(&call.name)
+        && crate::ui_guard::validate_tool_result(&call.id, kind, result).is_ok()
+    {
+        return Ok(result.clone());
     }
     let fields = pp_obj_fields(result)?;
     let ok_val = pr_field(fields, "ok")?;

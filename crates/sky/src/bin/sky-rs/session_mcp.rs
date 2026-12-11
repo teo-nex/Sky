@@ -355,10 +355,10 @@ fn home_dir() -> Option<PathBuf> {
                 Some(PathBuf::from(drive).join(path))
             });
     }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        if home.is_absolute() {
-            return Some(home);
-        }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        && home.is_absolute()
+    {
+        return Some(home);
     }
     #[cfg(unix)]
     {
@@ -659,17 +659,17 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
             }
         };
         let Some(id) = request.id else {
-            if request.method == "notifications/cancelled" {
-                if let Some(rpc_id) = request.params.get("requestId") {
-                    for replay in &replays {
-                        if &replay.rpc_id == rpc_id {
-                            *replay.cancelled.lock().unwrap_or_else(|e| e.into_inner()) = true;
-                        }
+            if request.method == "notifications/cancelled"
+                && let Some(rpc_id) = request.params.get("requestId")
+            {
+                for replay in &replays {
+                    if &replay.rpc_id == rpc_id {
+                        *replay.cancelled.lock().unwrap_or_else(|e| e.into_inner()) = true;
                     }
-                    for ((_, request_id), job) in &jobs {
-                        if &job.rpc_id == rpc_id {
-                            job.cancel(request_id);
-                        }
+                }
+                for ((_, request_id), job) in &jobs {
+                    if &job.rpc_id == rpc_id {
+                        job.cancel(request_id);
                     }
                 }
             }

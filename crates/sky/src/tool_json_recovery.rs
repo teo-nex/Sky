@@ -368,22 +368,19 @@ impl RejectedTurn {
                 ("tool_call_id".into(), J::String(id)),
                 ("content".into(), J::String(json::stringify(&result))),
             ]));
-            if let J::Object(call_fields) = call {
-                if let Some((_, J::Object(function))) =
+            if let J::Object(call_fields) = call
+                && let Some((_, J::Object(function))) =
                     call_fields.iter_mut().find(|(key, _)| key == "function")
-                {
-                    if let Some((_, J::String(name))) =
-                        function.iter_mut().find(|(key, _)| key == "name")
-                    {
-                        *name = match name.as_str() {
-                            "read" => "code_read",
-                            "edit" => "code_change",
-                            "write" => "code_write",
-                            other => other,
-                        }
-                        .to_string();
-                    }
+                && let Some((_, J::String(name))) =
+                    function.iter_mut().find(|(key, _)| key == "name")
+            {
+                *name = match name.as_str() {
+                    "read" => "code_read",
+                    "edit" => "code_change",
+                    "write" => "code_write",
+                    other => other,
                 }
+                .to_string();
             }
         }
         let mut exchange = vec![assistant];

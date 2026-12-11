@@ -384,13 +384,13 @@ impl Prepared {
                 return Err(format!("rule file '{}' text mismatch", rule.source));
             }
 
-            if let Some(existing) = to_copy.get(&rule.source) {
-                if *existing != &snap {
-                    return Err(format!(
-                        "conflicting snapshots between inputs/writes and rule for '{}'",
-                        rule.source
-                    ));
-                }
+            if let Some(existing) = to_copy.get(&rule.source)
+                && *existing != &snap
+            {
+                return Err(format!(
+                    "conflicting snapshots between inputs/writes and rule for '{}'",
+                    rule.source
+                ));
             }
 
             if let Some(existing) = rules_map.get(&rule.source) {

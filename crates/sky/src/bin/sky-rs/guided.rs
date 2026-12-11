@@ -1028,15 +1028,15 @@ fn terminal_result(reply: &JsonValue) -> Result<JsonValue, String> {
     // Current standalone servers already return the Python-shaped terminal
     // summary. Strip only the Rust compatibility copy under `final`; the
     // fallback below remains for older servers that returned just that copy.
-    if reply.get("state").and_then(JsonValue::as_str).is_some() {
-        if let Some(rows) = reply.as_object() {
-            return Ok(JsonValue::Object(
-                rows.iter()
-                    .filter(|(key, _)| key.as_str() != "final")
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
-            ));
-        }
+    if reply.get("state").and_then(JsonValue::as_str).is_some()
+        && let Some(rows) = reply.as_object()
+    {
+        return Ok(JsonValue::Object(
+            rows.iter()
+                .filter(|(key, _)| key.as_str() != "final")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        ));
     }
     let final_record = reply
         .get("final")

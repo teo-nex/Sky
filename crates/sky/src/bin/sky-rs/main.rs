@@ -1050,6 +1050,10 @@ fn real_main() -> i32 {
     }
 }
 
+fn main() {
+    std::process::exit(real_main());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1138,8 +1142,4 @@ mod tests {
             real.canonicalize().unwrap()
         );
     }
-}
-
-fn main() {
-    std::process::exit(real_main());
 }

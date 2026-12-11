@@ -61,35 +61,29 @@ pub(super) fn constrain_code_run_command_ids(
                     .any(|(k, v)| k == "function" && matches!(v, JsonValue::Object(f) if f.iter().any(|(fk, fv)| fk == "name" && fv.as_str() == Some("code_run"))));
                 if is_code_run {
                     for (k, v) in tool_obj.iter_mut() {
-                        if k == "function" {
-                            if let JsonValue::Object(func_obj) = v {
-                                for (fk, fv) in func_obj.iter_mut() {
-                                    if fk == "parameters" {
-                                        if let JsonValue::Object(param_obj) = fv {
-                                            for (pk, pv) in param_obj.iter_mut() {
-                                                if pk == "properties" {
-                                                    if let JsonValue::Object(prop_obj) = pv {
-                                                        for (idk, idv) in prop_obj.iter_mut() {
-                                                            if idk == "id" {
-                                                                if let JsonValue::Object(id_props) =
-                                                                    idv
-                                                                {
-                                                                    let enum_vals = command_ids
-                                                                        .iter()
-                                                                        .map(|id| {
-                                                                            JsonValue::String(
-                                                                                id.clone(),
-                                                                            )
-                                                                        })
-                                                                        .collect();
-                                                                    id_props.push((
-                                                                        "enum".to_string(),
-                                                                        JsonValue::Array(enum_vals),
-                                                                    ));
-                                                                }
-                                                            }
-                                                        }
-                                                    }
+                        if k == "function"
+                            && let JsonValue::Object(func_obj) = v
+                        {
+                            for (fk, fv) in func_obj.iter_mut() {
+                                if fk == "parameters"
+                                    && let JsonValue::Object(param_obj) = fv
+                                {
+                                    for (pk, pv) in param_obj.iter_mut() {
+                                        if pk == "properties"
+                                            && let JsonValue::Object(prop_obj) = pv
+                                        {
+                                            for (idk, idv) in prop_obj.iter_mut() {
+                                                if idk == "id"
+                                                    && let JsonValue::Object(id_props) = idv
+                                                {
+                                                    let enum_vals = command_ids
+                                                        .iter()
+                                                        .map(|id| JsonValue::String(id.clone()))
+                                                        .collect();
+                                                    id_props.push((
+                                                        "enum".to_string(),
+                                                        JsonValue::Array(enum_vals),
+                                                    ));
                                                 }
                                             }
                                         }
@@ -268,17 +262,14 @@ pub fn tool_schema() -> JsonValue {
     #[cfg(feature = "study-post-write-receipt")]
     if let JsonValue::Array(items) = &mut schema {
         for item in items {
-            if let JsonValue::Object(fields) = item {
-                if let Some((_, JsonValue::Object(function))) =
+            if let JsonValue::Object(fields) = item
+                && let Some((_, JsonValue::Object(function))) =
                     fields.iter_mut().find(|(key, _)| key == "function")
-                {
-                    if let Some((_, JsonValue::String(description))) =
-                        function.iter_mut().find(|(key, _)| key == "description")
-                    {
-                        *description = description.replace("replace/delete require a fresh code_read", "replace/delete require a fresh code_read or your own current write_verified receipt")
+                && let Some((_, JsonValue::String(description))) =
+                    function.iter_mut().find(|(key, _)| key == "description")
+            {
+                *description = description.replace("replace/delete require a fresh code_read", "replace/delete require a fresh code_read or your own current write_verified receipt")
                             .replace("reread after writing.", "your own current write_verified receipt covers further edits until an external change.");
-                    }
-                }
             }
         }
     }

@@ -318,10 +318,10 @@ impl State {
                 if snapshot.as_ref().map(|s| &s.sha256) != expected.as_ref() {
                     return Err(format!("path '{path}' changed during search"));
                 }
-                if let Some(snapshot) = snapshot {
-                    if stop(path, &snapshot.bytes) {
-                        break;
-                    }
+                if let Some(snapshot) = snapshot
+                    && stop(path, &snapshot.bytes)
+                {
+                    break;
                 }
             }
             self.internal_refresh()?;

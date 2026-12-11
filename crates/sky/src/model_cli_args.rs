@@ -87,7 +87,7 @@ pub struct NativeOptions<'a> {
 }
 
 pub fn parse_native<'a>(args: &'a [String]) -> Result<NativeOptions<'a>, &'static str> {
-    if args.len() < 13 || args.len() > 17 || args.len() % 2 == 0 || args[0] != "model" {
+    if args.len() < 13 || args.len() > 17 || args.len().is_multiple_of(2) || args[0] != "model" {
         return Err("INVALID_ARGUMENT");
     }
 

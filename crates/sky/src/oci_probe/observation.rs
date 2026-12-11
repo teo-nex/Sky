@@ -156,7 +156,7 @@ impl<'root> NativeManagedCommand<'root> {
     ) -> Result<NativeCommandObservation, &'static str> {
         let subsec = total_budget.subsec_nanos();
         let total_secs = total_budget.as_secs();
-        if subsec != 0 || total_secs < 1 || total_secs > 10 {
+        if subsec != 0 || !(1..=10).contains(&total_secs) {
             return Err(NATIVE_ATTACH_BOUNDS);
         }
 
@@ -239,7 +239,7 @@ fn is_valid_hex_nonce(nonce: &str) -> bool {
         return false;
     }
     for b in nonce.bytes() {
-        if !((b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f')) {
+        if !(b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
             return false;
         }
     }
@@ -253,7 +253,7 @@ impl<'root> NativeCommandSupervisor<'root> {
     ) -> Result<NativeSupervisorObservation, &'static str> {
         let subsec = total_budget.subsec_nanos();
         let total_secs = total_budget.as_secs();
-        if subsec != 0 || total_secs < 1 || total_secs > 10 {
+        if subsec != 0 || !(1..=10).contains(&total_secs) {
             return Err(NATIVE_ATTACH_BOUNDS);
         }
 
@@ -393,7 +393,7 @@ fn validate_error_str(err: Option<&str>) -> Result<(), &'static str> {
 }
 
 fn is_lowercase_hex_char(c: u8) -> bool {
-    (c >= b'0' && c <= b'9') || (c >= b'a' && c <= b'f')
+    c.is_ascii_digit() || (b'a'..=b'f').contains(&c)
 }
 
 fn validate_hex32(s: &str) -> Result<(), &'static str> {
@@ -437,10 +437,8 @@ pub(super) fn validate_observation_report(
             if !entry.deferred && entry.error.is_none() {
                 return Err(INVALID_NATIVE_SCOPE);
             }
-            if entry.deferred {
-                if entry.error != Some(CHILD_SETTLEMENT_PENDING) {
-                    return Err(INVALID_NATIVE_SCOPE);
-                }
+            if entry.deferred && entry.error != Some(CHILD_SETTLEMENT_PENDING) {
+                return Err(INVALID_NATIVE_SCOPE);
             }
         }
 
@@ -453,10 +451,8 @@ pub(super) fn validate_observation_report(
 
                 validate_error_str(err_opt)?;
 
-                if slot_opt.is_some() {
-                    if is_deferred || err_opt.is_some() {
-                        return Err(INVALID_NATIVE_SCOPE);
-                    }
+                if slot_opt.is_some() && (is_deferred || err_opt.is_some()) {
+                    return Err(INVALID_NATIVE_SCOPE);
                 }
                 if is_deferred && err_opt.is_some() {
                     return Err(INVALID_NATIVE_SCOPE);

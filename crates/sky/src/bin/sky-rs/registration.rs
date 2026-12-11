@@ -504,22 +504,22 @@ pub fn detach(base: &Path) -> Result<(), String> {
     } else if base.join("config.json").is_file() {
         // Older versions wrote no receipt. Recognize their exact session
         // registration in the active profile and leave foreign entries alone.
-        if let Ok(path) = profile_path() {
-            if let Some((bytes, _)) = util::read_operator_file(&path, MAX_CONFIG_BYTES)? {
-                // Without a receipt there is no ownership claim on an
-                // unrelated, malformed or non-TOML profile.
-                let saved = std::str::from_utf8(&bytes)
-                    .ok()
-                    .and_then(|text| parse(text).ok());
-                let saved_command = saved
-                    .as_ref()
-                    .and_then(|doc| sky_entry(doc).ok().flatten())
-                    .and_then(|item| item.get("command"))
-                    .and_then(Item::as_str);
-                let exe = base.join(install::executable());
-                if saved_command.is_some() && saved_command == exe.to_str() {
-                    detach_profile(&path, &block(&entry(base)?)?, false)?;
-                }
+        if let Ok(path) = profile_path()
+            && let Some((bytes, _)) = util::read_operator_file(&path, MAX_CONFIG_BYTES)?
+        {
+            // Without a receipt there is no ownership claim on an
+            // unrelated, malformed or non-TOML profile.
+            let saved = std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|text| parse(text).ok());
+            let saved_command = saved
+                .as_ref()
+                .and_then(|doc| sky_entry(doc).ok().flatten())
+                .and_then(|item| item.get("command"))
+                .and_then(Item::as_str);
+            let exe = base.join(install::executable());
+            if saved_command.is_some() && saved_command == exe.to_str() {
+                detach_profile(&path, &block(&entry(base)?)?, false)?;
             }
         }
     }

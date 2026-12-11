@@ -41,7 +41,7 @@ fn neutral_alias(key: &str) -> Option<&'static str> {
 }
 
 fn lower(b: u8) -> u8 {
-    if b >= b'A' && b <= b'Z' { b + 32 } else { b }
+    if b.is_ascii_uppercase() { b + 32 } else { b }
 }
 
 fn eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
@@ -321,27 +321,27 @@ fn redact_jwt(s: &str) -> String {
                 let mut ey_pos = r1s;
                 let mut match_start = None;
                 while ey_pos + 1 < r1e {
-                    if lower(bytes[ey_pos]) == b'e' && lower(bytes[ey_pos + 1]) == b'y' {
-                        if r1e - (ey_pos + 2) >= 10 {
-                            match_start = Some(ey_pos);
-                            break;
-                        }
+                    if lower(bytes[ey_pos]) == b'e'
+                        && lower(bytes[ey_pos + 1]) == b'y'
+                        && r1e - (ey_pos + 2) >= 10
+                    {
+                        match_start = Some(ey_pos);
+                        break;
                     }
                     ey_pos += 1;
                 }
-                if let Some(match_start) = match_start {
-                    if r2s + 2 <= r2e
-                        && lower(bytes[r2s]) == b'e'
-                        && lower(bytes[r2s + 1]) == b'y'
-                        && r2e - (r2s + 2) >= 10
-                        && r3e - r3s >= 10
-                    {
-                        out.push_str(&s[copied..match_start]);
-                        out.push_str("[redacted-jwt]");
-                        copied = r3e;
-                        run_count = 0;
-                        continue;
-                    }
+                if let Some(match_start) = match_start
+                    && r2s + 2 <= r2e
+                    && lower(bytes[r2s]) == b'e'
+                    && lower(bytes[r2s + 1]) == b'y'
+                    && r2e - (r2s + 2) >= 10
+                    && r3e - r3s >= 10
+                {
+                    out.push_str(&s[copied..match_start]);
+                    out.push_str("[redacted-jwt]");
+                    copied = r3e;
+                    run_count = 0;
+                    continue;
                 }
             }
             runs[0] = runs[1];

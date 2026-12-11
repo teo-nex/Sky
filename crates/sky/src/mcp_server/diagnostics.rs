@@ -19,13 +19,13 @@ pub fn redaction_secrets(key_env: &str) -> Vec<String> {
         if name.is_empty() {
             continue;
         }
-        if let Ok(secret) = std::env::var(name) {
-            if !secret.is_empty() {
-                secrets.push(secret);
-            }
+        if let Ok(secret) = std::env::var(name)
+            && !secret.is_empty()
+        {
+            secrets.push(secret);
         }
     }
-    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(&b)));
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     secrets.dedup();
     secrets
 }

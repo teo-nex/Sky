@@ -186,7 +186,7 @@ impl Session {
             Err(resp) => return resp,
         };
 
-        if let Err(_) = self.state.refresh() {
+        if self.state.refresh().is_err() {
             self.gate.close();
             return error_response(Some(&req.id), INTEGRITY_ERROR);
         }
@@ -204,7 +204,7 @@ impl Session {
             "code_search" => self.dispatch_code_search(&req.id, &req.arguments),
             "code_change" => crate::session_change::dispatch(self, &req.id, &req.arguments),
             "code_write" => crate::session_change::dispatch_write(self, &req.id, &req.arguments),
-            "code_knowledge" => guidance::dispatch(&req.id, &req.arguments),
+            "code_knowledge" => crate::model_guidance::dispatch(&req.id, &req.arguments),
             "code_browser" => {
                 crate::tool_protocol::dispatch_ui_unavailable(&req.id, true, &req.arguments)
             }
@@ -280,10 +280,10 @@ impl Session {
         let mut has_end = false;
 
         for (k, v) in map {
-            if k == "path" {
-                if let Some(s) = v.as_str() {
-                    path_str = Some(s.to_string());
-                }
+            if k == "path"
+                && let Some(s) = v.as_str()
+            {
+                path_str = Some(s.to_string());
             }
         }
 
@@ -487,7 +487,7 @@ impl Session {
                 "query" => match v.as_str() {
                     Some(q) => {
                         let count = q.chars().count();
-                        if count < 1 || count > 4000 {
+                        if !(1..=4000).contains(&count) {
                             return Err(INVALID_ARGUMENTS);
                         }
                         query_val = Some(q.to_string());
@@ -784,9 +784,6 @@ mod tests {
         assert!(text.chars().count() <= MAX_DIFF_SUMMARY_CHARS);
     }
 }
-
-#[path = "model_guidance.rs"]
-pub(crate) mod guidance;
 
 #[cfg(test)]
 mod search_scope_compatibility_tests {

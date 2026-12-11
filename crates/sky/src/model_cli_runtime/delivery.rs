@@ -177,7 +177,7 @@ fn run_native_delivery_inner(
             ).map_err(|_| INVALID_INPUT)?;
 
             let cancel_initial = session_private
-                .create("cancel", &[b'0'], 0o600)
+                .create("cancel", b"0", 0o600)
                 .map_err(|_| INVALID_INPUT)?;
 
             let pinned_dev = cancel_initial.dev;

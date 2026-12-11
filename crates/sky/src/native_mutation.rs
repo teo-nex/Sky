@@ -543,10 +543,10 @@ impl Root {
         expected_metadata: Option<&SourceMetadata>,
     ) -> Result<ReplacePrepared, String> {
         validate_replace_arguments(path, expected_sha256, bytes)?;
-        if let Some(mode) = expected_mode {
-            if mode > 0o777 {
-                return Err(format!("expected mode {:o} exceeds octal 0777", mode));
-            }
+        if let Some(mode) = expected_mode
+            && mode > 0o777
+        {
+            return Err(format!("expected mode {:o} exceeds octal 0777", mode));
         }
 
         self.verify_visible_root()?;
@@ -561,19 +561,19 @@ impl Root {
                 expected_sha256, current_snap.sha256
             ));
         }
-        if let Some(mode) = expected_mode {
-            if current_snap.mode != mode {
-                return Err(format!(
-                    "expected mode mismatch for '{}': expected {:o}, got {:o}",
-                    path, mode, current_snap.mode
-                ));
-            }
+        if let Some(mode) = expected_mode
+            && current_snap.mode != mode
+        {
+            return Err(format!(
+                "expected mode mismatch for '{}': expected {:o}, got {:o}",
+                path, mode, current_snap.mode
+            ));
         }
 
-        if let Some(expected) = expected_snapshot {
-            if &current_snap != expected {
-                return Err("SOURCE_IDENTITY_CHANGED".to_string());
-            }
+        if let Some(expected) = expected_snapshot
+            && &current_snap != expected
+        {
+            return Err("SOURCE_IDENTITY_CHANGED".to_string());
         }
 
         let segments: Vec<&str> = path.split('/').collect();
@@ -1135,10 +1135,10 @@ impl Root {
         expected_mode: Option<u32>,
     ) -> Result<RemovePrepared, String> {
         validate_replace_arguments(path, expected_sha256, &[])?;
-        if let Some(mode) = expected_mode {
-            if mode > 0o777 {
-                return Err(format!("expected mode {:o} exceeds octal 0777", mode));
-            }
+        if let Some(mode) = expected_mode
+            && mode > 0o777
+        {
+            return Err(format!("expected mode {:o} exceeds octal 0777", mode));
         }
 
         self.verify_visible_root()?;
@@ -1153,19 +1153,19 @@ impl Root {
                 expected_sha256, current_snap.sha256
             ));
         }
-        if let Some(mode) = expected_mode {
-            if current_snap.mode != mode {
-                return Err(format!(
-                    "expected mode mismatch for '{}': expected {:o}, got {:o}",
-                    path, mode, current_snap.mode
-                ));
-            }
+        if let Some(mode) = expected_mode
+            && current_snap.mode != mode
+        {
+            return Err(format!(
+                "expected mode mismatch for '{}': expected {:o}, got {:o}",
+                path, mode, current_snap.mode
+            ));
         }
 
-        if let Some(expected) = expected_snapshot {
-            if &current_snap != expected {
-                return Err("SOURCE_IDENTITY_CHANGED".to_string());
-            }
+        if let Some(expected) = expected_snapshot
+            && &current_snap != expected
+        {
+            return Err("SOURCE_IDENTITY_CHANGED".to_string());
         }
 
         let segments: Vec<&str> = path.split('/').collect();
@@ -1307,10 +1307,10 @@ impl Root {
                 return Err("final backup identity conflict immediately before unlink".to_string());
             }
 
-            if let Some(expected) = expected_metadata {
-                if crate::source_metadata::SourceMetadata::read(&final_backup_file)? != *expected {
-                    return Err("Source metadata changed during deletion".into());
-                }
+            if let Some(expected) = expected_metadata
+                && crate::source_metadata::SourceMetadata::read(&final_backup_file)? != *expected
+            {
+                return Err("Source metadata changed during deletion".into());
             }
             let unlink_res = unsafe { unlinkat(parent_file.as_raw_fd(), c_capture.as_ptr(), 0) };
             if unlink_res != 0 {

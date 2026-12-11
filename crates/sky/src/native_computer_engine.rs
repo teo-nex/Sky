@@ -991,68 +991,6 @@ fn role_str_for_candidate(c: &Candidate) -> &'static str {
     }
 }
 
-#[cfg(test)]
-mod abstain_payload_regression {
-    use super::*;
-    #[test]
-    fn abstain_choice_payload_keeps_every_real_reference_and_role() {
-        let candidates: Vec<_> = (0..64)
-            .map(|n| Candidate {
-                reference: format!("ax1_{n}"),
-                node_id: n,
-                label: format!("Visible field {n}"),
-                role: ComputerRole::TextField,
-                value_sha256: None,
-            })
-            .collect();
-        let (state, questions, offered) = build_jev_payload("Set a named text field.", &candidates);
-        assert_eq!(offered.len(), 64);
-        assert!(
-            !offered
-                .iter()
-                .any(|id| id == crate::jev_client::ABSTAIN_CHOICE)
-        );
-        let state = state.as_object().unwrap();
-        let nodes = state
-            .iter()
-            .find(|(k, _)| k == "candidates")
-            .unwrap()
-            .1
-            .as_array()
-            .unwrap();
-        assert_eq!(nodes.len(), 64);
-        for node in nodes {
-            let object = node.as_object().unwrap();
-            assert!(
-                object
-                    .iter()
-                    .any(|(k, v)| k == "role" && v.as_str() == Some("text_field"))
-            );
-        }
-        let root = questions.as_object().unwrap();
-        let next = root
-            .iter()
-            .find(|(k, _)| k == "next")
-            .unwrap()
-            .1
-            .as_object()
-            .unwrap();
-        let criteria = next
-            .iter()
-            .find(|(k, _)| k == "criteria")
-            .unwrap()
-            .1
-            .as_object()
-            .unwrap();
-        assert_eq!(criteria.len(), 65);
-        assert!(
-            criteria
-                .iter()
-                .any(|(k, v)| k == "abstain" && v.as_str() == Some("Abstain"))
-        );
-    }
-}
-
 // ---------------------------------------------------------------------------
 // LOCAL credential guard.
 //
@@ -1099,7 +1037,7 @@ fn is_js_ws(c: char) -> bool {
         || c == '\u{0020}'
         || c == '\u{00A0}'
         || c == '\u{1680}'
-        || (c >= '\u{2000}' && c <= '\u{200A}')
+        || ('\u{2000}'..='\u{200A}').contains(&c)
         || c == '\u{2028}'
         || c == '\u{2029}'
         || c == '\u{202F}'
@@ -1359,4 +1297,66 @@ fn validate_capture(cap: &ComputerCapture) -> Result<(), UiEngineCode> {
             .ok_or(UiEngineCode::BoundsExceeded)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod abstain_payload_regression {
+    use super::*;
+    #[test]
+    fn abstain_choice_payload_keeps_every_real_reference_and_role() {
+        let candidates: Vec<_> = (0..64)
+            .map(|n| Candidate {
+                reference: format!("ax1_{n}"),
+                node_id: n,
+                label: format!("Visible field {n}"),
+                role: ComputerRole::TextField,
+                value_sha256: None,
+            })
+            .collect();
+        let (state, questions, offered) = build_jev_payload("Set a named text field.", &candidates);
+        assert_eq!(offered.len(), 64);
+        assert!(
+            !offered
+                .iter()
+                .any(|id| id == crate::jev_client::ABSTAIN_CHOICE)
+        );
+        let state = state.as_object().unwrap();
+        let nodes = state
+            .iter()
+            .find(|(k, _)| k == "candidates")
+            .unwrap()
+            .1
+            .as_array()
+            .unwrap();
+        assert_eq!(nodes.len(), 64);
+        for node in nodes {
+            let object = node.as_object().unwrap();
+            assert!(
+                object
+                    .iter()
+                    .any(|(k, v)| k == "role" && v.as_str() == Some("text_field"))
+            );
+        }
+        let root = questions.as_object().unwrap();
+        let next = root
+            .iter()
+            .find(|(k, _)| k == "next")
+            .unwrap()
+            .1
+            .as_object()
+            .unwrap();
+        let criteria = next
+            .iter()
+            .find(|(k, _)| k == "criteria")
+            .unwrap()
+            .1
+            .as_object()
+            .unwrap();
+        assert_eq!(criteria.len(), 65);
+        assert!(
+            criteria
+                .iter()
+                .any(|(k, v)| k == "abstain" && v.as_str() == Some("Abstain"))
+        );
+    }
 }

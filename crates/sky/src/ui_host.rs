@@ -1303,7 +1303,7 @@ fn canonical_browser_url(url: &str) -> bool {
             }
             if let Some(last) = host.rsplit('.').next() {
                 let decimal = !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit());
-                let hex = last.strip_prefix("0x").map_or(false, |tail| {
+                let hex = last.strip_prefix("0x").is_some_and(|tail| {
                     !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_hexdigit())
                 });
                 if decimal || hex {

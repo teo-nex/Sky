@@ -202,12 +202,11 @@ pub fn parse(text: &str) -> Result<Catalog, &'static str> {
                 None => return Err(INVALID_CATALOG),
             };
             for (k, v) in prior_obj {
-                if k == "id" {
-                    if let Some(pid_str) = v.as_str() {
-                        if pid_str == id_str {
-                            return Err(INVALID_CATALOG);
-                        }
-                    }
+                if k == "id"
+                    && let Some(pid_str) = v.as_str()
+                    && pid_str == id_str
+                {
+                    return Err(INVALID_CATALOG);
                 }
             }
         }
@@ -288,15 +287,15 @@ impl Catalog {
         model: Option<&str>,
         reasoning: Option<&str>,
     ) -> Result<crate::model_client::Config, &'static str> {
-        if let Some(m) = model {
-            if m.is_empty() || m.len() > 128 {
-                return Err(INVALID_SELECTION);
-            }
+        if let Some(m) = model
+            && (m.is_empty() || m.len() > 128)
+        {
+            return Err(INVALID_SELECTION);
         }
-        if let Some(r) = reasoning {
-            if !is_valid_effort(r) {
-                return Err(INVALID_SELECTION);
-            }
+        if let Some(r) = reasoning
+            && !is_valid_effort(r)
+        {
+            return Err(INVALID_SELECTION);
         }
 
         let root = match self.data.as_object() {

@@ -155,10 +155,8 @@ fn collect_child_with_max_timeout(
                     if first_cause.is_none() {
                         first_cause = Some(CaptureStatus::Cancelled);
                     }
-                } else if now >= normal_deadline {
-                    if first_cause.is_none() {
-                        first_cause = Some(CaptureStatus::TimedOut);
-                    }
+                } else if now >= normal_deadline && first_cause.is_none() {
+                    first_cause = Some(CaptureStatus::TimedOut);
                 }
             }
 
@@ -439,7 +437,7 @@ where
         let mut idx = 0;
         while idx < 32 {
             let b = nonce_bytes[idx];
-            if !((b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f')) {
+            if !(b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
                 gate_settle_refusal!(child, CaptureStatus::IoError);
             }
             token_buf[idx] = b;

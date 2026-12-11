@@ -291,10 +291,9 @@ impl Policy {
                     .get("text")
                     .and_then(J::as_str)
                     .is_some_and(|s| s.starts_with(crate::model_loop::REPEATED_READ_PREFIX))
+                    && let Some(first) = compressed.remove(path)
                 {
-                    if let Some(first) = compressed.remove(path) {
-                        projected[first] = original[first].clone();
-                    }
+                    projected[first] = original[first].clone();
                 }
                 if let Some(hash) = result.get("sha256").and_then(J::as_str) {
                     current_reads.insert(path.into(), (hash.into(), index));
@@ -305,19 +304,18 @@ impl Policy {
                     && args.get("cursor").is_none()
                     && !protected_documents.iter().any(|p| p == path)
                     && result.get("truncated") == Some(&J::Bool(false))
-                {
-                    if let Some(doc) = self.documents.iter().find(|doc| {
+                    && let Some(doc) = self.documents.iter().find(|doc| {
                         doc.path == path
                             && result.get("sha256").and_then(J::as_str) == Some(doc.sha256.as_str())
-                    }) {
-                        let text = format!(
-                            "[Lossy advisory document excerpt; not literal source. Path: {}. Original SHA-256: {}. Use literal code_read if exact text is required.]\n{}",
-                            doc.path, doc.sha256, doc.compressed
-                        );
-                        if text.len() < raw.len() {
-                            compressed.insert(path.into(), index);
-                            set_content(&mut projected[index], text);
-                        }
+                    })
+                {
+                    let text = format!(
+                        "[Lossy advisory document excerpt; not literal source. Path: {}. Original SHA-256: {}. Use literal code_read if exact text is required.]\n{}",
+                        doc.path, doc.sha256, doc.compressed
+                    );
+                    if text.len() < raw.len() {
+                        compressed.insert(path.into(), index);
+                        set_content(&mut projected[index], text);
                     }
                 }
             }
@@ -384,10 +382,10 @@ impl Policy {
 }
 
 fn set_content(message: &mut J, text: String) {
-    if let J::Object(fields) = message {
-        if let Some((_, value)) = fields.iter_mut().find(|(key, _)| key == "content") {
-            *value = J::String(text);
-        }
+    if let J::Object(fields) = message
+        && let Some((_, value)) = fields.iter_mut().find(|(key, _)| key == "content")
+    {
+        *value = J::String(text);
     }
 }
 
@@ -548,16 +546,15 @@ pub(crate) fn tools(schema: &J, messages: &J) -> J {
                             .and_then(|f| f.get("name"))
                             .and_then(J::as_str)
                             == Some("code_tools")
-                        {
-                            if let (Some(id), Some(args)) = (
+                            && let (Some(id), Some(args)) = (
                                 call.get("id").and_then(J::as_str),
                                 call.get("function")
                                     .and_then(|f| f.get("arguments"))
                                     .and_then(J::as_str)
                                     .and_then(|s| json::parse(s).ok()),
-                            ) {
-                                pending.insert(id.to_string(), args);
-                            }
+                            )
+                        {
+                            pending.insert(id.to_string(), args);
                         }
                     }
                 }
@@ -583,11 +580,10 @@ pub(crate) fn tools(schema: &J, messages: &J) -> J {
                 };
                 if validate_load(&call, &result, 192000).is_ok()
                     && result.get("ok") == Some(&J::Bool(true))
+                    && let Some(names) = result.get("loaded").and_then(J::as_array)
                 {
-                    if let Some(names) = result.get("loaded").and_then(J::as_array) {
-                        for name in names.iter().filter_map(J::as_str) {
-                            active.insert(name.to_string());
-                        }
+                    for name in names.iter().filter_map(J::as_str) {
+                        active.insert(name.to_string());
                     }
                 }
             }
@@ -608,24 +604,21 @@ pub(crate) fn tools(schema: &J, messages: &J) -> J {
     if !available.is_empty() {
         let names = J::Array(available.into_iter().map(J::String).collect());
         let mut discovery = json::parse(r#"{"type":"function","function":{"name":"code_tools","description":"Load optional tool schemas for subsequent turns. code_compute evaluates integer formulas, floating-point SQL without a path, or queries on scoped CSV/TSV.","parameters":{"type":"object","additionalProperties":false,"properties":{"names":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string"}}},"required":["names"]}}}"#).unwrap();
-        if let J::Object(items) = &mut discovery {
-            if let Some((_, J::Object(function))) = items.iter_mut().find(|(k, _)| k == "function")
-            {
-                let (_, params) = function
-                    .iter_mut()
-                    .find(|(k, _)| k == "parameters")
-                    .unwrap();
-                if let J::Object(params) = params {
-                    let (_, props) = params.iter_mut().find(|(k, _)| k == "properties").unwrap();
-                    if let J::Object(props) = props {
-                        if let J::Object(names_props) = &mut props[0].1 {
-                            if let Some((_, J::Object(items))) =
-                                names_props.iter_mut().find(|(k, _)| k == "items")
-                            {
-                                items.push(("enum".into(), names));
-                            }
-                        }
-                    }
+        if let J::Object(items) = &mut discovery
+            && let Some((_, J::Object(function))) = items.iter_mut().find(|(k, _)| k == "function")
+        {
+            let (_, params) = function
+                .iter_mut()
+                .find(|(k, _)| k == "parameters")
+                .unwrap();
+            if let J::Object(params) = params {
+                let (_, props) = params.iter_mut().find(|(k, _)| k == "properties").unwrap();
+                if let J::Object(props) = props
+                    && let J::Object(names_props) = &mut props[0].1
+                    && let Some((_, J::Object(items))) =
+                        names_props.iter_mut().find(|(k, _)| k == "items")
+                {
+                    items.push(("enum".into(), names));
                 }
             }
         }

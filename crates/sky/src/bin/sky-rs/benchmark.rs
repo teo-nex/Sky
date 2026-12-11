@@ -164,11 +164,9 @@ fn compare_tokens(
             field.to_owned(),
             combined.map(util::n).unwrap_or(JsonValue::Null),
         ));
-        if passed {
-            if let Some((team, alone)) = combined.zip(measured_tokens(solo, field)) {
-                let difference = i128::from(team) - i128::from(alone);
-                deltas.push((field.to_owned(), JsonValue::Number(difference.to_string())));
-            }
+        if passed && let Some((team, alone)) = combined.zip(measured_tokens(solo, field)) {
+            let difference = i128::from(team) - i128::from(alone);
+            deltas.push((field.to_owned(), JsonValue::Number(difference.to_string())));
         }
     }
     let deltas = if deltas.is_empty() {
@@ -323,13 +321,13 @@ fn worker_reasoning(configured: &str, details: &JsonValue) -> JsonValue {
 }
 
 pub fn run(base: &Path, opts: &Opts) -> Result<i32, String> {
-    if let Some(effort) = opts.one("reasoning-effort") {
-        if !LEVELS.contains(&effort) {
-            return Err(format!(
-                "Invalid reasoning effort; use one of {}",
-                LEVELS.join(", ")
-            ));
-        }
+    if let Some(effort) = opts.one("reasoning-effort")
+        && !LEVELS.contains(&effort)
+    {
+        return Err(format!(
+            "Invalid reasoning effort; use one of {}",
+            LEVELS.join(", ")
+        ));
     }
     if opts.one("against") != Some("codex") || !opts.flag("allow-model-calls") {
         return Err(

@@ -96,16 +96,14 @@ pub(super) fn worker_observations(
                 if let (Some(id), Some(tool)) = (
                     event.get("check_id").and_then(JsonValue::as_str),
                     event.get("executable").and_then(JsonValue::as_str),
-                ) {
-                    if sky::sealed::validate_id_syntax(id).is_ok()
-                        && tool.len() <= 256
-                        && !tool.is_empty()
-                        && tool
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
-                    {
-                        diagnostic = Some(obj(vec![("check_id", s(id)), ("executable", s(tool))]));
-                    }
+                ) && sky::sealed::validate_id_syntax(id).is_ok()
+                    && tool.len() <= 256
+                    && !tool.is_empty()
+                    && tool
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+                {
+                    diagnostic = Some(obj(vec![("check_id", s(id)), ("executable", s(tool))]));
                 }
             } else if error == Some("CONTEXT_LIMIT")
                 && kind == "context_limit"
@@ -113,14 +111,15 @@ pub(super) fn worker_observations(
             {
                 let limit = event.get("limit_bytes").and_then(JsonValue::as_u64);
                 let history = event.get("history_bytes").and_then(JsonValue::as_u64);
-                if let (Some(limit), Some(history)) = (limit, history) {
-                    if history <= limit && limit <= sky::sealed::MAX_CONTEXT_BUDGET {
-                        diagnostic = Some(obj(vec![
-                            ("stage", s("append_tool_history")),
-                            ("limit_bytes", n(limit)),
-                            ("history_bytes", n(history)),
-                        ]));
-                    }
+                if let (Some(limit), Some(history)) = (limit, history)
+                    && history <= limit
+                    && limit <= sky::sealed::MAX_CONTEXT_BUDGET
+                {
+                    diagnostic = Some(obj(vec![
+                        ("stage", s("append_tool_history")),
+                        ("limit_bytes", n(limit)),
+                        ("history_bytes", n(history)),
+                    ]));
                 }
             } else if error == Some("PROTOCOL_ERROR")
                 && kind == "model_protocol_failure"
@@ -132,17 +131,15 @@ pub(super) fn worker_observations(
                         | Some("stream_event")
                         | Some("stream_finish")
                 )
-            {
-                if let Some(reason) = event
+                && let Some(reason) = event
                     .get("reason")
                     .and_then(JsonValue::as_str)
                     .filter(|reason| valid_protocol_reason(reason))
-                {
-                    diagnostic = Some(obj(vec![
-                        ("stage", s(stage.unwrap_or_default())),
-                        ("reason", s(reason)),
-                    ]));
-                }
+            {
+                diagnostic = Some(obj(vec![
+                    ("stage", s(stage.unwrap_or_default())),
+                    ("reason", s(reason)),
+                ]));
             }
         }
     }

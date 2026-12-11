@@ -151,10 +151,10 @@ fn previous_read_pages(history: &JsonValue) -> HashMap<ReadPage, String> {
                     let Some(function) = call.get("function") else {
                         continue;
                     };
-                    if function.get("name").and_then(JsonValue::as_str) == Some("code_read") {
-                        if let Some(args) = function.get("arguments").and_then(JsonValue::as_str) {
-                            reads.insert(id, args);
-                        }
+                    if function.get("name").and_then(JsonValue::as_str) == Some("code_read")
+                        && let Some(args) = function.get("arguments").and_then(JsonValue::as_str)
+                    {
+                        reads.insert(id, args);
                     }
                 }
             }
@@ -198,27 +198,21 @@ fn project_history_results(
         .map(|(index, raw)| {
             let call = turn.tool_calls.get(index).ok_or(CONTEXT_LIMIT)?;
             let mut result = crate::model_tool_result::project(call, raw, public_checks, budget)?;
-            if call.name == "code_read" {
-                if let Some(page) = ReadPage::from_result(&call.arguments, &result) {
-                    if let Some(id) = pages.get(&page) {
-                        let id = json::stringify(&JsonValue::String(id.clone()));
-                        let reference = format!(
-                            "{REPEATED_READ_PREFIX}{id}. Use that result for the page text."
-                        );
-                        if escaped_str_len(&reference, budget)?
-                            < escaped_str_len(&page.text, budget)?
-                        {
-                            if let JsonValue::Object(fields) = &mut result {
-                                if let Some((_, value)) =
-                                    fields.iter_mut().find(|(key, _)| key == "text")
-                                {
-                                    *value = JsonValue::String(reference);
-                                }
-                            }
-                        }
-                    } else {
-                        pages.insert(page, call.id.clone());
+            if call.name == "code_read"
+                && let Some(page) = ReadPage::from_result(&call.arguments, &result)
+            {
+                if let Some(id) = pages.get(&page) {
+                    let id = json::stringify(&JsonValue::String(id.clone()));
+                    let reference =
+                        format!("{REPEATED_READ_PREFIX}{id}. Use that result for the page text.");
+                    if escaped_str_len(&reference, budget)? < escaped_str_len(&page.text, budget)?
+                        && let JsonValue::Object(fields) = &mut result
+                        && let Some((_, value)) = fields.iter_mut().find(|(key, _)| key == "text")
+                    {
+                        *value = JsonValue::String(reference);
                     }
+                } else {
+                    pages.insert(page, call.id.clone());
                 }
             }
             Ok(result)
@@ -290,14 +284,12 @@ fn compact_older_read_history(
 ) -> Option<usize> {
     let mut protected_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for res in results {
-        if let Some(text) = res.get("text").and_then(JsonValue::as_str) {
-            if let Some(rest) = text.strip_prefix(REPEATED_READ_PREFIX) {
-                if let Some(quoted) = rest.strip_suffix(". Use that result for the page text.") {
-                    if let Ok(JsonValue::String(id)) = json::parse(quoted) {
-                        protected_ids.insert(id);
-                    }
-                }
-            }
+        if let Some(text) = res.get("text").and_then(JsonValue::as_str)
+            && let Some(rest) = text.strip_prefix(REPEATED_READ_PREFIX)
+            && let Some(quoted) = rest.strip_suffix(". Use that result for the page text.")
+            && let Ok(JsonValue::String(id)) = json::parse(quoted)
+        {
+            protected_ids.insert(id);
         }
     }
 
@@ -343,10 +335,8 @@ fn compact_older_read_history(
                             .and_then(|f| f.get("name"))
                             .and_then(JsonValue::as_str)
                             == Some("code_read");
-                        if is_read {
-                            if let Some(id) = call.get("id").and_then(JsonValue::as_str) {
-                                read_ids.insert(id.to_owned());
-                            }
+                        if is_read && let Some(id) = call.get("id").and_then(JsonValue::as_str) {
+                            read_ids.insert(id.to_owned());
                         }
                     }
                 }
@@ -416,10 +406,10 @@ fn compact_older_read_history(
                 continue;
             }
             let delta = old_content.len() - new_content.len();
-            if let JsonValue::Object(fields) = &mut messages[idx] {
-                if let Some((_, value)) = fields.iter_mut().find(|(k, _)| k == "content") {
-                    *value = JsonValue::String(new_content);
-                }
+            if let JsonValue::Object(fields) = &mut messages[idx]
+                && let Some((_, value)) = fields.iter_mut().find(|(k, _)| k == "content")
+            {
+                *value = JsonValue::String(new_content);
             }
             invalidate_read_references(&mut messages[idx + 1..], &call_id);
             compacted_reads += 1;
@@ -427,19 +417,17 @@ fn compact_older_read_history(
             did_compact = true;
         }
 
-        if did_compact {
-            if let Ok(len) = projected_pair_len(&candidate, turn, results, budget) {
-                notices.indices.clear();
-                *committed = candidate;
-                crate::telemetry::emit(
-                    "history_compacted",
-                    &[
-                        ("compacted_reads", crate::telemetry::number(compacted_reads)),
-                        ("saved_bytes", crate::telemetry::number(saved_bytes)),
-                    ],
-                );
-                return Some(len);
-            }
+        if did_compact && let Ok(len) = projected_pair_len(&candidate, turn, results, budget) {
+            notices.indices.clear();
+            *committed = candidate;
+            crate::telemetry::emit(
+                "history_compacted",
+                &[
+                    ("compacted_reads", crate::telemetry::number(compacted_reads)),
+                    ("saved_bytes", crate::telemetry::number(saved_bytes)),
+                ],
+            );
+            return Some(len);
         }
     }
 
@@ -684,13 +672,13 @@ fn append_projected_history(
         ("tool_calls".to_string(), JsonValue::Array(tool_calls_arr)),
     ]);
 
-    if let Some(reasoning) = &turn.reasoning_content {
-        if let JsonValue::Object(fields) = &mut assistant_msg {
-            fields.push((
-                "reasoning_content".to_string(),
-                JsonValue::String(committed_reasoning(reasoning).into_owned()),
-            ));
-        }
+    if let Some(reasoning) = &turn.reasoning_content
+        && let JsonValue::Object(fields) = &mut assistant_msg
+    {
+        fields.push((
+            "reasoning_content".to_string(),
+            JsonValue::String(committed_reasoning(reasoning).into_owned()),
+        ));
     }
 
     let mut tool_msgs = Vec::with_capacity(turn.tool_results.len());

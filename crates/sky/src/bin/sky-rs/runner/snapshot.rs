@@ -65,11 +65,11 @@ impl Run<'_> {
         let docs = contract::TaskSpec {
             files: &selection.names(),
             writable: &scope.writable,
-            commands: commands,
+            commands,
             timeout,
             requirement: if task_file.is_some() { goal } else { task_text },
             requirement_source: task_file.unwrap_or("user"),
-            goal: goal,
+            goal,
             context_bytes: max_context_bytes,
         }
         .build()?;
@@ -89,10 +89,10 @@ fn snapshot_files(public: &Path, selection: &Selection) -> Result<(), String> {
     let mut parents = BTreeSet::new();
     for name in selection.files.keys() {
         let target = public.join(name);
-        if let Some(parent) = target.parent() {
-            if parent != public {
-                parents.insert(parent.to_path_buf());
-            }
+        if let Some(parent) = target.parent()
+            && parent != public
+        {
+            parents.insert(parent.to_path_buf());
         }
     }
     for parent in &parents {

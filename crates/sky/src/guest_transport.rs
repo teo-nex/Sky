@@ -235,11 +235,11 @@ fn captured(
         Duration::from_secs(3),
         cancel,
     );
-    if let Some(mut child) = capture.unreaped_child.take() {
-        if reap(&mut child).is_err() {
-            HELD_CHILDREN.with(|children| children.borrow_mut().push(child));
-            return Err(CLEANUP_FAILED);
-        }
+    if let Some(mut child) = capture.unreaped_child.take()
+        && reap(&mut child).is_err()
+    {
+        HELD_CHILDREN.with(|children| children.borrow_mut().push(child));
+        return Err(CLEANUP_FAILED);
     }
     if capture.status == CaptureStatus::Cancelled {
         return Err("CANCELLED");
@@ -660,13 +660,13 @@ impl Session {
         if self.removed {
             return Ok(());
         }
-        if let Some(master) = self.master.as_mut() {
-            if reap(master).is_err() {
-                if let Some(child) = self.master.take() {
-                    HELD_CHILDREN.with(|children| children.borrow_mut().push(child));
-                }
-                return Err(CLEANUP_FAILED);
+        if let Some(master) = self.master.as_mut()
+            && reap(master).is_err()
+        {
+            if let Some(child) = self.master.take() {
+                HELD_CHILDREN.with(|children| children.borrow_mut().push(child));
             }
+            return Err(CLEANUP_FAILED);
         }
         self.master = None;
         self.private

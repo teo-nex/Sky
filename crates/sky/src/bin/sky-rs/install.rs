@@ -305,12 +305,8 @@ pub fn uninstall(prefix: &Path, opts: &Opts) -> Result<JsonValue, String> {
         }
     }
     super::registration::detach(&root)?;
-    if root.join("auth/chatgpt.json").exists() {
-        if !super::oauth::logout(&root)? {
-            eprintln!(
-                "Remote session revocation not confirmed. Disconnect Sky in ChatGPT settings."
-            );
-        }
+    if root.join("auth/chatgpt.json").exists() && !super::oauth::logout(&root)? {
+        eprintln!("Remote session revocation not confirmed. Disconnect Sky in ChatGPT settings.");
     }
     for file in files {
         fs::remove_file(file).map_err(|e| e.to_string())?;

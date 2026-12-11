@@ -153,16 +153,14 @@ pub fn append_failure_summary(fields: &mut Vec<(String, JsonValue)>, details: &J
     if matches!(
         details.get("status").and_then(JsonValue::as_str),
         Some("NEEDS_CONTEXT" | "BLOCKED")
-    ) {
-        if let Some(text) = details
-            .get("handoff_text")
-            .and_then(JsonValue::as_str)
-            .filter(|text| {
-                !text.is_empty() && text.chars().count() <= crate::session::MAX_HANDOFF_TEXT_CHARS
-            })
-        {
-            fields.push(("handoff_text".into(), JsonValue::String(text.into())));
-        }
+    ) && let Some(text) = details
+        .get("handoff_text")
+        .and_then(JsonValue::as_str)
+        .filter(|text| {
+            !text.is_empty() && text.chars().count() <= crate::session::MAX_HANDOFF_TEXT_CHARS
+        })
+    {
+        fields.push(("handoff_text".into(), JsonValue::String(text.into())));
     }
     for key in ["check_id", "executable"] {
         if let Some(value) = details.get(key).and_then(JsonValue::as_str) {

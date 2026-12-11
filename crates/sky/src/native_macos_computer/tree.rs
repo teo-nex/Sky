@@ -259,26 +259,25 @@ pub(super) fn traverse_node(
         Some(s) => s,
         None => String::new(),
     };
-    if label.is_empty() {
-        if let Some(d) = get_string_attr(ctx, el, &attrs.description)? {
-            label = d;
-        }
+    if label.is_empty()
+        && let Some(d) = get_string_attr(ctx, el, &attrs.description)?
+    {
+        label = d;
     }
-    if label.is_empty() {
-        if let Some(tuie) = copy_attr(ctx, el, &attrs.title_ui_element)? {
-            if validate_title_ui_element(ctx, pid, pinned_window, &tuie, attrs, viewport, r)? {
-                let mut t = match get_string_attr(ctx, &tuie, &attrs.value)? {
-                    Some(v) => v,
-                    None => String::new(),
-                };
-                if t.is_empty() {
-                    if let Some(s) = get_string_attr(ctx, &tuie, &attrs.title)? {
-                        t = s;
-                    }
-                }
-                label = t;
-            }
+    if label.is_empty()
+        && let Some(tuie) = copy_attr(ctx, el, &attrs.title_ui_element)?
+        && validate_title_ui_element(ctx, pid, pinned_window, &tuie, attrs, viewport, r)?
+    {
+        let mut t = match get_string_attr(ctx, &tuie, &attrs.value)? {
+            Some(v) => v,
+            None => String::new(),
+        };
+        if t.is_empty()
+            && let Some(s) = get_string_attr(ctx, &tuie, &attrs.title)?
+        {
+            t = s;
         }
+        label = t;
     }
     if label.len() > MAX_TEXT_BYTES {
         return Err(UiEngineCode::BoundsExceeded);
@@ -297,10 +296,10 @@ pub(super) fn traverse_node(
     } else {
         None
     };
-    if let Some(v) = &value {
-        if v.len() > MAX_TEXT_BYTES {
-            return Err(UiEngineCode::BoundsExceeded);
-        }
+    if let Some(v) = &value
+        && v.len() > MAX_TEXT_BYTES
+    {
+        return Err(UiEngineCode::BoundsExceeded);
     }
 
     let settable = if role == "AXTextField" && ordinary_textfield_subrole && !secure && own_visible
@@ -312,24 +311,24 @@ pub(super) fn traverse_node(
     let readonly = role == "AXTextField" && !settable;
 
     // Static visible AXStaticText goes to `texts` only.
-    if role == "AXStaticText" && own_visible {
-        if let Some(t) = get_string_attr(ctx, el, &attrs.value)? {
-            if !t.is_empty() {
-                if t.len() > MAX_TEXT_BYTES {
-                    return Err(UiEngineCode::BoundsExceeded);
-                }
-                if texts.len() >= MAX_TEXTS {
-                    return Err(UiEngineCode::BoundsExceeded);
-                }
-                *budget = budget
-                    .checked_add(t.len())
-                    .ok_or(UiEngineCode::BoundsExceeded)?;
-                if *budget > MAX_SHARED_BUDGET {
-                    return Err(UiEngineCode::BoundsExceeded);
-                }
-                texts.push(t);
-            }
+    if role == "AXStaticText"
+        && own_visible
+        && let Some(t) = get_string_attr(ctx, el, &attrs.value)?
+        && !t.is_empty()
+    {
+        if t.len() > MAX_TEXT_BYTES {
+            return Err(UiEngineCode::BoundsExceeded);
         }
+        if texts.len() >= MAX_TEXTS {
+            return Err(UiEngineCode::BoundsExceeded);
+        }
+        *budget = budget
+            .checked_add(t.len())
+            .ok_or(UiEngineCode::BoundsExceeded)?;
+        if *budget > MAX_SHARED_BUDGET {
+            return Err(UiEngineCode::BoundsExceeded);
+        }
+        texts.push(t);
     }
 
     // Collect controls (Button / TextField / Other), skipping structural

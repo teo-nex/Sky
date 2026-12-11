@@ -66,10 +66,10 @@ fn answer_turn(mut stream: TcpStream, turn: usize) {
         if line == "\r\n" {
             break;
         }
-        if let Some((key, value)) = line.split_once(':') {
-            if key.eq_ignore_ascii_case("content-length") {
-                length = Some(value.trim().parse::<usize>().unwrap());
-            }
+        if let Some((key, value)) = line.split_once(':')
+            && key.eq_ignore_ascii_case("content-length")
+        {
+            length = Some(value.trim().parse::<usize>().unwrap());
         }
     }
     let length = length.unwrap();

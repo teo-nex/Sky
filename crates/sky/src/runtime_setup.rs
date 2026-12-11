@@ -102,7 +102,7 @@ fn check_clean_path_str(p_str: &str, allow_root: bool) -> bool {
         }
         for c in part.chars() {
             let cp = c as u32;
-            if cp <= 0x1f || cp == 0x7f || (cp >= 0x80 && cp <= 0x9f) {
+            if cp <= 0x1f || cp == 0x7f || (0x80..=0x9f).contains(&cp) {
                 return false;
             }
             if c == '*' || c == '?' || c == '[' || c == ']' {
@@ -375,26 +375,24 @@ pub fn run(cli_args: &[String]) -> i32 {
             );
             return 0;
         }
-        if cli_args.len() >= 2 && cli_args[1] == "init" {
-            if cli_args.len() == 3
-                && (cli_args[2] == "--help" || cli_args[2] == "-h" || cli_args[2] == "help")
-            {
-                println!(
-                    "Usage: sky runtime init --home ABS --stage ABS --journal ABS --language python|node|rust --output ABS [--allow-download]"
-                );
-                println!();
-                println!("Required flags:");
-                println!("  --home ABS        Absolute path to home directory");
-                println!("  --stage ABS       Absolute path to stage directory (mode 0700)");
-                println!(
-                    "  --journal ABS     Absolute path to empty journal directory (mode 0700)"
-                );
-                println!("  --language LANG   Target language runtime (python|node|rust)");
-                println!("  --output ABS      Absolute path to target profile file to create");
-                println!("Optional flags:");
-                println!("  --allow-download  Allow machine init image download and image pull");
-                return 0;
-            }
+        if cli_args.len() >= 2
+            && cli_args[1] == "init"
+            && cli_args.len() == 3
+            && (cli_args[2] == "--help" || cli_args[2] == "-h" || cli_args[2] == "help")
+        {
+            println!(
+                "Usage: sky runtime init --home ABS --stage ABS --journal ABS --language python|node|rust --output ABS [--allow-download]"
+            );
+            println!();
+            println!("Required flags:");
+            println!("  --home ABS        Absolute path to home directory");
+            println!("  --stage ABS       Absolute path to stage directory (mode 0700)");
+            println!("  --journal ABS     Absolute path to empty journal directory (mode 0700)");
+            println!("  --language LANG   Target language runtime (python|node|rust)");
+            println!("  --output ABS      Absolute path to target profile file to create");
+            println!("Optional flags:");
+            println!("  --allow-download  Allow machine init image download and image pull");
+            return 0;
         }
     }
 
@@ -565,9 +563,7 @@ pub fn run(cli_args: &[String]) -> i32 {
     let mut created_machine_in_this_run = false;
     let mut started_machine_in_this_run = false;
 
-    let share_tag: String;
-
-    if full_config_path.exists() {
+    let share_tag: String = if full_config_path.exists() {
         let snapshot = match home_root.read_oci_machine_config() {
             Ok(Some(s)) => s,
             _ => return emit_failure("CONFIG_MISMATCH"),
@@ -613,7 +609,7 @@ pub fn run(cli_args: &[String]) -> i32 {
         if read_connected_constraints(&home_path, &exp).is_err() {
             return emit_failure("CONFIG_MISMATCH");
         }
-        share_tag = tag;
+        tag
     } else {
         if !parsed_args.allow_download {
             return emit_failure("DOWNLOAD_NOT_ALLOWED");
@@ -692,8 +688,8 @@ pub fn run(cli_args: &[String]) -> i32 {
         if read_connected_constraints(&home_path, &exp).is_err() {
             return emit_failure("CONFIG_MISMATCH");
         }
-        share_tag = tag;
-    }
+        tag
+    };
 
     let inspect_res = run_command_with_budget(
         PODMAN_PATH,
@@ -872,10 +868,7 @@ pub fn run(cli_args: &[String]) -> i32 {
         _ => unreachable!(),
     };
 
-    let platform_digest = match image_ref.split('@').nth(1) {
-        Some(d) => d,
-        None => "invalid",
-    };
+    let platform_digest = image_ref.split('@').nth(1).unwrap_or("invalid");
 
     if final_result.is_ok() {
         let inspect_res = run_command_with_budget(
@@ -989,10 +982,10 @@ pub fn run(cli_args: &[String]) -> i32 {
     };
 
     if let Err(err_code) = final_result {
-        if created_machine_in_this_run || started_machine_in_this_run {
-            if stop_machine(&home_path).is_err() {
-                return emit_failure("MACHINE_STOP_FAILED");
-            }
+        if (created_machine_in_this_run || started_machine_in_this_run)
+            && stop_machine(&home_path).is_err()
+        {
+            return emit_failure("MACHINE_STOP_FAILED");
         }
         return emit_failure(err_code);
     }

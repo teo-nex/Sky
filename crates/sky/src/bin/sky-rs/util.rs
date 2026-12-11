@@ -85,7 +85,7 @@ fn random_suffix() -> Result<String, String> {
 }
 
 pub fn opt_s(value: Option<&str>) -> JsonValue {
-    value.map(|v| s(v)).unwrap_or(JsonValue::Null)
+    value.map(s).unwrap_or(JsonValue::Null)
 }
 
 pub fn set_field(object: &mut JsonValue, key: &str, value: JsonValue) {

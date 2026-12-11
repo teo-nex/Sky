@@ -300,7 +300,7 @@ pub(crate) fn native_initialization_collect(
 
     let spec_expected = crate::oci_vm::OciSpecExpected {
         cid: &request.scope.cid,
-        nonce: &request.created.context.nonce,
+        nonce: request.created.context.nonce,
         seccomp_digest: request.seccomp_digest,
         argv: request.created.argv,
     };
@@ -321,12 +321,12 @@ pub(crate) fn native_initialization_collect(
 
     let init_expected = crate::oci_vm::OciInitExpected {
         cid: &request.scope.cid,
-        nonce: &request.created.context.nonce,
-        contract_digest: &request.created.context.contract_digest,
-        revision: &request.created.context.revision,
-        check_id: &request.created.context.check_id,
-        image: &request.created.context.image,
-        platform_digest: &request.created.context.platform_digest,
+        nonce: request.created.context.nonce,
+        contract_digest: request.created.context.contract_digest,
+        revision: request.created.context.revision,
+        check_id: request.created.context.check_id,
+        image: request.created.context.image,
+        platform_digest: request.created.context.platform_digest,
         timeout_seconds: request.created.context.timeout_seconds,
         argv: request.created.argv,
     };

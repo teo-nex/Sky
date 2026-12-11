@@ -22,10 +22,10 @@ pub(crate) const EDIT_ARGUMENTS_MESSAGE: &str = "Single edit requires action (cr
 
 fn invalid_write_arguments(id: &str) -> JsonValue {
     let mut response = error_response(Some(id), INVALID_ARGUMENTS);
-    if let JsonValue::Object(fields) = &mut response {
-        if let Some((_, message)) = fields.iter_mut().find(|(key, _)| key == "message") {
-            *message = JsonValue::String(WRITE_ARGUMENTS_MESSAGE.into());
-        }
+    if let JsonValue::Object(fields) = &mut response
+        && let Some((_, message)) = fields.iter_mut().find(|(key, _)| key == "message")
+    {
+        *message = JsonValue::String(WRITE_ARGUMENTS_MESSAGE.into());
     }
     response
 }
@@ -92,10 +92,10 @@ fn dispatch_batch(session: &mut Session, id: &str, args: &JsonValue) -> JsonValu
         Ok(bytes) => bytes,
         Err(failure) => {
             let mut response = error_response(Some(id), map_patch_error(&failure.code));
-            if let (Some(message), JsonValue::Object(fields)) = (failure.message, &mut response) {
-                if let Some((_, value)) = fields.iter_mut().find(|(key, _)| key == "message") {
-                    *value = JsonValue::String(message);
-                }
+            if let (Some(message), JsonValue::Object(fields)) = (failure.message, &mut response)
+                && let Some((_, value)) = fields.iter_mut().find(|(key, _)| key == "message")
+            {
+                *value = JsonValue::String(message);
             }
             return response;
         }
@@ -114,12 +114,11 @@ fn dispatch_batch(session: &mut Session, id: &str, args: &JsonValue) -> JsonValu
     // A validated batch names each exact old fragment and deliberately may
     // replace the whole file with empty bytes. It is not a bare empty write.
     let mut receipt = mutate(session, id, &write, true, false);
-    if receipt.get("ok").and_then(JsonValue::as_bool) == Some(true) {
-        if let JsonValue::Object(fields) = &mut receipt {
-            if let Some((_, action)) = fields.iter_mut().find(|(key, _)| key == "action") {
-                *action = JsonValue::String("batch_replace".into());
-            }
-        }
+    if receipt.get("ok").and_then(JsonValue::as_bool) == Some(true)
+        && let JsonValue::Object(fields) = &mut receipt
+        && let Some((_, action)) = fields.iter_mut().find(|(key, _)| key == "action")
+    {
+        *action = JsonValue::String("batch_replace".into());
     }
     receipt
 }
@@ -242,12 +241,11 @@ fn mutate(
                     }
                     if guard_empty_write && bytes.is_empty() && !snapshot.bytes.is_empty() {
                         let mut response = error_response(Some(id), INVALID_ARGUMENTS);
-                        if let JsonValue::Object(fields) = &mut response {
-                            if let Some((_, message)) =
+                        if let JsonValue::Object(fields) = &mut response
+                            && let Some((_, message)) =
                                 fields.iter_mut().find(|(key, _)| key == "message")
-                            {
-                                *message = JsonValue::String(EMPTY_WRITE_MESSAGE.into());
-                            }
+                        {
+                            *message = JsonValue::String(EMPTY_WRITE_MESSAGE.into());
                         }
                         return response;
                     }
@@ -270,10 +268,10 @@ fn mutate(
             CheckedMutation::Create(bytes)
         }
         "zip" | "sha256sums" if old_opt.is_none() => {
-            if let Some(snapshot) = &current_snap_opt {
-                if session.fresh_reads.get(&path) != Some(&snapshot.sha256) {
-                    return error_response(Some(id), STALE_READ);
-                }
+            if let Some(snapshot) = &current_snap_opt
+                && session.fresh_reads.get(&path) != Some(&snapshot.sha256)
+            {
+                return error_response(Some(id), STALE_READ);
             }
             let bytes = match crate::archive_edit::build(session, &action, &path, &new_val) {
                 Ok(bytes) => bytes,
@@ -318,20 +316,15 @@ fn mutate(
                 Err(e) => {
                     let code = map_patch_error(&e);
                     let mut response = error_response(Some(id), code);
-                    if code == ERR_PATCH_NOT_UNIQUE {
-                        if let JsonValue::Object(fields) = &mut response {
-                            if let Some((_, message)) =
-                                fields.iter_mut().find(|(key, _)| key == "message")
-                            {
-                                *message = JsonValue::String(
-                                    crate::patch_text::replace_failure_message(
-                                        &snap.bytes,
-                                        &old_val,
-                                    )
-                                    .to_string(),
-                                );
-                            }
-                        }
+                    if code == ERR_PATCH_NOT_UNIQUE
+                        && let JsonValue::Object(fields) = &mut response
+                        && let Some((_, message)) =
+                            fields.iter_mut().find(|(key, _)| key == "message")
+                    {
+                        *message = JsonValue::String(
+                            crate::patch_text::replace_failure_message(&snap.bytes, &old_val)
+                                .to_string(),
+                        );
                     }
                     return response;
                 }
@@ -367,9 +360,10 @@ fn mutate(
         }
     };
 
-    if let Err(_) = session
+    if session
         .backups
         .ensure(&session.state.private, &path, original.as_ref())
+        .is_err()
     {
         session.gate.close();
         session.state.poisoned = true;

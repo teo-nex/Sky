@@ -261,10 +261,10 @@ impl Package {
         let mut expected_files: BTreeSet<String> = BTreeSet::new();
         expected_files.insert("manifest.json".to_string());
         for ch in &self.changes {
-            if let Some(ref art) = ch.artifact {
-                if !expected_files.insert(art.clone()) {
-                    return Err(format!("duplicate artifact file name '{}'", art));
-                }
+            if let Some(ref art) = ch.artifact
+                && !expected_files.insert(art.clone())
+            {
+                return Err(format!("duplicate artifact file name '{}'", art));
             }
         }
         let expected_dirs: BTreeSet<String> = BTreeSet::new();

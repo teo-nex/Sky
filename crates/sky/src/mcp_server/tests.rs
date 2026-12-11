@@ -397,7 +397,7 @@ fn complete_job_adopts_the_worker_authored_receipt() {
     write_new_control(
         &folder,
         "FINAL.json",
-        &(stringify(&worker_receipt) + "\n").as_bytes(),
+        (stringify(&worker_receipt) + "\n").as_bytes(),
     )
     .unwrap();
     let shared = Arc::new((

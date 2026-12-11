@@ -18,23 +18,20 @@ pub(crate) fn advertise(schema: &mut J) {
     }
     if let J::Array(items) = schema {
         for item in items {
-            if let J::Object(function) = item.get("function").cloned().unwrap_or(J::Null) {
-                if function
+            if let J::Object(function) = item.get("function").cloned().unwrap_or(J::Null)
+                && function
                     .iter()
                     .any(|(k, v)| k == "name" && v.as_str() == Some("code_search"))
+                && let J::Object(fields) = item
+            {
+                let (_, J::Object(f)) = fields.iter_mut().find(|(k, _)| k == "function").unwrap()
+                else {
+                    continue;
+                };
+                if let Some((_, J::String(description))) =
+                    f.iter_mut().find(|(k, _)| k == "description")
                 {
-                    if let J::Object(fields) = item {
-                        let (_, J::Object(f)) =
-                            fields.iter_mut().find(|(k, _)| k == "function").unwrap()
-                        else {
-                            continue;
-                        };
-                        if let Some((_, J::String(description))) =
-                            f.iter_mut().find(|(k, _)| k == "description")
-                        {
-                            description.push_str(" Search-only/read batches also read up to four matched files unless already freshly read. Ordinary read grants and budgets apply. Read remaining matches explicitly.");
-                        }
-                    }
+                    description.push_str(" Search-only/read batches also read up to four matched files unless already freshly read. Ordinary read grants and budgets apply. Read remaining matches explicitly.");
                 }
             }
         }

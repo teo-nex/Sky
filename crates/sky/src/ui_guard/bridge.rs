@@ -106,7 +106,7 @@ impl UiBridgeProfile {
         }
         let port_str = &endpoint[prefix.len()..endpoint.len() - suffix.len()];
         let port_u64 = parse_lexical_u64(port_str).map_err(|_| INVALID_ARGUMENTS)?;
-        if port_u64 < 1024 || port_u64 > 65535 {
+        if !(1024..=65535).contains(&port_u64) {
             return Err(UI_BOUNDS_EXCEEDED);
         }
         let port = port_u64 as u16;
@@ -663,10 +663,10 @@ impl BridgeAdapter {
             ),
             ("ref".to_string(), JsonValue::String(reference.to_string())),
         ];
-        if action == "set_value" {
-            if let Some(v) = value {
-                fields.push(("value".to_string(), JsonValue::String(v.to_string())));
-            }
+        if action == "set_value"
+            && let Some(v) = value
+        {
+            fields.push(("value".to_string(), JsonValue::String(v.to_string())));
         }
         let rep = local_ui_exchange_with_timeout_limit(
             self.profile.port,
@@ -678,20 +678,19 @@ impl BridgeAdapter {
             deadline,
             ui_timeout_limit(self.profile.kind),
         )?;
-        if let Some(obj) = rep.as_object() {
-            if obj.len() == 2 {
-                if let (Some(JsonValue::Bool(true)), Some(JsonValue::String(code))) =
-                    (rep.get("acted"), rep.get("code"))
-                {
-                    if code == "UI_ACTED" {
-                        return Ok(true);
-                    }
-                }
-                if let (Some(JsonValue::Bool(false)), Some(JsonValue::String(_))) =
-                    (rep.get("acted"), rep.get("code"))
-                {
-                    return Err(parse_bridge_error(&rep));
-                }
+        if let Some(obj) = rep.as_object()
+            && obj.len() == 2
+        {
+            if let (Some(JsonValue::Bool(true)), Some(JsonValue::String(code))) =
+                (rep.get("acted"), rep.get("code"))
+                && code == "UI_ACTED"
+            {
+                return Ok(true);
+            }
+            if let (Some(JsonValue::Bool(false)), Some(JsonValue::String(_))) =
+                (rep.get("acted"), rep.get("code"))
+            {
+                return Err(parse_bridge_error(&rep));
             }
         }
         Err(UI_PERMISSION_DENIED)

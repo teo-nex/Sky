@@ -16,10 +16,10 @@ pub(super) fn validate_request_input(
     if model.contains(api_key) {
         return Err(ERR_SECRET_LEAK.to_string());
     }
-    if let Some(effort) = reasoning_effort {
-        if effort.contains(api_key) {
-            return Err(ERR_SECRET_LEAK.to_string());
-        }
+    if let Some(effort) = reasoning_effort
+        && effort.contains(api_key)
+    {
+        return Err(ERR_SECRET_LEAK.to_string());
     }
     check_for_credential(messages, api_key)?;
     check_for_credential(tools, api_key)?;

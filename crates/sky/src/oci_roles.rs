@@ -278,7 +278,7 @@ fn validate_context_content(context: &Context<'_>) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn map_and_validate_executable<'a>(exe: &'a str) -> Result<&'a str, &'static str> {
+fn map_and_validate_executable(exe: &str) -> Result<&str, &'static str> {
     if exe == "cargo" {
         return Ok("/usr/local/cargo/bin/cargo");
     }
@@ -528,10 +528,10 @@ pub fn plan(context: &Context<'_>, role: Role<'_>) -> Result<Plan, &'static str>
                         return Err(INVALID_ROLE_PLAN);
                     }
                 }
-                "/usr/local/cargo/bin/cargo" | "/usr/local/cargo/bin/rustc" => {
-                    if !context.image.starts_with("docker.io/library/rust@sha256:") {
-                        return Err(INVALID_ROLE_PLAN);
-                    }
+                "/usr/local/cargo/bin/cargo" | "/usr/local/cargo/bin/rustc"
+                    if !context.image.starts_with("docker.io/library/rust@sha256:") =>
+                {
+                    return Err(INVALID_ROLE_PLAN);
                 }
                 _ => {}
             }
@@ -915,10 +915,10 @@ pub fn plan_with_budget(context: &Context<'_>, role: Role<'_>) -> Result<Plan, &
                         return Err(INVALID_ROLE_PLAN);
                     }
                 }
-                "/usr/local/cargo/bin/cargo" | "/usr/local/cargo/bin/rustc" => {
-                    if !context.image.starts_with("docker.io/library/rust@sha256:") {
-                        return Err(INVALID_ROLE_PLAN);
-                    }
+                "/usr/local/cargo/bin/cargo" | "/usr/local/cargo/bin/rustc"
+                    if !context.image.starts_with("docker.io/library/rust@sha256:") =>
+                {
+                    return Err(INVALID_ROLE_PLAN);
                 }
                 _ => {}
             }

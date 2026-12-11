@@ -211,15 +211,15 @@ fn spawn_worker(
     if matches!(engine, Engine::Docker | Engine::Podman) {
         command.env("SKY_STANDALONE_OCI", base.join("runtime/engine.json"));
     }
-    if matches!(engine, Engine::NativeMacos | Engine::Host) {
-        if let Some(python) = configured_python(base)? {
-            let variable = if engine == Engine::NativeMacos {
-                "SKY_STANDALONE_PYTHON"
-            } else {
-                "SKY_NATIVE_PYTHON"
-            };
-            command.env(variable, python);
-        }
+    if matches!(engine, Engine::NativeMacos | Engine::Host)
+        && let Some(python) = configured_python(base)?
+    {
+        let variable = if engine == Engine::NativeMacos {
+            "SKY_STANDALONE_PYTHON"
+        } else {
+            "SKY_NATIVE_PYTHON"
+        };
+        command.env(variable, python);
     }
     let child = command
         .spawn()

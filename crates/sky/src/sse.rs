@@ -231,11 +231,11 @@ impl Decoder {
             return Ok(());
         }
 
-        if let BomState::Pending(ref pending) = self.bom_state {
-            if !pending.is_empty() {
-                self.poisoned = true;
-                return Err("STREAM_TRUNCATED".to_string());
-            }
+        if let BomState::Pending(ref pending) = self.bom_state
+            && !pending.is_empty()
+        {
+            self.poisoned = true;
+            return Err("STREAM_TRUNCATED".to_string());
         }
 
         if !self.line_buf.is_empty() || self.has_data || self.current_event.is_some() {
@@ -391,19 +391,19 @@ mod tests {
             b"data: a\n\r\n\n".to_vec(),
             {
                 let mut v = b"data: ".to_vec();
-                v.extend(std::iter::repeat(b'x').take(MAX_LINE_BYTES - 6));
+                v.extend(std::iter::repeat_n(b'x', MAX_LINE_BYTES - 6));
                 v.extend(b"\n\n");
                 v
             },
             {
                 let mut v = b"data: ".to_vec();
-                v.extend(std::iter::repeat(b'x').take(MAX_LINE_BYTES - 5));
+                v.extend(std::iter::repeat_n(b'x', MAX_LINE_BYTES - 5));
                 v.extend(b"\n\n");
                 v
             },
             {
                 let mut v = Vec::new();
-                v.extend(std::iter::repeat(b'y').take(MAX_LINE_BYTES + 1));
+                v.extend(std::iter::repeat_n(b'y', MAX_LINE_BYTES + 1));
                 v.extend(b"\n\n");
                 v
             },
@@ -475,7 +475,7 @@ mod tests {
         for input in &inputs {
             for chunking in chunkings(input.len(), &mut next_rand) {
                 let mut reference = Decoder::new();
-                let reference_out = run(&mut reference, input, &vec![1]);
+                let reference_out = run(&mut reference, input, &[1]);
                 let mut chunked = Decoder::new();
                 let chunked_out = run(&mut chunked, input, &chunking);
                 assert_eq!(

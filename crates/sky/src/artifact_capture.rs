@@ -122,10 +122,8 @@ pub(crate) fn capture_with_expected(
                 }
 
                 // If readonly, also preserve original bytes/hash
-                if !is_writable {
-                    if curr.sha256 != orig.sha256 || curr.bytes != orig.bytes {
-                        return Err(format!("readonly file '{}' content modified", path));
-                    }
+                if !is_writable && (curr.sha256 != orig.sha256 || curr.bytes != orig.bytes) {
+                    return Err(format!("readonly file '{}' content modified", path));
                 }
             }
             (None, Some(curr)) => {
@@ -227,8 +225,7 @@ pub(crate) fn capture_with_expected(
                         && ino == exp.inode
                         && mode == exp.mode
                         && size == exp.bytes.len() as u64
-                    {
-                        if crate::revision::hash_cache_probe_parts(
+                        && crate::revision::hash_cache_probe_parts(
                             dev,
                             ino,
                             size,
@@ -237,9 +234,9 @@ pub(crate) fn capture_with_expected(
                             ct,
                             ctn,
                             &exp.sha256,
-                        ) {
-                            continue;
-                        }
+                        )
+                    {
+                        continue;
                     }
                 }
                 _ => {

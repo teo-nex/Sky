@@ -179,7 +179,7 @@ fn run_native_inner(
 
             // Cancel file matches default: exclusive0600 initial0, exact pinned dev/inode, backoff watcher, invalid/replaced file sets AtomicBool, CancelObserverGuard stops/joins.
             let cancel_initial = session_private
-                .create("cancel", &[b'0'], 0o600)
+                .create("cancel", b"0", 0o600)
                 .map_err(|_| INVALID_INPUT)?;
 
             let pinned_dev = cancel_initial.dev;
@@ -351,16 +351,14 @@ pub(crate) fn run_protected_check_native(
         )
         .map_err(|e| e.to_string())?;
 
-        let inner = (|| -> Result<crate::checks::CheckReceipt, String> {
-            crate::checks::run_check_native(
-                prepared,
-                context.check_id,
-                &mut *owner.supervisor,
-                context,
-                seccomp_digest,
-                cancel,
-            )
-        })();
+        let inner = crate::checks::run_check_native(
+            prepared,
+            context.check_id,
+            &mut *owner.supervisor,
+            context,
+            seccomp_digest,
+            cancel,
+        );
 
         owner.finish();
 

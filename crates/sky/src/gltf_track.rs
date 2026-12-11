@@ -205,8 +205,11 @@ mod tests {
         let uri = buffers[1].get("uri").unwrap().as_str().unwrap();
         let data = STANDARD.decode(uri.split_once(',').unwrap().1).unwrap();
         let floats: Vec<_> = data
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
             .collect();
         assert_eq!(floats, [0., 1.25, -4., 2., 7., -3., 5., 5.]);
         let second = apply(json::stringify(&doc).as_bytes(), TRACK).unwrap();

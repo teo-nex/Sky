@@ -133,9 +133,7 @@ fn configure(raw: &[u8]) -> Option<(UiHostConfig, Box<dyn UiEngine>)> {
         return None;
     }
     for key in CONFIG_KEYS.iter() {
-        if document.get(key).is_none() {
-            return None;
-        }
+        document.get(key)?;
     }
     for (key, _) in fields.iter() {
         if !CONFIG_KEYS.iter().any(|candidate| candidate == key) {
@@ -176,10 +174,10 @@ fn configure(raw: &[u8]) -> Option<(UiHostConfig, Box<dyn UiEngine>)> {
     if expires_at <= unix_now() {
         return None;
     }
-    if pid < 1 || pid > MAX_PID {
+    if !(1..=MAX_PID).contains(&pid) {
         return None;
     }
-    if start_seconds < 1 || start_seconds > MAX_SAFE_INTEGER {
+    if !(1..=MAX_SAFE_INTEGER).contains(&start_seconds) {
         return None;
     }
     if start_microseconds > MAX_MICROSECONDS {

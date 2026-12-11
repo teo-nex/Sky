@@ -344,7 +344,7 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
             return error_response(Some(&req.id), SESSION_TERMINAL);
         }
 
-        if let Err(_) = self.session.state.refresh() {
+        if self.session.state.refresh().is_err() {
             self.session.gate.close();
             self.poisoned = true;
             return error_response(Some(&req.id), INTEGRITY_ERROR);
@@ -360,7 +360,7 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
         let resp = match req.tool.as_str() {
             "code_run" => self.dispatch_code_run(&req.id, &req.arguments, cancel),
             "code_verify" => self.dispatch_code_verify(&req.id, &req.arguments, cancel),
-            "code_knowledge" => crate::session::guidance::dispatch(&req.id, &req.arguments),
+            "code_knowledge" => crate::model_guidance::dispatch(&req.id, &req.arguments),
             "code_tools" => {
                 let draft = &self.prepared().authority().draft;
                 let run = !draft.commands.is_empty()
@@ -435,9 +435,11 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
             None => return error_response(Some(id), COMMAND_DENIED),
         };
 
-        if self.native.as_ref().map_or(false, |b| {
-            is_native_argv(&policy_row.argv, b.profile.schema_version)
-        }) {
+        if self
+            .native
+            .as_ref()
+            .is_some_and(|b| is_native_argv(&policy_row.argv, b.profile.schema_version))
+        {
             return self.dispatch_native_code_run(id, &cmd_id, cancel);
         }
         let effective_argv = match validate_and_normalize_argv(&policy_row.argv) {
@@ -745,18 +747,18 @@ impl<'supervisor, 'roots> Tools<'supervisor, 'roots> {
             return error_response(Some(id), BUDGET_EXHAUSTED);
         }
 
-        if let Some(capture) = native_capture {
-            if typed_receipts.iter().all(checks::CheckReceipt::passed) {
-                let digest = self.native.as_ref().unwrap().profile.verification_digest();
-                let proof =
-                    VerifiedNativeSnapshot::seal(&self.prepared, capture, typed_receipts, digest);
-                match proof {
-                    Ok(proof) => self.verified_native = Some(proof),
-                    Err(_) => {
-                        self.session.gate.close();
-                        self.poisoned = true;
-                        return error_response(Some(id), INTEGRITY_ERROR);
-                    }
+        if let Some(capture) = native_capture
+            && typed_receipts.iter().all(checks::CheckReceipt::passed)
+        {
+            let digest = self.native.as_ref().unwrap().profile.verification_digest();
+            let proof =
+                VerifiedNativeSnapshot::seal(&self.prepared, capture, typed_receipts, digest);
+            match proof {
+                Ok(proof) => self.verified_native = Some(proof),
+                Err(_) => {
+                    self.session.gate.close();
+                    self.poisoned = true;
+                    return error_response(Some(id), INTEGRITY_ERROR);
                 }
             }
         }

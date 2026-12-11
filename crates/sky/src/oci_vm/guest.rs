@@ -99,7 +99,7 @@ fn guest_validate_boot_id(bytes: &[u8]) -> Option<[u8; 36]> {
                 return None;
             }
         } else {
-            if !((b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f')) {
+            if !(b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
                 return None;
             }
             if b != b'0' {
@@ -361,8 +361,8 @@ pub fn validate_guest_constraints(
     if observations.len() != 11 {
         return Err(GUEST_BOUNDS);
     }
-    let tag_len = expected.share_tag.as_bytes().len();
-    if tag_len < 1 || tag_len > 64 {
+    let tag_len = expected.share_tag.len();
+    if !(1..=64).contains(&tag_len) {
         return Err(GUEST_BOUNDS);
     }
     for obs in observations {
@@ -409,7 +409,7 @@ pub fn validate_guest_constraints(
     }
     let mut tag_arr = [0u8; 36];
     for (i, &b) in expected.share_tag.as_bytes().iter().enumerate() {
-        if !((b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f')) {
+        if !(b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
             return Err(INVALID_GUEST);
         }
         tag_arr[i] = b;

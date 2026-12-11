@@ -499,10 +499,10 @@ pub fn apply(
             if current.mode != expected_mode {
                 return Err(format!("Applied file mode mismatch: {name}"));
             }
-            if let Some(attrs) = original_metadata.get(name) {
-                if !attrs.matches_stage(&source_metadata(&root, name, &current)?) {
-                    return Err(format!("Applied file extended attributes mismatch: {name}"));
-                }
+            if let Some(attrs) = original_metadata.get(name)
+                && !attrs.matches_stage(&source_metadata(&root, name, &current)?)
+            {
+                return Err(format!("Applied file extended attributes mismatch: {name}"));
             }
         }
 
@@ -645,10 +645,10 @@ pub fn last_check_ids(response: &JsonValue) -> BTreeSet<String> {
         .and_then(JsonValue::as_array)
     {
         for check in checks {
-            if let Some(id) = check.get("id").and_then(JsonValue::as_str) {
-                if check.get("passed") == Some(&JsonValue::Bool(true)) {
-                    ids.insert(id.to_string());
-                }
+            if let Some(id) = check.get("id").and_then(JsonValue::as_str)
+                && check.get("passed") == Some(&JsonValue::Bool(true))
+            {
+                ids.insert(id.to_string());
             }
         }
     }

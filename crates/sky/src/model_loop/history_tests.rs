@@ -642,10 +642,10 @@ mod correction_accounting_tests {
         budget: usize,
     ) -> Result<(usize, usize), &'static str> {
         let mut pending = committed.clone();
-        if let Some(p) = partial {
-            if let JsonValue::Array(items) = &mut pending {
-                items.push(p.clone());
-            }
+        if let Some(p) = partial
+            && let JsonValue::Array(items) = &mut pending
+        {
+            items.push(p.clone());
         }
         let len = canonical_json_len(&pending, 0, budget)?;
         let count = match &pending {
@@ -686,7 +686,7 @@ mod correction_accounting_tests {
                 ]),
                 JsonValue::Object(vec![
                     ("role".into(), JsonValue::String("user".into())),
-                    ("content".into(), JsonValue::String("x".repeat(500).into())),
+                    ("content".into(), JsonValue::String("x".repeat(500))),
                 ]),
                 JsonValue::Object(vec![
                     ("role".into(), JsonValue::String("assistant".into())),
@@ -772,10 +772,10 @@ mod correction_accounting_tests {
                     JsonValue::Array(arr) => arr.clone(),
                     _ => Vec::new(),
                 };
-                if matches!(committed, JsonValue::Array(_)) {
-                    if let Some(p) = partial_arg {
-                        items.push(p.clone());
-                    }
+                if matches!(committed, JsonValue::Array(_))
+                    && let Some(p) = partial_arg
+                {
+                    items.push(p.clone());
                 }
                 items.push(feedback.clone());
                 let final_len = canonical_json_len(&JsonValue::Array(items), 0, budget).unwrap();
@@ -948,13 +948,13 @@ mod history_append_accounting_tests {
             ("content".to_string(), assistant_content),
             ("tool_calls".to_string(), JsonValue::Array(tool_calls_arr)),
         ]);
-        if let Some(reasoning) = &turn.reasoning_content {
-            if let JsonValue::Object(fields) = &mut assistant_msg {
-                fields.push((
-                    "reasoning_content".to_string(),
-                    JsonValue::String(committed_reasoning(reasoning).into_owned()),
-                ));
-            }
+        if let Some(reasoning) = &turn.reasoning_content
+            && let JsonValue::Object(fields) = &mut assistant_msg
+        {
+            fields.push((
+                "reasoning_content".to_string(),
+                JsonValue::String(committed_reasoning(reasoning).into_owned()),
+            ));
         }
 
         let mut candidate_msgs = match committed {

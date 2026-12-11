@@ -56,7 +56,7 @@ pub(crate) fn native_pending_child_settle(
 
     let subsec = budget.subsec_nanos();
     let secs = budget.as_secs();
-    if subsec != 0 || secs < 1 || secs > 10 {
+    if subsec != 0 || !(1..=10).contains(&secs) {
         return Err(NATIVE_ATTACH_BOUNDS);
     }
 
@@ -185,7 +185,7 @@ impl<'root> NativeManagedCommand<'root> {
 
         let subsec = total_budget.subsec_nanos();
         let total_secs = total_budget.as_secs();
-        if subsec != 0 || total_secs < 1 || total_secs > 10 {
+        if subsec != 0 || !(1..=10).contains(&total_secs) {
             return Err(NATIVE_ATTACH_BOUNDS);
         }
 
@@ -425,7 +425,7 @@ impl<'root> NativeCommandSupervisor<'root> {
         home: &std::path::Path,
         capacity: usize,
     ) -> Result<Self, &'static str> {
-        if capacity != 0 && (capacity < 1 || capacity > 64) {
+        if capacity != 0 && !(1..=64).contains(&capacity) {
             return Err(NATIVE_ATTACH_BOUNDS);
         }
 
@@ -692,11 +692,7 @@ impl<'root> NativeCommandSupervisor<'root> {
         entry_ref.error = cmd_error;
         entry_ref.command = Some(managed_cmd);
 
-        if cmd_error.is_none() && !cmd_quarantined {
-            self.quarantined = false;
-        } else {
-            self.quarantined = true;
-        }
+        self.quarantined = !(cmd_error.is_none() && !cmd_quarantined);
 
         Ok(entry_idx)
     }
@@ -706,7 +702,7 @@ impl<'root> NativeCommandSupervisor<'root> {
         total_budget: std::time::Duration,
     ) -> Result<(), &'static str> {
         let total_secs = total_budget.as_secs();
-        if total_secs < 1 || total_secs > 10 || total_budget.subsec_nanos() != 0 {
+        if !(1..=10).contains(&total_secs) || total_budget.subsec_nanos() != 0 {
             return Err(NATIVE_ATTACH_BOUNDS);
         }
 
@@ -734,11 +730,11 @@ impl<'root> NativeCommandSupervisor<'root> {
                 }
                 match res {
                     Ok(()) => {
-                        if entry.error.is_none() {
-                            if let Some(err) = cmd.error() {
-                                entry.error = Some(err);
-                                self.quarantined = true;
-                            }
+                        if entry.error.is_none()
+                            && let Some(err) = cmd.error()
+                        {
+                            entry.error = Some(err);
+                            self.quarantined = true;
                         }
                     }
                     Err(e) => {
@@ -759,8 +755,8 @@ impl<'root> NativeCommandSupervisor<'root> {
 // Copyright (c) 2026 Teo
 // SPDX-License-Identifier: MPL-2.0
 
-pub(super) const CHILD_WAIT_IO: &'static str = "CHILD_WAIT_IO";
-pub(super) const CHILD_SETTLEMENT_PENDING: &'static str = "CHILD_SETTLEMENT_PENDING";
+pub(super) const CHILD_WAIT_IO: &str = "CHILD_WAIT_IO";
+pub(super) const CHILD_SETTLEMENT_PENDING: &str = "CHILD_SETTLEMENT_PENDING";
 
 pub(crate) fn native_pending_child_observe(
     capture: &mut Capture,
@@ -770,7 +766,7 @@ pub(crate) fn native_pending_child_observe(
         return Err(NATIVE_ATTACH_BOUNDS);
     }
     let secs = budget.as_secs();
-    if secs < 1 || secs > 10 {
+    if !(1..=10).contains(&secs) {
         return Err(NATIVE_ATTACH_BOUNDS);
     }
     if capture.stdout.len() > 65536 || capture.stderr.len() > 65536 {

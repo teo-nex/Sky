@@ -111,7 +111,7 @@ fn portable_digest(data: &[u8]) -> [u8; 32] {
         2
     };
 
-    for block in buf[..pad_block_count * 64].chunks_exact(64) {
+    for block in buf[..pad_block_count * 64].as_chunks::<64>().0 {
         process_block(&mut state, block);
     }
 

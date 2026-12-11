@@ -384,9 +384,7 @@ pub(in crate::command) fn execute_until_macos_native(
         let _ = rm_err;
         return Err(e);
     }
-    if let Err(e) = rm_err {
-        return Err(e);
-    }
+    rm_err?;
 
     if let Some(error) = interrupted {
         return Err(error);

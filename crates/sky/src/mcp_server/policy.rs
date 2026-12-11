@@ -260,10 +260,8 @@ impl Policy {
         // for it. Read-only tools never launch workers, so skipping the binary
         // verification there loses nothing: a swapped binary is still detected
         // before any job is accepted.
-        if verify_binary {
-            if let Launcher::Standalone(binary) = launcher {
-                verify_worker_binary(&installation, binary, &raw)?;
-            }
+        if verify_binary && let Launcher::Standalone(binary) = launcher {
+            verify_worker_binary(&installation, binary, &raw)?;
         }
         for key in ["parent_feedback", "handoff_only"] {
             if matches!(launcher, Launcher::Package)

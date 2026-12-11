@@ -75,12 +75,12 @@ pub(crate) fn rename_messages(view: &mut J) {
             if let Some(J::String(content)) = field(message, "content") {
                 *content = trusted_description(content);
             }
-        } else if role == Some("assistant") {
-            if let Some(J::Array(calls)) = field(message, "tool_calls") {
-                for call in calls {
-                    if let Some(function) = field(call, "function") {
-                        rename_function(function);
-                    }
+        } else if role == Some("assistant")
+            && let Some(J::Array(calls)) = field(message, "tool_calls")
+        {
+            for call in calls {
+                if let Some(function) = field(call, "function") {
+                    rename_function(function);
                 }
             }
         }

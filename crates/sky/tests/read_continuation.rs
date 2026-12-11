@@ -151,7 +151,7 @@ impl Fixture {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
         }
         let source = root.join("source");
         fs::create_dir(&source).unwrap();

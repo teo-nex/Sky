@@ -565,10 +565,10 @@ pub(super) fn model_cli_encode_delivery(
 
     let mut model_ok = false;
     for (k, v) in &parsed {
-        if k == "ok" {
-            if let JsonValue::Bool(b) = v {
-                model_ok = *b;
-            }
+        if k == "ok"
+            && let JsonValue::Bool(b) = v
+        {
+            model_ok = *b;
         }
     }
 

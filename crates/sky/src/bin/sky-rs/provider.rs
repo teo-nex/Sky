@@ -679,27 +679,27 @@ impl<'a> SseSecretScanner<'a> {
             return Err(());
         }
         let mut touched = BTreeMap::new();
-        if let Some(event) = events.first() {
-            if event.data != "[DONE]" {
-                let error_frame = event.event.as_deref() == Some("error");
-                let document = json::parse_model_event(&event.data);
-                // The worker treats a named SSE error frame as terminal control
-                // plane and never JSON-assembles its payload. Preserve that
-                // behavior for opaque payloads, but still scan a payload that
-                // does happen to be a JSON object.
-                if !error_frame && document.is_err() {
-                    return Err(());
-                }
-                if let Ok(document) = document {
-                    if document.as_object().is_none() {
-                        if !error_frame {
-                            return Err(());
-                        }
-                    } else if !scan_strings(&document, self, &mut touched)
-                        || !scan_delta_channels(&document, self, &mut touched)
-                    {
+        if let Some(event) = events.first()
+            && event.data != "[DONE]"
+        {
+            let error_frame = event.event.as_deref() == Some("error");
+            let document = json::parse_model_event(&event.data);
+            // The worker treats a named SSE error frame as terminal control
+            // plane and never JSON-assembles its payload. Preserve that
+            // behavior for opaque payloads, but still scan a payload that
+            // does happen to be a JSON object.
+            if !error_frame && document.is_err() {
+                return Err(());
+            }
+            if let Ok(document) = document {
+                if document.as_object().is_none() {
+                    if !error_frame {
                         return Err(());
                     }
+                } else if !scan_strings(&document, self, &mut touched)
+                    || !scan_delta_channels(&document, self, &mut touched)
+                {
+                    return Err(());
                 }
             }
         }
@@ -792,17 +792,17 @@ fn scan_delta_channels(
         for (field, value) in delta {
             match field.as_str() {
                 "content" => {
-                    if let Some(text) = value.as_str() {
-                        if !scanner.feed_stream(StreamId::Content, text.as_bytes(), touched) {
-                            return false;
-                        }
+                    if let Some(text) = value.as_str()
+                        && !scanner.feed_stream(StreamId::Content, text.as_bytes(), touched)
+                    {
+                        return false;
                     }
                 }
                 "reasoning" | "reasoning_content" => {
-                    if let Some(text) = value.as_str() {
-                        if !scanner.feed_stream(StreamId::Reasoning, text.as_bytes(), touched) {
-                            return false;
-                        }
+                    if let Some(text) = value.as_str()
+                        && !scanner.feed_stream(StreamId::Reasoning, text.as_bytes(), touched)
+                    {
+                        return false;
                     }
                 }
                 "tool_calls" => {
@@ -833,10 +833,10 @@ fn scan_tool_call_channels(
     else {
         return true;
     };
-    if let Some(text) = call.get("id").and_then(JsonValue::as_str) {
-        if !scanner.feed_stream(StreamId::ToolId(index), text.as_bytes(), touched) {
-            return false;
-        }
+    if let Some(text) = call.get("id").and_then(JsonValue::as_str)
+        && !scanner.feed_stream(StreamId::ToolId(index), text.as_bytes(), touched)
+    {
+        return false;
     }
     if let Some(function) = call.get("function").and_then(JsonValue::as_object) {
         for (field, value) in function {

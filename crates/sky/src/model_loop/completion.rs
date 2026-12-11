@@ -128,13 +128,12 @@ pub(super) fn append_rejected_json(
 ) -> Result<JsonValue, &'static str> {
     let mut next = messages.as_array().ok_or(INVALID_ARGUMENT)?.clone();
     let mut exchange = record.exchange();
-    if let Some(JsonValue::Object(fields)) = exchange.first_mut() {
-        if let Some((_, JsonValue::String(reasoning))) = fields
+    if let Some(JsonValue::Object(fields)) = exchange.first_mut()
+        && let Some((_, JsonValue::String(reasoning))) = fields
             .iter_mut()
             .find(|(key, _)| key == "reasoning_content")
-        {
-            *reasoning = committed_reasoning(reasoning).into_owned();
-        }
+    {
+        *reasoning = committed_reasoning(reasoning).into_owned();
     }
     next.extend(exchange);
     let next = JsonValue::Array(next);

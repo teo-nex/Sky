@@ -156,9 +156,7 @@ fn parse_config(raw: &[u8]) -> Option<ParsedConfig> {
         return None;
     }
     for key in CONFIG_KEYS.iter() {
-        if document.get(key).is_none() {
-            return None;
-        }
+        document.get(key)?;
     }
     for (key, _) in fields.iter() {
         if !CONFIG_KEYS.iter().any(|candidate| candidate == key) {
@@ -171,16 +169,16 @@ fn parse_config(raw: &[u8]) -> Option<ParsedConfig> {
     let timeout_ms = integer_field(&document, "timeout_ms")?;
     let expires_at = integer_field(&document, "expires_at")?;
 
-    if port < MIN_PORT || port > MAX_PORT {
+    if !(MIN_PORT..=MAX_PORT).contains(&port) {
         return None;
     }
-    if backend_port < MIN_PORT || backend_port > MAX_PORT {
+    if !(MIN_PORT..=MAX_PORT).contains(&backend_port) {
         return None;
     }
     if port == backend_port {
         return None;
     }
-    if timeout_ms < MIN_TIMEOUT_MS || timeout_ms > MAX_TIMEOUT_MS {
+    if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
         return None;
     }
     if expires_at == 0 || expires_at > MAX_SAFE_INTEGER {
@@ -276,9 +274,7 @@ fn parse_bindings(
             return None;
         }
         for key in ["kind", "host", "surface"].iter() {
-            if item.get(key).is_none() {
-                return None;
-            }
+            item.get(key)?;
         }
         for (key, _) in fields.iter() {
             if !matches!(key.as_str(), "kind" | "host" | "surface") {
@@ -1040,7 +1036,7 @@ fn decode_backend_reply(
             .ok_or(UiEngineCode::BackendUnavailable)?;
         let revision =
             canonical_positive_decimal(revision_lexeme).ok_or(UiEngineCode::BackendUnavailable)?;
-        if revision < 1 || revision > MAX_SAFE_INTEGER {
+        if !(1..=MAX_SAFE_INTEGER).contains(&revision) {
             return Err(UiEngineCode::BackendUnavailable);
         }
 

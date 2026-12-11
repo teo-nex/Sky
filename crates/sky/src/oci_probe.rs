@@ -105,10 +105,8 @@ impl<R: std::io::Read> PipeState<R> {
         let allowed = std::cmp::min(n, remaining);
         let new_len = current_len + allowed;
 
-        if self.buf.capacity() < new_len {
-            if self.buf.try_reserve_exact(allowed).is_err() {
-                return ReadEvent::IoError;
-            }
+        if self.buf.capacity() < new_len && self.buf.try_reserve_exact(allowed).is_err() {
+            return ReadEvent::IoError;
         }
 
         self.buf.extend_from_slice(&stack[..allowed]);
@@ -226,7 +224,7 @@ pub fn machine_state_probe(
             return Err("INVALID_PROBE");
         }
         for arg in argv.iter().take(6) {
-            let len = arg.as_bytes().len();
+            let len = arg.len();
             if !(1..=1024).contains(&len) {
                 return Err("INVALID_PROBE");
             }
@@ -294,7 +292,7 @@ pub fn read_only_probe(
         }
         let mut total_len: usize = 0;
         for arg in argv {
-            let len = arg.as_bytes().len();
+            let len = arg.len();
             if !(1..=1024).contains(&len) {
                 return Err("INVALID_PROBE");
             }
@@ -484,7 +482,7 @@ pub fn guest_probe(
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let home_len = home.as_os_str().as_encoded_bytes().len();
-        if home_len < 1 || home_len > 4096 {
+        if !(1..=4096).contains(&home_len) {
             return Err("INVALID_PROBE");
         }
 

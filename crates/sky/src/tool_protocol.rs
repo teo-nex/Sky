@@ -81,10 +81,10 @@ impl Gate {
                 let mut found_id: Option<String> = None;
                 for (k, v) in &map {
                     if k == "id" {
-                        if let JsonValue::String(s) = v {
-                            if is_valid_id(s) {
-                                found_id = Some(s.clone());
-                            }
+                        if let JsonValue::String(s) = v
+                            && is_valid_id(s)
+                        {
+                            found_id = Some(s.clone());
                         }
                         break;
                     }
@@ -157,13 +157,7 @@ fn parse_request(line: &str, parsed_id: Option<&str>) -> Result<Request, JsonVal
     }
 
     let id_str = match id_val {
-        Some(s) => {
-            if is_valid_id(&s) {
-                s
-            } else {
-                return Err(error_response(None, "INVALID_REQUEST"));
-            }
-        }
+        Some(s) if is_valid_id(&s) => s,
         _ => return Err(error_response(None, "INVALID_REQUEST")),
     };
 
@@ -379,170 +373,6 @@ pub fn optional_u64(args: &JsonValue, key: &str, min: u64) -> Result<Option<u64>
             }
             _ => Err("INVALID_ARGUMENTS".to_string()),
         },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_gate_and_limits() {
-        assert!(Gate::new(0, 10).is_err());
-        assert!(Gate::new(257, 10).is_err());
-        assert!(Gate::new(10, 0).is_err());
-        assert!(Gate::new(10, 1801).is_err());
-
-        let mut gate = Gate::new(2, 60).unwrap();
-        assert_eq!(gate.used(), 0);
-        assert!(!gate.is_terminal());
-
-        let req1 = gate.enter(r#"{"id":"1","tool":"test","arguments":{}}"#);
-        assert!(req1.is_ok());
-        assert_eq!(gate.used(), 1);
-        assert!(!gate.is_terminal());
-
-        let req2 = gate.enter(r#"{"id":"2","tool":"test","arguments":{}}"#);
-        assert!(req2.is_ok());
-        assert_eq!(gate.used(), 2);
-        assert!(!gate.is_terminal());
-
-        let req3 = gate.enter(r#"{"id":"3","tool":"test","arguments":{}}"#);
-        assert!(req3.is_err());
-        assert!(gate.is_terminal());
-        assert_eq!(gate.used(), 3);
-        let err = req3.unwrap_err();
-        assert_eq!(err.get("code").unwrap().as_str(), Some("BUDGET_EXHAUSTED"));
-        assert_eq!(err.get("id").unwrap().as_str(), Some("3"));
-    }
-
-    #[test]
-    fn test_gate_explicit_close() {
-        let mut gate = Gate::new(10, 60).unwrap();
-        gate.close();
-        assert!(gate.is_terminal());
-
-        let req = gate.enter(r#"{"id":"1","tool":"test","arguments":{}}"#);
-        assert!(req.is_err());
-        let err = req.unwrap_err();
-        assert_eq!(err.get("code").unwrap().as_str(), Some("SESSION_TERMINAL"));
-        assert_eq!(err.get("id").unwrap().as_str(), Some("1"));
-        assert_eq!(gate.used(), 1);
-    }
-
-    #[test]
-    fn malformed_worker_input_does_not_consume_tool_budget() {
-        let mut gate = Gate::new(1, 60).unwrap();
-        for line in [
-            "",
-            "not json",
-            r#"{"id":"bad","tool":"test"}"#,
-            r#"{"id":"bad","tool":"test","arguments":[]}"#,
-            r#"{"id":"bad","id":"bad","tool":"test","arguments":{}}"#,
-        ] {
-            let err = gate.enter(line).unwrap_err();
-            assert_eq!(
-                err.get("code").unwrap().as_str(),
-                Some("INVALID_REQUEST"),
-                "{line}"
-            );
-        }
-        assert_eq!(gate.used(), 0);
-        assert!(!gate.is_terminal());
-
-        let first = gate.enter(r#"{"id":"1","tool":"test","arguments":{}}"#);
-        assert!(first.is_ok());
-        assert_eq!(gate.used(), 1);
-
-        let second = gate
-            .enter(r#"{"id":"2","tool":"test","arguments":{}}"#)
-            .unwrap_err();
-        assert_eq!(
-            second.get("code").unwrap().as_str(),
-            Some("BUDGET_EXHAUSTED")
-        );
-        assert_eq!(gate.used(), 2);
-
-        let malformed_after_budget = gate.enter("not json").unwrap_err();
-        assert_eq!(
-            malformed_after_budget.get("code").unwrap().as_str(),
-            Some("BUDGET_EXHAUSTED")
-        );
-        assert_eq!(gate.used(), 2);
-    }
-
-    #[test]
-    fn test_error_response_and_ok_response() {
-        let err = error_response(Some("req_1"), "INVALID_REQUEST");
-        assert_eq!(err.get("id").unwrap().as_str(), Some("req_1"));
-        assert_eq!(err.get("ok").unwrap().as_bool(), Some(false));
-        assert_eq!(err.get("code").unwrap().as_str(), Some("INVALID_REQUEST"));
-        assert_eq!(
-            err.get("message").unwrap().as_str(),
-            Some("Invalid request")
-        );
-
-        // Invalid code falls back to INTERNAL_ERROR
-        let err_bad_code = error_response(Some("req_1"), "lowercase_bad");
-        assert_eq!(
-            err_bad_code.get("code").unwrap().as_str(),
-            Some("INTERNAL_ERROR")
-        );
-
-        // ok_response
-        let ok = ok_response(
-            "req_1",
-            vec![(
-                "result".to_string(),
-                JsonValue::String("success".to_string()),
-            )],
-        );
-        assert_eq!(ok.get("id").unwrap().as_str(), Some("req_1"));
-        assert_eq!(ok.get("ok").unwrap().as_bool(), Some(true));
-        assert_eq!(ok.get("result").unwrap().as_str(), Some("success"));
-
-        // ok_response rejects reserved id/ok
-        let ok_reserved = ok_response(
-            "req_1",
-            vec![("id".to_string(), JsonValue::String("bad".to_string()))],
-        );
-        assert_eq!(
-            ok_reserved.get("code").unwrap().as_str(),
-            Some("INTERNAL_RESPONSE")
-        );
-
-        // ok_response rejects duplicates
-        let ok_dup = ok_response(
-            "req_1",
-            vec![
-                ("a".to_string(), JsonValue::Bool(true)),
-                ("a".to_string(), JsonValue::Bool(false)),
-            ],
-        );
-        assert_eq!(
-            ok_dup.get("code").unwrap().as_str(),
-            Some("INTERNAL_RESPONSE")
-        );
-    }
-
-    #[test]
-    fn test_arg_helpers() {
-        let args = parse(r#"{"name":"foo","count":10}"#).unwrap();
-        assert!(reject_unknown(&args, &["name", "count"]).is_ok());
-        assert!(reject_unknown(&args, &["name"]).is_err());
-
-        assert_eq!(required_str(&args, "name").unwrap(), "foo");
-        assert!(required_str(&args, "count").is_err());
-        assert!(required_str(&args, "missing").is_err());
-
-        assert_eq!(optional_str(&args, "name").unwrap(), Some("foo"));
-        assert_eq!(optional_str(&args, "missing").unwrap(), None);
-        assert!(optional_str(&args, "count").is_err());
-
-        assert_eq!(optional_u64(&args, "count", 5).unwrap(), Some(10));
-        assert_eq!(optional_u64(&args, "count", 11).is_err(), true);
-        assert_eq!(optional_u64(&args, "missing", 1).unwrap(), None);
-        assert!(optional_u64(&args, "name", 1).is_err());
     }
 }
 
@@ -870,4 +700,168 @@ pub fn dispatch_ui_unavailable(id: &str, browser: bool, args: &JsonValue) -> Jso
     }
 
     error_response(Some(id), "UI_BACKEND_UNAVAILABLE")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_gate_and_limits() {
+        assert!(Gate::new(0, 10).is_err());
+        assert!(Gate::new(257, 10).is_err());
+        assert!(Gate::new(10, 0).is_err());
+        assert!(Gate::new(10, 1801).is_err());
+
+        let mut gate = Gate::new(2, 60).unwrap();
+        assert_eq!(gate.used(), 0);
+        assert!(!gate.is_terminal());
+
+        let req1 = gate.enter(r#"{"id":"1","tool":"test","arguments":{}}"#);
+        assert!(req1.is_ok());
+        assert_eq!(gate.used(), 1);
+        assert!(!gate.is_terminal());
+
+        let req2 = gate.enter(r#"{"id":"2","tool":"test","arguments":{}}"#);
+        assert!(req2.is_ok());
+        assert_eq!(gate.used(), 2);
+        assert!(!gate.is_terminal());
+
+        let req3 = gate.enter(r#"{"id":"3","tool":"test","arguments":{}}"#);
+        assert!(req3.is_err());
+        assert!(gate.is_terminal());
+        assert_eq!(gate.used(), 3);
+        let err = req3.unwrap_err();
+        assert_eq!(err.get("code").unwrap().as_str(), Some("BUDGET_EXHAUSTED"));
+        assert_eq!(err.get("id").unwrap().as_str(), Some("3"));
+    }
+
+    #[test]
+    fn test_gate_explicit_close() {
+        let mut gate = Gate::new(10, 60).unwrap();
+        gate.close();
+        assert!(gate.is_terminal());
+
+        let req = gate.enter(r#"{"id":"1","tool":"test","arguments":{}}"#);
+        assert!(req.is_err());
+        let err = req.unwrap_err();
+        assert_eq!(err.get("code").unwrap().as_str(), Some("SESSION_TERMINAL"));
+        assert_eq!(err.get("id").unwrap().as_str(), Some("1"));
+        assert_eq!(gate.used(), 1);
+    }
+
+    #[test]
+    fn malformed_worker_input_does_not_consume_tool_budget() {
+        let mut gate = Gate::new(1, 60).unwrap();
+        for line in [
+            "",
+            "not json",
+            r#"{"id":"bad","tool":"test"}"#,
+            r#"{"id":"bad","tool":"test","arguments":[]}"#,
+            r#"{"id":"bad","id":"bad","tool":"test","arguments":{}}"#,
+        ] {
+            let err = gate.enter(line).unwrap_err();
+            assert_eq!(
+                err.get("code").unwrap().as_str(),
+                Some("INVALID_REQUEST"),
+                "{line}"
+            );
+        }
+        assert_eq!(gate.used(), 0);
+        assert!(!gate.is_terminal());
+
+        let first = gate.enter(r#"{"id":"1","tool":"test","arguments":{}}"#);
+        assert!(first.is_ok());
+        assert_eq!(gate.used(), 1);
+
+        let second = gate
+            .enter(r#"{"id":"2","tool":"test","arguments":{}}"#)
+            .unwrap_err();
+        assert_eq!(
+            second.get("code").unwrap().as_str(),
+            Some("BUDGET_EXHAUSTED")
+        );
+        assert_eq!(gate.used(), 2);
+
+        let malformed_after_budget = gate.enter("not json").unwrap_err();
+        assert_eq!(
+            malformed_after_budget.get("code").unwrap().as_str(),
+            Some("BUDGET_EXHAUSTED")
+        );
+        assert_eq!(gate.used(), 2);
+    }
+
+    #[test]
+    fn test_error_response_and_ok_response() {
+        let err = error_response(Some("req_1"), "INVALID_REQUEST");
+        assert_eq!(err.get("id").unwrap().as_str(), Some("req_1"));
+        assert_eq!(err.get("ok").unwrap().as_bool(), Some(false));
+        assert_eq!(err.get("code").unwrap().as_str(), Some("INVALID_REQUEST"));
+        assert_eq!(
+            err.get("message").unwrap().as_str(),
+            Some("Invalid request")
+        );
+
+        // Invalid code falls back to INTERNAL_ERROR
+        let err_bad_code = error_response(Some("req_1"), "lowercase_bad");
+        assert_eq!(
+            err_bad_code.get("code").unwrap().as_str(),
+            Some("INTERNAL_ERROR")
+        );
+
+        // ok_response
+        let ok = ok_response(
+            "req_1",
+            vec![(
+                "result".to_string(),
+                JsonValue::String("success".to_string()),
+            )],
+        );
+        assert_eq!(ok.get("id").unwrap().as_str(), Some("req_1"));
+        assert_eq!(ok.get("ok").unwrap().as_bool(), Some(true));
+        assert_eq!(ok.get("result").unwrap().as_str(), Some("success"));
+
+        // ok_response rejects reserved id/ok
+        let ok_reserved = ok_response(
+            "req_1",
+            vec![("id".to_string(), JsonValue::String("bad".to_string()))],
+        );
+        assert_eq!(
+            ok_reserved.get("code").unwrap().as_str(),
+            Some("INTERNAL_RESPONSE")
+        );
+
+        // ok_response rejects duplicates
+        let ok_dup = ok_response(
+            "req_1",
+            vec![
+                ("a".to_string(), JsonValue::Bool(true)),
+                ("a".to_string(), JsonValue::Bool(false)),
+            ],
+        );
+        assert_eq!(
+            ok_dup.get("code").unwrap().as_str(),
+            Some("INTERNAL_RESPONSE")
+        );
+    }
+
+    #[test]
+    fn test_arg_helpers() {
+        let args = parse(r#"{"name":"foo","count":10}"#).unwrap();
+        assert!(reject_unknown(&args, &["name", "count"]).is_ok());
+        assert!(reject_unknown(&args, &["name"]).is_err());
+
+        assert_eq!(required_str(&args, "name").unwrap(), "foo");
+        assert!(required_str(&args, "count").is_err());
+        assert!(required_str(&args, "missing").is_err());
+
+        assert_eq!(optional_str(&args, "name").unwrap(), Some("foo"));
+        assert_eq!(optional_str(&args, "missing").unwrap(), None);
+        assert!(optional_str(&args, "count").is_err());
+
+        assert_eq!(optional_u64(&args, "count", 5).unwrap(), Some(10));
+        assert!(optional_u64(&args, "count", 11).is_err());
+        assert_eq!(optional_u64(&args, "missing", 1).unwrap(), None);
+        assert!(optional_u64(&args, "name", 1).is_err());
+    }
 }

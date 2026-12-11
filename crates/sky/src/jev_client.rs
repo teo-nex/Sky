@@ -143,9 +143,9 @@ fn is_valid_id(id: &str) -> bool {
         return false;
     }
     for b in id.bytes() {
-        let ok = (b'A'..=b'Z').contains(&b)
-            || (b'a'..=b'z').contains(&b)
-            || (b'0'..=b'9').contains(&b)
+        let ok = b.is_ascii_uppercase()
+            || b.is_ascii_lowercase()
+            || b.is_ascii_digit()
             || b == b'_'
             || b == b'.'
             || b == b':'
@@ -375,13 +375,13 @@ impl JevClient {
             return Err(JevError::Config);
         }
         let len = token.len();
-        if len < 32 || len > 512 {
+        if !(32..=512).contains(&len) {
             return Err(JevError::Config);
         }
         for b in token.bytes() {
-            let ok = (b'A'..=b'Z').contains(&b)
-                || (b'a'..=b'z').contains(&b)
-                || (b'0'..=b'9').contains(&b)
+            let ok = b.is_ascii_uppercase()
+                || b.is_ascii_lowercase()
+                || b.is_ascii_digit()
                 || b == b'.'
                 || b == b'_'
                 || b == b'~'
@@ -612,7 +612,7 @@ fn read_response(
                 check_cancel(cancelled)?;
                 check_deadline(deadline)?;
                 let chunk = &buf[..n];
-                if raw_total.checked_add(n).map_or(true, |t| t > MAX_WIRE) {
+                if raw_total.checked_add(n).is_none_or(|t| t > MAX_WIRE) {
                     return Err(JevError::Bounds);
                 }
                 raw_total += n;
@@ -622,7 +622,7 @@ fn read_response(
                         if decoded
                             .len()
                             .checked_add(produced.len())
-                            .map_or(true, |t| t > MAX_BODY)
+                            .is_none_or(|t| t > MAX_BODY)
                         {
                             return Err(JevError::Bounds);
                         }

@@ -97,10 +97,10 @@ pub(super) fn classify_state(rc: i32, parsed: &JsonValue, cancel_exists: bool) -
 /// Adopts a worker-authored receipt that landed after this server started
 /// (a detached worker completing on its own). No-op when one is already known.
 pub(super) fn refresh_final_from_disk(entry: &mut JobEntry) {
-    if entry.final_receipt.is_none() {
-        if let Some(receipt) = read_final(&entry.folder) {
-            entry.final_receipt = Some(receipt);
-        }
+    if entry.final_receipt.is_none()
+        && let Some(receipt) = read_final(&entry.folder)
+    {
+        entry.final_receipt = Some(receipt);
     }
 }
 
@@ -182,13 +182,7 @@ pub fn write_worker_final(
     let state = classify_state(exit_code, &redacted, folder.join("CANCEL").exists());
     let receipt = final_receipt_json(state, exit_code, &redacted);
     crate::native_fs::Root::open(folder)
-        .and_then(|root| {
-            root.create(
-                "FINAL.json",
-                &(stringify(&receipt) + "\n").as_bytes(),
-                0o600,
-            )
-        })
+        .and_then(|root| root.create("FINAL.json", (stringify(&receipt) + "\n").as_bytes(), 0o600))
         .is_ok()
 }
 
@@ -210,7 +204,7 @@ pub(super) fn complete_job(
     } else if write_new_control(
         folder,
         "FINAL.json",
-        &(stringify(&final_json) + "\n").as_bytes(),
+        (stringify(&final_json) + "\n").as_bytes(),
     )
     .is_err()
     {

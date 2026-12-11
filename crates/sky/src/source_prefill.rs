@@ -203,17 +203,17 @@ pub(super) fn run(
         for source in &ordered {
             // Bounded preview only; every committed read below still dispatches
             // through ordinary authority, fresh-read checks and tool accounting.
-            if let Ok(Some(snapshot)) = tools.prepared().workspace.read(source, MAX_SOURCE_BYTES) {
-                if let Ok(text) = std::str::from_utf8(&snapshot.bytes) {
-                    for path in named_references(&draft.inputs, text) {
-                        if !references.contains(&path) {
-                            references.push(path);
-                        }
+            if let Ok(Some(snapshot)) = tools.prepared().workspace.read(source, MAX_SOURCE_BYTES)
+                && let Ok(text) = std::str::from_utf8(&snapshot.bytes)
+            {
+                for path in named_references(&draft.inputs, text) {
+                    if !references.contains(&path) {
+                        references.push(path);
                     }
                 }
             }
         }
-        for path in references.into_iter().chain(paths.into_iter()) {
+        for path in references.into_iter().chain(paths) {
             if ordered.len() >= MAX_FILES {
                 break;
             }

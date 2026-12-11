@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use sky::contract::read_control_file;
-pub(super) fn model_cli_input_paths<'a>(
+fn model_cli_input_paths<'a>(
     config: &'a str,
     request: &'a str,
 ) -> Result<(&'a std::path::Path, &'a str, &'a str), &'static str> {
@@ -224,4 +224,142 @@ pub(super) fn model_cli_prepare(
         .map_err(request_error)?;
 
     Ok((project_path.to_path_buf(), contract_text, policy, inputs))
+}
+
+fn validate_profile_components(s: &str) -> Result<&str, &'static str> {
+    const INVALID_INPUT: &str = "INVALID_INPUT";
+    let parts = s.split('/');
+    let mut count = 0;
+    let mut last = "";
+    for (i, part) in parts.enumerate() {
+        if i == 0 {
+            if !part.is_empty() {
+                return Err(INVALID_INPUT);
+            }
+            continue;
+        }
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(INVALID_INPUT);
+        }
+        count += 1;
+        last = part;
+    }
+    if count == 0 {
+        return Err(INVALID_INPUT);
+    }
+    Ok(last)
+}
+
+/// Consume only the profile flag and its value. Preserve the order and
+/// values of every other argument for the model's own parser.
+pub(super) fn split_profile(args: &[String]) -> Result<Option<(&str, Vec<String>)>, &'static str> {
+    let Some(index) = args.iter().position(|v| v == "--native-profile") else {
+        return Ok(None);
+    };
+    let path = args.get(index + 1).ok_or("INVALID_ARGUMENT")?;
+    if path.is_empty()
+        || path.len() > 4096
+        || path.starts_with('-')
+        || path.chars().any(char::is_control)
+        || args[index + 2..].iter().any(|v| v == "--native-profile")
+    {
+        return Err("INVALID_ARGUMENT");
+    }
+    let mut filtered = Vec::with_capacity(args.len() - 2);
+    filtered.extend_from_slice(&args[..index]);
+    filtered.extend_from_slice(&args[index + 2..]);
+    Ok(Some((path, filtered)))
+}
+
+pub(super) struct NativeRequest<'a> {
+    pub project: std::path::PathBuf,
+    pub sealed: String,
+    pub policy: sky::sealed::Policy,
+    pub inputs: sky::model_cli_input::Inputs,
+    pub state: &'a std::path::Path,
+    pub profile: String,
+    // Pin the input directory for the lifetime of the runtime call.
+    _root: sky::native_fs::Root,
+}
+
+pub(super) fn prepare_native<'a>(
+    profile: &str,
+    args: &'a [String],
+) -> Result<NativeRequest<'a>, &'static str> {
+    use sky::model_cli_input::read_public_input;
+    const INVALID: &str = "INVALID_INPUT";
+    let opts = sky::model_cli_args::parse_native(args)?;
+    let route_path = match opts.route {
+        sky::model_cli_args::Route::Config(cfg) => cfg,
+        sky::model_cli_args::Route::Catalog { path, .. } => path,
+    };
+
+    let leaf = validate_profile_components(profile)?;
+    let path = std::path::Path::new(profile);
+    if !path.is_absolute() {
+        return Err(INVALID);
+    }
+    let parent = path.parent().ok_or(INVALID)?;
+    let (expected, route, request) = model_cli_input_paths(route_path, opts.request)?;
+    if parent != expected || leaf == route || leaf == request {
+        return Err(INVALID);
+    }
+    let (project, sealed, policy, inputs) = model_cli_prepare(args)?;
+    let root = sky::native_fs::Root::open(parent).map_err(|_| INVALID)?;
+    let read = |name: &str, limit| read_public_input(&root, name, limit).map_err(|_| INVALID);
+    let first = read(leaf, 16384)?;
+    if first.bytes.is_empty()
+        || first.bytes.len() > 16384
+        || !matches!(first.mode & 0o7777, 0o400 | 0o600)
+    {
+        return Err(INVALID);
+    }
+    let route_file = read(route, 16384)?;
+    let request_file = read(request, 131072)?;
+    if [&route_file, &request_file]
+        .iter()
+        .any(|file| (file.dev, file.inode) == (first.dev, first.inode))
+        || first != read(leaf, 16384)?
+    {
+        return Err(INVALID);
+    }
+    let profile = String::from_utf8(first.bytes).map_err(|_| INVALID)?;
+    Ok(NativeRequest {
+        project,
+        sealed,
+        policy,
+        inputs,
+        state: std::path::Path::new(opts.state),
+        profile,
+        _root: root,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_profile;
+    #[test]
+    fn only_removes_the_profile_pair() {
+        let args = ["run", "--native-profile", "/data/p", "--request", "in"].map(String::from);
+        let (p, rest) = split_profile(&args).unwrap().unwrap();
+        assert_eq!(p, "/data/p");
+        assert_eq!(rest, ["run", "--request", "in"]);
+        assert!(split_profile(&rest).unwrap().is_none());
+    }
+    #[test]
+    fn malformed_or_repeated_profiles_are_terminal() {
+        for tail in [
+            vec![],
+            vec![""],
+            vec!["--request"],
+            vec!["bad\npath"],
+            vec!["a", "--native-profile", "b"],
+        ] {
+            let args = std::iter::once("--native-profile")
+                .chain(tail)
+                .map(String::from)
+                .collect::<Vec<_>>();
+            assert_eq!(split_profile(&args).unwrap_err(), "INVALID_ARGUMENT");
+        }
+    }
 }

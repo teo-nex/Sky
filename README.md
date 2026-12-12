@@ -6,13 +6,15 @@ Sky is an experimental execution layer for AI coding agents. A parent delegates 
 
 Sky targets **50–99% fewer tokens** on tasks where a worker can complete a bounded change with a small context. In the 4.8.9 Linux study, Sky used **30.9% fewer input and output tokens than clean Codex** and **78.5% fewer than the personal Codex profile**. The upper target of 99% remains unverified in this study.
 
-## Install Sky Beta 4.9
+## Install Sky Beta 4.9.1
 
-1. Download the native archive for **macOS Apple Silicon**, **Windows x64** or **Linux x64** and the accompanying `SHA256SUMS` from the public GitHub release. Verify the archive, extract it and install `sky-rs` into a new directory. [Release downloads](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.9) · [Пошаговая установка](docs/QUICKSTART.ru.md)
+1. Download the native archive for **macOS Apple Silicon**, **Windows x64** or **Linux x64** and the accompanying `SHA256SUMS` from the public GitHub release. Verify the archive, extract it and install `sky-rs` into a new directory. [Release downloads](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.9.1) · [Пошаговая установка](docs/QUICKSTART.ru.md)
 2. Choose the check engine and sign in to ChatGPT with `setup --chatgpt`. macOS can run checks in its native sandbox. Windows and Linux can use a running Docker engine with a pinned Linux toolchain image. Linux also supports local Podman. You can configure an API provider instead of signing in to ChatGPT. [Setup options](docs/sky-rs-port.md#configure-a-check-engine-and-model)
 3. Run `doctor` and look for `"ok": true`. For Codex, run `agent-config --codex` once, then open a fresh session in your existing project. For another stdio MCP client, use the `mcp` settings printed by `agent-config`. Look for `sky_delegate` in the client's tool list.
 
 Ask your agent to use Sky for a real task. Give it the files it may change and a command that should pass. Sky returns a candidate and the check results. Review the changes before applying them. On Windows, transfer the reviewed changes manually. If the MCP client disconnects, use the same project and request ID to retrieve the worker’s receipt. [MCP request and recovery](docs/sky-rs-port.md#delegate-a-task-through-mcp)
+
+Beta 4.9.1 reorganizes the native runtime, streams stage hashes during preparation and verification, and preserves the recorded outcome if a client disconnects. [Runtime architecture](docs/ARCHITECTURE.ru.md)
 
 Beta 4.9 preserves file ownership and access rules when applying reviewed changes, restores interrupted MCP delegations and records usage on streamed refusals. Container image preparation verifies the image before publishing its tag.
 

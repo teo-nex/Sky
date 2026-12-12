@@ -191,9 +191,19 @@ fn validate_image_shape(image: Option<&crate::json::JsonValue>) -> Result<Vec<St
     if field(image, "Os").and_then(|v| v.as_str()) != Some("linux") {
         return Err("Expected a Linux toolchain image".into());
     }
-    if field(image, "Architecture").and_then(|v| v.as_str()) != Some(expected_image_architecture())
-    {
-        return Err("Container image architecture does not match this host".into());
+    let expected = expected_image_architecture();
+    let actual = field(image, "Architecture")
+        .and_then(|v| v.as_str())
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 32
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        .ok_or("Missing or invalid image architecture")?;
+    if actual != expected {
+        return Err(format!(
+            "Container image is linux/{actual}, but this Sky build requires linux/{expected}. Select a matching pinned image with --image."
+        ));
     }
     if !absent(field(field(image, "Config"), "Volumes")) {
         return Err("Expected a Linux image without implicit volumes".into());

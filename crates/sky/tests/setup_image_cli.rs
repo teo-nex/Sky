@@ -192,13 +192,18 @@ fn docker_and_podman_ids_and_output_paths_support_prepare_and_build_diagnostics(
 fixture=${{0%/*}}
 case "$1 $2" in
   'image inspect')
+    echo inspect >> "$fixture/inspections"
+    arch='{arch}'
+    if [ -f "$fixture/wrong-architecture" ]; then
+      read -r arch < "$fixture/wrong-architecture"
+    fi
     inspected='{observed_id}'
     config='{{}}'
     if [ "$3" = '{built_id}' ]; then
       inspected='{observed_built}'
       [ ! -f "$fixture/invalid-result" ] || config='{{"Volumes":{{"/data":{{}}}}}}'
     fi
-    printf '[{{"Id":"%s","Os":"linux","Architecture":"{arch}","Config":%s,"RepoTags":["original:tag","sky-base:test"]}}]\n' "$inspected" "$config" ;;
+    printf '[{{"Id":"%s","Os":"linux","Architecture":"%s","Config":%s,"RepoTags":["original:tag","sky-base:test"]}}]\n' "$inspected" "$arch" "$config" ;;
   'tag '*)
     case "$3" in
       sky-base:*) ;;
@@ -219,7 +224,7 @@ esac
         let base = dir.0.join(format!("install-{engine}"));
         dir.install(&base);
         let base = base.to_str().unwrap();
-        success(dir.cli(&[
+        let setup = [
             "setup",
             "--base",
             base,
@@ -231,7 +236,25 @@ esac
             &endpoint,
             "--image",
             &id,
-        ]));
+        ];
+        let other = if arch == "arm64" { "amd64" } else { "arm64" };
+        let mismatch = dir.0.join("wrong-architecture");
+        fs::write(&mismatch, format!("{other}\n")).unwrap();
+        let reason = error(dir.cli(&setup));
+        fs::remove_file(mismatch).unwrap();
+        assert!(reason.contains(&format!("linux/{arch}")), "{reason}");
+        assert!(reason.contains(&format!("linux/{other}")), "{reason}");
+        assert!(!Path::new(base).join("config.json").exists());
+        let marker = dir.0.join("inspections");
+        fs::write(&marker, "").unwrap();
+        success(dir.cli(&setup));
+        // Provision already validates the pinned image. A second CLI-specific
+        // inspection used to reject native Linux ARM64 images as non-amd64.
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            "inspect\n",
+            "{engine}"
+        );
         let cfg =
             json::parse(&fs::read_to_string(Path::new(base).join("runtime/engine.json")).unwrap())
                 .unwrap();

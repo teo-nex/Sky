@@ -7,11 +7,8 @@
 //! Local gateways use the core protocol directly. For HTTPS providers the
 //! launcher creates a temporary worker route and retains the upstream key.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
 
 use sky::json::JsonValue;
 
@@ -273,83 +270,6 @@ fn create_config(opts: &Opts) -> Result<ConfigFile, String> {
     Ok(config)
 }
 
-fn expected_image_architecture() -> &'static str {
-    if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "amd64"
-    }
-}
-
-fn bounded_pipe(mut reader: impl Read) -> std::io::Result<Vec<u8>> {
-    let mut data = Vec::new();
-    reader.by_ref().take(1_048_577).read_to_end(&mut data)?;
-    Ok(data)
-}
-
-fn inspect_image_architecture(mut command: Command, image: &str) -> Result<(), String> {
-    // container_engine::provision intentionally does not expose the inspected
-    // Architecture field. Reuse its pinned/sanitized engine command for one
-    // follow-up inspection rather than trusting a mutable image reference.
-    let mut child = command
-        .args(["image", "inspect", image])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "Cannot start OCI CLI".to_string())?;
-    let stdout = child.stdout.take().ok_or("Missing engine stdout")?;
-    let stderr = child.stderr.take().ok_or("Missing engine stderr")?;
-    let stdout_reader = std::thread::spawn(move || bounded_pipe(stdout));
-    let stderr_reader = std::thread::spawn(move || bounded_pipe(stderr));
-    let deadline = Instant::now() + Duration::from_secs(90);
-    let status = loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|_| "Cannot wait for OCI process".to_string())?
-        {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("OCI image inspection timed out".into());
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let stdout = stdout_reader
-        .join()
-        .map_err(|_| "OCI reader stopped".to_string())?
-        .map_err(|_| "Cannot read OCI stdout".to_string())?;
-    let _stderr = stderr_reader
-        .join()
-        .map_err(|_| "OCI reader stopped".to_string())?
-        .map_err(|_| "Cannot read OCI stderr".to_string())?;
-    if stdout.len() > 1_048_576 {
-        return Err("Invalid image inspection".into());
-    }
-    if !status.success() {
-        return Err("The pinned worker image could not be inspected after download.".into());
-    }
-    let text = std::str::from_utf8(&stdout).map_err(|_| "Invalid image inspection")?;
-    let rows = sky::json::parse_control(text).map_err(|_| "Invalid image inspection")?;
-    let inspected = rows
-        .as_array()
-        .and_then(|items| items.first())
-        .ok_or("Invalid image inspection")?;
-    let architecture = inspected
-        .get("Architecture")
-        .and_then(JsonValue::as_str)
-        .ok_or("Invalid image inspection")?;
-    let expected = expected_image_architecture();
-    if architecture != expected {
-        return Err(format!(
-            "Expected volume-free linux/{expected} toolchain image"
-        ));
-    }
-    Ok(())
-}
-
 /// Idempotent setup write: an identical existing file is a tolerated partial
 /// prefix (skip), different content is a hard error, otherwise publish
 /// atomically and record for rollback. Mirrors beta/sky.py setup items.
@@ -491,10 +411,6 @@ fn setup_with_catalog(
             endpoint,
             image,
             opts.flag("pull-image"),
-        )?;
-        inspect_image_architecture(
-            sky::container_engine::Engine::load(&profile)?.command(),
-            image,
         )?;
         util::parse_json(&profile.to_string())?
     } else {
@@ -920,16 +836,6 @@ mod tests {
         opts.values.insert("model".into(), vec!["m".into()]);
         let error = setup(Path::new("/definitely/not/a/sky/install"), &opts).unwrap_err();
         assert_eq!(error, "Choose one execution engine");
-    }
-
-    #[test]
-    fn image_architecture_matches_python_platform_rule() {
-        let expected = if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "amd64"
-        };
-        assert_eq!(expected_image_architecture(), expected);
     }
 }
 

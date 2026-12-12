@@ -192,6 +192,8 @@ For a small task, pass the complete scope and check in a single `sky_delegate` c
 
 **Source builds with [#80](https://github.com/teo-nex/Sky/issues/80).** Preview a compact session registration with `"$SKY" agent-config --compact-replies`. For a fresh Codex profile, use `"$SKY" agent-config --codex --compact-replies`. If a Sky registration already differs, compare the preview with the existing `[mcp_servers.sky]` block and merge it manually. Restart the client session. The default reply format stays unchanged.
 
+In these builds, registration also sets a 120-second default for Code Mode `exec` calls when the target profile enables `code_mode` or `code_mode_only` and has no explicit wait. This affects all Code Mode cells in that profile. It does not enable Code Mode. Explicit cell directives still win. The setting is read by a new Codex process, including an inner app-server that loads this profile. An independent client with its own configuration controls its own timer. Uninstall removes an unchanged Sky-managed default.
+
 **Released 4.9.2.** Its Codex registration command rejects the compact flag. For an isolated A/B test, use the session registration printed by `agent-config` and append `--compact-replies` to the server's `args` in the test client. Supported named clients can use `agent-config --client pi --compact-replies` with their own client name.
 
 Compact mode omits diagnostic fields on success, preserves the checks and requested artifact, and leaves errors intact. Retrieve full usage through `sky_result` outside the parent conversation when collecting measurements. Compact replies affect the tool result only. The client controls how much history and tool schema it sends on each model request.

@@ -1,6 +1,6 @@
 # Standalone Rust client
 
-For a first installation of Beta 4.9.2, the Russian quick start includes archive verification, ChatGPT sign-in, a check engine for each supported OS and MCP registration. [Пошаговая установка](QUICKSTART.ru.md) · [Platform support](PLATFORMS.md)
+[Documentation](README.md) · [First task](FIRST-TASK.md) · [Beta 4.9.2 downloads](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.9.2) · [Пошаговая установка](QUICKSTART.ru.md) · [Platform support](PLATFORMS.md)
 
 `sky-rs` is the user-facing binary in the standalone Sky beta. Install it into a **new** prefix. It contains the launcher, worker, provider adapters, checks and MCP server. No bundled Python, `sky.py`, or separate Sky core executable is required. Python is a project dependency only when a selected check uses it. Do not install this binary over a packaged beta installation or point its uninstaller at one.
 
@@ -156,6 +156,8 @@ Per-run receipts include reported cache writes and their 30-minute and 12-hour b
 ## Task and MCP commands
 
 ### Delegate a task through MCP
+
+For a complete example starting in an empty directory, follow [Your first Sky task](FIRST-TASK.md).
 
 After `doctor` succeeds, run `agent-config --codex` and open your project in a new Codex session. For another stdio MCP client, run `agent-config` and copy the returned `mcp.command`, `mcp.args` and applicable environment and timeout settings. This shared registration serves the project named in each request.
 

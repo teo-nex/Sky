@@ -4,6 +4,18 @@
 
 macOS on Apple Silicon uses the native sandbox. Linux x64 supports Docker and Podman with a pinned image. Windows x64 uses Docker Desktop in Linux container mode. Review the candidate before applying changes. Linux and macOS support CLI `run --apply`. Windows requires manual transfer. Each native archive includes its executable, the SHA-256 checksum and the source commit. [4.9.2 release assets](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.9.2) · [Installation](sky-rs-port.md)
 
+### Package checks
+
+The [4.9.2 qualification record](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.9.2/QUALIFICATION.json) covers [commit 218928a](https://github.com/teo-nex/Sky/commit/218928a3950d4bf27cc01a168417aa5c3052599c). The table uses the standalone Rust counts from each platform job. The additional macOS feature runs in the record overlap with these tests.
+
+| Platform | Rust passed | Rust ignored | Installed CLI tasks passed | Installed MCP tasks passed |
+| --- | ---: | ---: | ---: | ---: |
+| macOS ARM64 | 675 | 7 | 3 | 3 |
+| Linux x64 | 639 | 5 | 3 | 3 |
+| Windows x64 | 577 | 0 | 3 | 3 |
+
+All three platforms passed upgrade and rollback checks from 4.9 and 4.9.1. The installed tasks use a local model fixture. The separate macOS WebSocket test verified that only the primary connection remained open after each of twelve overlapping request pairs, including a failed response. [Earlier model comparisons](BENCHMARKS.md)
+
 ## Qualification of Sky Beta 4.8.9
 
 Each archive contains the native `sky-rs` executable, its SHA-256 and the source commit. Install into a new directory. Python or other language runtimes belong to the projects whose checks use them. [Release packages and checksums](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.8.9) · [Инструкция на русском](QUICKSTART.ru.md) · [CLI reference](sky-rs-port.md)

@@ -1,8 +1,8 @@
 # Разработка Sky
 
-Бета 4.9.2 распространяется как нативный `sky-rs`. Если хотите пользоваться Sky в своём агенте, скачайте готовый архив. Для разработки используйте репозиторий и стабильный Rust с Cargo. [Установка готовой версии](QUICKSTART.ru.md) · [Релиз 4.9](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.9.2)
+Бета 4.9.2 распространяется как нативный `sky-rs`. Если хотите пользоваться Sky в своём агенте, скачайте готовый архив. Для разработки используйте репозиторий и стабильный Rust с Cargo. [Установка готовой версии](QUICKSTART.ru.md) · [Релиз 4.9.2](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.9.2)
 
-[Архитектура нативного Sky 4.9](ARCHITECTURE.ru.md) описывает путь задания от CLI и MCP до приёмки кандидата и записи результата.
+[Архитектура нативного Sky 4.9.2](ARCHITECTURE.ru.md) описывает путь задания от CLI и MCP до приёмки кандидата и записи результата.
 
 ## Собрать версию релиза из исходников
 
@@ -13,7 +13,7 @@ git switch --detach v0.1.0-beta.4.9.2
 cargo build --release --locked --manifest-path crates/sky/Cargo.toml --features standalone-client --bin sky-rs
 ```
 
-При стандартном каталоге сборки проверьте результат командой `./crates/sky/target/release/sky-rs --version`. В PowerShell выполните `& .\crates\sky\target\release\sky-rs.exe --version`. Если задан `CARGO_TARGET_DIR`, бинарник находится в его подкаталоге `release`. Для работы над изменением создайте ветку от `origin/dev/main`, например `git switch -c fix/my-change origin/dev/main`.
+При стандартном каталоге сборки проверьте результат командой `./crates/sky/target/release/sky-rs --version`. В PowerShell выполните `& .\crates\sky\target\release\sky-rs.exe --version`. Если задан `CARGO_TARGET_DIR`, бинарник находится в его подкаталоге `release`. Для обычной разработки создайте ветку от `origin/dev/main`, например `git switch -c fix/my-change origin/dev/main`. Ветка интеграции и опубликованный релиз могут различаться. Для воспроизведения ошибки конкретной версии используйте её тег.
 
 ## Где искать реализацию
 
@@ -32,6 +32,14 @@ cargo build --release --locked --manifest-path crates/sky/Cargo.toml --features 
 ```sh
 cargo test --locked --manifest-path crates/sky/Cargo.toml --features standalone-client --no-fail-fast
 ```
+
+Для изменений в механизме кеширования и мосте Responses из корня репозитория запустите тесты Node.js 22 или новее.
+
+```sh
+node --test scripts/ci/omp-sky-cache.test.mjs scripts/ci/sky-responses-ws.test.mjs scripts/ci/sky-cache-instructions.test.mjs
+```
+
+Для изменений в общих модулях запустите также [матрицу конфигураций Rust](ARCHITECTURE.ru.md#как-проверять-изменения). Наборы тестов пересекаются. Сверяйте результаты для каждой конфигурации отдельно.
 
 Полная проверка установленного пакета также требует платформенного окружения. На Windows CI готовит тестовый runtime. Проверки контейнеров на Linux и Windows используют закреплённый Docker-образ. На macOS используется системная песочница. Сценарий установки проверяет `doctor`, регистрацию MCP, делегирование и отмену через локальный имитатор модели. [Сборка и тесты](../scripts/ci/native.py) · [Проверка установленного пакета](../scripts/ci/smoke.py)
 

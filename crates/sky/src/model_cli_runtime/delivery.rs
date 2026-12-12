@@ -9,6 +9,38 @@ use super::{
     ui_runtime_install_adapters, ui_runtime_load_and_attach,
 };
 
+struct DeliveryBundle {
+    prepared: Prepared,
+    _guard: CancelObserverGuard,
+    cancelled_flag: Arc<AtomicBool>,
+    deadline: crate::model_client::Deadline,
+    verified: Option<crate::worker_tools::VerifiedNativeSnapshot>,
+}
+
+struct DeliveryRun {
+    outcome: model_loop::Outcome,
+    tools_used: u64,
+    terminal: bool,
+    delivery_bundle: Option<DeliveryBundle>,
+}
+
+fn delivery_state_identity(
+    session_private: &Root,
+    source_root: &Root,
+    journal_root: &Root,
+) -> String {
+    let state_seed = format!(
+        "{}:{}:{}:{}:{}:{}",
+        session_private.dev,
+        session_private.inode,
+        source_root.dev,
+        source_root.inode,
+        journal_root.dev,
+        journal_root.inode
+    );
+    crate::sha256::hex(state_seed.as_bytes())
+}
+
 pub fn run_native_delivery(
     project: &std::path::Path,
     sealed: &str,
@@ -139,16 +171,7 @@ fn run_native_delivery_inner(
     )
     .map_err(|_| INVALID_INPUT)?;
 
-    let state_seed = format!(
-        "{}:{}:{}:{}:{}:{}",
-        session_private.dev,
-        session_private.inode,
-        source_root.dev,
-        source_root.inode,
-        journal_root.dev,
-        journal_root.inode
-    );
-    let state_identity = crate::sha256::hex(state_seed.as_bytes());
+    let state_identity = delivery_state_identity(&session_private, &source_root, &journal_root);
 
     let (inner_res, journal_failed, drain_uncertain) = {
         let mut owner = NativeRuntimeOwner::new(
@@ -159,22 +182,9 @@ fn run_native_delivery_inner(
         )
         .map_err(|_| INVALID_INPUT)?;
 
-        let inner = (|| -> Result<
-            (
-                model_loop::Outcome,
-                u64,
-                bool,
-                Option<(Prepared, CancelObserverGuard, Arc<AtomicBool>, crate::model_client::Deadline,
-                    Option<crate::worker_tools::VerifiedNativeSnapshot>)>,
-            ),
-            &'static str,
-        > {
-            let mut tools = Tools::open_native(
-                prepared,
-                &session_path,
-                owner.supervisor,
-                profile,
-            ).map_err(|_| INVALID_INPUT)?;
+        let inner = (|| -> Result<DeliveryRun, &'static str> {
+            let mut tools = Tools::open_native(prepared, &session_path, owner.supervisor, profile)
+                .map_err(|_| INVALID_INPUT)?;
 
             let cancel_initial = session_private
                 .create("cancel", b"0", 0o600)
@@ -183,20 +193,16 @@ fn run_native_delivery_inner(
             let pinned_dev = cancel_initial.dev;
             let pinned_inode = cancel_initial.inode;
 
-            let requested_deadline = crate::model_client::Deadline::after_millis(request.timeout_ms)
-                .ok_or(INVALID_INPUT)?;
+            let requested_deadline =
+                crate::model_client::Deadline::after_millis(request.timeout_ms)
+                    .ok_or(INVALID_INPUT)?;
             let deadline = requested_deadline.min(tools.deadline());
 
-            let (cancelled_flag, guard) = spawn_cancel_observer(
-                session_private,
-                pinned_dev,
-                pinned_inode,
-                Some(deadline),
-            ).map_err(|_| INVALID_INPUT)?;
+            let (cancelled_flag, guard) =
+                spawn_cancel_observer(session_private, pinned_dev, pinned_inode, Some(deadline))
+                    .map_err(|_| INVALID_INPUT)?;
 
-
-        ui_runtime_install_adapters(&mut tools, ui_adapters)?;
-
+            ui_runtime_install_adapters(&mut tools, ui_adapters)?;
 
             let outcome = model_loop::run_with_submission(
                 &client,
@@ -205,7 +211,10 @@ fn run_native_delivery_inner(
                 request.limits,
                 deadline,
                 &cancelled_flag,
-                model_loop::Submission::new(request.parent_feedback.then_some(state), request.require_report),
+                model_loop::Submission::new(
+                    request.parent_feedback.then_some(state),
+                    request.require_report,
+                ),
             );
 
             let tools_used = tools.used();
@@ -217,12 +226,23 @@ fn run_native_delivery_inner(
                 && Instant::now() < deadline
             {
                 let (prep, verified) = tools.into_native_delivery().map_err(|_| INVALID_INPUT)?;
-                Some((prep, guard, cancelled_flag, deadline, verified))
+                Some(DeliveryBundle {
+                    prepared: prep,
+                    _guard: guard,
+                    cancelled_flag,
+                    deadline,
+                    verified,
+                })
             } else {
                 None
             };
 
-            Ok((outcome, tools_used, terminal, delivery_bundle))
+            Ok(DeliveryRun {
+                outcome,
+                tools_used,
+                terminal,
+                delivery_bundle,
+            })
         })();
 
         owner.finish();
@@ -234,7 +254,12 @@ fn run_native_delivery_inner(
     let has_failure = journal_failed || drain_uncertain || quarantined;
 
     match inner_res {
-        Ok((mut outcome, tools_used, terminal, delivery_bundle)) => {
+        Ok(DeliveryRun {
+            mut outcome,
+            tools_used,
+            terminal,
+            delivery_bundle,
+        }) => {
             if has_failure {
                 let outcome_terminal = true;
                 if outcome.error.is_none() {
@@ -255,7 +280,13 @@ fn run_native_delivery_inner(
                 })
             } else {
                 match delivery_bundle {
-                    Some((mut prep, _guard, cancel_flag, deadline, verified)) => {
+                    Some(DeliveryBundle {
+                        prepared: mut prep,
+                        _guard,
+                        cancelled_flag: cancel_flag,
+                        deadline,
+                        verified,
+                    }) => {
                         prep.verify().map_err(|_| INVALID_INPUT)?;
 
                         if cancel_flag.load(Ordering::Acquire) {

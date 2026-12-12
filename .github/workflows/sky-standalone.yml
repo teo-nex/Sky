@@ -27,6 +27,13 @@ jobs:
         run: cargo fmt --manifest-path crates/sky/Cargo.toml --all -- --check
       - name: Test standalone library and CLI
         run: cargo test --locked --manifest-path crates/sky/Cargo.toml --features standalone-client --lib --bin sky --bin sky-rs --no-fail-fast
+      - name: Test Docker execution, timeouts and cleanup
+        if: matrix.platform == 'linux-x86_64'
+        shell: bash
+        run: |
+          docker pull debian:bookworm-slim
+          cargo test --locked --manifest-path crates/sky/Cargo.toml --features standalone-client --lib container_engine::live_tests::live_docker_end_to_end -- --ignored --exact | tee docker-test.log
+          grep -F 'test result: ok. 1 passed' docker-test.log
       - shell: bash
         env:
           BINARY: ${{ matrix.binary }}
@@ -56,6 +63,15 @@ jobs:
           "$smoke/installed/bin/$BINARY" agent-config --base "$smoke/installed" --codex
           "$smoke/installed/bin/$BINARY" agent-config --base "$smoke/installed" --codex
           python -c 'import os, pathlib, tomllib; c = tomllib.loads((pathlib.Path(os.environ["CODEX_HOME"]) / "config.toml").read_text()); assert c["model"] == "fixture"; assert "--session-projects" in c["mcp_servers"]["sky"]["args"]'
+      - name: Verify upgrade from Beta 4.9 and rollback
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          archive="$RUNNER_TEMP/sky-native-0.1.0-beta.4.9-$PLATFORM.tar.gz"
+          curl --fail --location --silent --show-error --retry 3 "https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.4.9/${archive##*/}" -o "$archive"
+          python -B scripts/ci/upgrade.py "$archive" "$RUNNER_TEMP/sky-native-smoke/installed/bin/$BINARY"
       - name: Run installed CLI and MCP task smoke
         shell: bash
         env:

@@ -872,6 +872,19 @@ impl<'a> NativeStagedRunCapture<'a> {
     pub(crate) fn error(&self) -> Option<&'static str> {
         self.error
     }
+
+    fn check_current(&self, request: &NativeStagedRunRequest<'_, '_>) -> Result<(), &'static str> {
+        check_staged_run_currentness(
+            &self.stage,
+            self.journal,
+            request.home,
+            request.context,
+            request.argv,
+            self.stored.as_ref(),
+            self.connected.as_ref(),
+            self.host.as_ref(),
+        )
+    }
 }
 
 pub(super) fn check_staged_run_currentness(
@@ -930,6 +943,62 @@ pub(super) fn is_component_disjoint(a: &Path, b: &Path) -> bool {
     }
 }
 
+fn validate_run_start(
+    stage: &NativeStageSnapshot<'_>,
+    request: &NativeStagedRunRequest<'_, '_>,
+) -> Result<(), &'static str> {
+    check_context_bounds(request.context)?;
+    check_argv_bounds(request.argv)?;
+    validate_task_bounds(
+        request.context.timeout_seconds,
+        request.seccomp_digest,
+        request.attach_budget,
+    )?;
+    validate_raw_lexical_path(request.home)?;
+    validate_raw_lexical_path(&request.journal.path)?;
+    validate_raw_lexical_path(&stage.source.path)?;
+    validate_raw_lexical_path(&stage.shared.path)?;
+
+    if request.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(CANCELLED);
+    }
+
+    stage.verify_current(request.home, request.context, request.argv)?;
+
+    if !is_component_disjoint(&request.journal.path, &stage.source.path)
+        || !is_component_disjoint(&request.journal.path, &stage.shared.path)
+    {
+        return Err(INVALID_NATIVE_SCOPE);
+    }
+
+    if (request.journal.dev == stage.source.dev && request.journal.inode == stage.source.inode)
+        || (request.journal.dev == stage.shared.dev && request.journal.inode == stage.shared.inode)
+    {
+        return Err(INVALID_NATIVE_SCOPE);
+    }
+
+    check_root_meta(
+        request.journal,
+        request.context.host_uid,
+        request.context.host_gid,
+        true,
+    )?;
+
+    let intent_file = format!("intent-{}.json", request.context.nonce);
+    match request.journal.read(&intent_file, 65536) {
+        Ok(Some(_)) | Err(_) => return Err(INVALID_NATIVE_SCOPE),
+        Ok(None) => {}
+    }
+
+    let attempt_file = format!("attempt-{}.json", request.context.nonce);
+    match request.journal.read(&attempt_file, 65536) {
+        Ok(Some(_)) | Err(_) => return Err(INVALID_NATIVE_SCOPE),
+        Ok(None) => {}
+    }
+
+    Ok(())
+}
+
 pub(crate) fn native_staged_run_collect<'root, 'input>(
     staged: NativeStageSnapshot<'root>,
     request: &NativeStagedRunRequest<'root, 'input>,
@@ -948,146 +1017,14 @@ pub(crate) fn native_staged_run_collect<'root, 'input>(
         error: None,
     };
 
-    match check_context_bounds(request.context) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
-    }
-    match check_argv_bounds(request.argv) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
-    }
-    match validate_task_bounds(
-        request.context.timeout_seconds,
-        request.seccomp_digest,
-        request.attach_budget,
-    ) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
-    }
-    match validate_raw_lexical_path(request.home) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
-    }
-    match validate_raw_lexical_path(&request.journal.path) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
-    }
-    match validate_raw_lexical_path(&outer.stage.source.path) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
-    }
-    match validate_raw_lexical_path(&outer.stage.shared.path) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
-    }
-
-    if request.cancel.load(std::sync::atomic::Ordering::Relaxed) {
-        outer.error = Some(CANCELLED);
+    if let Err(e) = validate_run_start(&outer.stage, request) {
+        outer.error = Some(e);
         return outer;
     }
 
-    match outer
-        .stage
-        .verify_current(request.home, request.context, request.argv)
-    {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
-    }
-
-    if !is_component_disjoint(&request.journal.path, &outer.stage.source.path)
-        || !is_component_disjoint(&request.journal.path, &outer.stage.shared.path)
-    {
-        outer.error = Some(INVALID_NATIVE_SCOPE);
+    if let Err(e) = outer.check_current(request) {
+        outer.error = Some(e);
         return outer;
-    }
-
-    if (request.journal.dev == outer.stage.source.dev
-        && request.journal.inode == outer.stage.source.inode)
-        || (request.journal.dev == outer.stage.shared.dev
-            && request.journal.inode == outer.stage.shared.inode)
-    {
-        outer.error = Some(INVALID_NATIVE_SCOPE);
-        return outer;
-    }
-
-    match check_root_meta(
-        request.journal,
-        request.context.host_uid,
-        request.context.host_gid,
-        true,
-    ) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
-    }
-
-    let intent_file = format!("intent-{}.json", request.context.nonce);
-    match request.journal.read(&intent_file, 65536) {
-        Ok(Some(_)) => {
-            outer.error = Some(INVALID_NATIVE_SCOPE);
-            return outer;
-        }
-        Ok(None) => {}
-        Err(_) => {
-            outer.error = Some(INVALID_NATIVE_SCOPE);
-            return outer;
-        }
-    }
-
-    let attempt_file = format!("attempt-{}.json", request.context.nonce);
-    match request.journal.read(&attempt_file, 65536) {
-        Ok(Some(_)) => {
-            outer.error = Some(INVALID_NATIVE_SCOPE);
-            return outer;
-        }
-        Ok(None) => {}
-        Err(_) => {
-            outer.error = Some(INVALID_NATIVE_SCOPE);
-            return outer;
-        }
-    }
-
-    match check_staged_run_currentness(
-        &outer.stage,
-        request.journal,
-        request.home,
-        request.context,
-        request.argv,
-        outer.stored.as_ref(),
-        outer.connected.as_ref(),
-        outer.host.as_ref(),
-    ) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
     }
 
     let expected_stored = crate::oci_vm::Expected {
@@ -1105,21 +1042,9 @@ pub(crate) fn native_staged_run_collect<'root, 'input>(
         }
     }
 
-    match check_staged_run_currentness(
-        &outer.stage,
-        request.journal,
-        request.home,
-        request.context,
-        request.argv,
-        outer.stored.as_ref(),
-        outer.connected.as_ref(),
-        outer.host.as_ref(),
-    ) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
+    if let Err(e) = outer.check_current(request) {
+        outer.error = Some(e);
+        return outer;
     }
 
     let expected_connected = crate::oci_vm::Expected {
@@ -1137,21 +1062,9 @@ pub(crate) fn native_staged_run_collect<'root, 'input>(
         }
     }
 
-    match check_staged_run_currentness(
-        &outer.stage,
-        request.journal,
-        request.home,
-        request.context,
-        request.argv,
-        outer.stored.as_ref(),
-        outer.connected.as_ref(),
-        outer.host.as_ref(),
-    ) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
+    if let Err(e) = outer.check_current(request) {
+        outer.error = Some(e);
+        return outer;
     }
 
     let expected_host = crate::oci_vm::HostExpected {
@@ -1170,21 +1083,9 @@ pub(crate) fn native_staged_run_collect<'root, 'input>(
         }
     }
 
-    match check_staged_run_currentness(
-        &outer.stage,
-        request.journal,
-        request.home,
-        request.context,
-        request.argv,
-        outer.stored.as_ref(),
-        outer.connected.as_ref(),
-        outer.host.as_ref(),
-    ) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
+    if let Err(e) = outer.check_current(request) {
+        outer.error = Some(e);
+        return outer;
     }
 
     match guest_probe(request.home, GuestRole::BootId, request.cancel) {
@@ -1221,21 +1122,9 @@ pub(crate) fn native_staged_run_collect<'root, 'input>(
         }
     }
 
-    match check_staged_run_currentness(
-        &outer.stage,
-        request.journal,
-        request.home,
-        request.context,
-        request.argv,
-        outer.stored.as_ref(),
-        outer.connected.as_ref(),
-        outer.host.as_ref(),
-    ) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
+    if let Err(e) = outer.check_current(request) {
+        outer.error = Some(e);
+        return outer;
     }
 
     let boot_ref = match outer.boot.as_ref() {
@@ -1263,21 +1152,9 @@ pub(crate) fn native_staged_run_collect<'root, 'input>(
         }
     }
 
-    match check_staged_run_currentness(
-        &outer.stage,
-        request.journal,
-        request.home,
-        request.context,
-        request.argv,
-        outer.stored.as_ref(),
-        outer.connected.as_ref(),
-        outer.host.as_ref(),
-    ) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
+    if let Err(e) = outer.check_current(request) {
+        outer.error = Some(e);
+        return outer;
     }
 
     let intent_ref = match outer.intent.as_ref() {
@@ -1307,21 +1184,9 @@ pub(crate) fn native_staged_run_collect<'root, 'input>(
         }
     }
 
-    match check_staged_run_currentness(
-        &outer.stage,
-        request.journal,
-        request.home,
-        request.context,
-        request.argv,
-        outer.stored.as_ref(),
-        outer.connected.as_ref(),
-        outer.host.as_ref(),
-    ) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
+    if let Err(e) = outer.check_current(request) {
+        outer.error = Some(e);
+        return outer;
     }
 
     let attempt_filename = match outer.pending_attempt.as_ref() {
@@ -1359,21 +1224,9 @@ pub(crate) fn native_staged_run_collect<'root, 'input>(
         }
     }
 
-    match check_staged_run_currentness(
-        &outer.stage,
-        request.journal,
-        request.home,
-        request.context,
-        request.argv,
-        outer.stored.as_ref(),
-        outer.connected.as_ref(),
-        outer.host.as_ref(),
-    ) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
+    if let Err(e) = outer.check_current(request) {
+        outer.error = Some(e);
+        return outer;
     }
 
     let stored_ref = match outer.stored.as_ref() {
@@ -1435,21 +1288,9 @@ pub(crate) fn native_staged_run_collect<'root, 'input>(
         }
     }
 
-    match check_staged_run_currentness(
-        &outer.stage,
-        request.journal,
-        request.home,
-        request.context,
-        request.argv,
-        outer.stored.as_ref(),
-        outer.connected.as_ref(),
-        outer.host.as_ref(),
-    ) {
-        Ok(()) => {}
-        Err(e) => {
-            outer.error = Some(e);
-            return outer;
-        }
+    if let Err(e) = outer.check_current(request) {
+        outer.error = Some(e);
+        return outer;
     }
 
     if let Some(ref t) = outer.task {

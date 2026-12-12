@@ -926,4 +926,34 @@ fn session_delegation_returns_summary_and_keeps_full_result_available() {
     );
     client.close();
     model.join().unwrap();
+
+    // Reopening a completed request in compact mode must not need a model.
+    let mut compact = SessionClient::open_with_grants(&base, &["--compact-replies"]);
+    let brief = payload(compact.rpc(27, "tools/call", &detached));
+    assert!(brief.get("usage").is_none());
+    assert!(json::stringify(&brief).len() < json::stringify(&finished).len());
+    for key in [
+        "request_id",
+        "state",
+        "candidate",
+        "checks",
+        "verified_artifact",
+    ] {
+        assert_eq!(brief.get(key).unwrap(), finished.get(key).unwrap(), "{key}");
+    }
+    let recovered = payload(compact.rpc(
+        28,
+        "tools/call",
+        &status_query.replace("sky_status", "sky_result"),
+    ));
+    let details = recovered.get("final").unwrap().get("result").unwrap();
+    assert_eq!(
+        details.get("run_id").unwrap(),
+        finished.get("run_id").unwrap()
+    );
+    assert_eq!(
+        details.get("usage").unwrap(),
+        finished.get("usage").unwrap()
+    );
+    compact.close();
 }

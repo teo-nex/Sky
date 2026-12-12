@@ -121,6 +121,29 @@ with tempfile.TemporaryDirectory() as tmp:
     assert target.read_bytes() == reordered
     print("K09/K12/K13: two trusted projects, reordered fields, comma in one argument", flush=True)
 
+    # Profiles from 4.9.2 have no reply-mode field. Uninstall still owns them.
+    legacy_record, = (base / "codex-registrations").glob("*.json")
+    legacy = json.loads(legacy_record.read_bytes())
+    assert legacy.pop("compact_replies") is False
+    legacy_record.write_bytes(json.dumps(legacy).encode())
+
+    compact_home = root / "compact profile"
+    compact_home.mkdir()
+    compact_target = compact_home / "config.toml"
+    preview = cli(outer, compact_home, "agent-config", "--base", base, "--compact-replies")
+    assert not compact_target.exists()
+    compact = preview["mcp"]
+    assert compact == {**session, "args": [*session["args"], "--compact-replies"]}
+    assert tomllib.loads(preview["codex_toml"])["mcp_servers"]["sky"] == compact
+    compact_target.write_bytes(original)
+    for _ in range(2):
+        assert cli(outer, compact_home, *register, "--compact-replies")["mcp"] == compact
+    assert tomllib.loads(compact_target.read_text())["mcp_servers"]["sky"] == compact
+    cli(outer, compact_home, *register, ok=False)
+    cli(outer, profile, *register, "--compact-replies", ok=False)
+    assert target.read_bytes() == reordered
+    start_registered(compact, compact_home, {"sky_delegate"})
+
     second = root / "second profile"
     second.mkdir()
     inline = second / "config.toml"
@@ -163,6 +186,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert replacement != inline.read_text()
     inline.write_text(replacement)
     cli(outer, root / "uninstall profile", "uninstall", "--base", base, "--yes", "--purge")
+    assert compact_target.read_bytes() == original
     assert not base.exists() and inline.read_text() == replacement
     assert tomllib.loads(target.read_text()) == expected
     assert original in target.read_bytes() and later.strip() in target.read_bytes()

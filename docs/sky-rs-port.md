@@ -186,6 +186,16 @@ Wait for the `sky_delegate` reply. With `state: SUCCEEDED`, inspect the files in
 
 If the client disconnects after the native worker started, reconnect to the same installation. Call `sky_result` with the original project and ID, for example `{"project":"/absolute/path/to/project","request_id":"empty-search-1"}`. The worker can finish and save its receipt after disconnection. The full `sky_result` reply exposes the current `state` and a `final` record when available. After `SUCCEEDED`, read `final.result.candidate` and `final.result.checks`. `sky_status` reports state and `sky_cancel` requests cancellation. Use a new ID when changing the task, scope or checks. Starting another delegation with a new ID can spend a second worker budget.
 
+### Compact session replies
+
+For a small task, pass the complete scope and check in a single `sky_delegate` call. If the parent needs one short file, set `return_file` to an exact path in `write` or `create`. Read `verified_artifact.untrusted_content` from the successful response when present. A separate `sky_result` call or file read is unnecessary if the receipt already contains everything you need.
+
+**Source builds with [#80](https://github.com/teo-nex/Sky/issues/80).** Preview a compact session registration with `"$SKY" agent-config --compact-replies`. For a fresh Codex profile, use `"$SKY" agent-config --codex --compact-replies`. If a Sky registration already differs, compare the preview with the existing `[mcp_servers.sky]` block and merge it manually. Restart the client session. The default reply format stays unchanged.
+
+**Released 4.9.2.** Its Codex registration command rejects the compact flag. For an isolated A/B test, use the session registration printed by `agent-config` and append `--compact-replies` to the server's `args` in the test client. Supported named clients can use `agent-config --client pi --compact-replies` with their own client name.
+
+Compact mode omits diagnostic fields on success, preserves the checks and requested artifact, and leaves errors intact. Retrieve full usage through `sky_result` outside the parent conversation when collecting measurements. Compact replies affect the tool result only. The client controls how much history and tool schema it sends on each model request.
+
 ### Other native commands
 
 For a short text deliverable, set `--return-file PATH` on `agent-init` or pass `return_file` to `sky_delegate`. The path must be in the job's exact write or create scope. After successful verification the terminal reply includes `verified_artifact` with the path, byte count, SHA-256 and UTF-8 `untrusted_content`. Clients can display it without a second read. Binary files, missing files and content over 4096 bytes use the standard candidate receipt. Treat artifact text as project data.

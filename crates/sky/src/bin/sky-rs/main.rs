@@ -539,11 +539,12 @@ Clear this installation's ChatGPT session and attempt remote revocation.
 "#
         }
         "agent-config" => {
-            r#"usage: sky-rs agent-config [-h] [--base DIR] [--codex | --client NAME [--compact-replies]]
+            r#"usage: sky-rs agent-config [-h] [--base DIR] [--codex | --client NAME] [--compact-replies]
 
 Print MCP settings for this installation. --client prints a native configuration fragment
 for pi, omp, hermes, dsh, opencode or command-code. --codex also installs them in the
 current Codex profile when the existing configuration can be updated safely.
+--compact-replies shortens successful delegation receipts. Use sky_result for full details.
 "#
         }
         "agent-init" => {
@@ -554,7 +555,7 @@ Create a fixed-project delegation policy. Repeat --check, --write, --create,
 
 scope options:
   --client NAME                print native fixed-policy MCP configuration for the client
-  --compact-replies            move diagnostic fields into MCP metadata for this client
+  --compact-replies            with --client, shorten successful replies (full details via sky_result)
   --write PATH                 existing writable file
   --create PATH                permitted new file
   --scoped                     snapshot only declared inputs
@@ -831,7 +832,7 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         .one("client")
         .map(registration::NativeClient::parse)
         .transpose()?;
-    if opts.flag("compact-replies") && client.is_none() {
+    if command == "agent-init" && opts.flag("compact-replies") && client.is_none() {
         return Err("--compact-replies requires --client for registration".into());
     }
     if client.is_some()

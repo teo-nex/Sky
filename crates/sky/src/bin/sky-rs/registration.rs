@@ -39,10 +39,8 @@ impl NativeClient {
 
     /// Format an unfiltered registration created by Sky. Values are resolved
     /// by the launching client, so the generated config contains no keys.
-    pub fn config(self, mut entry: Registration, compact_replies: bool) -> JsonValue {
-        if compact_replies {
-            entry.args.push("--compact-replies".into());
-        }
+    pub fn config(self, entry: Registration, compact_replies: bool) -> JsonValue {
+        let entry = entry.with_compact_replies(compact_replies);
         use util::{n, obj, s, strings};
         let env = JsonValue::Object(
             entry
@@ -116,6 +114,13 @@ impl NativeClient {
 }
 
 impl Registration {
+    fn with_compact_replies(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.args.push("--compact-replies".into());
+        }
+        self
+    }
+
     pub fn json(&self) -> JsonValue {
         let mut out = util::obj(vec![
             ("command", util::s(&self.command)),
@@ -295,12 +300,24 @@ fn record_name(path: &Path) -> Result<String, String> {
     Ok(format!("{}.json", sky::sha256::hex(path.as_bytes())))
 }
 
+// Receipts written before compact Codex registration always used full replies.
+fn recorded_compact(record: &JsonValue) -> Result<bool, String> {
+    match record.get("compact_replies") {
+        None => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| "Invalid Codex receipt".into()),
+    }
+}
+
 fn record_profile(
     base: &Path,
     path: &Path,
-    env_vars: &[String],
+    entry: &Registration,
     created: bool,
 ) -> Result<(), String> {
+    let env_vars = &entry.env_vars;
+    let compact = entry.args.iter().any(|arg| arg == "--compact-replies");
     let folder = base.join(RECORD_DIR);
     util::ensure_dir(&folder, 0o700)?;
     let dest = folder.join(record_name(path)?);
@@ -317,7 +334,9 @@ fn record_profile(
             .get("created")
             .and_then(JsonValue::as_bool)
             .ok_or("Invalid Codex receipt")?;
-        if record.get("env_vars") == Some(&util::strings(env_vars)) {
+        if record.get("env_vars") == Some(&util::strings(env_vars))
+            && recorded_compact(&record)? == compact
+        {
             return Ok(());
         }
     }
@@ -328,6 +347,7 @@ fn record_profile(
         ),
         ("env_vars", util::strings(env_vars)),
         ("created", JsonValue::Bool(created)),
+        ("compact_replies", JsonValue::Bool(compact)),
     ]);
     let hash = old.as_ref().map(|(bytes, _)| sky::sha256::hex(bytes));
     util::write_operator_file(
@@ -343,7 +363,7 @@ fn configure_profile(
     base: &Path,
     path: &Path,
     addition: &str,
-    env_vars: &[String],
+    entry: &Registration,
 ) -> Result<(), String> {
     let home = path.parent().ok_or("Missing Codex home")?;
     util::ensure_dir(home, 0o700)?;
@@ -387,7 +407,7 @@ fn configure_profile(
     };
     // Persist the intended cleanup before publishing anything outside the
     // installation. A retry or uninstall can recover an interrupted write.
-    record_profile(base, &path, env_vars, old.is_none())?;
+    record_profile(base, &path, entry, old.is_none())?;
     if let Some(bytes) = update {
         let expected = old.as_ref().map(|(bytes, _)| sky::sha256::hex(bytes));
         util::write_operator_file(&path, &bytes, expected.as_deref(), MAX_CONFIG_BYTES, 0o600)?;
@@ -397,7 +417,7 @@ fn configure_profile(
 
 pub fn configure(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let base = base.canonicalize().map_err(|e| e.to_string())?;
-    let entry = entry(&base)?;
+    let entry = entry(&base)?.with_compact_replies(opts.flag("compact-replies"));
     let addition = block(&entry)?;
     let mut result = util::obj(vec![
         ("mcp", entry.json()),
@@ -412,7 +432,7 @@ pub fn configure(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     ]);
     if opts.flag("codex") {
         let path = profile_path()?;
-        configure_profile(&base, &path, &addition, &entry.env_vars)?;
+        configure_profile(&base, &path, &addition, &entry)?;
         util::set_field(
             &mut result,
             "configured_path",
@@ -494,7 +514,9 @@ pub fn detach(base: &Path) -> Result<(), String> {
                 .iter()
                 .map(|v| v.as_str().map(String::from).ok_or("Invalid Codex receipt"))
                 .collect::<Result<Vec<_>, _>>()?;
-            let addition = block(&session_entry(base, env_vars)?)?;
+            let addition = block(
+                &session_entry(base, env_vars)?.with_compact_replies(recorded_compact(&record)?),
+            )?;
             let created = record
                 .get("created")
                 .and_then(JsonValue::as_bool)

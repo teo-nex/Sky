@@ -204,6 +204,7 @@ export function createBridge(baseURL, allowedModel, observe, prepare = body => b
         if (!overlapping) sessions.set(key,connection);
       }
       await connection.stream(prepare(body),res,info=>observe?.(req,connection,info));
+      if (sessions.get(key) !== connection) connection.close();
     } catch (err) {
       connection?.close();
       if (res.headersSent) {

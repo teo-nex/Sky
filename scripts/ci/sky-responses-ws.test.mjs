@@ -73,6 +73,12 @@ test("carries provider usage intact and isolates simultaneous and differently au
     assert.equal(sockets[1].frames[0].previous_response_id,undefined);
     await Promise.all([send([user]),send([user])]);
     assert.equal(sockets.length,3);
+    assert.equal(sockets[2].readyState,3);
+    assert.equal(sockets[0].readyState,1);
+    const frames=sockets[0].frames.length;
+    await send([user]);
+    assert.equal(sockets.length,3);
+    assert.equal(sockets[0].frames.length,frames+1);
   } finally {await stop(server);globalThis.WebSocket=original;}
 });
 

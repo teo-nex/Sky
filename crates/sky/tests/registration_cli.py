@@ -47,6 +47,11 @@ def start_registered(entry, profile, terminal_tools):
     for name in terminal_tools:
         assert "check isError" in descriptions[name], (name, descriptions[name])
         assert "require state SUCCEEDED" in descriptions[name], (name, descriptions[name])
+    if "sky_delegate" in descriptions:
+        assert "verified_artifact" in descriptions["sky_delegate"]
+        assert "passing checks" in descriptions["sky_delegate"]
+        assert "missing receipt" in descriptions["sky_result"]
+        assert "sky_status" in descriptions and "sky_cancel" in descriptions
     if not terminal_tools:
         assert {"sky_submit", "sky_review", "sky_feedback"} <= descriptions.keys(), descriptions
         assert {"sky_run", "sky_run_plan"}.isdisjoint(descriptions), descriptions

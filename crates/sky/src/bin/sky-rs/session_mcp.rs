@@ -21,7 +21,9 @@ const GUIDE: &str = concat!(
     "Delegate one task and wait for a candidate for review. ",
     "If the task, exact paths, and checks are known, call directly; the worker reads the source. ",
     "Inspect the project only to resolve missing scope or checks. Never apply the candidate here. ",
-    "Request IDs identify a job within its canonical project. For status, result or cancel, pass project when the same ID exists in multiple projects."
+    "On SUCCEEDED review the passing checks and requested verified_artifact in this receipt. ",
+    "These are the final results of the supplied checks. No sky_result call is needed to confirm the same evidence. ",
+    "Request IDs are project-specific. Include project for ambiguous IDs."
 );
 #[cfg(test)]
 use sky::mcp_server::rpc::{Frame, MAX_MESSAGE_BYTES as MAX_RPC};
@@ -313,7 +315,10 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
     ])];
     for (name, description) in [
         ("sky_status", "Read current job state"),
-        ("sky_result", "Read candidate and final receipt"),
+        (
+            "sky_result",
+            "Recover a missing receipt or get extra diagnostics for a failure or an explicit request. Avoid repeating a successful receipt.",
+        ),
         ("sky_cancel", "Cancel the job cooperatively"),
     ] {
         out.push(util::obj(vec![
@@ -704,7 +709,7 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                         (
                             "instructions",
                             util::s(
-                                "Use sky_delegate for a project task and wait for its terminal receipt.",
+                                "sky_delegate waits for completion and returns the checks and candidate for review.",
                             ),
                         ),
                     ]),

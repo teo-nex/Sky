@@ -10,11 +10,14 @@ import tempfile
 import tomllib
 
 
-# Pinned release archive checksums from v0.1.0-beta.4.9/SHA256SUMS.
+# Pinned archive checksums from the 4.9 and 4.9.1 release manifests.
 ARCHIVES = {
     "sky-native-0.1.0-beta.4.9-linux-x86_64.tar.gz": "5a24cb4f043d09320de9ee8c56f2ec5df3b9e08385bb69ccb61e61a437655146",
     "sky-native-0.1.0-beta.4.9-macos-arm64.tar.gz": "b8e4eaa87033fa3ba89566f1869d9350715681ab33bec20e6d5b6139c03e2f65",
     "sky-native-0.1.0-beta.4.9-windows-x86_64.tar.gz": "a9aed7e2778bfaf516db5db0a856a2a40d6bc248f8482eb8f319e9789a52a245",
+    "sky-native-0.1.0-beta.4.9.1-linux-x86_64.tar.gz": "a595b4c15fd3340382317800adbbf922c433fc7c97d61179ef7cf2a4a75f747e",
+    "sky-native-0.1.0-beta.4.9.1-macos-arm64.tar.gz": "a2c15cde21fb230ea4eb160e52abef7b5c79755ddafee9812f801623965b0b8b",
+    "sky-native-0.1.0-beta.4.9.1-windows-x86_64.tar.gz": "1fb49566f47fd3341d9509f81bb0d621c168cbfa2e9407aef9e88ed7cfc9094f",
 }
 
 
@@ -97,7 +100,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="sky-upgrade-") as work:
         root = Path(work).resolve()
         archive = options.previous
-        require(digest(archive) == ARCHIVES.get(archive.name), "Unexpected Beta 4.9 archive")
+        require(digest(archive) == ARCHIVES.get(archive.name), "Unexpected previous release archive")
         previous = root / "previous"
         with tarfile.open(archive, "r:gz") as package:
             package.extractall(previous, filter="data")

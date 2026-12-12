@@ -1,8 +1,8 @@
 # Platform support
 
-## Sky Beta 4.9.1
+## Sky Beta 4.9.2
 
-macOS on Apple Silicon uses the native sandbox. Linux x64 supports Docker and Podman with a pinned image. Windows x64 uses Docker Desktop in Linux container mode. Review the candidate before applying changes. Linux and macOS support CLI `run --apply`. Windows requires manual transfer. Each native archive includes its executable, the SHA-256 checksum and the source commit. [4.9.1 release assets](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.9.1) · [Installation](sky-rs-port.md)
+macOS on Apple Silicon uses the native sandbox. Linux x64 supports Docker and Podman with a pinned image. Windows x64 uses Docker Desktop in Linux container mode. Review the candidate before applying changes. Linux and macOS support CLI `run --apply`. Windows requires manual transfer. Each native archive includes its executable, the SHA-256 checksum and the source commit. [4.9.2 release assets](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.4.9.2) · [Installation](sky-rs-port.md)
 
 ## Qualification of Sky Beta 4.8.9
 

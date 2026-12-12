@@ -60,15 +60,19 @@ struct Connection {
 }
 impl Connection {
     fn start(reg: &sky::json::JsonValue) -> Result<Self, String> {
+        Self::launch(&[
+            "serve",
+            "--standalone",
+            "--policy",
+            super::util::get_str(reg, "policy").ok_or("Missing policy")?,
+            "--policy-sha256",
+            super::util::get_str(reg, "policy_sha256").ok_or("Missing policy digest")?,
+        ])
+    }
+
+    fn launch(args: &[&str]) -> Result<Self, String> {
         let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
-            .args([
-                "serve",
-                "--standalone",
-                "--policy",
-                super::util::get_str(reg, "policy").ok_or("Missing policy")?,
-                "--policy-sha256",
-                super::util::get_str(reg, "policy_sha256").ok_or("Missing policy digest")?,
-            ])
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -96,7 +100,11 @@ impl Connection {
             ("params", params),
         ]);
         let stdin = self.stdin.as_mut().ok_or("Closed MCP pipe")?;
-        writeln!(stdin, "{}", json::stringify(&req))
+        let frame = json::stringify(&req);
+        if frame.len() >= sky::mcp_server::rpc::MAX_MESSAGE_BYTES {
+            return Err("Request exceeds the MCP frame limit".into());
+        }
+        writeln!(stdin, "{frame}")
             .and_then(|_| stdin.flush())
             .map_err(|_| "Lost MCP connection")?;
         let reply = read(&mut self.reader, 1_048_576)?.ok_or("Worker server stopped")?;
@@ -141,6 +149,12 @@ impl Drop for Connection {
         drop(self.stdin.take());
         let _ = self.child.wait();
     }
+}
+
+/// Use the same session server as external clients, without extra operator grants.
+pub(super) fn delegate(base: &Path, args: JsonValue) -> Result<JsonValue, String> {
+    let path = base.to_str().ok_or("Installation path must be UTF-8")?;
+    Connection::launch(&["serve", "--session-projects", "--base", path])?.tool("sky_delegate", args)
 }
 
 /// Authority supplied on the operator's MCP server command line.

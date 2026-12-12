@@ -535,10 +535,8 @@ fn session_grants_control_new_and_reserved_requests_over_stdio() {
     restricted.close();
 }
 
-#[test]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[cfg_attr(target_os = "linux", ignore = "requires the pinned Sky Docker image")]
-fn session_delegation_returns_summary_and_keeps_full_result_available() {
+fn session_fixture() -> (Project, PathBuf, PathBuf, TcpListener) {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -568,6 +566,111 @@ fn session_delegation_returns_summary_and_keeps_full_result_available() {
         ]);
     }
     cli(&base, "setup", &setup);
+    (root, project, base, listener)
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(target_os = "linux", ignore = "requires the pinned Sky Docker image")]
+fn prepared_delegation_runs_once_and_revalidates_the_artifact() {
+    let (root, project, base, listener) = session_fixture();
+    let model = thread::spawn(move || {
+        for turn in 0..2 {
+            answer_turn(listener.accept().unwrap().0, turn);
+        }
+    });
+    let project_json = json::stringify(&JsonValue::String(project.to_str().unwrap().into()));
+    let check_json = json::stringify(&JsonValue::String(CHECK.into()));
+    let request = format!(
+        r#"{{"request_id":"single","task":"Create answer.md containing OK","project":{project_json},"create":["answer.md"],"return_file":"answer.md","check_inputs":["requirements.md"],"checks":[{check_json}]}}"#
+    );
+    let mut child = Command::new(base.join("bin/sky-rs"))
+        .args(["delegate", "--base"])
+        .arg(&base)
+        .args(["--request", "-"])
+        .env("SKY_API_KEY", "synthetic-fixture-token")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let first = json::parse(std::str::from_utf8(&out.stdout).unwrap()).unwrap();
+    assert_eq!(first.get("state").unwrap().as_str(), Some("SUCCEEDED"));
+    assert_eq!(
+        first
+            .get("verified_artifact")
+            .unwrap()
+            .get("untrusted_content")
+            .unwrap()
+            .as_str(),
+        Some("OK")
+    );
+    assert!(!project.join("answer.md").exists());
+    model.join().unwrap();
+
+    // The model endpoint is now offline. Both interfaces must reuse the same job.
+    let path = root.0.join("request.json");
+    fs::write(&path, &request).unwrap();
+    let replay = cli(&base, "delegate", &["--request", path.to_str().unwrap()]);
+    let mut client = SessionClient::open(&base);
+    let params = format!(r#"{{"name":"sky_delegate","arguments":{request}}}"#);
+    let result = client.rpc(2, "tools/call", &params);
+    let content = &result.get("content").unwrap().as_array().unwrap()[0];
+    let mcp = json::parse(content.get("text").unwrap().as_str().unwrap()).unwrap();
+    client.close();
+    for key in ["run_id", "usage", "checks", "verified_artifact"] {
+        assert_eq!(replay.get(key).unwrap(), first.get(key).unwrap(), "{key}");
+        assert_eq!(mcp.get(key).unwrap(), first.get(key).unwrap(), "{key}");
+    }
+
+    let candidate = Path::new(first.get("candidate").unwrap().as_str().unwrap());
+    fs::write(candidate.join("answer.md"), "Tampered").unwrap();
+    let submit = || {
+        Command::new(base.join("bin/sky-rs"))
+            .args(["delegate", "--base"])
+            .arg(&base)
+            .arg("--request")
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    let bad = submit();
+    assert_eq!(bad.status.code(), Some(1));
+    let failed = json::parse(std::str::from_utf8(&bad.stdout).unwrap()).unwrap();
+    assert_eq!(failed.get("state").unwrap().as_str(), Some("FAILED"));
+    assert!(failed.get("verified_artifact").is_none());
+    assert!(failed.get("candidate").is_none());
+
+    fs::write(
+        &path,
+        request.replace(
+            r#""request_id":"single""#,
+            r#""request_id":"other","model":"fixture""#,
+        ),
+    )
+    .unwrap();
+    let denied = submit();
+    assert_eq!(denied.status.code(), Some(2));
+    assert!(denied.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("operator grant"));
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(target_os = "linux", ignore = "requires the pinned Sky Docker image")]
+fn session_delegation_returns_summary_and_keeps_full_result_available() {
+    let (root, project, base, listener) = session_fixture();
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let (detached_tx, detached_rx) = std::sync::mpsc::channel();

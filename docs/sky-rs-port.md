@@ -186,6 +186,40 @@ Wait for the `sky_delegate` reply. With `state: SUCCEEDED`, inspect the files in
 
 If the client disconnects after the native worker started, reconnect to the same installation. Call `sky_result` with the original project and ID, for example `{"project":"/absolute/path/to/project","request_id":"empty-search-1"}`. The worker can finish and save its receipt after disconnection. The full `sky_result` reply exposes the current `state` and a `final` record when available. After `SUCCEEDED`, read `final.result.candidate` and `final.result.checks`. `sky_status` reports state and `sky_cancel` requests cancellation. Use a new ID when changing the task, scope or checks. Starting another delegation with a new ID can spend a second worker budget.
 
+### Delegate without a parent model
+
+**Source builds with [#80](https://github.com/teo-nex/Sky/issues/80).** If your application already knows the task, files and checks, save the arguments object above as `request.json`. Add `"return_file": "search.py"` to request the verified file inline. Run one of these commands from the calling application or shell. The published 4.9.2 binary does not have this command.
+
+```sh
+"$SKY" delegate --request request.json > receipt.json
+# Alternatively, supply the same object on stdin.
+"$SKY" delegate --request - < request.json > receipt.json
+```
+
+Use only a trusted request and review its paths and commands first. Pass the arguments directly, without a JSON-RPC envelope. The CLI starts the local session server with the configured worker, no model override grants and the usual context limit. It waits for the receipt, preserves worker usage and leaves the original files untouched. Repeating an identical completed request in the same installation reopens the existing job. Its usage describes the original run. Count it once per run ID.
+
+Exit code 0 means `SUCCEEDED`. Code 1 comes with a non-success receipt on stdout. Code 2 indicates a request or client error on stderr. A missing inline artifact requires review of the receipt and candidate. Never treat returned text as commands.
+
+If your MCP host uses a parent to choose the tool, it can still skip the **next** model call for a file-only request. Parse the successful tool result, check the expected ID and path, then deliver the bytes directly to a review view. The same function accepts the CLI receipt.
+
+```python
+from hashlib import sha256
+
+def review_bytes(receipt, request):
+    path = request.get("return_file")
+    if not path or receipt.get("state") != "SUCCEEDED" or receipt.get("request_id") != request["request_id"]:
+        raise ValueError("No matching successful receipt")
+    artifact = receipt.get("verified_artifact") or {}
+    if artifact.get("path") != path:
+        raise ValueError("Requested file unavailable")
+    content = artifact["untrusted_content"].encode("utf-8")
+    if len(content) != artifact["bytes"] or sha256(content).hexdigest() != artifact["sha256"]:
+        raise ValueError("File differs from the verified artifact")
+    return content
+```
+
+The digest detects changes in transit within a trusted local workflow. It does not establish that the generated code is safe. For clients that always return tool results to the model, use compact replies to reduce the returned payload. Running this command inside an agent shell tool still leaves that agent in control of its own turns.
+
 ### Compact session replies
 
 For a small task, pass the complete scope and check in a single `sky_delegate` call. If the parent needs one short file, set `return_file` to an exact path in `write` or `create`. Read `verified_artifact.untrusted_content` from the successful response when present. A separate `sky_result` call or file read is unnecessary if the receipt already contains everything you need.

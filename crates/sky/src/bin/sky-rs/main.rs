@@ -15,6 +15,7 @@ mod benchmark;
 mod bootstrap;
 mod config;
 mod contract;
+mod delegate;
 mod engine;
 mod guided;
 mod image;
@@ -127,6 +128,11 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "mcp-input-policy-sha256",
                 "parent-feedback-control",
             ],
+            positional_run: false,
+        },
+        "delegate" => CommandSpec {
+            booleans: &[],
+            values: &["base", "request"],
             positional_run: false,
         },
         "work" => CommandSpec {
@@ -392,6 +398,7 @@ commands:
   setup             configure a fresh installation
   doctor            verify installation, isolation, disk and model route
   run               run one bounded repository task
+  delegate          submit a prepared sky_delegate request without a parent model
   work              run TASK.md in a dedicated workspace
   watch             print structured run events as NDJSON
   agent-config      print or install client MCP registration
@@ -492,6 +499,16 @@ options:
   --exclude-media              omit common media files
   --read PATH                  additional exact scoped input (repeatable)
   --stdio                      use the framed stdio model relay
+"#
+        }
+        "delegate" => {
+            r#"usage: sky-rs delegate [-h] [--base DIR] --request FILE
+
+Read a trusted sky_delegate arguments object from FILE or stdin (-).
+Use the configured worker and normal session scope, checks and replay rules.
+Print the full JSON receipt. With return_file, read verified_artifact.untrusted_content
+on success. No changes are applied to the project.
+Exit 0 for SUCCEEDED, 1 for another receipt state, 2 for a request or client error.
 "#
         }
         "work" => {
@@ -865,6 +882,7 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
             print_json(&install::uninstall(&base, opts)?);
             Ok(0)
         }
+        "delegate" => delegate::run(&base, opts),
         "work" => work::run(&base, opts),
         "watch" => {
             let runs = base.join("runs");

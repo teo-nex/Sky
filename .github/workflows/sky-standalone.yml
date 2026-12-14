@@ -18,12 +18,15 @@ jobs:
           ./sky-rs.exe --version
           Invoke-WebRequest https://antigravity.google/cli/install.ps1 -OutFile install.ps1
           pwsh -NoProfile -File ./install.ps1
-          $agy = (Get-ChildItem $HOME -Filter agy.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
-          if (!$agy) { Write-Warning 'agy unavailable'; $agy = "$pwd/agy.exe" }
-          else {
-            & $agy --version
-            & $agy --help | Select-String 'sandbox|--model|--settings|--print'
-          }
+          $agy = "$env:LOCALAPPDATA\agy\bin\agy.exe"
+          if (!(Test-Path $agy)) { throw 'missing CLI' }
+          Register-CimIndicationEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName='agy.exe'" -SourceIdentifier agyEvents | Out-Null
+          & $agy --version
+          if ($LASTEXITCODE) { throw 'agy version failed' }
+          & $agy --help | Select-String 'sandbox|--model|--settings|--print'
+          Start-Sleep 3
+          $before = @(Get-Event -SourceIdentifier agyEvents).Count
+          if ($before -lt 2) { throw 'missing process control' }
           $hash = (Get-FileHash sky-rs.exe).Hash.ToLower()
           foreach ($engine in 'docker','podman','host','native') {
             $base = "$pwd\sky-$engine"
@@ -33,6 +36,12 @@ jobs:
             foreach ($model in 'gemini-4-neon-medium','gemini-4-hydrogen-medium','gemini-4-carbon-high') {
               $out = & $sky setup --base $base --engine $engine --provider antigravity --agy-bin $agy --model $model 2>&1
               Write-Host "PROBE $engine $model exit=$LASTEXITCODE $out"
+              $expected = if ($engine -eq 'native') { 'macOS only' } else { 'requires macOS or Linux' }
+              if ($LASTEXITCODE -ne 2 -or "$out" -notmatch $expected) { throw 'unexpected setup result' }
             }
           }
+          Start-Sleep 3
+          $delta = @(Get-Event -SourceIdentifier agyEvents).Count - $before
+          Write-Host "Control agy starts=$before Sky-triggered starts=$delta"
+          if ($delta -ne 0) { throw 'unexpected agy invocation' }
           exit 0

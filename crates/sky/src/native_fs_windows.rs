@@ -963,10 +963,16 @@ impl Root {
             .parent()
             .and_then(|p| p.parent())
             .ok_or("BETA_INSTALL_PATH")?;
-        let text = base.to_str().ok_or("BETA_INSTALL_PATH")?;
-        let base = std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text));
+        // A Windows process may inherit a short or differently cased TEMP
+        // path while Sky canonicalizes the run. Compare pinned directory
+        // identities rather than spelling, without accepting reparse points.
+        eprintln!("TRACE old match={} workspace={:?} exe={:?}",self.path.starts_with(local_drive_path(base)?.join("runs")),self.path,exe);
+        let runs = Self::open(&base.join("runs"))?;
         if self.path.file_name().and_then(|s| s.to_str()) != Some("workspace")
-            || !self.path.starts_with(base.join("runs"))
+            || !self
+                ._ancestors
+                .iter()
+                .any(|dir| info(dir).is_ok_and(|meta| identity(&meta) == (runs.dev, runs.inode)))
         {
             return Err("WINDOWS_SOURCE_APPLY_UNSUPPORTED".into());
         }

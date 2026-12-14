@@ -48,7 +48,12 @@ fn main() {
     cmd = [sky, "run", "--project", project, "--task", task, "--scoped",
            "--write", "src/answer.txt", "--create", "note.txt", "--read", "spec.md", "--check"]
     for model in [NEON, HYDROGEN]:
-        result = invoke([*cmd, check, "--model", model], env)
+        try:
+            result = invoke([*cmd, check, "--model", model], env)
+        except Exception:
+            for log in base.rglob("stderr.log"):
+                print(log.read_text()[-2000:])
+            raise
         assert result["external_agent"]["reported_model"] == model, result
         assert Path(result["candidate"], "src/answer.txt").read_text() == "OK"
         print("CLI", model, "candidate verified")

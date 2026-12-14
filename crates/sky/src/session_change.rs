@@ -379,7 +379,8 @@ fn mutate(
                 .map_or(session.new_file_mode, |snapshot| snapshot.mode);
             match session.state.source.create(&path, &bytes, mode) {
                 Ok(snap) => Some(snap.sha256),
-                Err(_) => {
+                Err(reason) => {
+                    eprintln!("MUTATE {reason:?}");
                     session.gate.close();
                     session.state.poisoned = true;
                     return error_response(Some(id), MUTATION_ERROR);
@@ -389,7 +390,8 @@ fn mutate(
         CheckedMutation::Replace(bytes, expected_sha) => {
             match session.state.source.replace(&path, &expected_sha, &bytes) {
                 Ok(snap) => Some(snap.sha256),
-                Err(_) => {
+                Err(reason) => {
+                    eprintln!("MUTATE {reason:?}");
                     session.gate.close();
                     session.state.poisoned = true;
                     return error_response(Some(id), MUTATION_ERROR);
@@ -399,7 +401,8 @@ fn mutate(
         CheckedMutation::Delete(expected_sha) => {
             match session.state.source.remove(&path, &expected_sha) {
                 Ok(()) => None,
-                Err(_) => {
+                Err(reason) => {
+                    eprintln!("MUTATE {reason:?}");
                     session.gate.close();
                     session.state.poisoned = true;
                     return error_response(Some(id), MUTATION_ERROR);

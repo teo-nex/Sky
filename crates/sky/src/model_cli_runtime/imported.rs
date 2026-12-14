@@ -79,6 +79,7 @@ pub fn verify_import(
             "code_write",
             &J::Object(args),
         );
+        eprintln!("IMPORT {name}: {}",json::stringify(&write));
         if write.get("ok") != Some(&J::Bool(true)) {
             return Err("AGY_IMPORT_WRITE_FAILED");
         }

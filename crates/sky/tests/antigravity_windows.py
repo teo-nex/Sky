@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from antigravity_cli import FIXTURE, NEON, HYDROGEN, delegate, invoke
+from antigravity_cli import FIXTURE, NEON, HYDROGEN, VARIANTS, delegate, invoke
 
 
 def exercise(binary, home):
@@ -58,6 +58,9 @@ fn main() {
         assert Path(result["candidate"], "src/answer.txt").read_text() == "OK"
         print("CLI", model, "candidate verified")
     reg = invoke([sky, "agent-config"], env)["mcp"]
+    variants = [f"{family}-{level}" for family, levels in VARIANTS.items() for level in levels]
+    for variant in variants:
+        reg["args"].extend(["--allow-model", variant])
     model = "gemini-4-carbon-high"
     args = dict(project=str(project), task=task, read=["spec.md"], write=["src/answer.txt"],
                 create=["note.txt"], checks=[check], request_id="windows-carbon", model=model)
@@ -67,12 +70,19 @@ fn main() {
     assert result["checks"] == [{"id": "acceptance", "passed": True}]
     assert answer.read_text() == "TODO"
     print("MCP", model, "candidate verified")
+    for i, variant in enumerate(variants):
+        if variant != model:
+            result = delegate(reg, env, dict(args, request_id=f"win-{i}", model=variant), [])
+            assert result["state"] == "SUCCEEDED", result
+            assert result["external_agent"]["reported_model"] == variant
+            print("MCP", variant, "candidate verified")
+    assert answer.read_text() == "TODO"
     settings.write_text('{"useG1Credits":true}')
     assert "AGY_CREDITS_NOT_DISABLED" in str(invoke([*cmd, check], env, 1))
     settings.write_text("{}")
     refused = subprocess.run([*cmd, "python3 -I -c pass"], env=env, capture_output=True)
     assert refused.returncode and b"sky-file-check" in refused.stdout + refused.stderr
-    assert (home / "calls").read_text().splitlines() == ["called"] * 3
+    assert (home / "calls").read_text().splitlines() == ["called"] * (2 + len(variants))
 
 
 if __name__ == "__main__":

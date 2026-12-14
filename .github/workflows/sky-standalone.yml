@@ -1,47 +1,55 @@
 name: Build standalone Rust client
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Release candidate run ID
+        required: true
+      commit:
+        description: Expected source revision
+        required: true
 permissions:
   contents: read
+  actions: read
 jobs:
   verify:
     runs-on: windows-2025
     timeout-minutes: 8
     steps:
-      - name: Verify published Sky and probe Antigravity setup
+      - name: Fetch candidate
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.build }}
+        run: gh run download $env:RUN -R teo-nex/Sky -n sky-windows-x86_64
+      - name: Test release package against official Antigravity CLI
+        shell: pwsh
+        env:
+          EXPECTED: ${{ inputs.commit }}
         run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          [Environment]::OSVersion.VersionString
-          Invoke-WebRequest https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.4/sky-native-0.1.0-beta.5.0.4-windows-x86_64.tar.gz -OutFile sky.tgz
-          if ((Get-FileHash sky.tgz).Hash -ne '07e562b99a72bfa7760cd8ee86e431e76069ca26c339911c4384fc846fdb7958') { throw 'archive hash' }
-          tar -xf sky.tgz
-          ./sky-rs.exe --version
+          $PSNativeCommandUseErrorActionPreference = $true
+          tar -xf sky-native-0.1.0-beta.5.0.5-windows-x86_64.tar.gz
+          $version = ./sky-rs.exe --version | ConvertFrom-Json
+          if ($version.source_commit -ne $env:EXPECTED) { throw 'source mismatch' }
+          Get-FileHash sky-rs.exe | Format-List
           Invoke-WebRequest https://antigravity.google/cli/install.ps1 -OutFile install.ps1
           pwsh -NoProfile -File ./install.ps1
           $agy = "$env:LOCALAPPDATA\agy\bin\agy.exe"
-          if (!(Test-Path $agy)) { throw 'missing CLI' }
-          Register-CimIndicationEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName='agy.exe'" -SourceIdentifier agyEvents | Out-Null
           & $agy --version
-          if ($LASTEXITCODE) { throw 'agy version failed' }
-          & $agy --help | Select-String 'sandbox|--model|--settings|--print'
-          Start-Sleep 3
-          $before = @(Get-Event -SourceIdentifier agyEvents).Count
-          if ($before -lt 2) { throw 'missing process control' }
-          $hash = (Get-FileHash sky-rs.exe).Hash.ToLower()
-          foreach ($engine in 'docker','podman','host','native') {
-            $base = "$pwd\sky-$engine"
-            ./sky-rs.exe install --prefix $base --sha256 $hash | Out-Null
-            if ($LASTEXITCODE) { throw 'install failed' }
+          $settings = "$env:USERPROFILE\.gemini\antigravity-cli"
+          New-Item -ItemType Directory -Force $settings | Out-Null
+          Set-Content "$settings\settings.json" '{"useG1Credits":false}' -Encoding utf8NoBOM
+          Register-CimIndicationEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName='agy.exe'" -SourceIdentifier agyEvents | Out-Null
+          foreach ($model in 'gemini-4-neon-medium','gemini-4-hydrogen-medium','gemini-4-carbon-high') {
+            $base = "$pwd\sky-$model"
+            ./sky-rs.exe install --prefix $base | Out-Null
             $sky = "$base\bin\sky-rs.exe"
-            foreach ($model in 'gemini-4-neon-medium','gemini-4-hydrogen-medium','gemini-4-carbon-high') {
-              $out = & $sky setup --base $base --engine $engine --provider antigravity --agy-bin $agy --model $model 2>&1
-              Write-Host "PROBE $engine $model exit=$LASTEXITCODE $out"
-              $expected = if ($engine -eq 'native') { 'macOS only' } else { 'requires macOS or Linux' }
-              if ($LASTEXITCODE -ne 2 -or "$out" -notmatch $expected) { throw 'unexpected setup result' }
-            }
+            & $sky setup --engine host --provider antigravity --agy-bin $agy --model $model
+            $report = & $sky doctor | ConvertFrom-Json
+            $report | ConvertTo-Json
+            if (!$report.ok -or $report.model -ne $model -or $report.check_mode -ne 'builtin_only' -or $report.model_probe_attempts -ne 0) { throw 'doctor' }
           }
-          Start-Sleep 3
-          $delta = @(Get-Event -SourceIdentifier agyEvents).Count - $before
-          Write-Host "Control agy starts=$before Sky-triggered starts=$delta"
-          if ($delta -ne 0) { throw 'unexpected agy invocation' }
-          exit 0
+          Start-Sleep 2
+          $count = @(Get-Event -SourceIdentifier agyEvents).Count
+          Write-Host "Sky-triggered agy starts=$count"
+          if ($count -ne 3) { throw 'unexpected start count' }

@@ -180,6 +180,26 @@ fn last_failed_check_from_turns_requires_a_matching_verify_and_clears_after_succ
 }
 
 #[test]
+fn changed_file_count_tracks_only_differing_writable_snapshots() {
+    let temp = util::TempDir::new().unwrap();
+    let project = temp.path();
+    fs::write(project.join("a.txt"), "old a").unwrap();
+    fs::write(project.join("b.txt"), "old b").unwrap();
+    fs::write(project.join("readonly.txt"), "old r").unwrap();
+    let names = vec!["a.txt".into(), "b.txt".into(), "readonly.txt".into()];
+    let selected = selection::select(project, Some(&names)).unwrap();
+    let writable = vec!["a.txt".into(), "b.txt".into()];
+    let mut snaps = selected.files.clone();
+    assert_eq!(changed_file_count(&selected, &writable, &snaps), 0);
+    snaps.get_mut("readonly.txt").unwrap().sha256 = "changed".into();
+    assert_eq!(changed_file_count(&selected, &writable, &snaps), 0);
+    snaps.get_mut("a.txt").unwrap().sha256 = "changed".into();
+    assert_eq!(changed_file_count(&selected, &writable, &snaps), 1);
+    snaps.get_mut("b.txt").unwrap().sha256 = "changed".into();
+    assert_eq!(changed_file_count(&selected, &writable, &snaps), 2);
+}
+
+#[test]
 fn check_timeout_range_is_validated_upfront() {
     let mut opts = Opts::default();
     opts.values.insert("check-timeout".into(), vec!["0".into()]);

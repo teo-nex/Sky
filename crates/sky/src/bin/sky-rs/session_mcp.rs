@@ -19,9 +19,9 @@ mod source_set;
 use requests::Catalog;
 
 const GUIDE: &str = concat!(
-    "Delegate once with checks. For a whole source package and one known symbol, use source_set directly: ",
-    "Sky lists files and verifies a unique target. Otherwise pass exact paths. ",
-    "The worker reads the source. Never apply. ",
+    "Delegate once with checks. For a whole source package, use source_set directly: ",
+    "Sky lists files and verifies a unique literal target, or lets the worker choose at most one file. ",
+    "Otherwise pass exact paths. The worker reads the source. Never apply. ",
     "IDs are per project; include project on follow-ups for ambiguous IDs."
 );
 #[cfg(test)]
@@ -823,7 +823,7 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                         (
                             "instructions",
                             util::s(
-                                "Use sky_delegate directly when scope and checks are known. With a package pattern and edit literal, use source_set without searching first. The terminal receipt includes the candidate; report it without polling.",
+                                "Use sky_delegate directly when scope and checks are known. With a package pattern, use source_set without searching first; add an edit literal to name the file or omit it to let the worker choose one file. The terminal receipt includes the candidate; report it without polling.",
                             ),
                         ),
                     ]),

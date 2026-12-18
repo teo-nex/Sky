@@ -136,6 +136,18 @@ fn create_registration(base: &Path, opts: &Opts, attached: bool) -> Result<JsonV
     if scoped {
         util::set_field(&mut policy, "scoped_inputs", strings(&names));
     }
+    // Set internally by a source_set without a literal target.
+    if let Some(raw) = opts.one("max-changed-files") {
+        if !scoped {
+            return Err("--max-changed-files requires --scoped".into());
+        }
+        let limit = raw
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (1..=64).contains(n))
+            .ok_or("Invalid --max-changed-files")?;
+        util::set_field(&mut policy, "max_changed_files", n(limit));
+    }
     if opts.flag("exclude-media") {
         util::set_field(&mut policy, "exclude_media", JsonValue::Bool(true));
     }

@@ -18,17 +18,14 @@ pub(super) fn schema() -> JsonValue {
         (
             "description",
             util::s(
-                "Skip listing: replace read/write/create with one package (files: src/*.py, nonrecursive). Only the unique file containing edit_contains (case-sensitive literal, e.g. 'def parse(') is writable.",
+                "Skip listing: replace read/write/create with one package (files: src/*.py, nonrecursive). With edit_contains (case-sensitive literal, e.g. 'def parse('), only its unique file is writable. Without it, up to 64 package files are candidates and the worker may edit at most one.",
             ),
         ),
         (
             "properties",
             util::obj(vec![("files", text()), ("edit_contains", text())]),
         ),
-        (
-            "required",
-            JsonValue::Array(vec![util::s("files"), util::s("edit_contains")]),
-        ),
+        ("required", JsonValue::Array(vec![util::s("files")])),
         ("additionalProperties", JsonValue::Bool(false)),
     ])
 }
@@ -40,11 +37,26 @@ pub(super) fn discover(project: &Path, set: &JsonValue, opts: &mut Opts) -> Resu
     {
         return Err("Use source_set instead of read, write and create".into());
     }
+    let fields = set.as_object().ok_or("Invalid source_set")?;
+    if fields
+        .iter()
+        .any(|(key, _)| !matches!(key.as_str(), "files" | "edit_contains"))
+    {
+        return Err("Unexpected source_set fields".into());
+    }
     let files = util::get_str(set, "files").ok_or("Missing source_set.files")?;
-    let needle = util::get_str(set, "edit_contains")
-        .filter(|s| s.len() <= 256 && s.trim().len() >= 3 && !s.contains(['\0', '\n', '\r']))
-        .ok_or("Use a single-line literal for source_set.edit_contains")?;
-    if set.as_object().is_none_or(|fields| fields.len() != 2) {
+    let needle = match set.get("edit_contains") {
+        Some(value) => Some(
+            value
+                .as_str()
+                .filter(|s| {
+                    s.len() <= 256 && s.trim().len() >= 3 && !s.contains(['\0', '\n', '\r'])
+                })
+                .ok_or("Use a single-line literal for source_set.edit_contains")?,
+        ),
+        None => None,
+    };
+    if fields.len() != 1 + usize::from(needle.is_some()) {
         return Err("Unexpected source_set fields".into());
     }
     let (dir, pattern) = if let Some((parent, leaf)) = files.rsplit_once('/') {
@@ -92,9 +104,17 @@ pub(super) fn discover(project: &Path, set: &JsonValue, opts: &mut Opts) -> Resu
     if names.is_empty() {
         return Err("No files match source_set.files".into());
     }
-    opts.values.insert("read".into(), names);
-    opts.values
-        .insert("session-edit-contains".into(), vec![needle.into()]);
+    names.sort();
+    if let Some(needle) = needle {
+        opts.values.insert("read".into(), names);
+        opts.values
+            .insert("session-edit-contains".into(), vec![needle.into()]);
+    } else {
+        opts.values.insert("read".into(), names.clone());
+        opts.values.insert("write".into(), names);
+        opts.values
+            .insert("max-changed-files".into(), vec!["1".into()]);
+    }
     Ok(())
 }
 
@@ -120,6 +140,29 @@ mod tests {
             snapshot.names(),
             snapshot.unique_match(&names, opts.one("session-edit-contains").unwrap())?,
         ))
+    }
+
+    #[test]
+    fn omitted_literal_allows_one_edit_in_the_package() {
+        let tmp = util::TempDir::new().unwrap();
+        let dir = tmp.path().join("lib");
+        fs::create_dir_all(dir.join("nested")).unwrap();
+        fs::write(dir.join("a.py"), "a").unwrap();
+        fs::write(dir.join("b.py"), "b").unwrap();
+        fs::write(dir.join("nested/c.py"), "c").unwrap();
+        fs::write(dir.join("notes.md"), "d").unwrap();
+        let set = util::obj(vec![("files", util::s("lib/*.py"))]);
+        let mut opts = Opts::default();
+        discover(tmp.path(), &set, &mut opts).unwrap();
+        assert_eq!(opts.all("read"), ["lib/a.py", "lib/b.py"]);
+        assert_eq!(opts.all("write"), ["lib/a.py", "lib/b.py"]);
+        assert_eq!(opts.one("max-changed-files"), Some("1"));
+        assert_eq!(opts.one("session-edit-contains"), None);
+        let unknown = util::obj(vec![
+            ("files", util::s("lib/*.py")),
+            ("other", util::s("x")),
+        ]);
+        assert!(discover(tmp.path(), &unknown, &mut opts).is_err());
     }
 
     #[test]

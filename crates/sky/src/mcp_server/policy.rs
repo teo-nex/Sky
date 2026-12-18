@@ -76,6 +76,7 @@ pub(super) struct Policy {
     pub(super) checks: Vec<String>,
     pub(super) check_timeout: u64,
     pub(super) max_context_bytes: Option<u64>,
+    pub(super) max_changed_files: Option<usize>,
     pub(super) max_jobs: usize,
     pub(super) max_parallel: usize,
 }
@@ -270,6 +271,9 @@ impl Policy {
                 return Err(format!("{key} policies require the Python MCP adapter"));
             }
         }
+        if matches!(launcher, Launcher::Package) && raw.get("max_changed_files").is_some() {
+            return Err("max_changed_files policies require a standalone worker".into());
+        }
         if raw
             .get("check_inputs")
             .is_some_and(|pins| pins.as_object().is_none())
@@ -365,6 +369,15 @@ impl Policy {
                 Some(n)
             }
         };
+        let max_changed_files = match raw.get("max_changed_files") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .filter(|n| (1..=64).contains(n))
+                    .ok_or("Invalid policy.max_changed_files")? as usize,
+            ),
+        };
         let max_jobs = number("max_jobs")?;
         let max_parallel = number("max_parallel")?;
         if !(1..=64).contains(&max_jobs)
@@ -386,6 +399,7 @@ impl Policy {
             checks,
             check_timeout,
             max_context_bytes,
+            max_changed_files,
             max_jobs: max_jobs as usize,
             max_parallel: max_parallel as usize,
         })

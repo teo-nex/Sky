@@ -157,6 +157,15 @@ impl Plan {
     pub(super) fn prepare(base: &Path, opts: &Opts) -> Result<Self, String> {
         let timeout = parse_check_timeout(opts)?;
         let max_context_bytes = parse_max_context_bytes(opts)?;
+        let max_changed_files = match opts.one("max-changed-files") {
+            None => None,
+            Some(raw) => Some(
+                raw.parse::<usize>()
+                    .ok()
+                    .filter(|limit| (1..=64).contains(limit))
+                    .ok_or("--max-changed-files must be between 1 and 64")?,
+            ),
+        };
         let project = PathBuf::from(opts.one("project").ok_or("--project is required")?);
         let project =
             fs::canonicalize(&project).map_err(|e| format!("--project does not resolve: {e}"))?;
@@ -287,7 +296,7 @@ impl Plan {
             }
         }
 
-        let (goal, task_text) = match task_file {
+        let (mut goal, task_text) = match task_file {
             Some(name) => {
                 let text = contract::task_file_text(name, &selection, &scope.writable)?;
                 let mut goal = format!(
@@ -308,6 +317,12 @@ impl Plan {
                 (contract::inline_goal(task), task)
             }
         };
+        if let Some(limit) = max_changed_files {
+            goal.push_str(&format!(
+                "\nChange at most {limit} file{} in write_scope; leave all other granted files unchanged.",
+                if limit == 1 { "" } else { "s" }
+            ));
+        }
         if config.provider_name == "antigravity"
             && check_only
                 .iter()
@@ -339,6 +354,7 @@ impl Plan {
             goal,
             timeout,
             max_context_bytes,
+            max_changed_files,
         })
     }
 }

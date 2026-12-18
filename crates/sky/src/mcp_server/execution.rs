@@ -334,6 +334,9 @@ pub(super) fn spawn_job_thread(
             cmd.arg("--max-context-bytes")
                 .arg(max_context_bytes.to_string());
         }
+        if let Some(limit) = policy.max_changed_files {
+            cmd.arg("--max-changed-files").arg(limit.to_string());
+        }
         if let Some(model) = &policy.model {
             cmd.arg(format!("--model={model}"));
         }

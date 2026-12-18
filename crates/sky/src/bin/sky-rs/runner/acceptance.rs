@@ -28,7 +28,10 @@ impl Run<'_> {
     ) -> Assessment<'a> {
         let run = &self.run;
         let Plan {
-            selection, scope, ..
+            selection,
+            scope,
+            max_changed_files,
+            ..
         } = &self.plan;
         let interruption = exit.interruption();
         let verification = if *exit == WorkerExit::Exited(Some(0)) {
@@ -57,6 +60,7 @@ impl Run<'_> {
                 &scope.writable,
                 &scope.creates,
                 &docs.check_ids,
+                *max_changed_files,
             ) {
                 Ok((value, snaps)) => {
                     candidate = Some(Candidate {
@@ -117,6 +121,20 @@ impl Run<'_> {
             checks_exceeded,
         }
     }
+}
+
+pub(super) fn changed_file_count(
+    selection: &Selection,
+    writable: &[String],
+    snapshots: &BTreeMap<String, sky::native_fs::FileSnapshot>,
+) -> usize {
+    writable
+        .iter()
+        .filter(|name| {
+            selection.files.get(*name).map(|file| &file.sha256)
+                != snapshots.get(*name).map(|file| &file.sha256)
+        })
+        .count()
 }
 
 pub(super) fn failed_submission_tool(response: &JsonValue) -> bool {
@@ -292,6 +310,7 @@ fn validate_verified(
     writable: &[String],
     creates: &[String],
     check_ids: &[String],
+    max_changed_files: Option<usize>,
 ) -> Result<
     (
         receipt::Receipt,
@@ -328,6 +347,14 @@ fn validate_verified(
         return Err("Candidate workspace missing".into());
     }
     let snaps = receipt.capture(&candidate, writable)?;
+    if let Some(limit) = max_changed_files {
+        let changed = changed_file_count(selection, writable, &snaps);
+        if changed > limit {
+            return Err(format!(
+                "Candidate changes {changed} files; this policy allows at most {limit}"
+            ));
+        }
+    }
     Ok((receipt, snaps))
 }
 

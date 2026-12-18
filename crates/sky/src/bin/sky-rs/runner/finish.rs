@@ -370,14 +370,8 @@ impl Run<'_> {
                 "candidate_receipt_sha256",
                 s(receipt.sha256.clone()),
             );
-            let changed = scope
-                .writable
-                .iter()
-                .filter(|name| {
-                    selection.files.get(*name).map(|file| &file.sha256)
-                        != writable_snaps.get(*name).map(|file| &file.sha256)
-                })
-                .count();
+            let changed =
+                acceptance::changed_file_count(selection, &scope.writable, writable_snaps);
             util::set_field(&mut result, "changed_file_count", n(changed as u64));
             let rows = value
                 .verification

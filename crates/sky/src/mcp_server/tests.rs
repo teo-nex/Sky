@@ -214,6 +214,7 @@ fn fixture_policy(project: &Path, installation: &Path, raw: JsonValue) -> Policy
         checks: vec!["sky-file-check markdown code.py".into()],
         check_timeout: 10,
         max_context_bytes: None,
+        max_changed_files: None,
         max_jobs: 1,
         max_parallel: 1,
     }

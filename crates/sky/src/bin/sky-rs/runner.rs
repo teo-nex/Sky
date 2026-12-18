@@ -65,6 +65,7 @@ struct Plan {
     goal: String,
     timeout: u64,
     max_context_bytes: u64,
+    max_changed_files: Option<usize>,
 }
 
 enum Route {

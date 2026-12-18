@@ -149,6 +149,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
                 "check",
                 "check-timeout",
                 "max-context-bytes",
+                "max-changed-files",
                 "task",
                 "task-file",
                 "cancel-file",

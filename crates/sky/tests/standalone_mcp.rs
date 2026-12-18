@@ -110,6 +110,74 @@ fn answer_turn(mut stream: TcpStream, turn: usize) {
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}", sse.len()).unwrap();
 }
 
+fn two_create_turn(mut stream: TcpStream, turn: usize) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut input = BufReader::new(&stream);
+    let mut length = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert_ne!(input.read_line(&mut line).unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((key, value)) = line.split_once(':')
+            && key.eq_ignore_ascii_case("content-length")
+        {
+            length = Some(value.trim().parse::<usize>().unwrap());
+        }
+    }
+    let length = length.unwrap();
+    assert!(length < 256_000);
+    let mut body = vec![0; length];
+    input.read_exact(&mut body).unwrap();
+    let request = json::parse(std::str::from_utf8(&body).unwrap()).unwrap();
+    let tools = request.get("tools").unwrap().as_array().unwrap();
+    let names: Vec<_> = tools
+        .iter()
+        .filter_map(|tool| tool.get("function")?.get("name")?.as_str())
+        .collect();
+    let frame = if turn == 0 {
+        let write = if names.contains(&"write") {
+            "write"
+        } else {
+            "code_write"
+        };
+        assert!(names.contains(&write));
+        let calls: Vec<String> = [("a.txt", "A"), ("b.txt", "B")]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (path, content))| {
+                let arguments = format!(r#"{{"path":"{path}","content":"{content}"}}"#);
+                let quoted = json::stringify(&JsonValue::String(arguments));
+                format!(
+                    r#"{{"index":{index},"id":"w{index}","type":"function","function":{{"name":"{write}","arguments":{quoted}}}}}"#
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"choices":[{{"index":0,"delta":{{"role":"assistant","tool_calls":[{}]}},"finish_reason":"tool_calls"}}]}}"#,
+            calls.join(",")
+        )
+    } else {
+        assert!(names.contains(&"code_verify"));
+        let quoted = json::stringify(&JsonValue::String(r#"{"complete":true}"#.into()));
+        format!(
+            r#"{{"choices":[{{"index":0,"delta":{{"role":"assistant","tool_calls":[{{"index":0,"id":"v0","type":"function","function":{{"name":"code_verify","arguments":{quoted}}}}}]}},"finish_reason":"tool_calls"}}]}}"#
+        )
+    };
+    let usage = r#"{"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":12}}"#;
+    let sse = format!("data: {frame}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+        sse.len()
+    )
+    .unwrap();
+}
+
 fn fixed_call(entry: &JsonValue, name: &str, arguments: &str) -> (JsonValue, String) {
     let args = entry.get("args").unwrap().as_array().unwrap();
     let mut child = Command::new(entry.get("command").unwrap().as_str().unwrap())
@@ -647,6 +715,96 @@ impl SessionClient {
 }
 
 #[test]
+fn max_changed_files_rejects_a_second_created_file() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = Project(
+        std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sky-max-changed-{nonce}-{}", std::process::id())),
+    );
+    let project = root.0.join("project");
+    let base = root.0.join("install");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join("brief.txt"),
+        "Create a.txt with A and b.txt with B.",
+    )
+    .unwrap();
+    install(&base);
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let engine = if cfg!(target_os = "macos") {
+        "native"
+    } else {
+        "host"
+    };
+    cli(
+        &base,
+        "setup",
+        &["--model", "fixture", "--base-url", &url, "--engine", engine],
+    );
+    let model = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut served = 0;
+        while served < 2 && Instant::now() < deadline {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    two_create_turn(stream, served);
+                    served += 1;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("model listener failed: {error}"),
+            }
+        }
+        served
+    });
+    let check = r#"python3 -I -B -c "from pathlib import Path; assert Path('a.txt').read_text() == 'A' and Path('b.txt').read_text() == 'B'""#;
+    let output = Command::new(base.join("bin/sky-rs"))
+        .args(["run", "--base"])
+        .arg(&base)
+        .args(["--project"])
+        .arg(&project)
+        .args(["--engine", engine, "--scoped", "--read", "brief.txt"])
+        .args(["--create", "a.txt", "--create", "b.txt", "--check", check])
+        .args(["--max-changed-files", "1", "--task"])
+        .arg("Create a.txt with A and b.txt with B.")
+        .env("SKY_API_KEY", "synthetic-fixture-token")
+        .output()
+        .unwrap();
+    let served = model.join().unwrap();
+    if served != 2 {
+        panic!(
+            "served {served} requests; status {:?}, stdout {}, stderr {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let result = json::parse(std::str::from_utf8(&output.stdout).unwrap().trim()).unwrap();
+    assert_eq!(
+        result.get("ok"),
+        Some(&JsonValue::Bool(false)),
+        "{result:?}"
+    );
+    let error = result.get("error").unwrap().as_str().unwrap();
+    assert!(
+        error.contains("Candidate changes 2 files") && error.contains("at most 1"),
+        "{error}"
+    );
+    assert!(
+        !project.join("a.txt").exists() && !project.join("b.txt").exists(),
+        "rejected candidate must not be applied"
+    );
+}
+
+#[test]
 fn session_source_set_reserves_exact_paths_and_never_rescans_on_replay() {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -715,6 +873,52 @@ fn session_source_set_reserves_exact_paths_and_never_rescans_on_replay() {
     let fresh = call.replace(r#""request_id":"r""#, r#""request_id":"new""#);
     assert!(error(peer.rpc(6, "tools/call", &fresh)).contains("Multiple files match"));
     peer.close();
+
+    fs::create_dir(project.join("pkg2")).unwrap();
+    fs::write(project.join("pkg2/a.py"), "a = 1").unwrap();
+    fs::write(project.join("pkg2/b.py"), "b = 2").unwrap();
+    let wide = format!(
+        r#"{{"name":"sky_delegate","arguments":{{"project":{project_json},"request_id":"wide","task":"Fix a module","source_set":{{"files":"pkg2/*.py"}},"check_inputs":["check.py"],"checks":["python3 check.py"],"max_context_bytes":1}}}}"#
+    );
+    let mut client = SessionClient::open(&base);
+    let listed = client.rpc(0, "tools/list", "{}");
+    let source = &listed.get("tools").unwrap().as_array().unwrap()[0]
+        .get("inputSchema")
+        .unwrap()
+        .get("properties")
+        .unwrap()
+        .get("source_set")
+        .unwrap();
+    assert_eq!(
+        source.get("required"),
+        Some(&json::parse(r#"["files"]"#).unwrap())
+    );
+    assert!(
+        error(client.rpc(2, "tools/call", &wide)).contains("Contract rejected during preflight")
+    );
+    client.close();
+    let policies: Vec<_> = fs::read_dir(base.join("policies"))
+        .unwrap()
+        .map(|p| p.unwrap().path())
+        .collect();
+    assert_eq!(policies.len(), 2);
+    let wide_policy = policies
+        .iter()
+        .map(|path| json::parse_control(&fs::read_to_string(path).unwrap()).unwrap())
+        .find(|policy| policy.get("max_changed_files").is_some())
+        .unwrap();
+    assert_eq!(
+        wide_policy.get("write"),
+        Some(&json::parse(r#"["pkg2/a.py","pkg2/b.py"]"#).unwrap())
+    );
+    assert_eq!(
+        wide_policy.get("scoped_inputs"),
+        Some(&json::parse(r#"["check.py","pkg2/a.py","pkg2/b.py"]"#).unwrap())
+    );
+    assert_eq!(
+        wide_policy.get("max_changed_files"),
+        Some(&json::parse("1").unwrap())
+    );
 }
 
 #[test]

@@ -420,6 +420,10 @@ impl Request {
     }
 }
 fn legacy_scope_matches(base: &Path, args: &JsonValue, policy: &JsonValue) -> Result<bool, String> {
+    // Pre-fingerprint clients could only have requested explicit paths.
+    if args.get("source_set").is_some() {
+        return Ok(false);
+    }
     let opts = scope(base, args)?;
     let reads = opts
         .all("read")

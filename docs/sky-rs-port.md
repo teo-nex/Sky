@@ -358,10 +358,26 @@ The following example shows the **arguments** for the `sky_delegate` tool. Repla
 | `project`, `request_id`, `task` | Absolute project directory, an ID of 1–64 ASCII letters, digits, underscores or hyphens, and a nonblank task of up to 1,000 Unicode characters. Put longer instructions in a selected input file. |
 | `read`, `check_inputs` | Exact project-relative paths to existing read-only files. Include imports and fixtures the check needs. Use `check_inputs` for files the checks depend on. |
 | `write`, `create` | Existing files the worker may edit and new files it may create. Declare 1–64 writable paths in total. For a new file in a subdirectory, select an existing input in that directory or one of its descendants. |
+| `source_set` | Alternative to `read`, `write` and `create` for a single-file fix in a known package. See below. |
 | `checks` | One to sixteen commands to run in the configured check environment. |
 | `return_file` | Optional path from `write` or `create`. A successful receipt can include up to 4,096 bytes of verified UTF-8 content inline. |
 
 Session delegation snapshots only selected files. Its working set is bounded at 2,048 files, 4 MiB per file and 32 MiB total. The worker context has a separate default ceiling of 192,000 bytes. For a CLI job that should also snapshot just the declared files, pass `run --scoped`. [Worker context and model grants](#other-native-commands)
+
+If the parent knows the package and a distinctive string but not the exact file, it can send one `sky_delegate` request without first listing or searching the package:
+
+```json
+{
+  "project": "/absolute/path/to/project",
+  "request_id": "parser-1",
+  "task": "Make parse_record handle empty fields.",
+  "source_set": {"files": "records/*.py", "edit_contains": "def parse_record("},
+  "check_inputs": ["test_records.py"],
+  "checks": ["python3 -B -m unittest test_records"]
+}
+```
+
+`files` selects non-hidden files in one directory (`*.py` for the project root). Supported suffixes: `py`, `rs`, `go`, `js`, `jsx`, `ts`, `tsx`, `java`, `kt`, `swift`, `c`, `h`, `cc`, `cpp`, `hpp`, `rb`, `php`, `cs`. There is no recursive search. The directory can contain up to 2,048 entries. Sky reads the matching UTF-8 files and grants writes to exactly one file containing the case-sensitive literal. Comments and strings count. No match or multiple matching files stop the request before inference. Use exact paths when the literal is ambiguous or the whole group is not appropriate to share with the worker. Sky saves the resolved paths with the job; replaying the same request does not expand the group again.
 
 Check snapshots exclude `.git`, including the index. Use checks that read the selected files directly. Sky rejects plain `git diff --check` before inference. A raw `git diff --no-index --check` can return 1 even for a clean edit, which would fail the check. Prefer a file linter or a project test that exits zero on success.
 

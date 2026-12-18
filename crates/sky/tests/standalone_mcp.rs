@@ -647,6 +647,77 @@ impl SessionClient {
 }
 
 #[test]
+fn session_source_set_reserves_exact_paths_and_never_rescans_on_replay() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = Project(
+        std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sky-source-set-{nonce}-{}", std::process::id())),
+    );
+    let project = root.0.join("project");
+    let base = root.0.join("install");
+    fs::create_dir_all(project.join("pkg")).unwrap();
+    fs::write(project.join("pkg/lib.py"), "def parse(): pass").unwrap();
+    fs::write(project.join("pkg/util.py"), "# helpers").unwrap();
+    fs::write(project.join("check.py"), "# def parse(").unwrap();
+    install(&base);
+    cli(&base, "setup", &["--model", "fixture", "--engine", "host"]);
+    // As in the grant test, reserve a policy but stop before inference.
+    fs::write(base.join("runtime/engine.json"), r#"{"engine":"docker"}"#).unwrap();
+    let project_json = json::stringify(&JsonValue::String(project.to_str().unwrap().into()));
+    let call = format!(
+        r#"{{"name":"sky_delegate","arguments":{{"project":{project_json},"request_id":"r","task":"Fix parse","source_set":{{"files":"pkg/*.py","edit_contains":"def parse("}},"check_inputs":["check.py"],"checks":["python3 check.py"],"max_context_bytes":1}}}}"#
+    );
+    let mut client = SessionClient::open(&base);
+    let error = |reply: JsonValue| {
+        assert_eq!(reply.get("isError").unwrap().as_bool(), Some(true));
+        json::stringify(&reply)
+    };
+    let missing = call.replace("def parse(", "def missing(");
+    assert!(error(client.rpc(2, "tools/call", &missing)).contains("No file matches"));
+    let first = error(client.rpc(3, "tools/call", &call));
+    assert!(
+        first.contains("Contract rejected during preflight"),
+        "{first}"
+    );
+    client.close();
+    let policies: Vec<_> = fs::read_dir(base.join("policies"))
+        .unwrap()
+        .map(|p| p.unwrap().path())
+        .collect();
+    assert_eq!(policies.len(), 1);
+    let policy = json::parse_control(&fs::read_to_string(&policies[0]).unwrap()).unwrap();
+    assert_eq!(
+        policy.get("write"),
+        Some(&json::parse(r#"["pkg/lib.py"]"#).unwrap())
+    );
+    assert_eq!(
+        policy.get("scoped_inputs"),
+        Some(&json::parse(r#"["check.py","pkg/lib.py","pkg/util.py"]"#).unwrap())
+    );
+    assert!(
+        policy
+            .get("check_inputs")
+            .unwrap()
+            .get("check.py")
+            .is_some()
+    );
+    assert!(policy.get("source_set").is_none());
+
+    fs::write(project.join("pkg/another.py"), "def parse(): pass").unwrap();
+    let mut peer = SessionClient::open(&base);
+    assert!(error(peer.rpc(4, "tools/call", &call)).contains("Contract rejected during preflight"));
+    assert!(error(peer.rpc(5, "tools/call", &missing)).contains("different scope or task"));
+    let fresh = call.replace(r#""request_id":"r""#, r#""request_id":"new""#);
+    assert!(error(peer.rpc(6, "tools/call", &fresh)).contains("Multiple files match"));
+    peer.close();
+}
+
+#[test]
 fn session_grants_control_new_and_reserved_requests_over_stdio() {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)

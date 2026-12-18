@@ -54,7 +54,7 @@ fn create_registration(base: &Path, opts: &Opts, attached: bool) -> Result<JsonV
             sky::command::host_check_supported(&argv)?;
         }
     }
-    let writes = opts.all("write");
+    let mut writes = opts.all("write");
     let creates = opts.all("create");
     let pinned = opts.all("check-input");
     let reads = opts.all("read");
@@ -76,6 +76,11 @@ fn create_registration(base: &Path, opts: &Opts, attached: bool) -> Result<JsonV
         opts.flag("exclude-media"),
         &build,
     )?;
+    // Resolve against the registration snapshot, not a second read of the
+    // directory. Check inputs outside the source set cannot become writable.
+    if let Some(literal) = opts.one("session-edit-contains") {
+        writes.push(selected.unique_match(&reads, literal)?);
+    }
     let scope = selection::validate_scope(&project, &selected, &writes, &creates, scoped)?;
     let mut check_inputs = Vec::new();
     for name in pinned.into_iter().collect::<BTreeSet<_>>() {

@@ -49,6 +49,20 @@ pub struct Selection {
 type SourceFingerprint = (String, u32, u64, u64);
 
 impl Selection {
+    pub(super) fn unique_match(&self, names: &[String], literal: &str) -> Result<String, String> {
+        let mut target = None;
+        for name in names {
+            let file = self.files.get(name).ok_or("Missing source file")?;
+            let text = std::str::from_utf8(&file.bytes).map_err(|_| "Expected UTF-8 source")?;
+            if text.contains(literal) && target.replace(name).is_some() {
+                return Err("Multiple files match edit_contains; use a more specific literal or exact paths".into());
+            }
+        }
+        target
+            .cloned()
+            .ok_or_else(|| "No file matches edit_contains; pass exact paths".into())
+    }
+
     pub fn verify_source(&self, project: &Path, root: &Root) -> Result<(), String> {
         if let Some(reason) = self.source_change(project, root, &[])? {
             return Err(format!("{reason}; refusing apply"));

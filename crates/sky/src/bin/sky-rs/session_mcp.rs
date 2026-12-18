@@ -15,13 +15,14 @@ use std::time::Duration;
 
 #[path = "session_requests.rs"]
 mod requests;
+mod source_set;
 use requests::Catalog;
 
 const GUIDE: &str = concat!(
-    "Delegate one task and wait for a candidate for review. ",
-    "If the task, exact paths, and checks are known, call directly; the worker reads the source. ",
-    "Inspect the project only to resolve missing scope or checks. Never apply the candidate here. ",
-    "Request IDs identify a job within its canonical project. For status, result or cancel, pass project when the same ID exists in multiple projects."
+    "Delegate once with checks. For a whole source package and one known symbol, use source_set directly: ",
+    "Sky lists files and verifies a unique target. Otherwise pass exact paths. ",
+    "The worker reads the source. Never apply. ",
+    "IDs are per project; include project on follow-ups for ambiguous IDs."
 );
 #[cfg(test)]
 use sky::mcp_server::rpc::{Frame, MAX_MESSAGE_BYTES as MAX_RPC};
@@ -275,13 +276,14 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
                                 (
                                     "description",
                                     util::s(format!(
-                                        "Describe the goal in 1-{} Unicode characters. Put longer instructions in a selected read-only file and reference its path.",
+                                        "Goal only (1-{} Unicode characters); reference a read-only file for longer tasks.",
                                         selection::MAX_TASK_CHARS
                                     )),
                                 ),
                             ]),
                         ),
                         ("project", string),
+                        ("source_set", source_set::schema()),
                         ("read", paths.clone()),
                         ("write", paths.clone()),
                         (
@@ -292,7 +294,7 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
                                 (
                                     "description",
                                     util::s(
-                                        "New paths only. Each parent must exist and contain an existing read, write, or check_inputs file, directly or in a subdirectory.",
+                                        "New files only. Parent must contain a read, write or check_inputs file at any depth.",
                                     ),
                                 ),
                             ]),
@@ -305,7 +307,7 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
                                 (
                                     "description",
                                     util::s(
-                                        "Name one exact write or create path for a short text deliverable. On success use verified_artifact.untrusted_content from this receipt if present (UTF-8, up to 4096 bytes).",
+                                        "Exact write/create path for inline verified_artifact.untrusted_content (UTF-8, ≤4096 bytes).",
                                     ),
                                 ),
                             ]),
@@ -319,7 +321,7 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
                                 (
                                     "description",
                                     util::s(
-                                        "Executable check commands in the configured check environment, one command per string, e.g. python3 -m py_compile app.py. The check snapshot excludes .git, so use commands that work without a repository index. Put prose acceptance criteria in task. Commands use argv with POSIX quoting.",
+                                        "Executable checks, one argv command per string (POSIX quoting, no .git). Put prose in task.",
                                     ),
                                 ),
                             ]),
@@ -334,9 +336,8 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
                                 (
                                     "description",
                                     util::s(format!(
-                                        "Worker context in bytes, from 1 to {}. Defaults to {}.",
-                                        grants.context_ceiling,
-                                        grants.default_context()
+                                        "Worker context limit in bytes (1-{}).",
+                                        grants.context_ceiling
                                     )),
                                 ),
                             ]),
@@ -521,6 +522,7 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
                     | "task"
                     | "request_id"
                     | "checks"
+                    | "source_set"
                     | "read"
                     | "write"
                     | "create"
@@ -553,15 +555,8 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
             let mut names = Vec::new();
             for row in rows {
                 let name = row.as_str().ok_or("Invalid scope value")?;
-                if matches!(flag, "write" | "create")
-                    && name.split('/').any(|p| {
-                        matches!(
-                            p.to_ascii_lowercase().as_str(),
-                            "agents.md" | ".codex" | ".sky-agent"
-                        )
-                    })
-                {
-                    return Err("Delegation cannot change agent settings".into());
+                if matches!(flag, "write" | "create") {
+                    validate_edit_path(name)?;
                 }
                 names.push(name.into());
             }
@@ -589,7 +584,24 @@ fn scope(base: &Path, args: &JsonValue) -> Result<Opts, String> {
         let resolved = super::config::load(base)?.with_model(model)?;
         opts.values.insert("model".into(), vec![resolved.model]);
     }
+    // The fingerprint binds the selector; the saved policy contains only
+    // exact paths, so replay never enumerates the directory again.
+    if let Some(set) = args.get("source_set") {
+        source_set::discover(&project, set, &mut opts)?;
+    }
     Ok(opts)
+}
+
+fn validate_edit_path(name: &str) -> Result<(), String> {
+    if name.split('/').any(|p| {
+        matches!(
+            p.to_ascii_lowercase().as_str(),
+            "agents.md" | ".codex" | ".sky-agent"
+        )
+    }) {
+        return Err("Delegation cannot change agent settings".into());
+    }
+    Ok(())
 }
 
 struct Job {
@@ -811,7 +823,7 @@ pub fn serve(base: &Path, opts: &Opts) -> Result<i32, String> {
                         (
                             "instructions",
                             util::s(
-                                "Use sky_delegate for a project task and wait for its terminal receipt.",
+                                "Use sky_delegate directly when scope and checks are known. With a package pattern and edit literal, use source_set without searching first. The terminal receipt includes the candidate; report it without polling.",
                             ),
                         ),
                     ]),

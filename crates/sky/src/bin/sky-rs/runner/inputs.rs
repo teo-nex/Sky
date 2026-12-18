@@ -30,6 +30,20 @@ pub(crate) fn parse_max_context_bytes(opts: &Opts) -> Result<u64, String> {
     Ok(value)
 }
 
+const FOCUSED_EDIT_GUIDANCE: &str = "Work efficiently: locate the faulty code, read only the lines needed for the minimal edit, and batch that edit with code_verify(complete:true) in the same turn. Do not inspect unrelated files. Keep reasoning brief.";
+
+pub(super) fn append_edit_limits(goal: &mut String, limit: Option<usize>) {
+    let Some(limit) = limit else {
+        return;
+    };
+    goal.push_str(&format!(
+        "\nChange at most {limit} file{} in write_scope; leave all other granted files unchanged.",
+        if limit == 1 { "" } else { "s" }
+    ));
+    goal.push('\n');
+    goal.push_str(FOCUSED_EDIT_GUIDANCE);
+}
+
 pub(super) fn decode_task_stdin(bytes: &[u8]) -> Result<String, String> {
     if bytes.len() > 4000 {
         return Err("Task input exceeds 4000 UTF-8 bytes".into());
@@ -317,12 +331,7 @@ impl Plan {
                 (contract::inline_goal(task), task)
             }
         };
-        if let Some(limit) = max_changed_files {
-            goal.push_str(&format!(
-                "\nChange at most {limit} file{} in write_scope; leave all other granted files unchanged.",
-                if limit == 1 { "" } else { "s" }
-            ));
-        }
+        append_edit_limits(&mut goal, max_changed_files);
         if config.provider_name == "antigravity"
             && check_only
                 .iter()

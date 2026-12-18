@@ -302,6 +302,7 @@ pub(super) fn check_backend_failed(response: &JsonValue) -> bool {
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_verified(
     run: &Path,
     response: &JsonValue,

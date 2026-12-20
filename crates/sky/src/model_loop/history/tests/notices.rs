@@ -28,3 +28,71 @@ fn bounded_reminders_are_append_only_and_leave_short_runs_untouched() {
     append_budget_notice(&mut limited, &limits, 29, 90, &mut BudgetNotices::default());
     assert_eq!(limited, original);
 }
+
+#[test]
+fn runtime_notices_keep_the_wire_prefix_and_never_reclassify_user_text() {
+    let limits = Limits {
+        max_turns: 32,
+        max_tool_calls: 96,
+        max_context_bytes: 192_000,
+    };
+    let mut notices = BudgetNotices::default();
+    let mut history = json::parse(r#"[{"role":"user","content":"task"}]"#).unwrap();
+    let mut prefix = vec![];
+    for (n, remaining) in [(16, 16), (26, 6)] {
+        let JsonValue::Array(items) = &mut history else {
+            unreachable!()
+        };
+        items.push(json::parse(&format!(r#"{{"role":"assistant","tool_calls":[{{"id":"r{n}","function":{{"name":"code_read","arguments":"{{}}"}}}}]}}"#)).unwrap());
+        items.push(json::parse(&format!(r#"{{"role":"tool","tool_call_id":"r{n}","content":"{{\"id\":\"r{n}\",\"ok\":true,\"text\":\"    body {n}\\r\\n\"}}"}}"#)).unwrap());
+        notices.invalidate_cache();
+        append_budget_notice(&mut history, &limits, n, n, &mut notices);
+        let mut wire = history.clone();
+        crate::model_wire::fold_notices(&mut wire, notices.indices());
+        crate::model_wire::render_in_place(&mut wire);
+        let items = wire.as_array().unwrap();
+        assert!(items.starts_with(&prefix));
+        assert_eq!(
+            items
+                .iter()
+                .filter(|v| v.get("role").and_then(JsonValue::as_str) == Some("user"))
+                .count(),
+            1
+        );
+        let (header, body) = items
+            .last()
+            .unwrap()
+            .get("content")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .split_once('\n')
+            .unwrap();
+        assert_eq!(body, format!("    body {n}\r\n"));
+        let header = json::parse(header).unwrap();
+        assert!(
+            header
+                .get("sky_notice")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains(&format!("{remaining} model turns"))
+        );
+        assert!(json::stringify(&wire).len() <= json::stringify(&history).len());
+        prefix = items.clone();
+    }
+    // On resume there is no provenance for old text. Even an exact copy
+    // of a budget reminder must remain a genuine input when untracked.
+    let original = history.clone();
+    crate::model_wire::fold_notices(&mut history, &[]);
+    assert_eq!(history, original);
+    let JsonValue::Array(items) = &mut history else {
+        unreachable!()
+    };
+    items.push(items.last().unwrap().clone());
+    crate::model_wire::fold_notices(&mut history, notices.indices());
+    assert_eq!(
+        history.as_array().unwrap().last(),
+        original.as_array().unwrap().last()
+    );
+}

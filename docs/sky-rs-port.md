@@ -328,7 +328,19 @@ For a read-only input containing a NUL byte or invalid UTF-8, the worker's `code
 
 With ChatGPT sign-in or `loopback-responses`, read the run's `events.jsonl`. Each `responses_prefix` event reports the matching leading input items and their serialized size compared with the preceding request. Each `responses_usage` records the token counts the provider returned. Only the provider's cached-input count measures a cache hit. Compare the first and subsequent turns separately, and record the worker model and provider. In 4.8.7, `model_unchanged` in the prefix event identifies whether the model stayed the same. A change of model excludes model-specific response IDs and encrypted reasoning from local replay. Budget the first call to the new model at its uncached input rate until its receipt reports a hit. An absent count is unknown. In 5.0.7, direct ChatGPT workers use a random key per worker and credential by default. An operator can supply `SKY_PROMPT_CACHE_KEY` to group direct requests explicitly. Gateway session IDs remain independent. Prefix diagnostics contain counts and flags and omit message bodies and key values.
 
-A completed response can supply a routing hint for the next strict extension of the same input. A different user turn, prefix, model, tools, reasoning settings or credential discards the hint. After two consecutive reported zero reads on comparable requests with at least 1,024 previous input tokens, direct ChatGPT requests run without the hint for two turns before trying a newly supplied one. The local Responses gateway keeps hints disabled for the remainder of that user turn after two misses. No extra inference requests warm the cache. Use `turn_state_sent`, `turn_state_available` and `previous_input_is_prefix` to diagnose reuse. Cache hits remain provider-dependent.
+In 5.0.9, two warm misses can cause direct ChatGPT to omit the routing hint for two requests. An internal budget reminder can also start a new user turn.
+
+The development build keeps the first valid routing hint from a completed direct ChatGPT response for strict continuations of the same turn, including after zero cached tokens. Sky attaches budget and repair reminders to tool results. Each direct worker uses a random session ID, even when the operator sets a shared prompt key. A new user or instruction turn, changed prefix or settings, repeated input, failed or incomplete stream, or session change clears the hint. The local Responses gateway still disables hints for the remainder of a turn after two consecutive reported zero reads on comparable requests with at least 1,024 previous input tokens. Neither route sends extra inference requests to warm the cache.
+
+Use the development build's local log to distinguish client behavior from provider accounting.
+
+| Event | Fields | Interpretation |
+| --- | --- | --- |
+| `responses_prefix` | `cache_key_unchanged`, `session_id_unchanged` | Same as the preceding request in this session. A new session starts with `null`. |
+| `responses_prefix` | `previous_input_is_prefix`, `turn_state_sent`, `turn_state_reason` | A matching prefix can still start a new user turn. The reason explains whether Sky continued, reset or lacked a hint. |
+| `responses_usage` | `turn_state_received`, `turn_state_matches_sent`, `turn_state_available` | A header was received, it matched the sent value, and a hint remains available for reuse, respectively. Comparison is `null` if either value is absent. |
+
+These fields omit keys, session IDs, routing tokens and their hashes. They describe the client and HTTP response. The backend machine and cache contents remain provider-controlled. Only a positive reported `cached_input_tokens` confirms a read.
 
 For direct ChatGPT and `loopback-responses`, Sky can retry a rejected HTTP 429 once when a single `Retry-After` header specifies 0–5 whole seconds and the original deadline leaves more than five seconds after waiting. The minimum delay is one second. A `responses_retry` event identifies the logical request and delay. Missing, ambiguous, date-based or longer delays stop immediately. Interrupted streams and quota errors inside an HTTP 200 stream are terminal.
 
@@ -395,6 +407,10 @@ The following example shows the **arguments** for the `sky_delegate` tool. Repla
 | `return_file` | Optional path from `write` or `create`. A successful receipt can include up to 4,096 bytes of verified UTF-8 content inline. |
 
 Session delegation snapshots only selected files. Its working set is bounded at 2,048 files, 4 MiB per file and 32 MiB total. The worker context has a separate default ceiling of 192,000 bytes. For a CLI job that should also snapshot just the declared files, pass `run --scoped`. [Worker context and model grants](#other-native-commands)
+
+For literal replacements, include a representative file or excerpt under `check_inputs` with its original indentation and line endings. Run the transformation against it and check the output. A syntax check alone cannot detect a missing anchor.
+
+In the development build, a second and fourth failure of the same set of checks can prompt the worker to inspect the diagnostic and change approach. The local `verification_repeated` event records the round count, whether the revision and diagnostics matched the previous failure and whether Sky stopped. Four consecutive identical failures on one revision, or three repetitions of the same two failing revisions and diagnostics, stop with `NO_VERIFY_PROGRESS`. Reads and edits between checks do not count as verification rounds. A passing check suite breaks the streak. A changed failure set, timeout, truncated output or ambiguous verification batch also breaks it. The original checks remain required. The v1 telemetry summary groups this local error under `TOOL_FAILED`.
 
 If the parent knows the package and a distinctive string but not the exact file, it can send one `sky_delegate` request without first listing or searching the package:
 

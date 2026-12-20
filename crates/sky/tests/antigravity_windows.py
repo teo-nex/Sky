@@ -11,7 +11,7 @@ from antigravity_cli import FIXTURE, NEON, HYDROGEN, VARIANTS, delegate, invoke
 
 
 def exercise(binary, home):
-    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
+    env = dict(os.environ, SKY_TELEMETRY="off", HOME=str(home), USERPROFILE=str(home),
                SKY_API_KEY="fixture", GEMINI_API_KEY="fixture")
     settings = home / ".gemini/antigravity-cli/settings.json"
     settings.parent.mkdir(parents=True)

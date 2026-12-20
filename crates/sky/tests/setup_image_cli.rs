@@ -34,6 +34,7 @@ impl Fixture {
             .current_dir(&self.0)
             .args(args)
             .env("PATH", &self.0)
+            .env("SKY_TELEMETRY", "off")
             .output()
             .unwrap()
     }

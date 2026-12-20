@@ -83,6 +83,7 @@ struct Run<'a> {
     trace: PathBuf,
     check_backend: &'static str,
     cancel_path: Option<PathBuf>,
+    telemetry_ticket: Option<String>,
 }
 
 pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
@@ -104,7 +105,7 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
     };
     let active = Run::start(plan, opts, started)?;
     let outcome = active.execute(route);
-    match outcome {
+    let delivered = match outcome {
         Ok((result, code)) => {
             // The run is committed. A disconnected reader must not rewrite its evidence
             // as a failed execution, or trigger a second run_done event.
@@ -134,7 +135,13 @@ pub fn run(base: &Path, opts: &Opts) -> Result<(JsonValue, i32), String> {
             }
             Err(error)
         }
-    }
+    };
+    super::telemetry::schedule(
+        &active.plan.base,
+        &active.run,
+        active.telemetry_ticket.as_deref(),
+    );
+    delivered
 }
 
 impl<'a> Run<'a> {
@@ -173,6 +180,10 @@ impl<'a> Run<'a> {
         if let Some(image_id) = &plan.check_image {
             start_fields.push(("check_image", s(image_id)));
         }
+        let telemetry_ticket = super::telemetry::start(base, &run);
+        if let Some(ticket) = &telemetry_ticket {
+            start_fields.push(("usage_ticket", s(ticket)));
+        }
         run_event(&trace, "run_start", start_fields);
         let cancel_path = opts
             .one("cancel-file")
@@ -188,6 +199,7 @@ impl<'a> Run<'a> {
             trace,
             check_backend,
             cancel_path,
+            telemetry_ticket,
         })
     }
     fn deadline(&self) -> Instant {

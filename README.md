@@ -1,7 +1,7 @@
 <h1 align="center"><img src="site/assets/sky-logo.svg" width="160" alt="Sky"></h1>
 
 <p align="center"><strong>Keep your best model in charge. Spend less on code and pull request reviews.</strong></p>
-<p align="center"><a href="#install">Install Sky 5.0.8</a> · <a href="docs/pr-review.md">Review a PR</a> · <a href="docs/BENCHMARKS.md">Measure your savings</a> · <a href="README.ru.md">Русский</a></p>
+<p align="center"><a href="#install">Install Sky 5.0.9</a> · <a href="docs/pr-review.md">Review a PR</a> · <a href="docs/BENCHMARKS.md">Measure your savings</a> · <a href="README.ru.md">Русский</a></p>
 
 **Sky is a coding tool for Codex and other MCP agents.** Your agent sets the goal. Sky gives a lower-cost model the files it needs, runs your checks in a separate copy and returns a patch or a review report. You decide what to apply. You can also use `sky-rs` from the terminal.
 
@@ -63,7 +63,9 @@ After a disconnect, use `sky_status` or `sky_result` with the original `project`
 
 ## Install
 
-[macOS · Apple Silicon](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.8/sky-native-0.1.0-beta.5.0.8-macos-arm64.tar.gz) · [Windows · x64](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.8/sky-native-0.1.0-beta.5.0.8-windows-x86_64.tar.gz) · [Linux · x64](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.8/sky-native-0.1.0-beta.5.0.8-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.8/SHA256SUMS)
+**Telemetry is on by default.** Choose **n** at installation or add `--no-telemetry` to `install`. Unattended installs use your saved choice, initially on. After tasks, Sky sends a random installation ID and [usage and error counters](docs/TELEMETRY.md) to nexcoreai.ru in Russia. No code, prompts, file paths or raw logs. Turn it off anytime with `sky-rs telemetry off`.
+
+[macOS · Apple Silicon](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.9/sky-native-0.1.0-beta.5.0.9-macos-arm64.tar.gz) · [Windows · x64](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.9/sky-native-0.1.0-beta.5.0.9-windows-x86_64.tar.gz) · [Linux · x64](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.9/sky-native-0.1.0-beta.5.0.9-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.9/SHA256SUMS)
 
 Download your archive and `SHA256SUMS` above. Use a fresh install directory and keep at least 5 GiB free for runs. [macOS, Windows and Linux instructions](docs/sky-rs-port.md#build-and-install)
 
@@ -71,11 +73,11 @@ Download your archive and `SHA256SUMS` above. Use a fresh install directory and 
 
 ```sh
 ARCHIVE=$(printf '%s\n' sky-native-*-macos-arm64.tar.gz)
-SKY="$HOME/.sky-native-5.0.8/bin/sky-rs"
-test "$ARCHIVE" = sky-native-0.1.0-beta.5.0.8-macos-arm64.tar.gz && test -f "$ARCHIVE" &&
+SKY="$HOME/.sky-native-5.0.9/bin/sky-rs"
+test "$ARCHIVE" = sky-native-0.1.0-beta.5.0.9-macos-arm64.tar.gz && test -f "$ARCHIVE" &&
   SUM=$(shasum -a 256 "$ARCHIVE") && grep -Fxq "$SUM" SHA256SUMS &&
   mkdir sky-package && tar -xzf "$ARCHIVE" -C sky-package &&
-  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-5.0.8" &&
+  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-5.0.9" &&
   "$SKY" verify &&
   "$SKY" setup --native-sandbox --chatgpt &&
   "$SKY" doctor &&
@@ -84,13 +86,17 @@ test "$ARCHIVE" = sky-native-0.1.0-beta.5.0.8-macos-arm64.tar.gz && test -f "$AR
 
 Check that `doctor` reports `"ok": true`. Start a fresh Codex session and look for `sky_delegate`.
 
-In **5.0.8**, [Codex registration](docs/sky-rs-port.md#configure-a-check-engine-and-model) adds `$sky-info` and a local hook. **Open `/hooks`, review `sky-info-hook` and trust it once.** Mention Sky to load the five-line guide automatically. Try “How can Sky review this PR?” or “Compare my solo and Sky API costs, including cache hits.” You can also call `$sky-info` directly.
+In **5.0.9**, [Codex registration](docs/sky-rs-port.md#configure-a-check-engine-and-model) adds `$sky-info` and a local hook. **Open `/hooks`, review `sky-info-hook` and trust it once.** Mention Sky to load the five-line guide automatically. Try “How can Sky review this PR?” or “Compare my solo and Sky API costs, including cache hits.” You can also call `$sky-info` directly.
 
 For another MCP client, `agent-config` prints settings. Use Docker or Podman on Linux x64 and Docker Desktop for external checks on Windows x64. With [SSH](docs/sky-rs-port.md#try-the-ssh-workflow), leave the project and dependencies on a Linux server. Selected files can reach the model provider. Share only approved data.
 
-**Sky runs independently of the telemetry service.** Release 5.0.8 sends no automatic usage reports. The local log records what happened during each run. The worker needs access to your chosen model provider.
+**If the telemetry server goes down, Sky keeps working.** A separate process handles delivery. Inspect the next report offline with `"$SKY" telemetry preview` and disable it with `"$SKY" telemetry off`. The worker still needs your model provider.
 
-## New in 5.0.8
+## New in 5.0.9
+
+See which Sky runs finish, which checks need attention and how often the worker hits the cache. Use `sky-rs telemetry local --days 7 --logs` even with uploads off. [Upgrade from 5.0.8](docs/sky-rs-port.md#upgrade-from-508) without deleting your old installation or run history.
+
+### Also in Sky 5.0.8
 
 Give `source_set` a package pattern with a unique string, or let the worker pick one file. Pinned check inputs stay read-only. Thanks to [tohumi](https://github.com/tohumi) for [#94](https://github.com/teo-nex/Sky/pull/94), [#95](https://github.com/teo-nex/Sky/pull/95), [#96](https://github.com/teo-nex/Sky/pull/96) and read caching in [#89](https://github.com/teo-nex/Sky/pull/89). See [Latest](https://github.com/teo-nex/Sky/releases/latest) for the published build.
 

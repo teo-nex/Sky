@@ -118,6 +118,16 @@ impl NativeClient {
     }
 }
 
+// Codex starts stdio servers with a filtered environment. Forward only
+// names so opt-outs in the launching environment also reach the server.
+pub(super) fn forward_privacy_flags(env: &mut Vec<String>) {
+    for name in ["DO_NOT_TRACK", "SKY_TELEMETRY"] {
+        if !env.iter().any(|key| key == name) {
+            env.push(name.into());
+        }
+    }
+}
+
 impl Registration {
     pub fn json(&self) -> JsonValue {
         let mut out = util::obj(vec![
@@ -427,7 +437,8 @@ fn configure_profile(
 
 pub fn configure(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let base = base.canonicalize().map_err(|e| e.to_string())?;
-    let entry = entry(&base)?;
+    let mut entry = entry(&base)?;
+    forward_privacy_flags(&mut entry.env_vars);
     let addition = block(&entry)?;
     let mut result = util::obj(vec![
         ("mcp", entry.json()),
@@ -527,6 +538,65 @@ fn detach_profile(
     Ok(true)
 }
 
+fn receipt_block(base: &Path, record: &JsonValue) -> Result<String, String> {
+    let env_vars = record
+        .get("env_vars")
+        .and_then(JsonValue::as_array)
+        .ok_or("Invalid Codex receipt")?
+        .iter()
+        .map(|v| v.as_str().map(String::from).ok_or("Invalid Codex receipt"))
+        .collect::<Result<Vec<_>, _>>()?;
+    block(&session_entry(base, env_vars)?)
+}
+
+// Upgrading from a side-by-side installation that owns a hook must release
+// the old profile registration before installing a new one. Do not iterate
+// over other profiles, claim a foreign skill, or delete the installation.
+pub fn unregister(base: &Path) -> Result<JsonValue, String> {
+    install::verify(base)?;
+    let path = profile_path()?;
+    util::reject_symlink_components(&path)?;
+    let path = path
+        .canonicalize()
+        .map_err(|_| "Missing Codex configuration")?;
+    let receipt = base.join(RECORD_DIR).join(record_name(&path)?);
+    let (bytes, _) = util::read_operator_file(&receipt, MAX_CONFIG_BYTES)?
+        .ok_or("Missing Sky registration receipt for the active profile")?;
+    let record =
+        util::parse_json(std::str::from_utf8(&bytes).map_err(|_| "Invalid registration receipt")?)?;
+    if util::get_str(&record, "path") != path.to_str() {
+        return Err("Mismatched Codex registration receipt".into());
+    }
+    let addition = receipt_block(base, &record)?;
+    let expected = parse(&addition)?;
+    let wanted = sky_entry(&expected)?
+        .and_then(Item::as_table_like)
+        .ok_or("Invalid Codex receipt")?;
+    let current = parse(&util::read_text(&path, MAX_CONFIG_BYTES)?)?;
+    if !sky_entry(&current)?.is_some_and(|entry| matches_entry(entry, wanted)) {
+        return Err("Active Sky entry changed or belongs to a different installation".into());
+    }
+    let created = record
+        .get("created")
+        .and_then(JsonValue::as_bool)
+        .ok_or("Invalid Codex receipt")?;
+    info_hook::detach(base, &path, &record)?;
+    if !detach_profile(
+        &path,
+        &addition,
+        created,
+        util::get_str(&record, "wait_origin"),
+    )? {
+        return Err("Active Sky entry changed during removal".into());
+    }
+    info_skill::detach(path.parent().ok_or("Missing Codex home")?, &record);
+    util::remove_operator_file(&receipt, &sky::sha256::hex(&bytes), MAX_CONFIG_BYTES)?;
+    Ok(util::obj(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("unregistered", util::s(path.display().to_string())),
+    ]))
+}
+
 pub fn detach(base: &Path) -> Result<(), String> {
     let folder = base.join(RECORD_DIR);
     if folder.try_exists().map_err(|e| e.to_string())? {
@@ -540,14 +610,7 @@ pub fn detach(base: &Path) -> Result<(), String> {
             {
                 return Err("Invalid Codex registration receipt path".into());
             }
-            let env_vars = record
-                .get("env_vars")
-                .and_then(JsonValue::as_array)
-                .ok_or("Invalid Codex receipt")?
-                .iter()
-                .map(|v| v.as_str().map(String::from).ok_or("Invalid Codex receipt"))
-                .collect::<Result<Vec<_>, _>>()?;
-            let addition = block(&session_entry(base, env_vars)?)?;
+            let addition = receipt_block(base, &record)?;
             let created = record
                 .get("created")
                 .and_then(JsonValue::as_bool)

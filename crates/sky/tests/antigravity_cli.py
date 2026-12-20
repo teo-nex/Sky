@@ -226,7 +226,7 @@ def check_variants(binary, home, env, reg, args, command):
 
 
 def exercise(binary, home):
-    env = dict(HOME=str(home), TMPDIR=os.environ.get("TMPDIR", str(home.parent)), PATH=os.environ["PATH"], SKY_API_KEY="fixture", GEMINI_API_KEY="fixture")
+    env = dict(SKY_TELEMETRY="off", HOME=str(home), TMPDIR=os.environ.get("TMPDIR", str(home.parent)), PATH=os.environ["PATH"], SKY_API_KEY="fixture", GEMINI_API_KEY="fixture")
     settings = home / ".gemini/antigravity-cli/settings.json"
     settings.parent.mkdir(parents=True)
     settings.write_text('{"useG1Credits":false}')

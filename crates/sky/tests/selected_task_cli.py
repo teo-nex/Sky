@@ -44,6 +44,7 @@ def exercise(binary, root, peer):
     project.mkdir()
     engine = "native" if sys.platform == "darwin" else "host"
     env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "TEMP", "TMP", "WINDIR") if key in os.environ}
+    env["SKY_TELEMETRY"] = "off"
     env.update(HOME=str(root), USERPROFILE=str(root), SKY_API_KEY="fixture-only")
 
     def cli(*args, expected=0, stdin=None):

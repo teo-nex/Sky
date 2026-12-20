@@ -8,31 +8,33 @@ Sky помогает писать код, исправлять ошибки и �
 
 ## 1. Скачать и установить
 
-Скачайте архив для своей системы и файл `SHA256SUMS` со страницы публичного релиза. Скачать их можно без аккаунта GitHub. Сохраните оба в пустой папке и откройте в ней терминал. В архиве находится готовый клиент. Для установки понадобится новая папка в домашнем каталоге, для запуска задач — не менее 5 ГиБ свободного места на диске установки. [Скачать Sky v5 Beta](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.5.0.8)
+**Телеметрия включена по умолчанию.** Ответьте **н** или **n** при установке либо добавьте `--no-telemetry` к команде `install`. Без диалога Sky учитывает сохранённый выбор. После задач на nexcoreai.ru в России уходят случайный идентификатор установки и [техническая сводка](TELEMETRY.ru.md). Код, запросы, пути и исходные логи остаются за пределами сводки. Отключить в любой момент можно командой `sky-rs telemetry off`.
+
+Скачайте архив для своей системы и файл `SHA256SUMS` со страницы публичного релиза. Скачать их можно без аккаунта GitHub. Сохраните оба в пустой папке и откройте в ней терминал. В архиве находится готовый клиент. Для установки понадобится новая папка в домашнем каталоге, для запуска задач — не менее 5 ГиБ свободного места на диске установки. [Скачать Sky v5 Beta](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.5.0.9)
 
 Выберите блок для своей ОС. Он сверяет архив с опубликованной контрольной суммой, распаковывает его и проверяет установленный бинарник. Команды следующих разделов выполняйте в том же терминале.
 
 ### macOS на Apple Silicon
 
 ```sh
-ARCHIVE=sky-native-0.1.0-beta.5.0.8-macos-arm64.tar.gz
-SKY="$HOME/.sky-native-5.0.8/bin/sky-rs"
+ARCHIVE=sky-native-0.1.0-beta.5.0.9-macos-arm64.tar.gz
+SKY="$HOME/.sky-native-5.0.9/bin/sky-rs"
 awk -v f="$ARCHIVE" '$2 == f {print}' SHA256SUMS | shasum -a 256 -c - &&
   mkdir -p sky-package && tar -xzf "$ARCHIVE" -C sky-package &&
-  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-5.0.8" &&
+  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-5.0.9" &&
   "$SKY" verify
 ```
 
 ### Windows x64, PowerShell
 
 ```powershell
-$archive = 'sky-native-0.1.0-beta.5.0.8-windows-x86_64.tar.gz'
+$archive = 'sky-native-0.1.0-beta.5.0.9-windows-x86_64.tar.gz'
 $sum = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
 if ((Get-Content .\SHA256SUMS) -cnotcontains "$sum  $archive") { throw 'SHA-256 архива не совпал' }
 New-Item -ItemType Directory -Force .\sky-package -ErrorAction Stop | Out-Null
 tar -xzf $archive -C .\sky-package
 if ($LASTEXITCODE -ne 0) { throw 'Не удалось распаковать архив' }
-$prefix = Join-Path $env:USERPROFILE '.sky-native-5.0.8'
+$prefix = Join-Path $env:USERPROFILE '.sky-native-5.0.9'
 $sky = Join-Path $prefix 'bin\sky-rs.exe'
 .\sky-package\sky-rs.exe install --prefix $prefix
 if ($LASTEXITCODE -eq 0) { & $sky verify }
@@ -41,11 +43,11 @@ if ($LASTEXITCODE -eq 0) { & $sky verify }
 ### Linux x64
 
 ```sh
-ARCHIVE=sky-native-0.1.0-beta.5.0.8-linux-x86_64.tar.gz
-SKY="$HOME/.sky-native-5.0.8/bin/sky-rs"
+ARCHIVE=sky-native-0.1.0-beta.5.0.9-linux-x86_64.tar.gz
+SKY="$HOME/.sky-native-5.0.9/bin/sky-rs"
 awk -v f="$ARCHIVE" '$2 == f {print}' SHA256SUMS | sha256sum -c - &&
   mkdir -p sky-package && tar -xzf "$ARCHIVE" -C sky-package &&
-  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-5.0.8" &&
+  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-5.0.9" &&
   "$SKY" verify
 ```
 
@@ -102,6 +104,8 @@ IMAGE='docker.io/library/python@sha256:e123d49d13f666b842ae2b925bf30703910481c67
 
 ## 3. Подключить MCP и открыть свой проект
 
+Если в профиле уже есть Sky 5.0.8, сначала выполните [переключение версии](#переход-с-508).
+
 Для Codex выполните одну команду в терминале вашей системы.
 
 | macOS или Linux | Windows PowerShell |
@@ -110,7 +114,7 @@ IMAGE='docker.io/library/python@sha256:e123d49d13f666b842ae2b925bf30703910481c67
 
 Откройте новую сессию Codex в папке проекта. В списке MCP-инструментов должен появиться `sky_delegate`.
 
-В версии 5.0.8 при `install` короткая инструкция попадает в `skills/sky-info/SKILL.md` внутри установки. Команда `agent-config --codex` добавляет её в папку `skills/sky-info` текущего профиля Codex (`CODEX_HOME` или `~/.codex`). Команда без `--codex` только печатает настройки. Существующую папку навыка Sky сохраняет. Результат регистрации показан в `info_skill.status`.
+В версии 5.0.9 при `install` короткая инструкция попадает в `skills/sky-info/SKILL.md` внутри установки. Команда `agent-config --codex` добавляет её в папку `skills/sky-info` текущего профиля Codex (`CODEX_HOME` или `~/.codex`). Команда без `--codex` только печатает настройки. Существующую папку навыка Sky сохраняет. Результат регистрации показан в `info_skill.status`.
 
 - `installed` — файл установлен. В новой сессии проверьте `$sky-info`, например «`$sky-info` Как со Sky проверить PR?».
 - `preserved` — в профиле уже есть свой каталог навыка. Сравните его с [версией из сборки](../crates/sky/skills/sky-info/SKILL.md).
@@ -177,7 +181,23 @@ SKY_CACHE_INSTRUCTIONS=client node sky-package/sky-responses-ws.mjs http://127.0
 python3 sky-package/prepare-review-input.py --project "$project" src/parser.py < review-brief.txt > review-prompt.txt
 ```
 
-При обновлении можно получить `Existing Sky registration differs; merge manually`. Выполните `agent-config` из новой установки. Обновите только таблицу `[mcp_servers.sky]` в профиле Codex по полю `codex_toml` из ответа, затем повторите `agent-config --codex`. Проверьте путь к новому бинарнику в `command` и папку после `--base`. Новая сессия загрузит обновлённую запись.
+### Переход с 5.0.8
+
+Установите 5.0.9 в отдельную папку, выполните `setup` и `doctor`. Если в текущем профиле Codex подключена 5.0.8, перед регистрацией выполните обе команды **новым бинарником**. Подставьте реальный каталог старой установки.
+
+```sh
+"$SKY" agent-config --codex --unregister --base "$HOME/.sky-native-5.0.8" &&
+  "$SKY" agent-config --codex
+```
+
+```powershell
+& $sky agent-config --codex --unregister --base (Join-Path $env:USERPROFILE '.sky-native-5.0.8')
+if ($LASTEXITCODE -eq 0) { & $sky agent-config --codex }
+```
+
+Первая команда снимает регистрацию старой версии и её хука в текущем профиле. Установка, настройки и история запусков сохраняются. Вторая подключает 5.0.9. Откройте новую сессию Codex и проверьте новую команду в `/hooks`. Для отката выполните `agent-config --codex --unregister` из новой установки и затем `agent-config --codex` из старой.
+
+Если версия старше или профиль изменён вручную, при сообщении `Existing Sky registration differs` сравните текущие настройки с результатом `agent-config` из новой установки. Обновите только таблицу `[mcp_servers.sky]` по полю `codex_toml`. Проверьте путь к бинарнику в `command` и каталог после `--base`. Повторите `agent-config --codex`. Сохраните остальные записи и пользовательские хуки.
 
 Сформулируйте свою первую задачу, например так, подставив реальные пути и проверку проекта.
 
@@ -187,7 +207,7 @@ python3 sky-package/prepare-review-input.py --project "$project" src/parser.py <
 
 ## Если неизвестно имя файла
 
-В сборке 5.0.8 вместо `read`, `write` и `create` можно указать `"source_set": {"files": "records/*.py", "edit_contains": "def parse_record("}`. Sky читает подходящие исходники UTF-8 в одном каталоге без подкаталогов. Файлы из `check_inputs` остаются доступны для проверок. Sky исключает их из поиска цели и запрещает их менять.
+В сборке 5.0.9 вместо `read`, `write` и `create` можно указать `"source_set": {"files": "records/*.py", "edit_contains": "def parse_record("}`. Sky читает подходящие исходники UTF-8 в одном каталоге без подкаталогов. Файлы из `check_inputs` остаются доступны для проверок. Sky исключает их из поиска цели и запрещает их менять.
 
 Если указан `edit_contains`, только один файл должен содержать эту строку. Учитываются регистр, комментарии и строковые значения. Строка должна занимать не больше 256 байт UTF-8 и хотя бы три байта без пробельных символов по краям. Если совпадений нет или строка встречается в нескольких файлах, Sky остановится до вызова модели.
 

@@ -114,7 +114,17 @@ fn create_install_stage(prefix: &Path) -> Result<PathBuf, String> {
     Err("Cannot allocate install stage".into())
 }
 
+#[cfg(test)]
 pub fn install(prefix: &Path, expected: Option<&str>) -> Result<JsonValue, String> {
+    let opts = Opts::default();
+    install_with_options(prefix, expected, &opts)
+}
+
+pub fn install_with_options(
+    prefix: &Path,
+    expected: Option<&str>,
+    opts: &Opts,
+) -> Result<JsonValue, String> {
     if !prefix.is_absolute() || prefix.file_name().is_none() || prefix.symlink_metadata().is_ok() {
         return Err("Install requires a new absolute --prefix".into());
     }
@@ -143,6 +153,8 @@ pub fn install(prefix: &Path, expected: Option<&str>) -> Result<JsonValue, Strin
     // with one rename. Any failure before that rename removes only this run's
     // randomly named stage, leaving the final prefix absent so install can be
     // retried exactly as in beta/install.py.
+    let choice = super::telemetry::Choice::select(opts)?;
+    let mut enabled = false;
     let stage = create_install_stage(&prefix)?;
     let published: Result<(), String> = (|| {
         #[cfg(windows)]
@@ -158,6 +170,7 @@ pub fn install(prefix: &Path, expected: Option<&str>) -> Result<JsonValue, Strin
             ("binary_sha256", s(digest)),
         ]);
         util::save_json(&stage.join("INSTALL.json"), &marker)?;
+        enabled = choice.initialize(&stage);
         fs::rename(&stage, &prefix).map_err(|e| format!("cannot publish installation: {e}"))
     })();
     if let Err(error) = published {
@@ -168,6 +181,7 @@ pub fn install(prefix: &Path, expected: Option<&str>) -> Result<JsonValue, Strin
     Ok(obj(vec![
         ("ok", JsonValue::Bool(true)),
         ("installed", s(prefix_text)),
+        ("telemetry", choice.receipt(enabled)),
         (
             "info_skill",
             s(prefix.join(info_skill::FILE).display().to_string()),
@@ -268,6 +282,9 @@ pub fn uninstall(prefix: &Path, opts: &Opts) -> Result<JsonValue, String> {
         "auth/profiles.json",
         "runtime/targets.json",
         "auth/host-id",
+        "telemetry.json",
+        "telemetry.lock",
+        "telemetry-delivery.json",
     ]
     .into_iter()
     .collect();

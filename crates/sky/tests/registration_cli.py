@@ -16,6 +16,7 @@ WAIT_DIRECTIVE = '// @exec: {"yield_time_ms": 720000}'
 
 def cli(binary, profile, *args, ok=True):
     env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
+    env["SKY_TELEMETRY"] = "off"
     env.update(CODEX_HOME=str(profile), HOME=str(profile.parent), USERPROFILE=str(profile.parent))
     result = subprocess.run([binary, *args], env=env, capture_output=True, text=True, timeout=60)
     if ok:
@@ -231,6 +232,9 @@ with tempfile.TemporaryDirectory() as tmp:
     original_skill_time = skill.stat().st_mtime_ns
     before = target.read_bytes()
     doc = tomllib.loads(before.decode())
+    for name in ("DO_NOT_TRACK", "SKY_TELEMETRY"):
+        assert doc["mcp_servers"]["sky"]["env_vars"].count(name) == 1
+        assert result["mcp"]["env_vars"].count(name) == 1
     assert doc["projects"] == {p: {"trust_level": "trusted"} for p in ("/a", "/b")}
     assert doc["mcp_servers"]["other"] == {"command": "other"}
     session = doc["mcp_servers"]["sky"]

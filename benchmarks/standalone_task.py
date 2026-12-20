@@ -87,7 +87,7 @@ def run(args, root, endpoint, mock, token):
     project.mkdir()
     (project / "TASK.md").write_text(task, encoding="utf-8")
     base = root / "install"
-    invoke([binary, "install", "--prefix", base])
+    invoke([binary, "install", "--prefix", base], env=dict(os.environ, SKY_TELEMETRY="off"))
     binary = base / "bin" / ("sky-rs.exe" if os.name == "nt" else "sky-rs")
     invoke([binary, "setup", "--base", base, "--engine", engine, "--model", model,
             "--reasoning-effort", "medium", "--base-url", endpoint])

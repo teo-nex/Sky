@@ -62,7 +62,7 @@ def exercise(binary, root, model):
     model.task.write_text("Create answer.md containing OK.\n")
     answer = project / "answer.md"
     base = root / "install"
-    subprocess.run([binary, "install", "--prefix", base], check=True, capture_output=True)
+    subprocess.run([binary, "install", "--prefix", base], env=dict(os.environ, SKY_TELEMETRY="off"), check=True, capture_output=True)
     binary = base / "bin" / ("sky-rs.exe" if os.name == "nt" else "sky-rs")
     engine = "native" if sys.platform == "darwin" else "host"
     subprocess.run([binary, "setup", "--base", base, "--engine", engine, "--model", "fixture", "--base-url",

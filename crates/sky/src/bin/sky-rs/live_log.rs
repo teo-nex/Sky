@@ -63,6 +63,17 @@ fn validate_events_file(target: &Path) -> Result<PathBuf, String> {
     fs::canonicalize(&trace).map_err(|error| format!("Cannot resolve Sky events file: {error}"))
 }
 
+pub(super) fn first_event(path: &Path) -> Option<(sky::json::JsonValue, File)> {
+    let trace = validate_events_file(path).ok()?;
+    let mut reader = BufReader::new(File::open(trace).ok()?);
+    let line = read_line_capped(&mut reader).ok()?;
+    if line.len() > MAX_EVENT_LINE_BYTES || !line.ends_with(b"\n") {
+        return None;
+    }
+    let row = sky::json::parse_control(std::str::from_utf8(&line).ok()?).ok()?;
+    Some((row, reader.into_inner()))
+}
+
 /// The first published event identifies the start; later writes (including
 /// RESULT.json) must not reorder overlapping runs.
 pub fn latest_run(runs: &Path) -> Result<PathBuf, String> {
@@ -80,22 +91,14 @@ pub fn latest_run(runs: &Path) -> Result<PathBuf, String> {
             if !super::valid_run_id(&entry.file_name().to_string_lossy()) {
                 return None;
             }
-            let trace = validate_events_file(&path).ok()?;
-            let mut reader = BufReader::new(File::open(trace).ok()?);
-            let line = read_line_capped(&mut reader).ok()?;
-            if line.len() > MAX_EVENT_LINE_BYTES || !line.ends_with(b"\n") {
-                return None;
-            }
-            let row = sky::json::parse_control(std::str::from_utf8(&line).ok()?).ok()?;
+            let (row, file) = first_event(&path)?;
             let event_ts = row.get("ts_ms")?.as_u64()?;
             let start = if row.get("event")?.as_str()? == "run_start" {
                 event_ts
             } else {
                 // Older/partial logs may begin with another event. The trace's
                 // creation time is unaffected by subsequent writes to the run.
-                reader
-                    .get_ref()
-                    .metadata()
+                file.metadata()
                     .ok()?
                     .created()
                     .ok()

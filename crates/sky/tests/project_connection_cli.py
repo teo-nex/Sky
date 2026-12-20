@@ -18,7 +18,7 @@ def exercise(root, binary, codex):
     home = root / "home"
     profile = home / ".codex"
     profile.mkdir(parents=True)
-    env = {"HOME": str(home), "CODEX_HOME": str(profile), "PATH": os.defpath}
+    env = {"SKY_TELEMETRY": "off", "HOME": str(home), "CODEX_HOME": str(profile), "PATH": os.defpath}
 
     def run(argv, *, cwd=root, stdin="", ok=True):
         result = subprocess.run(argv, cwd=cwd, env=env, input=stdin, text=True,

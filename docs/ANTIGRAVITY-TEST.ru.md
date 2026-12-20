@@ -1,15 +1,17 @@
 # Sky v5 с исполнителем Antigravity
 
-Экспериментальная функция [Sky v5 Beta 5.0.8](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.5.0.8). На macOS с Apple Silicon проверили запуск с имитатором `agy`. Работа с живой подпиской и списания в аккаунте пока не проверены.
+Экспериментальная функция [Sky v5 Beta 5.0.9](https://github.com/teo-nex/Sky/releases/tag/v0.1.0-beta.5.0.9). На macOS с Apple Silicon проверили запуск с имитатором `agy`. Работа с живой подпиской и списания в аккаунте пока не проверены.
 
 Управляющий агент отправляет задание через `sky_delegate`. Sky готовит временную папку, один раз запускает штатный `agy` и после его завершения переносит разрешённые изменения в отдельную чистую копию. Только Sky запускает приёмочные проверки и выдаёт кандидата. Применение остаётся за управляющим.
+
+**Телеметрия включена по умолчанию.** Ответьте **н** или **n** при установке либо добавьте `--no-telemetry` к команде `install`. Без диалога Sky учитывает сохранённый выбор. После задач на nexcoreai.ru в России уходят случайный идентификатор установки и [техническая сводка](TELEMETRY.ru.md). Код, запросы, пути и исходные логи остаются за пределами сводки. Отключить в любой момент можно командой `sky-rs telemetry off`.
 
 ## Windows x64
 
 Установите [официальный CLI](https://antigravity.google/docs/getting-started/?tab=cli), выполните `agy login` и проверьте `agy models`. В профиле `%USERPROFILE%\.gemini\antigravity-cli\settings.json` отключите `useG1Credits`. Для новой установки Sky из [архива](QUICKSTART.ru.md) выполните в PowerShell
 
 ```powershell
-$sky = "$env:USERPROFILE\.sky-native-5.0.8\bin\sky-rs.exe"
+$sky = "$env:USERPROFILE\.sky-native-5.0.9\bin\sky-rs.exe"
 & $sky setup --provider antigravity --agy-bin "$env:LOCALAPPDATA\agy\bin\agy.exe" --model gemini-4-carbon-high --engine host
 & $sky doctor
 ```
@@ -39,7 +41,7 @@ DIST=./sky-rs
 Для сборки и автономного теста с имитатором `agy` выполните команды в отдельной копии репозитория. Тесту нужен Python 3 и том с минимум 5 ГиБ свободного места для временной установки.
 
 ```sh
-git switch --detach v0.1.0-beta.5.0.8
+git switch --detach v0.1.0-beta.5.0.9
 SKY_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --release --locked \
   --manifest-path crates/sky/Cargo.toml --features standalone-client --bin sky-rs
 DIST=./crates/sky/target/release/sky-rs
@@ -52,7 +54,7 @@ python3 -B crates/sky/tests/antigravity_cli.py "$DIST"
 
 ```sh
 DIST="${DIST:-./sky-rs}"
-BASE="$HOME/.sky-5.0.8-agy-test"
+BASE="$HOME/.sky-5.0.9-agy-test"
 SKY="$BASE/bin/sky-rs"
 "$DIST" install --prefix "$BASE"
 "$SKY" setup --native-sandbox --provider antigravity \

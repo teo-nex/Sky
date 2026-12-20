@@ -12,6 +12,9 @@ import tomllib
 
 # Pinned archive checksums from previous release manifests.
 ARCHIVES = {
+    "sky-native-0.1.0-beta.5.0.8-linux-x86_64.tar.gz": "f4661f6edf74fff85659f7670a5f134f85ee5b4f258f44a1a75991f7d1efa955",
+    "sky-native-0.1.0-beta.5.0.8-macos-arm64.tar.gz": "071388144ce9ea01b3b8ccdd5abf15a8bd6487bf75028b30d377886a9b8a1125",
+    "sky-native-0.1.0-beta.5.0.8-windows-x86_64.tar.gz": "bb61ba1bd915e933b764c5d3986bf1fa539f164f9584df0e7f4be8a3541e8303",
     "sky-native-0.1.0-beta.5.0.7-linux-x86_64.tar.gz": "a63d6251a8a7c0e08f769792f213ad834ed48007c7f98c2879f52d4ed660da97",
     "sky-native-0.1.0-beta.5.0.7-macos-arm64.tar.gz": "f7b54df1103a9109f2527560177c840d24e905eb50fc03fb44a0a8e8d71b3af7",
     "sky-native-0.1.0-beta.5.0.7-windows-x86_64.tar.gz": "aeb54e621d7d35bad5f61aa76f95ff791b88086d201c4aafa2cf32fc53a0d21e",
@@ -54,7 +57,7 @@ def digest(path):
 def check_upgrade(previous, candidate, root):
     home = root / "test codex"
     home.mkdir(mode=0o700)
-    env = dict(os.environ, CODEX_HOME=str(home))
+    env = dict(os.environ, SKY_TELEMETRY="off", CODEX_HOME=str(home))
     config = home / "config.toml"
     initial = b'# preserved\nmodel = "fixture"\n[mcp_servers.other]\ncommand = "fixture"\n'
     config.write_bytes(initial)
@@ -89,9 +92,18 @@ def check_upgrade(previous, candidate, root):
     require("Existing Sky registration differs" in error, "Expected registration conflict")
     require(config.read_bytes() == old_config, "Conflict modified the active registration")
 
-    # Simulate the documented manual replacement of this one table.
-    snippet = cli(current, "agent-config", "--base", new)["codex_toml"]
-    config.write_bytes(initial + b"\n" + snippet.encode())
+    prior_hook = cli(first, "--version")["version"] == "0.1.0-beta.5.0.8"
+    if prior_hook:
+        old_hooks = (home / "hooks.json").read_bytes()
+        cli(current, "agent-config", "--base", new, "--codex", "--unregister", rejected=True)
+        require(config.read_bytes() == old_config, "Wrong prefix changed the active profile")
+        cli(current, "agent-config", "--base", old, "--codex", "--unregister")
+        require(config.read_bytes() == initial, "Removing the old MCP touched other settings")
+        cli(current, "agent-config", "--base", new, "--codex")
+    else:
+        # Legacy upgrades used the documented manual replacement of this table.
+        snippet = cli(current, "agent-config", "--base", new)["codex_toml"]
+        config.write_bytes(initial + b"\n" + snippet.encode())
     merged = config.read_bytes()
     for _ in range(2):
         installed = cli(current, "agent-config", "--base", new, "--codex")
@@ -114,8 +126,13 @@ def check_upgrade(previous, candidate, root):
     cli(current, "verify", "--base", new)
     cli(first, "verify", "--base", old)
     require(digest(old / "config.json") == old_settings, "Previous settings changed")
-    config.write_bytes(old_config)
+    if prior_hook:
+        cli(current, "agent-config", "--base", new, "--codex", "--unregister")
+    else:
+        config.write_bytes(old_config)
     cli(first, "agent-config", "--base", old, "--codex")
+    if prior_hook:
+        require((home / "hooks.json").read_bytes() == old_hooks, "Rollback changed the previous hook")
     require(config.read_bytes() == old_config, "Rollback changed the previous registration")
     require(not skill_context(), "Inactive Sky installation still injects skill on rollback")
     return {"from": cli(first, "--version")["version"],

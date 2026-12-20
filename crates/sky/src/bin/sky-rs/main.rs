@@ -38,6 +38,8 @@ mod responses;
 mod runner;
 mod selection;
 mod session_mcp;
+mod telemetry;
+mod telemetry_report;
 mod toml_mini;
 mod util;
 mod verify_image;
@@ -201,7 +203,7 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
             positional_run: false,
         },
         "agent-config" => CommandSpec {
-            booleans: &["codex", "compact-replies"],
+            booleans: &["codex", "compact-replies", "unregister"],
             values: &["base", "client"],
             positional_run: false,
         },
@@ -311,8 +313,18 @@ fn command_spec(command: &str) -> Option<CommandSpec> {
             positional_run: false,
         },
         "install" => CommandSpec {
-            booleans: &["configure"],
-            values: &["prefix", "sha256"],
+            booleans: &["configure", "no-telemetry"],
+            values: &["prefix", "sha256", "telemetry"],
+            positional_run: false,
+        },
+        "telemetry" => CommandSpec {
+            booleans: &["logs"],
+            values: &["base", "days"],
+            positional_run: false,
+        },
+        "__usage-upload" => CommandSpec {
+            booleans: &[],
+            values: &["base"],
             positional_run: false,
         },
         "verify" => CommandSpec {
@@ -380,6 +392,11 @@ fn parse(raw: &[String]) -> Result<(String, Opts), String> {
             ));
         }
         let Some(name) = arg.strip_prefix("--") else {
+            if command == "telemetry" && !arg.starts_with('-') && opts.one("action").is_none() {
+                opts.values.insert("action".into(), vec![arg.clone()]);
+                index += 1;
+                continue;
+            }
             if spec.positional_run && !arg.starts_with('-') && opts.one("run").is_none() {
                 opts.values.insert("run".into(), vec![arg.clone()]);
                 index += 1;
@@ -487,6 +504,7 @@ commands:
   chatgpt-models    list available ChatGPT models
   chatgpt-logout    clear the installation ChatGPT session
   install           install this binary into a new prefix
+  telemetry         view usage settings or disable with telemetry off
   verify            verify an owned installation
   config            adjust a limit on an existing installation
   prepare-image     build a pinned offline check image
@@ -646,7 +664,11 @@ sky-info instructions on Sky prompts only. No network or delegation.
 "#
         }
         "agent-config" => {
-            r#"usage: sky-rs agent-config [-h] [--base DIR] [--codex | --client NAME [--compact-replies]]
+            r#"usage: sky-rs agent-config [-h] [--base DIR] [--codex [--unregister] | --client NAME [--compact-replies]]
+
+To switch between installations, use --codex --unregister --base OLD_PREFIX
+with the new binary first. Only the current profile is affected. Unchanged
+managed entries are removed. The installation and run history stay in place.
 
 Print MCP settings for this installation. --client prints a native configuration fragment
 for pi, omp, hermes, dsh, opencode or command-code. --codex registers Sky MCP,
@@ -740,8 +762,30 @@ consume substantial quota. Use the archive helper sky_costs.py with --rates
 to estimate both arms offline, including reported cache hits and worker usage.
 "#
         }
+        "telemetry" => {
+            r#"usage: sky-rs telemetry [status|off|on|preview|local] [--base DIR]
+
+status   show the effective choice and latest delivery attempt, without connecting
+off      stop uploads, discard the installation key, remember off for future installs
+on       enable for future tasks, using a fresh key after an opt-out
+preview  show the report eligible to be sent, without uploading it
+local    inspect local run receipts, including periods with telemetry off
+         [--days 1..30] [--logs] (never uploads)
+
+Reports go to nexcoreai.ru (Russia) after tasks. They include a random key,
+version, OS, outcomes, hour, durations, error codes, usage and cache counters.
+No code, prompts, model names or paths. DO_NOT_TRACK=1 or SKY_TELEMETRY=off
+suppresses collection for the current process. Off does not delete prior uploads.
+"#
+        }
         "install" => {
             r#"usage: sky-rs install [-h] --prefix DIR [--sha256 HEX] [--configure SETUP_OPTIONS]
+                     [--no-telemetry | --telemetry on|off]
+
+Sky offers an opt-out at install. Telemetry defaults to on for new users.
+Noninteractive installs use the saved default. Pass --no-telemetry to disable.
+After tasks, Sky sends usage and error counters to nexcoreai.ru (Russia).
+Run sky-rs telemetry --help for details. Disable later with sky-rs telemetry off.
 
 Install the current executable and skills/sky-info/SKILL.md into a new private
 absolute prefix. --sha256 checks the running binary before installation.
@@ -832,7 +876,10 @@ fn owned_installation_base_path(opts: &Opts) -> Result<PathBuf, String> {
 }
 
 fn dispatch_base_path(command: &str, opts: &Opts) -> Result<PathBuf, String> {
-    if matches!(command, "setup" | "verify" | "uninstall") {
+    if matches!(
+        command,
+        "setup" | "verify" | "uninstall" | "telemetry" | "__usage-upload"
+    ) {
         owned_installation_base_path(opts)
     } else {
         base_path(opts)
@@ -971,7 +1018,7 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         if opts.flag("configure") {
             config::create_config(opts)?;
         }
-        let mut receipt = install::install(prefix, opts.one("sha256"))?;
+        let mut receipt = install::install_with_options(prefix, opts.one("sha256"), opts)?;
         if opts.flag("configure") {
             let report = config::setup(prefix, opts).map_err(|error| {
                 format!(
@@ -1001,6 +1048,14 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
     }
     let base = dispatch_base_path(command, opts)?;
     match command {
+        "telemetry" => {
+            print_json(&telemetry::command(&base, opts)?);
+            Ok(0)
+        }
+        "__usage-upload" => {
+            let _ = telemetry::background(&base);
+            Ok(0)
+        }
         "login" | "logout" => {
             print_json(&accounts::manage(&base, opts, command == "login")?);
             Ok(0)
@@ -1015,7 +1070,12 @@ fn dispatch(command: &str, opts: &Opts) -> Result<i32, String> {
         "verify-image" => verify_image::verify(&base, opts),
         "benchmark" => benchmark::run(&base, opts),
         "agent-config" => {
-            if let Some(client) = client {
+            if opts.flag("unregister") {
+                if !opts.flag("codex") {
+                    return Err("--unregister requires --codex".into());
+                }
+                print_json(&registration::unregister(&base)?);
+            } else if let Some(client) = client {
                 print_json(
                     &client.config(registration::entry(&base)?, opts.flag("compact-replies")),
                 );

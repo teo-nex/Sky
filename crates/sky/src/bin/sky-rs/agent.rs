@@ -216,6 +216,8 @@ pub(super) fn registration(
     env_vars: &[String],
 ) -> Result<JsonValue, String> {
     let path = path.to_str().ok_or("Non-Unicode policy path")?;
+    let mut env_vars = env_vars.to_vec();
+    super::registration::forward_privacy_flags(&mut env_vars);
     let args = [
         "serve",
         "--standalone",
@@ -236,7 +238,7 @@ pub(super) fn registration(
                     s(exe.to_str().ok_or("Non-Unicode executable path")?),
                 ),
                 ("args", JsonValue::Array(args.into_iter().map(s).collect())),
-                ("env_vars", strings(env_vars)),
+                ("env_vars", strings(&env_vars)),
                 ("startup_timeout_sec", n(20)),
                 (
                     "tool_timeout_sec",

@@ -25,6 +25,7 @@ impl Drop for Project {
 
 fn install(base: &Path) {
     let output = Command::new(BIN)
+        .env("SKY_TELEMETRY", "off")
         .args(["install", "--prefix"])
         .arg(base)
         .output()

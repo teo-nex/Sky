@@ -66,6 +66,7 @@ with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1
     base = Path(directory).resolve() / "controller"
     url = f"http://127.0.0.1:{server.server_port}/v1"
     env = {k: os.environ[k] for k in ("PATH", "HOME", "SSH_AUTH_SOCK", "TMPDIR") if k in os.environ}
+    env["SKY_TELEMETRY"] = "off"
 
     def cli(*argv, data=None, ok=True):
         p = subprocess.run([binary, *argv], env=env, input=data, text=True,

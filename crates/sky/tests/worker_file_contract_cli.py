@@ -43,7 +43,7 @@ def exercise(binary, directory, model):
     project.mkdir()
     sample = project / "sample.txt"
     (project / "keep.txt").write_bytes(b"marker\n")
-    env = {"HOME": str(directory), "PATH": os.defpath, "SKY_API_KEY": "synthetic-loopback-token"}
+    env = {"SKY_TELEMETRY": "off", "HOME": str(directory), "PATH": os.defpath, "SKY_API_KEY": "synthetic-loopback-token"}
 
     def cli(*args):
         return subprocess.run([binary, *args], env=env, text=True, capture_output=True, timeout=60)

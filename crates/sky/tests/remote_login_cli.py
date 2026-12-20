@@ -52,7 +52,7 @@ def headless(kind):
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory).resolve()
-    env = dict(PATH=os.environ["PATH"], HOME=str(root),
+    env = dict(SKY_TELEMETRY="off", PATH=os.environ["PATH"], HOME=str(root),
                SKY_GOOGLE_CLIENT_ID="fixture.apps.googleusercontent.com",
                SKY_GOOGLE_CLIENT_SECRET="fixture-secret")
     for key in ["SystemRoot", "USERPROFILE", "WINDIR"]:

@@ -50,7 +50,8 @@ requirements='docs/fixture/requirements.md'
 (project/requirements).write_text('Write docs/fixture/answer.md with exactly OK',encoding='utf-8')
 (project/'existing.md').write_text('unchanged',encoding='utf-8')
 (local/'config.toml').chmod(0o600)
-env=dict(os.environ,CODEX_HOME=str(profile),SKY_API_KEY='fixture-only-no-provider-access')
+# Never upload the synthetic acceptance runs.
+env=dict(os.environ,SKY_TELEMETRY="off",CODEX_HOME=str(profile),SKY_API_KEY='fixture-only-no-provider-access')
 def report(step, **details):
     print(json.dumps({'step':step,**details}),flush=True)
 def command(args, *, environ=env, code=0):
@@ -194,6 +195,8 @@ with local_provider() as provider:
         report('windows-apply-blocked-before-model',model_calls=len(requests))
     # The fixed policy must be attachable, inspectable and removable on each target.
     sky('agent-init','--project',project,'--codex','--scoped','--create','docs/fixture/answer.md','--check-input',requirements,'--check',check)
+    forwarded=tomllib.loads((local/'config.toml').read_text(encoding='utf-8'))['mcp_servers']['sky']['env_vars']
+    assert all(forwarded.count(name)==1 for name in ('DO_NOT_TRACK','SKY_TELEMETRY'))
     assert sky('agent-doctor','--project',project)['ok']
     if os.name!='nt':
         assert (local/'config.toml').stat().st_mode & 0o777 == 0o600

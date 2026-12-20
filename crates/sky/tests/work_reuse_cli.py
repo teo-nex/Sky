@@ -23,7 +23,7 @@ class CountedProvider(Provider):
 
 def exercise(binary, root):
     base, ws = root / "install", root / "reports"
-    env = {"PATH": os.environ["PATH"], "HOME": str(root), "SKY_API_KEY": "fixture-only"}
+    env = {"SKY_TELEMETRY": "off", "PATH": os.environ["PATH"], "HOME": str(root), "SKY_API_KEY": "fixture-only"}
 
     def cli(*args, expected=0):
         proc = subprocess.run([binary, *args], env=env, cwd=root, text=True, capture_output=True, timeout=30)

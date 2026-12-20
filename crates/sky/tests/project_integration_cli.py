@@ -13,7 +13,7 @@ def exercise(binary, root):
     base = root / "install"
     project = root / "project"
     project.mkdir()
-    install = subprocess.run([binary, "install", "--prefix", base], check=True,
+    install = subprocess.run([binary, "install", "--prefix", base], env=dict(os.environ, SKY_TELEMETRY="off"), check=True,
                              capture_output=True, text=True, timeout=60)
     binary = Path(json.loads(install.stdout)["command"])
 

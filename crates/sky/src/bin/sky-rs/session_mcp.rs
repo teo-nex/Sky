@@ -254,6 +254,14 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
     ]);
     let string = util::obj(vec![("type", util::s("string"))]);
     let paths = util::obj(vec![("type", util::s("array")), ("items", string.clone())]);
+    let mut check_inputs = paths.clone();
+    util::set_field(
+        &mut check_inputs,
+        "description",
+        util::s(
+            "Read-only tests and fixtures. For text edits, check representative inputs with the original indentation and line endings.",
+        ),
+    );
     let mut out = vec![util::obj(vec![
         ("name", util::s("sky_delegate")),
         ("description", util::s(guide_with_model(base, client))),
@@ -283,7 +291,7 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
                         ("project", string),
                         ("source_set", source_set::schema()),
                         ("read", paths.clone()),
-                        ("write", paths.clone()),
+                        ("write", paths),
                         (
                             "create",
                             util::obj(vec![
@@ -297,7 +305,7 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
                                 ),
                             ]),
                         ),
-                        ("check_inputs", paths.clone()),
+                        ("check_inputs", check_inputs),
                         (
                             "return_file",
                             util::obj(vec![
@@ -1166,6 +1174,15 @@ mod tests {
                     .contains(&selection::MAX_TASK_CHARS.to_string())
             );
             let checks = properties.get("checks").unwrap();
+            assert!(
+                properties
+                    .get("check_inputs")
+                    .unwrap()
+                    .get("description")
+                    .and_then(JsonValue::as_str)
+                    .unwrap()
+                    .contains("indentation")
+            );
             assert_eq!(checks.get("maxItems").unwrap().as_u64(), Some(16));
             assert!(
                 checks

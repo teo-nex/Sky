@@ -427,6 +427,10 @@ pub(super) struct BudgetNotices {
 }
 
 impl BudgetNotices {
+    pub(super) fn indices(&self) -> &[usize] {
+        &self.indices
+    }
+
     pub(super) fn invalidate_cache(&mut self) {
         self.cache = None;
     }

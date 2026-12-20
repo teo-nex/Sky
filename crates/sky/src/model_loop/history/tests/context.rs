@@ -213,6 +213,49 @@ fn failed_check_diagnostics_are_counted_but_do_not_complete() {
 }
 
 #[test]
+fn failed_completion_is_resumable_and_repair_hints_yield_to_evidence() {
+    let task = json::parse(r#"[{"role":"user","content":"task"}]"#).unwrap();
+    let mut turn = check_turn(false);
+    turn.reasoning_content = None;
+    let checks = vec!["qa".into()];
+    let history = candidate(&task, &turn, &checks);
+    let exact = json::stringify(&history).len();
+    crate::model_tool_result::validate_public_history(&history, &checks, exact).unwrap();
+    let mut hints = vec![];
+    verification::remember(&mut hints, &history, "Inspect the diagnostic");
+    let project = |limit| {
+        let mut wire = history.clone();
+        crate::model_wire::Notices {
+            budget: &[],
+            repairs: &hints,
+            limit,
+        }
+        .apply(&mut wire);
+        wire
+    };
+    assert_eq!(project(exact), history);
+    let wire = project(exact + 128);
+    let content = wire
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .get("content")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert!(content.contains("Inspect the diagnostic"));
+    assert!(content.contains("assert expected 2, got 3"));
+    assert_eq!(
+        wire.as_array().unwrap().len(),
+        history.as_array().unwrap().len()
+    );
+    assert_eq!(project(json::stringify(&wire).len() - 1), history);
+    assert_eq!(project(json::stringify(&wire).len()), wire);
+    assert!(!json::stringify(&history).contains("sky_notice"));
+}
+
+#[test]
 fn malformed_raw_receipts_still_fail_before_history_admission() {
     let mut turn = check_turn(true);
     turn.tool_calls[0].id = "other".into();

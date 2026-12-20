@@ -17,6 +17,7 @@ pub const TOOL_FAILED: &str = "TOOL_FAILED";
 pub const SESSION_TERMINAL: &str = "SESSION_TERMINAL";
 pub const PROTOCOL_ERROR: &str = "PROTOCOL_ERROR";
 pub const TURN_BUDGET_EXCEEDED: &str = "TURN_BUDGET_EXCEEDED";
+pub const NO_VERIFY_PROGRESS: &str = "NO_VERIFY_PROGRESS";
 pub const CANCELLED: &str = "CANCELLED";
 pub const DEADLINE_EXCEEDED: &str = "DEADLINE_EXCEEDED";
 pub const INVALID_TURN: &str = "INVALID_TURN";
@@ -42,6 +43,7 @@ mod evidence;
 mod history;
 mod recovery;
 mod resume;
+mod verification;
 
 use briefing::compile_briefing_messages;
 use completion::*;
@@ -104,6 +106,7 @@ struct Session<'a> {
     turns: Vec<one_turn::Outcome>,
     used_calls: usize,
     notice: BudgetNotices,
+    repair_hints: Vec<(usize, &'static str)>,
     corrections: Corrections,
     review_round: u64,
 }
@@ -134,6 +137,7 @@ pub(crate) fn run_with_submission(
         turns: Vec::new(),
         used_calls: 0,
         notice: BudgetNotices::default(),
+        repair_hints: Vec::new(),
         corrections: Corrections::default(),
         review_round: 0,
     };
@@ -164,15 +168,19 @@ impl Session<'_> {
                 Next::Complete => return Ok(()),
                 Next::Retry => continue,
                 Next::Committed(turn) => {
-                    if stalled_on_read(&self.turns) {
-                        return Err("NO_READ_PROGRESS".into());
-                    }
+                    let repair_hint = verification::review(&self.turns)?;
                     if let ToolTurn::Verified { history_retained } = turn
                         && self.accept_submission(tools, until, cancel, history_retained)?
                     {
                         return Ok(());
                     }
                     self.require_next_turn(self.turns.len())?;
+                    if let Some(hint) = repair_hint {
+                        // Only one reminder per round. A pending budget notice
+                        // can be delivered on the following tool round trip.
+                        verification::remember(&mut self.repair_hints, &self.messages, hint);
+                        continue;
+                    }
                     append_budget_notice(
                         &mut self.messages,
                         &self.limits,
@@ -267,8 +275,19 @@ impl Session<'_> {
             return Err("TOOL_BUDGET_EXCEEDED".into());
         }
         self.corrections.reserve_report_request()?;
-        let outcome =
-            one_turn::run_with_tool_limit(client, &self.messages, tools, until, cancel, remaining);
+        let outcome = one_turn::run_with_notices(
+            client,
+            &self.messages,
+            tools,
+            until,
+            cancel,
+            remaining,
+            crate::model_wire::Notices {
+                budget: self.notice.indices(),
+                repairs: &self.repair_hints,
+                limit: self.limits.max_context_bytes,
+            },
+        );
         turn::finish(number, started, &outcome);
         Ok(outcome)
     }

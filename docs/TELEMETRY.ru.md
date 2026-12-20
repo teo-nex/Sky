@@ -1,4 +1,4 @@
-# Телеметрия в Sky 5.0.9
+# Телеметрия в Sky 5.0.10
 
 [English](TELEMETRY.md) · [Установка](QUICKSTART.ru.md) · [Код настройки](../crates/sky/src/bin/sky-rs/telemetry.rs)
 

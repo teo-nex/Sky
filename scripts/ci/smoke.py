@@ -202,7 +202,7 @@ with local_provider() as provider:
     # The fixed policy must be attachable, inspectable and removable on each target.
     sky('agent-init','--project',project,'--codex','--scoped','--create','docs/fixture/answer.md','--check-input',requirements,'--check',check)
     forwarded=tomllib.loads((local/'config.toml').read_text(encoding='utf-8'))['mcp_servers']['sky']['env_vars']
-    assert all(forwarded.count(name)==1 for name in ('DO_NOT_TRACK','SKY_TELEMETRY'))
+    assert all(forwarded.count(name)==1 for name in ('DO_NOT_TRACK','SKY_TELEMETRY','SKY_PREFIX_READ'))
     assert sky('agent-doctor','--project',project)['ok']
     if os.name!='nt':
         assert (local/'config.toml').stat().st_mode & 0o777 == 0o600
@@ -213,7 +213,8 @@ with local_provider() as provider:
     responses=queue.Queue()
     reg=registration['mcp']
     with (root/'mcp.stderr').open('w',encoding='utf-8') as errors:
-        proc=subprocess.Popen([reg['command'],*reg['args']],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=errors,text=True,encoding='utf-8',bufsize=1)
+        server_env=dict(env,SKY_PREFIX_READ='prefix.py')
+        proc=subprocess.Popen([reg['command'],*reg['args']],env=server_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=errors,text=True,encoding='utf-8',bufsize=1)
         def receive():
             for line in proc.stdout:
                 responses.put(json.loads(line))
@@ -343,6 +344,55 @@ with local_provider() as provider:
                 allowed={'event','rounds','same_revision','same_diagnostic','schema','stalled','ts_ms','turn'}
                 assert all(set(v)<=allowed for v in repeats),repeats
                 report(case,fixture_model_calls=len(steps),state=result['state'],original_intact=True)
+
+            # Inspect the actual messages reaching the loopback provider. A
+            # matching prefix does not assert a cache hit at a real provider.
+            source=b'# ordinary input\n'*200+b'VALUE = 1\n'
+            (project/'prefix.py').write_bytes(source)
+            def prefix_request(case,task,action,path,expected,**scope):
+                digest=hashlib.sha256(expected).hexdigest()
+                prefix_args={'request_id':case,'project':str(project),'task':task,
+                             'checks':[f'sky-file-check sha256 {path} {digest}'],**scope}
+                verification_requests.clear()
+                verification_steps.append(action)
+                before=len(requests)
+                send('tools/call',{'name':'sky_delegate','arguments':prefix_args},case)
+                result=tool_result(case,110)
+                assert result['state']=='SUCCEEDED' and len(requests)==before+1,result
+                assert (Path(result['candidate'])/path).read_bytes()==expected
+                assert (project/'prefix.py').read_bytes()==source
+                return verification_requests[0]
+            prefixes=[]
+            for value in ('2','3'):
+                change='VALUE = '+value
+                edit=('edit',{'action':'replace','path':'prefix.py','old':'VALUE = 1',
+                              'new':change,'complete':True})
+                wire=prefix_request('prefix-'+value,'Set VALUE in prefix.py to '+value,edit,
+                                    'prefix.py',source.replace(b'VALUE = 1',change.encode()),write=['prefix.py'])
+                assert [m['role'] for m in wire[:5]]==['system','user','assistant','tool','user']
+                assert wire[3]['tool_call_id']=='sky_controller_prefill_0' and 'VALUE = 1' in wire[3]['content']
+                prefixes.append(wire)
+            assert prefixes[0][:4]==prefixes[1][:4] and prefixes[0][4:]!=prefixes[1][4:]
+            action=('write',{'path':'answer.txt','content':'OK','complete':True})
+            # A read-only grant also works and must reflect a new snapshot.
+            source=source.replace(b'VALUE = 1',b'VALUE = 4')
+            (project/'prefix.py').write_bytes(source)
+            wire=prefix_request('prefix-read','Write OK in answer.txt.',action,'answer.txt',b'OK',
+                                read=['prefix.py'],create=['answer.txt'])
+            assert wire[3]['role']=='tool' and 'VALUE = 4' in wire[3]['content']
+            assert wire[:4]!=prefixes[0][:4] and 'VALUE = 1' not in wire[3]['content']
+            for case,scope in [('check-only',{'check_inputs':['prefix.py']}),('outside',{'read':['existing.md']})]:
+                wire=prefix_request('prefix-'+case,'Write OK in answer.txt.',action,'answer.txt',b'OK',
+                                    create=['answer.txt'],**scope)
+                assert all(m['role'] not in ('assistant','tool') for m in wire)
+                assert 'VALUE = 4' not in json.dumps(wire)
+            for case,source in [('oversize',b'x'*12001),('binary',b'abc\x00def'),('invalid',b'\xff')]:
+                (project/'prefix.py').write_bytes(source)
+                wire=prefix_request('prefix-'+case,'Write OK in answer.txt.',action,'answer.txt',b'OK',
+                                    read=['prefix.py'],create=['answer.txt'])
+                assert all(m['role'] not in ('assistant','tool') for m in wire)
+            report('source-prefix',stable=True,fresh=True,check_only_excluded=True,outside_excluded=True,
+                   nontext_and_oversize_skipped=True,original_intact=True)
         finally:
             end_fixture.set()
             proc.stdin.close()

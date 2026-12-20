@@ -182,7 +182,11 @@ pub(crate) fn run_with_notices(
     notices.apply(&mut wire_messages);
     crate::model_wire::render_in_place(&mut wire_messages);
     #[cfg(feature = "study-source-prefill-core")]
-    if let Ok(path) = std::env::var("SKY_PREFIX_READ") {
+    if !policy.prefill_sources
+        && !policy.prefill_references
+        && std::env::var("SKY_STUDY_PREFILL_CORE").as_deref() != Ok("1")
+        && let Ok(path) = std::env::var("SKY_PREFIX_READ")
+    {
         crate::model_loop::source_prefill::prefix_view(&mut wire_messages, &path);
     }
     crate::model_names::rename_messages(&mut wire_messages);

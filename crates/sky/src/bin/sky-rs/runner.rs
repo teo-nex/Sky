@@ -61,6 +61,7 @@ struct Plan {
     scope: selection::Scope,
     baselines: BTreeMap<String, String>,
     check_only: BTreeSet<String>,
+    prefix_read: Option<String>,
     task_text: String,
     goal: String,
     timeout: u64,

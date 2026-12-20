@@ -193,7 +193,6 @@ fn spawn_worker(
         "SystemRoot",
         "USERPROFILE",
         "SKY_STATUS_FILE",
-        "SKY_PREFIX_READ",
     ] {
         if name == key_env {
             continue;
@@ -201,6 +200,9 @@ fn spawn_worker(
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
+    }
+    if let Some(path) = &plan.prefix_read {
+        command.env("SKY_PREFIX_READ", path);
     }
     command.env("SKY_RUN_EVENTS", events);
     if let Some(bridge) = bridge {

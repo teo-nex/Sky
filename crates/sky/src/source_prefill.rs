@@ -175,11 +175,10 @@ pub(super) fn run(
     // Compiling a capacity feature must not activate controller reads. An
     // explicit policy or the legacy opt-in environment flag is required.
     let prefix = std::env::var("SKY_PREFIX_READ").ok();
-    let enabled = prefix.is_some()
-        || prefill_sources
+    let core = prefill_sources
         || follow_references
         || std::env::var("SKY_STUDY_PREFILL_CORE").ok().as_deref() == Some("1");
-    if !enabled {
+    if !core && prefix.is_none() {
         return Ok(0);
     }
     let draft = &tools.prepared().authority().draft;
@@ -189,9 +188,6 @@ pub(super) fn run(
     {
         return Ok(0);
     }
-    let core = prefill_sources
-        || follow_references
-        || std::env::var("SKY_STUDY_PREFILL_CORE").ok().as_deref() == Some("1");
     let mut paths = selected_paths(draft, core);
     if follow_references {
         let mut ordered = Vec::new();
@@ -255,6 +251,9 @@ pub(super) fn run(
             }
             return Ok(0);
         };
+        if !core && snapshot.bytes.contains(&0) {
+            return Ok(0);
+        }
         if source_bytes + snapshot.bytes.len() > source_limit {
             if core && !required {
                 continue;
@@ -298,7 +297,11 @@ pub(super) fn run(
             ),
             &checks,
             limits.max_context_bytes,
-        )?;
+        );
+        let projected = match projected {
+            Err(super::CONTEXT_LIMIT) if !core => return Ok(0),
+            other => other?,
+        };
         preview.push((call, projected));
     }
     let Some(preview_budget) = limits.max_context_bytes.checked_sub(CONTEXT_RESERVE) else {
@@ -361,7 +364,7 @@ pub(crate) fn prefix_view(view: &mut J, path: &str) {
     else {
         return;
     };
-    if !system.ends_with(ORIGIN) {
+    if items[0].get("role").and_then(J::as_str) != Some("system") || !system.ends_with(ORIGIN) {
         return;
     }
     let at = 1 + items[1..]
@@ -380,6 +383,12 @@ pub(crate) fn prefix_view(view: &mut J, path: &str) {
     };
     let id = Some("sky_controller_prefill_0");
     if at < 2
+        || assistant.get("role").and_then(J::as_str) != Some("assistant")
+        || call
+            .get("function")
+            .and_then(|f| f.get("name"))
+            .and_then(J::as_str)
+            != Some("code_read")
         || call.get("id").and_then(J::as_str) != id
         || tool.get("tool_call_id").and_then(J::as_str) != id
         || tool.get("role").and_then(J::as_str) != Some("tool")
@@ -491,6 +500,12 @@ mod tests {
         let mut shifted = wire.clone();
         prefix_view(&mut shifted, "not-granted.py");
         assert_eq!(shifted, wire);
+        let mut unrelated =
+            json::parse(&json::stringify(&wire).replace("code_read", "code_edit")).unwrap();
+        assert_ne!(unrelated, wire);
+        let saved = unrelated.clone();
+        prefix_view(&mut unrelated, "main.py");
+        assert_eq!(unrelated, saved);
         prefix_view(&mut shifted, "main.py");
         let ordered = shifted.as_array().unwrap();
         assert_eq!(ordered.len(), 5);

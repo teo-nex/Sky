@@ -232,7 +232,7 @@ with tempfile.TemporaryDirectory() as tmp:
     original_skill_time = skill.stat().st_mtime_ns
     before = target.read_bytes()
     doc = tomllib.loads(before.decode())
-    for name in ("DO_NOT_TRACK", "SKY_TELEMETRY"):
+    for name in ("DO_NOT_TRACK", "SKY_TELEMETRY", "SKY_PREFIX_READ"):
         assert doc["mcp_servers"]["sky"]["env_vars"].count(name) == 1
         assert result["mcp"]["env_vars"].count(name) == 1
     assert doc["projects"] == {p: {"trust_level": "trusted"} for p in ("/a", "/b")}

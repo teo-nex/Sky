@@ -12,6 +12,9 @@ import tomllib
 
 # Pinned archive checksums from previous release manifests.
 ARCHIVES = {
+    "sky-native-0.1.0-beta.5.0.9-linux-x86_64.tar.gz": "869a751667ecc2e1f06559c7223615e75ed4ca372a214738d1de64a8a210c767",
+    "sky-native-0.1.0-beta.5.0.9-macos-arm64.tar.gz": "6dcb3bf2e89f32bf03e75b2b3bbaa7d3a9a6c4dd9118c03bdb31dc473886de8f",
+    "sky-native-0.1.0-beta.5.0.9-windows-x86_64.tar.gz": "5ad7cb51c15b2018ab5fa6c0a06daceff495df81a562ed4cc199359341378f03",
     "sky-native-0.1.0-beta.5.0.8-linux-x86_64.tar.gz": "f4661f6edf74fff85659f7670a5f134f85ee5b4f258f44a1a75991f7d1efa955",
     "sky-native-0.1.0-beta.5.0.8-macos-arm64.tar.gz": "071388144ce9ea01b3b8ccdd5abf15a8bd6487bf75028b30d377886a9b8a1125",
     "sky-native-0.1.0-beta.5.0.8-windows-x86_64.tar.gz": "bb61ba1bd915e933b764c5d3986bf1fa539f164f9584df0e7f4be8a3541e8303",
@@ -92,7 +95,7 @@ def check_upgrade(previous, candidate, root):
     require("Existing Sky registration differs" in error, "Expected registration conflict")
     require(config.read_bytes() == old_config, "Conflict modified the active registration")
 
-    prior_hook = cli(first, "--version")["version"] == "0.1.0-beta.5.0.8"
+    prior_hook = cli(first, "--version")["version"] in ("0.1.0-beta.5.0.8", "0.1.0-beta.5.0.9")
     if prior_hook:
         old_hooks = (home / "hooks.json").read_bytes()
         cli(current, "agent-config", "--base", new, "--codex", "--unregister", rejected=True)

@@ -355,6 +355,14 @@ impl Run<'_> {
                     "next_step",
                     s("Run sky doctor and inspect check_start/check_done in the run events."),
                 );
+            } else if code == sky::model_loop::NO_VERIFY_PROGRESS {
+                util::set_field(
+                    &mut result,
+                    "next_step",
+                    s(
+                        "Repeated check failure. Inspect last_failed_check and the affected inputs. Change the approach or supply missing fixtures before retrying. Keep the checks intact.",
+                    ),
+                );
             }
         }
         if let Some(value) = &accepted {

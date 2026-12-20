@@ -927,6 +927,18 @@ pub fn validate_resume_arguments(
         }
     }
 
+    if name == "code_verify" {
+        // A failed complete:true submission is a valid, recoverable tool
+        // turn. Validate the same fields as the dispatch path on resume.
+        let parsed = crate::json::parse(arguments).map_err(|_| INVALID_ARGUMENT)?;
+        if crate::json::stringify(&parsed) != arguments {
+            return Err(INVALID_ARGUMENT);
+        }
+        return crate::model_completion::verify_arguments(&parsed)
+            .map(|_| ())
+            .map_err(|_| INVALID_ARGUMENT);
+    }
+
     if name == "code_compute" {
         let parsed = crate::json::parse(arguments).map_err(|_| INVALID_ARGUMENT)?;
         if crate::json::stringify(&parsed) != arguments {
@@ -960,8 +972,7 @@ pub fn validate_resume_arguments(
     }
 
     match name {
-        "code_read" | "code_search" | "code_change" | "code_write" | "code_run" | "code_verify"
-        | "code_task" => {}
+        "code_read" | "code_search" | "code_change" | "code_write" | "code_run" | "code_task" => {}
         _ => return Err(INVALID_ARGUMENT),
     }
 
@@ -972,14 +983,7 @@ pub fn validate_resume_arguments(
 
     let mut pos = 1;
     if pos < bytes.len() && bytes[pos] == b'}' {
-        pos += 1;
-        if pos != bytes.len() {
-            return Err(INVALID_ARGUMENT);
-        }
-        return match name {
-            "code_verify" => Ok(()),
-            _ => Err(INVALID_ARGUMENT),
-        };
+        return Err(INVALID_ARGUMENT);
     }
 
     let mut count = 0usize;
@@ -1182,10 +1186,6 @@ pub fn validate_resume_arguments(
                 _ => Err(INVALID_ARGUMENT),
             }
         }
-        "code_verify" => {
-            // exact {} -> handled above, if count > 0 it's invalid.
-            Err(INVALID_ARGUMENT)
-        }
         "code_task" => {
             // action status|diff|finish|request_context|blocked; text optional status/diff/finish, required nonempty handoffs; ONLY action/text, no offset.
             for &key in &keys[..count] {
@@ -1366,6 +1366,38 @@ pub fn validate_resume(
 #[cfg(test)]
 mod review_history_tests {
     use super::*;
+    #[test]
+    fn resume_verify_matches_dispatch_and_keeps_canonical_bounds() {
+        let verify = |args: &str| validate_resume_arguments("code_verify", args, 4096);
+        for args in [
+            "{}",
+            r#"{"complete":true}"#,
+            r#"{"reason":"check"}"#,
+            r#"{"complete":false,"reason":"check"}"#,
+        ] {
+            assert_eq!(verify(args), Ok(()), "{args}");
+        }
+        for args in [
+            r#"{"complete":1}"#,
+            r#"{"complete":true,"complete":false}"#,
+            r#"{"reason":false}"#,
+            r#"{"all":true}"#,
+            r#"{"complete": true}"#,
+            r#"{"complete":true,"id":"qa"}"#,
+            "[]",
+            "{} ",
+        ] {
+            assert_eq!(verify(args), Err(INVALID_ARGUMENT), "{args}");
+        }
+        assert_eq!(
+            verify(&format!(r#"{{"reason":"{}"}}"#, "x".repeat(513))),
+            Err(INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            validate_resume_arguments("code_verify", r#"{"complete":true}"#, 8),
+            Err(CONTEXT_LIMIT)
+        );
+    }
     #[test]
     fn retains_reasoning_and_parent_review_without_permitting_orphan_tools() {
         let parse = |s| crate::json::Parser::new(s).unwrap().parse().unwrap();

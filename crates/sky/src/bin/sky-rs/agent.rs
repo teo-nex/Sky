@@ -217,7 +217,7 @@ pub(super) fn registration(
 ) -> Result<JsonValue, String> {
     let path = path.to_str().ok_or("Non-Unicode policy path")?;
     let mut env_vars = env_vars.to_vec();
-    super::registration::forward_privacy_flags(&mut env_vars);
+    super::registration::forward_codex_env(&mut env_vars);
     let args = [
         "serve",
         "--standalone",

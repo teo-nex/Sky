@@ -22,9 +22,18 @@ struct Endpoint<'a> {
 
 struct RequestPrefix {
     model: Option<[u8; 32]>,
+    cache_key: Option<[u8; 32]>,
+    session: Option<[u8; 32]>,
     items: Vec<([u8; 32], usize)>,
     tools: Option<[u8; 32]>,
     reasoning: Option<[u8; 32]>,
+}
+
+#[derive(Default)]
+struct ResponseStats {
+    usage: sky::usage::Counts,
+    hint_received: bool,
+    hint_matches_sent: Option<bool>,
 }
 
 pub struct Conversation {
@@ -35,12 +44,12 @@ pub struct Conversation {
     dispatches: u64,
     retained: usize,
     cache_key: Option<String>,
+    session_id: Option<String>,
     affinity: Affinity,
     loopback_responses: bool,
     misses: u8,
     previous_input_tokens: Option<u64>,
     credential: Option<[u8; 32]>,
-    routing_scope: Option<[u8; 32]>,
     turn_state: Option<String>,
 }
 
@@ -61,12 +70,12 @@ impl Default for Conversation {
             cache_key: std::env::var("SKY_PROMPT_CACHE_KEY")
                 .ok()
                 .filter(|s| !s.is_empty()),
+            session_id: None,
             affinity: Affinity::Automatic,
             loopback_responses: false,
             misses: 0,
             previous_input_tokens: None,
             credential: None,
-            routing_scope: None,
             turn_state: None,
         }
     }
@@ -439,7 +448,7 @@ impl Conversation {
         let key = super::oauth::access_token_sync(base).map_err(|error| error.status)?;
         let url =
             super::net::parse_url("https://api.openai.com/v1/responses").map_err(|_| 500u16)?;
-        self.bind_credential(&key);
+        self.bind_session(&key, false);
         self.dispatch(&url, &key, &worker, deadline, trace)
     }
 
@@ -456,13 +465,7 @@ impl Conversation {
         trace: Option<&Path>,
     ) -> Result<(u16, Vec<u8>), u16> {
         let worker = Self::parse_worker(body)?;
-        self.bind_credential(key);
-        // Each bridge owns one worker. Never turn a process-wide prompt key
-        // into a shared gateway session ID. Credential rotation resets both.
-        if !self.loopback_responses {
-            self.cache_key = None;
-            self.loopback_responses = true;
-        }
+        self.bind_session(key, true);
         self.dispatch(url, key, &worker, deadline, trace)
     }
 
@@ -474,12 +477,16 @@ impl Conversation {
         deadline: Instant,
         trace: Option<&Path>,
     ) -> Result<(u16, Vec<u8>), u16> {
-        // Direct ChatGPT sessions may be grouped explicitly by the operator.
-        // Otherwise scope a random key to this worker and credential.
-        if self.cache_key.is_none() {
+        // Never put operator-supplied prompt keys into a header. The session
+        // is private to one worker, route and credential, even for grouped keys.
+        if self.session_id.is_none() {
             let mut bytes = [0; 16];
             sky::secutil::fill_random(&mut bytes).map_err(|_| 500u16)?;
-            self.cache_key = Some(sky::sha256::hex(&bytes));
+            let id = sky::sha256::hex(&bytes);
+            if self.loopback_responses || self.cache_key.is_none() {
+                self.cache_key = Some(id.clone());
+            }
+            self.session_id = Some(id);
         }
         let (request, history) = self.request(worker)?;
         let data = json::stringify(&request).into_bytes();
@@ -489,41 +496,18 @@ impl Conversation {
         self.send(url, key, (&request, &data), history, deadline, trace)
     }
 
-    fn bind_credential(&mut self, key: &str) {
+    fn bind_session(&mut self, key: &str, loopback: bool) {
         let digest = sky::sha256::digest(key.as_bytes());
-        if self.credential.is_some_and(|old| old != digest) {
+        if self.credential.is_some_and(|old| old != digest) || self.loopback_responses != loopback {
             // Even a refresh of the same identity starts a fresh routing scope.
             let dispatches = self.dispatches;
             *self = Self {
                 dispatches,
+                loopback_responses: loopback,
                 ..Self::default()
             };
         }
         self.credential = Some(digest);
-    }
-
-    fn bind_turn(&mut self, request: &JsonValue) {
-        // A provider turn spans tool round trips for one user input. Parent
-        // feedback, changed history up to that input, or a new model starts another.
-        let mut hash = Context::new(&SHA256);
-        if let Some(model) = request.get("model").and_then(JsonValue::as_str) {
-            hash.update(model.as_bytes());
-        }
-        if let Some(input) = request.get("input").and_then(JsonValue::as_array)
-            && let Some(last) = input
-                .iter()
-                .rposition(|v| v.get("role").and_then(JsonValue::as_str) == Some("user"))
-        {
-            for item in &input[..=last] {
-                hash.update(b"\0");
-                hash.update(json::stringify(item).as_bytes());
-            }
-        }
-        let digest = hash.finish().as_ref().try_into().unwrap();
-        if self.routing_scope != Some(digest) {
-            self.reset_affinity();
-            self.routing_scope = Some(digest);
-        }
     }
 
     fn reset_affinity(&mut self) {
@@ -534,13 +518,9 @@ impl Conversation {
     }
 
     fn observe_cache(&mut self, comparable: bool, usage: &sky::usage::Counts) {
-        // After two misses, allow two unpinned direct requests before
-        // trying a newly issued hint. Never reuse the unsuccessful one.
-        if !self.loopback_responses && self.affinity == Affinity::Suppressed {
-            self.misses = 0;
-            self.previous_input_tokens = usage.input;
-            self.affinity = Affinity::Automatic;
-            self.turn_state = None;
+        // A zero cache read is accounting, not an instruction to rotate the
+        // direct ChatGPT route. Keep the existing fallback for local gateways.
+        if !self.loopback_responses {
             return;
         }
         let warm = comparable && self.previous_input_tokens.is_some_and(|v| v >= 1024);
@@ -566,11 +546,12 @@ impl Conversation {
 
     fn record_prefix(&mut self, request: &JsonValue, trace: Option<&Path>) -> (u64, bool) {
         use super::util::n;
-        let items: Vec<_> = request
+        let input = request
             .get("input")
             .and_then(JsonValue::as_array)
-            .into_iter()
-            .flatten()
+            .map_or(&[][..], Vec::as_slice);
+        let items: Vec<_> = input
+            .iter()
             .map(|item| {
                 let wire = json::stringify(item);
                 (sky::sha256::digest(wire.as_bytes()), wire.len())
@@ -584,6 +565,11 @@ impl Conversation {
         let tools = fingerprint("tools");
         let reasoning = fingerprint("reasoning");
         let model = fingerprint("model");
+        let cache_key = fingerprint("prompt_cache_key");
+        let session = self
+            .session_id
+            .as_ref()
+            .map(|id| sky::sha256::digest(id.as_bytes()));
         let prior = self.previous.take();
         let previous = prior.as_ref();
         self.dispatches += 1;
@@ -595,14 +581,31 @@ impl Conversation {
                 .take_while(|(a, b)| a == b)
                 .count()
         });
-        let comparable = previous.is_some_and(|p| {
-            !p.items.is_empty()
-                && p.items.len() == matching
-                && p.model == model
-                && p.tools == tools
-                && p.reasoning == reasoning
-        });
-        if !comparable || matching == items.len() {
+        // The entire previous input is compared above. Only the newly
+        // appended suffix can introduce another user or instruction turn.
+        let reset = match previous {
+            None if ordinal == 1 => Some("first_request"),
+            None => Some("new_session"),
+            Some(p) if p.cache_key != cache_key => Some("cache_key_changed"),
+            Some(p) if p.session != session => Some("session_changed"),
+            Some(p) if p.model != model || p.tools != tools || p.reasoning != reasoning => {
+                Some("settings_changed")
+            }
+            Some(p) if p.items.is_empty() || p.items.len() != matching => Some("prefix_changed"),
+            Some(_) if matching == items.len() => Some("repeated_input"),
+            Some(_)
+                if input[matching..].iter().any(|item| {
+                    matches!(
+                        item.get("role").and_then(JsonValue::as_str),
+                        Some("user" | "developer" | "system")
+                    )
+                }) =>
+            {
+                Some("new_turn")
+            }
+            _ => None,
+        };
+        if reset.is_some() {
             self.reset_affinity();
         }
         if let Some(trace) = trace {
@@ -636,6 +639,28 @@ impl Conversation {
                         }),
                     ),
                     (
+                        "cache_key_unchanged",
+                        previous.map_or(JsonValue::Null, |p| {
+                            JsonValue::Bool(p.cache_key == cache_key)
+                        }),
+                    ),
+                    (
+                        "session_id_unchanged",
+                        previous.map_or(JsonValue::Null, |p| JsonValue::Bool(p.session == session)),
+                    ),
+                    (
+                        "turn_state_reason",
+                        JsonValue::String(
+                            reset
+                                .unwrap_or(match self.affinity {
+                                    Affinity::Suppressed => "gateway_misses",
+                                    Affinity::Trying if self.turn_state.is_some() => "continued",
+                                    _ => "no_hint",
+                                })
+                                .into(),
+                        ),
+                    ),
+                    (
                         "turn_state_sent",
                         JsonValue::Bool(
                             self.affinity == Affinity::Trying && self.turn_state.is_some(),
@@ -661,11 +686,13 @@ impl Conversation {
         }
         self.previous = Some(RequestPrefix {
             model,
+            cache_key,
+            session,
             items,
             tools,
             reasoning,
         });
-        (ordinal, comparable)
+        (ordinal, reset.is_none())
     }
 
     fn send(
@@ -696,9 +723,8 @@ impl Conversation {
                 }
             }
         };
-        self.bind_turn(request);
         let (ordinal, comparable) = self.record_prefix(request, trace);
-        let mut usage = sky::usage::Counts::default();
+        let mut stats = ResponseStats::default();
         let reply = self.exchange_once(
             Endpoint {
                 transport,
@@ -709,10 +735,11 @@ impl Conversation {
             data,
             history,
             deadline,
-            &mut usage,
+            &mut stats,
         );
+        let usage = &stats.usage;
         if matches!(reply, Ok((200, _))) {
-            self.observe_cache(comparable, &usage);
+            self.observe_cache(comparable, usage);
             // Only completed turns can supply hints for a strict continuation.
             if self.turn_state.is_some() && self.affinity == Affinity::Automatic {
                 self.affinity = Affinity::Trying;
@@ -733,6 +760,13 @@ impl Conversation {
                 vec![
                     ("request", n(ordinal)),
                     ("status", n(status.into())),
+                    ("turn_state_received", JsonValue::Bool(stats.hint_received)),
+                    (
+                        "turn_state_matches_sent",
+                        stats
+                            .hint_matches_sent
+                            .map_or(JsonValue::Null, JsonValue::Bool),
+                    ),
                     (
                         "turn_state_available",
                         JsonValue::Bool(self.turn_state.is_some()),
@@ -762,16 +796,14 @@ impl Conversation {
         data: &[u8],
         history: Context,
         deadline: Instant,
-        usage: &mut sky::usage::Counts,
+        stats: &mut ResponseStats,
     ) -> Result<(u16, Vec<u8>), u16> {
         let mut headers = vec![
             ("authorization".to_string(), format!("Bearer {key}")),
             ("content-type".to_string(), "application/json".to_string()),
             ("accept".to_string(), "text/event-stream".to_string()),
         ];
-        if self.loopback_responses
-            && let Some(id) = &self.cache_key
-        {
+        if let Some(id) = &self.session_id {
             headers.push(("session_id".into(), id.clone()));
         }
         if self.affinity == Affinity::Trying
@@ -816,12 +848,15 @@ impl Conversation {
         if response.status != 200 {
             return Err(response.status);
         }
-        // Pin the route that most recently processed the shared prefix. Once
-        // recovery starts, keep that token stable for this attempt at reuse.
-        if self.affinity == Affinity::Automatic
-            && let Some(state) = response.codex_turn_state()
-        {
-            self.turn_state = Some(state.to_owned());
+        // The first valid hint wins. The server may return a different token
+        // later. Record only whether it matched what we actually sent.
+        if let Some(state) = response.codex_turn_state() {
+            stats.hint_received = true;
+            if self.affinity == Affinity::Trying {
+                stats.hint_matches_sent = self.turn_state.as_deref().map(|sent| sent == state);
+            } else if self.affinity == Affinity::Automatic {
+                self.turn_state = Some(state.to_owned());
+            }
         }
         let mut decoder = sky::sse::Decoder::with_limits(MAX_WIRE, MAX_WIRE);
         while let Some(chunk) = response
@@ -843,7 +878,7 @@ impl Conversation {
                     )
                 ) && let Some(raw) = result.get("usage")
                 {
-                    *usage = sky::usage::Counts::from_provider(raw);
+                    stats.usage = sky::usage::Counts::from_provider(raw);
                 }
                 let length = match kind {
                     Some("response.completed")
@@ -1134,6 +1169,7 @@ mod audit_request_tests {
     fn hits_unknown_estimates_and_small_prefixes_do_not_suppress_affinity() {
         let mut adapter = Conversation {
             affinity: Affinity::Trying,
+            loopback_responses: true,
             turn_state: Some("test".into()),
             ..Conversation::default()
         };
@@ -1154,7 +1190,7 @@ mod audit_request_tests {
 
     #[test]
     fn only_a_continuation_replays_the_first_server_routing_token() {
-        check_routing_headers(false, [false, true, true, false, false, true, false, false]);
+        check_routing_headers(false, [false, true, true, true, true, true, false, false]);
     }
 
     #[test]
@@ -1197,7 +1233,7 @@ mod audit_request_tests {
                         .get("prompt_cache_key")
                         .and_then(JsonValue::as_str)
                         .unwrap();
-                    assert_eq!(id, gateway.then_some(key));
+                    assert_eq!(id, Some(key));
                     assert_eq!(key.len(), 64);
                     match index {
                         0 => session = Some(key.to_owned()),
@@ -1205,7 +1241,9 @@ mod audit_request_tests {
                         _ => assert_eq!(session.as_deref(), Some(key)),
                     }
                 }
-                let next = if expected.is_some() {
+                let next = if index == 1 {
+                    "route-A"
+                } else if expected.is_some() {
                     "ignored-rotation"
                 } else {
                     "route-A"
@@ -1216,7 +1254,17 @@ mod audit_request_tests {
 
 "#
                 );
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nX-Codex-Turn-State: {next}\r\n\r\n{body}", body.len()).unwrap();
+                let hint = if index == 2 {
+                    String::new()
+                } else {
+                    format!("X-Codex-Turn-State: {next}\r\n")
+                };
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{hint}\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
             }
         });
         let temp = super::super::util::TempDir::new().unwrap();
@@ -1249,7 +1297,7 @@ mod audit_request_tests {
                     )
                     .unwrap();
             } else {
-                adapter.bind_credential(key);
+                adapter.bind_session(key, false);
                 if step == 7 {
                     // A fresh credential may restore an operator override.
                     assert_eq!(adapter.cache_key, Conversation::default().cache_key);
@@ -1274,6 +1322,72 @@ mod audit_request_tests {
             .filter_map(|row| row.get("turn_state_sent").and_then(JsonValue::as_bool))
             .collect();
         assert_eq!(sent, expected_headers);
+        assert!(!log.contains(adapter.session_id.as_ref().unwrap()));
+        assert!(!log.contains("first task"));
+        let prefixes: Vec<_> = log
+            .lines()
+            .map(parse)
+            .filter(|row| row.get("turn_state_sent").is_some())
+            .collect();
+        let usage: Vec<_> = log
+            .lines()
+            .map(parse)
+            .filter(|row| row.get("turn_state_available").is_some())
+            .collect();
+        for field in ["cache_key_unchanged", "session_id_unchanged"] {
+            assert_eq!(prefixes[0].get(field), Some(&JsonValue::Null));
+            assert!(
+                prefixes[1..7]
+                    .iter()
+                    .all(|row| row.get(field) == Some(&JsonValue::Bool(true)))
+            );
+            assert_eq!(prefixes[7].get(field), Some(&JsonValue::Null));
+        }
+        let reason = |i: usize| {
+            prefixes[i]
+                .get("turn_state_reason")
+                .unwrap()
+                .as_str()
+                .unwrap()
+        };
+        assert_eq!(reason(0), "first_request");
+        assert_eq!(reason(1), "continued");
+        assert_eq!(
+            reason(3),
+            if gateway {
+                "gateway_misses"
+            } else {
+                "continued"
+            }
+        );
+        assert_eq!(reason(6), "new_turn");
+        assert_eq!(reason(7), "new_session");
+        assert_eq!(
+            usage[0].get("turn_state_matches_sent"),
+            Some(&JsonValue::Null)
+        );
+        assert_eq!(
+            usage[1].get("turn_state_matches_sent"),
+            Some(&JsonValue::Bool(true))
+        );
+        assert_eq!(
+            usage[2].get("turn_state_received"),
+            Some(&JsonValue::Bool(false))
+        );
+        assert_eq!(
+            usage[2].get("turn_state_matches_sent"),
+            Some(&JsonValue::Null)
+        );
+        assert_eq!(
+            usage[2].get("turn_state_available"),
+            Some(&JsonValue::Bool(!gateway))
+        );
+        if !gateway {
+            assert_eq!(
+                usage[3].get("turn_state_matches_sent"),
+                Some(&JsonValue::Bool(false))
+            );
+        }
         let ordinals: Vec<_> = log
             .lines()
             .map(parse)
@@ -1281,6 +1395,51 @@ mod audit_request_tests {
             .map(|r| r.get("request").unwrap().as_u64().unwrap())
             .collect();
         assert_eq!(ordinals, [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn key_or_session_change_invalidates_a_matching_direct_prefix_without_logging_values() {
+        let dir = super::super::util::TempDir::new().unwrap();
+        let path = dir.path().join("events.jsonl");
+        std::fs::write(&path, b"").unwrap();
+        let mut adapter = Conversation {
+            cache_key: Some("private-group".into()),
+            session_id: Some("private-session".into()),
+            ..Conversation::default()
+        };
+        let mut messages = vec![parse(r#"{"role":"user","content":"private-input"}"#)];
+        for i in 0..3 {
+            if i == 1 {
+                adapter.cache_key = Some("private-other".into());
+            }
+            if i == 2 {
+                adapter.session_id = Some("private-session-other".into());
+            }
+            let request = adapter.request(&worker(messages.clone())).unwrap().0;
+            assert!(!adapter.record_prefix(&request, Some(&path)).1);
+            assert!(adapter.turn_state.is_none());
+            adapter.affinity = Affinity::Trying;
+            adapter.turn_state = Some("private-hint".into());
+            messages.push(parse(r#"{"role":"assistant","content":"working"}"#));
+        }
+        let log = std::fs::read_to_string(path).unwrap();
+        assert!(!log.contains("private-"));
+        let rows: Vec<_> = log.lines().map(parse).collect();
+        assert_eq!(
+            rows[1].get("cache_key_unchanged"),
+            Some(&JsonValue::Bool(false))
+        );
+        assert_eq!(
+            rows[2].get("session_id_unchanged"),
+            Some(&JsonValue::Bool(false))
+        );
+        adapter.bind_session("same-token", false);
+        adapter.bind_session("same-token", true);
+        assert!(
+            adapter.turn_state.is_none()
+                && adapter.session_id.is_none()
+                && adapter.previous.is_none()
+        );
     }
 
     #[test]
@@ -1487,12 +1646,28 @@ mod audit_request_tests {
             let replies: Vec<_> = replies.into_iter().map(str::to_owned).collect();
             let peer = thread::spawn(move || {
                 let mut previous = None;
+                let mut session = None;
                 for reply in replies {
                     let (mut socket, _) = listener.accept().unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(3)))
                         .unwrap();
                     let head = read_fixture_request(&mut socket);
+                    let id = head
+                        .headers
+                        .iter()
+                        .find(|(k, _)| k == "session_id")
+                        .unwrap()
+                        .1
+                        .clone();
+                    assert_eq!(id.len(), 64);
+                    assert!(id.iter().all(u8::is_ascii_hexdigit));
+                    assert_eq!(session.get_or_insert_with(|| id.clone()), &id);
+                    assert!(
+                        head.headers
+                            .iter()
+                            .all(|(_, v)| v != b"explicit-private-key")
+                    );
                     if let Some(first) = previous {
                         assert_eq!(head.rest, first);
                     }

@@ -347,6 +347,17 @@ impl Plan {
         }
 
         let task_text = task_text.to_owned();
+        // A snapshot can include check-only inputs and a task file. Neither
+        // is a source grant for an optional provider prefix.
+        let prefix_read = if scoped && config.api_key_env != "SKY_PREFIX_READ" {
+            std::env::var("SKY_PREFIX_READ").ok().filter(|path| {
+                selection.files.contains_key(path)
+                    && !check_only.contains(path)
+                    && Some(path.as_str()) != task_file
+            })
+        } else {
+            None
+        };
         Ok(Self {
             base,
             project,
@@ -359,6 +370,7 @@ impl Plan {
             scope,
             baselines,
             check_only,
+            prefix_read,
             task_text,
             goal,
             timeout,

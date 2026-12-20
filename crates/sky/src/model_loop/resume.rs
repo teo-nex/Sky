@@ -111,6 +111,9 @@ pub fn run_resume(
     let mut turns_record = Vec::new();
     let mut readonly_recovery_turn = None;
     let mut notices = BudgetNotices::default();
+    // Public checkpoints contain only the original prefix and tool pairs.
+    // Track optional feedback outside that history, keyed by tool position.
+    let mut hints = Vec::new();
 
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -170,17 +173,17 @@ pub fn run_resume(
             }
         };
 
-        let (_sess, turn_outcome) = match checkpoint.run_loop_turn(nonce, client, deadline, cancel)
-        {
-            Ok((s, outcome)) => (s, outcome),
-            Err(e) => {
-                return Outcome {
-                    messages: committed,
-                    turns: turns_record,
-                    error: Some(e.to_string()),
-                };
-            }
-        };
+        let (_sess, turn_outcome) =
+            match checkpoint.run_loop_turn(nonce, client, deadline, cancel, &hints) {
+                Ok((s, outcome)) => (s, outcome),
+                Err(e) => {
+                    return Outcome {
+                        messages: committed,
+                        turns: turns_record,
+                        error: Some(e.to_string()),
+                    };
+                }
+            };
 
         for (call, res) in turn_outcome
             .tool_calls
@@ -313,15 +316,18 @@ pub fn run_resume(
         );
         turns_record.push(turn_outcome);
         match decision {
-            Ok(ToolTurn::Continue) if stalled_on_read(&turns_record) => {
-                session.close();
-                return Outcome {
-                    messages: committed,
-                    turns: turns_record,
-                    error: Some("NO_READ_PROGRESS".into()),
-                };
-            }
-            Ok(ToolTurn::Continue) => {}
+            Ok(ToolTurn::Continue) => match verification::review(&turns_record) {
+                Err(error) => {
+                    session.close();
+                    return Outcome {
+                        messages: committed,
+                        turns: turns_record,
+                        error: Some(error.into()),
+                    };
+                }
+                Ok(Some(hint)) => verification::remember(&mut hints, &committed, hint),
+                Ok(None) => {}
+            },
             Ok(ToolTurn::Verified { .. }) => {
                 session.close();
                 return Outcome {

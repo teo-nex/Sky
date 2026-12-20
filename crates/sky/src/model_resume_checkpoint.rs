@@ -662,7 +662,7 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
         ),
         &'static str,
     > {
-        self.execute_turn(nonce, client, deadline.into(), cancel, true)
+        self.execute_turn(nonce, client, deadline.into(), cancel, true, &[])
     }
 
     // The full loop inspects every receipt and closes the session itself for terminal failures.
@@ -672,6 +672,7 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
         client: &crate::model_client::Client,
         deadline: impl Into<Deadline>,
         cancel: &std::sync::atomic::AtomicBool,
+        notices: &[(usize, &'static str)],
     ) -> Result<
         (
             &'s mut Session<'a, 'supervisor, 'roots>,
@@ -679,7 +680,7 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
         ),
         &'static str,
     > {
-        self.execute_turn(nonce, client, deadline.into(), cancel, false)
+        self.execute_turn(nonce, client, deadline.into(), cancel, false, notices)
     }
 
     fn execute_turn(
@@ -689,6 +690,7 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
         deadline: Deadline,
         cancel: &std::sync::atomic::AtomicBool,
         close_on_tool_error: bool,
+        notices: &[(usize, &'static str)],
     ) -> Result<
         (
             &'s mut Session<'a, 'supervisor, 'roots>,
@@ -718,13 +720,18 @@ impl<'s, 'a, 'h, 'supervisor, 'roots> Checkpoint<'s, 'a, 'h, 'supervisor, 'roots
 
         let tools = session.reserve_turn(cancel)?;
 
-        let outcome = crate::one_turn::run_with_tool_limit(
+        let outcome = crate::one_turn::run_with_notices(
             client,
             history,
             tools,
             effective_deadline,
             cancel,
             remaining.max_tool_calls,
+            crate::model_wire::Notices {
+                budget: &[],
+                repairs: notices,
+                limit: remaining.max_context_bytes,
+            },
         );
 
         let tool_error = close_on_tool_error

@@ -186,6 +186,7 @@ mod tests {
             turns: vec![],
             used_calls: 0,
             notice: BudgetNotices::default(),
+            repair_hints: Vec::new(),
             corrections: Corrections::default(),
             review_round: 0,
         };

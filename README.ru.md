@@ -1,7 +1,7 @@
 <h1 align="center"><img src="site/assets/sky-logo.svg" width="160" alt="Sky"></h1>
 
 <p align="center"><strong>Оставьте решения сильной модели. Тратьте меньше на код и ревью PR.</strong></p>
-<p align="center"><a href="#установка">Установить Sky 5.0.9</a> · <a href="docs/pr-review.md#ревью-pr-в-sky">Проверить PR</a> · <a href="docs/BENCHMARKS.md#как-сравнить-свои-прогоны">Посчитать экономию</a> · <a href="README.md">English</a></p>
+<p align="center"><a href="#установка">Установить Sky 5.0.10</a> · <a href="docs/pr-review.md#ревью-pr-в-sky">Проверить PR</a> · <a href="docs/BENCHMARKS.md#как-сравнить-свои-прогоны">Посчитать экономию</a> · <a href="README.md">English</a></p>
 
 **Sky помогает писать код и проверять PR в Codex и других агентах с MCP.** Основной агент ставит задачу. Sky передаёт нужные файлы более дешёвой модели, запускает проверки в отдельной копии и возвращает патч или отчёт. Вы решаете, что применить. Из терминала Sky можно запустить командой `sky-rs`.
 
@@ -65,7 +65,7 @@ Astra решает, что менять и можно ли принять рез
 
 **Телеметрия включена по умолчанию.** Ответьте **н** или **n** при установке либо добавьте `--no-telemetry` к команде `install`. Без диалога Sky учитывает сохранённый выбор. После задач на nexcoreai.ru в России уходят случайный идентификатор установки и [техническая сводка](docs/TELEMETRY.ru.md). Код, запросы, пути и исходные логи остаются за пределами сводки. Отключить в любой момент можно командой `sky-rs telemetry off`.
 
-[macOS · Apple Silicon](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.9/sky-native-0.1.0-beta.5.0.9-macos-arm64.tar.gz) · [Windows · x64](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.9/sky-native-0.1.0-beta.5.0.9-windows-x86_64.tar.gz) · [Linux · x64](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.9/sky-native-0.1.0-beta.5.0.9-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.9/SHA256SUMS)
+[macOS · Apple Silicon](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.10/sky-native-0.1.0-beta.5.0.10-macos-arm64.tar.gz) · [Windows · x64](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.10/sky-native-0.1.0-beta.5.0.10-windows-x86_64.tar.gz) · [Linux · x64](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.10/sky-native-0.1.0-beta.5.0.10-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/teo-nex/Sky/releases/download/v0.1.0-beta.5.0.10/SHA256SUMS)
 
 Скачайте архив для своей системы и `SHA256SUMS` по ссылкам выше. [Пошаговые инструкции для macOS, Windows и Linux](docs/QUICKSTART.ru.md) включают проверку контрольной суммы и распаковку. Для нового каталога установки оставьте минимум 5 ГиБ под запуски.
 
@@ -73,11 +73,11 @@ Astra решает, что менять и можно ли принять рез
 
 ```sh
 ARCHIVE=$(printf '%s\n' sky-native-*-macos-arm64.tar.gz)
-SKY="$HOME/.sky-native-5.0.9/bin/sky-rs"
-test "$ARCHIVE" = sky-native-0.1.0-beta.5.0.9-macos-arm64.tar.gz && test -f "$ARCHIVE" &&
+SKY="$HOME/.sky-native-5.0.10/bin/sky-rs"
+test "$ARCHIVE" = sky-native-0.1.0-beta.5.0.10-macos-arm64.tar.gz && test -f "$ARCHIVE" &&
   SUM=$(shasum -a 256 "$ARCHIVE") && grep -Fxq "$SUM" SHA256SUMS &&
   mkdir sky-package && tar -xzf "$ARCHIVE" -C sky-package &&
-  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-5.0.9" &&
+  ./sky-package/sky-rs install --prefix "$HOME/.sky-native-5.0.10" &&
   "$SKY" verify &&
   "$SKY" setup --native-sandbox --chatgpt &&
   "$SKY" doctor &&
@@ -86,15 +86,19 @@ test "$ARCHIVE" = sky-native-0.1.0-beta.5.0.9-macos-arm64.tar.gz && test -f "$AR
 
 Проверьте `"ok": true` в ответе `doctor` и откройте новую сессию Codex. Найдите `sky_delegate`.
 
-В **5.0.9** при [регистрации в Codex](docs/QUICKSTART.ru.md#3-подключить-mcp-и-открыть-свой-проект) появятся `$sky-info` и локальный хук. **Откройте `/hooks`, проверьте `sky-info-hook` и один раз подтвердите доверие.** При упоминании Sky или Ская агент автоматически получит пять строк инструкции. Попробуйте «Как со Скаем проверить этот PR?» или «Сравни стоимость API с Sky и без него на моих прогонах с учётом кеша». Вручную навык вызывается через `$sky-info`.
+В **5.0.10** при [регистрации в Codex](docs/QUICKSTART.ru.md#3-подключить-mcp-и-открыть-свой-проект) появятся `$sky-info` и локальный хук. **Откройте `/hooks`, проверьте `sky-info-hook` и один раз подтвердите доверие.** При упоминании Sky или Ская агент автоматически получит пять строк инструкции. Попробуйте «Как со Скаем проверить этот PR?» или «Сравни стоимость API с Sky и без него на моих прогонах с учётом кеша». Вручную навык вызывается через `$sky-info`.
 
 Для другого клиента `agent-config` печатает настройки. На Linux x64 доступны Docker и Podman, на Windows x64 для внешних проверок нужен Docker Desktop. Для [работы по SSH](docs/SKY-5-REMOTE.ru.md) проект и зависимости можно оставить на сервере Linux. Выбранные файлы могут попасть к провайдеру модели. Передавайте только разрешённые данные.
 
 **При сбое сервера телеметрии Sky продолжает работать.** Отправкой занимается отдельный процесс. Посмотреть сводку без отправки можно через `"$SKY" telemetry preview`, отключить её через `"$SKY" telemetry off`. Для работы модели нужен доступ к выбранному провайдеру.
 
-## Что нового в 5.0.9
+## Что нового в 5.0.10
 
-Сколько задач завершил воркер за неделю, где возникали ошибки и как часто срабатывал кеш? Выполните `sky-rs telemetry local --days 7 --logs`. Команда работает и при выключенной отправке. [Переход с 5.0.8](docs/QUICKSTART.ru.md#переход-с-508) сохраняет старую установку и историю запусков.
+**Один файл для серии задач.** Если несколько независимых правок начинаются с одной и той же версии файла, запустите `SKY_PREFIX_READ=deepseek.js codex` и дайте доступ к файлу в каждой задаче. В [PR №99](https://github.com/teo-nex/Sky/pull/99) на одном неизменном файле OpenGhost из кеша пришло **94,37%** входных токенов воркера Luna 6 и **91,13%** у DeepSeek V4.1 Flash. Оба прошли 20 из 20 проверок. [Как включить и измерить](docs/PREFIX-READ.ru.md)
+
+**Промах кеша больше не сбивает маршрутизацию.** При прямом подключении к ChatGPT Sky сохраняет подсказку сервера между вызовами инструментов одного хода. Если воркер зациклился на одинаковых ошибках проверки, Sky останавливает его с `NO_VERIFY_PROGRESS`.
+
+[Переход с 5.0.9](docs/QUICKSTART.ru.md#переход-с-509) · [Локальная статистика и кеш](docs/TELEMETRY.ru.md)
 
 ### Возможности Sky 5.0.8
 

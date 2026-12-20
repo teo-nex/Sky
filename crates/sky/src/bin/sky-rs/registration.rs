@@ -118,10 +118,10 @@ impl NativeClient {
     }
 }
 
-// Codex starts stdio servers with a filtered environment. Forward only
-// names so opt-outs in the launching environment also reach the server.
-pub(super) fn forward_privacy_flags(env: &mut Vec<String>) {
-    for name in ["DO_NOT_TRACK", "SKY_TELEMETRY"] {
+// Codex filters the stdio environment. Forward names only, so neither the
+// optional prefix path nor the user's privacy preferences are persisted.
+pub(super) fn forward_codex_env(env: &mut Vec<String>) {
+    for name in ["DO_NOT_TRACK", "SKY_TELEMETRY", "SKY_PREFIX_READ"] {
         if !env.iter().any(|key| key == name) {
             env.push(name.into());
         }
@@ -438,7 +438,7 @@ fn configure_profile(
 pub fn configure(base: &Path, opts: &Opts) -> Result<JsonValue, String> {
     let base = base.canonicalize().map_err(|e| e.to_string())?;
     let mut entry = entry(&base)?;
-    forward_privacy_flags(&mut entry.env_vars);
+    forward_codex_env(&mut entry.env_vars);
     let addition = block(&entry)?;
     let mut result = util::obj(vec![
         ("mcp", entry.json()),

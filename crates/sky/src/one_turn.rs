@@ -53,6 +53,26 @@ pub fn run_with_tool_limit(
     cancel: &AtomicBool,
     max_tool_calls: usize,
 ) -> Outcome {
+    run_with_notices(
+        client,
+        messages,
+        tools,
+        deadline,
+        cancel,
+        max_tool_calls,
+        crate::model_wire::Notices::default(),
+    )
+}
+
+pub(crate) fn run_with_notices(
+    client: &Client,
+    messages: &JsonValue,
+    tools: &mut Tools,
+    deadline: impl Into<Deadline>,
+    cancel: &AtomicBool,
+    max_tool_calls: usize,
+    notices: crate::model_wire::Notices<'_>,
+) -> Outcome {
     let deadline: Deadline = deadline.into();
     let effective_deadline = deadline.min(tools.deadline());
     tools.set_request_deadline(deadline);
@@ -159,7 +179,16 @@ pub fn run_with_tool_limit(
     } else {
         crate::model_economy::order_eager_tools(&mut tools_arg);
     }
+    notices.apply(&mut wire_messages);
     crate::model_wire::render_in_place(&mut wire_messages);
+    #[cfg(feature = "study-source-prefill-core")]
+    if !policy.prefill_sources
+        && !policy.prefill_references
+        && std::env::var("SKY_STUDY_PREFILL_CORE").as_deref() != Ok("1")
+        && let Ok(path) = std::env::var("SKY_PREFIX_READ")
+    {
+        crate::model_loop::source_prefill::prefix_view(&mut wire_messages, &path);
+    }
     crate::model_names::rename_messages(&mut wire_messages);
     let wire_tools = crate::model_names::tools(&tools_arg);
     let mut rejected = None;

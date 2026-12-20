@@ -1,4 +1,4 @@
-# Telemetry in Sky 5.0.9
+# Telemetry in Sky 5.0.10
 
 [Русский](TELEMETRY.ru.md) · [Install Sky](sky-rs-port.md#build-and-install) · [Source](../crates/sky/src/bin/sky-rs/telemetry.rs)
 

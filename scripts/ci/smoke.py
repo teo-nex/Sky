@@ -70,6 +70,8 @@ assert identity.get('source_commit') == commit, identity
 report('clean-install',commit=commit,version=identity['version'])
 
 requests=[]
+verification_steps=[]
+verification_requests=[]
 review_diff=b"--- a/search.py\n+++ b/search.py\n@@ -1 +1 @@\n-return matches[:limit]\n+return matches[:limit+1]\n"
 finding="# Findings\n\nsearch.py:1 returns one extra match. With limit=0 a nonempty result leaks through.\n"
 demo_turns=[
@@ -99,7 +101,11 @@ class Fixture(BaseHTTPRequestHandler):
                 inflight.set()
                 end_fixture.wait(20)
                 return
-            if index==9:
+            if verification_steps:
+                verification_requests.append(request['messages'])
+                action,args=verification_steps.pop(0)
+                name=next(n for n in names if n in (action,'code_'+action))
+            elif index==9:
                 name='read' if 'read' in names else 'code_read'
                 args={'path':'review-input.diff'}
             elif index==10:
@@ -196,7 +202,7 @@ with local_provider() as provider:
     # The fixed policy must be attachable, inspectable and removable on each target.
     sky('agent-init','--project',project,'--codex','--scoped','--create','docs/fixture/answer.md','--check-input',requirements,'--check',check)
     forwarded=tomllib.loads((local/'config.toml').read_text(encoding='utf-8'))['mcp_servers']['sky']['env_vars']
-    assert all(forwarded.count(name)==1 for name in ('DO_NOT_TRACK','SKY_TELEMETRY'))
+    assert all(forwarded.count(name)==1 for name in ('DO_NOT_TRACK','SKY_TELEMETRY','SKY_PREFIX_READ'))
     assert sky('agent-doctor','--project',project)['ok']
     if os.name!='nt':
         assert (local/'config.toml').stat().st_mode & 0o777 == 0o600
@@ -207,7 +213,8 @@ with local_provider() as provider:
     responses=queue.Queue()
     reg=registration['mcp']
     with (root/'mcp.stderr').open('w',encoding='utf-8') as errors:
-        proc=subprocess.Popen([reg['command'],*reg['args']],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=errors,text=True,encoding='utf-8',bufsize=1)
+        server_env=dict(env,SKY_PREFIX_READ='prefix.py')
+        proc=subprocess.Popen([reg['command'],*reg['args']],env=server_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=errors,text=True,encoding='utf-8',bufsize=1)
         def receive():
             for line in proc.stdout:
                 responses.put(json.loads(line))
@@ -291,6 +298,101 @@ with local_provider() as provider:
             assert (Path(result['candidate'])/'review-input.diff').read_bytes()==review_diff
             assert (project/'review-input.diff').read_bytes()==review_diff and not (project/'findings.md').exists()
             report('pr-review',state=result['state'],inline_findings=True,original_intact=True)
+
+            expected_text='    target\r\n'
+            (project/'reference.txt').write_bytes(expected_text.encode())
+            (project/'check.py').write_text(
+                "from pathlib import Path\n"
+                "assert Path('output.txt').read_bytes() == Path('reference.txt').read_bytes(), 'missing anchor'\n",
+                encoding='utf-8')
+            args={'project':str(project),'task':'Copy reference.txt exactly into output.txt.',
+                  'create':['output.txt'],'check_inputs':['reference.txt','check.py'],
+                  'checks':['python3 -I -B check.py']}
+            wrong=('write',{'path':'output.txt','content':'  target\n'})
+            verify=('code_verify',{'complete':True})
+            for case,steps in [
+                ('verify-stalled',[wrong,verify,verify,verify,verify]),
+                ('verify-repaired',[wrong,verify,verify,('read',{'path':'output.txt'}),
+                                    ('write',{'path':'output.txt','content':expected_text}),verify]),
+            ]:
+                args['request_id']=case
+                verification_requests.clear()
+                verification_steps.extend(steps)
+                before=len(requests)
+                send('tools/call',{'name':'sky_delegate','arguments':args},case)
+                result=tool_result(case,110)
+                assert len(requests)-before==len(steps) and not verification_steps,result
+                feedback=verification_requests[3][-1]
+                assert feedback['role']=='tool' and 'missing anchor' in feedback['content'],feedback
+                assert 'sky_notice' in json.loads(feedback['content']),feedback
+                assert not (project/'output.txt').exists()
+                assert (project/'reference.txt').read_bytes()==expected_text.encode()
+                if case=='verify-stalled':
+                    assert result.get('error_code')=='NO_VERIFY_PROGRESS' and result['state']=='FAILED',result
+                    assert result['last_failed_check']['exit_code']==1 and 'next_step' in result,result
+                    assert 'missing anchor' not in json.dumps(result),result
+                else:
+                    assert result['state']=='SUCCEEDED',result
+                    assert (Path(result['candidate'])/'output.txt').read_bytes()==expected_text.encode()
+                send('tools/call',{'name':'sky_result','arguments':{'request_id':case,'project':str(project)}},case+'-result')
+                full=tool_result(case+'-result')['final']['result']
+                events=(Path(full['artifacts'])/'events.jsonl').read_text(encoding='utf-8').splitlines()
+                repeats=[v for v in map(json.loads,events) if v['event']=='verification_repeated']
+                assert [v['rounds'] for v in repeats]==([2,3,4] if case=='verify-stalled' else [2]),repeats
+                assert all(v['same_revision'] and v['same_diagnostic'] for v in repeats),repeats
+                assert all(v['stalled']==(v['rounds']==4) for v in repeats),repeats
+                allowed={'event','rounds','same_revision','same_diagnostic','schema','stalled','ts_ms','turn'}
+                assert all(set(v)<=allowed for v in repeats),repeats
+                report(case,fixture_model_calls=len(steps),state=result['state'],original_intact=True)
+
+            # Inspect the actual messages reaching the loopback provider. A
+            # matching prefix does not assert a cache hit at a real provider.
+            source=b'# ordinary input\n'*200+b'VALUE = 1\n'
+            (project/'prefix.py').write_bytes(source)
+            def prefix_request(case,task,action,path,expected,**scope):
+                digest=hashlib.sha256(expected).hexdigest()
+                prefix_args={'request_id':case,'project':str(project),'task':task,
+                             'checks':[f'sky-file-check sha256 {path} {digest}'],**scope}
+                verification_requests.clear()
+                verification_steps.append(action)
+                before=len(requests)
+                send('tools/call',{'name':'sky_delegate','arguments':prefix_args},case)
+                result=tool_result(case,110)
+                assert result['state']=='SUCCEEDED' and len(requests)==before+1,result
+                assert (Path(result['candidate'])/path).read_bytes()==expected
+                assert (project/'prefix.py').read_bytes()==source
+                return verification_requests[0]
+            prefixes=[]
+            for value in ('2','3'):
+                change='VALUE = '+value
+                edit=('edit',{'action':'replace','path':'prefix.py','old':'VALUE = 1',
+                              'new':change,'complete':True})
+                wire=prefix_request('prefix-'+value,'Set VALUE in prefix.py to '+value,edit,
+                                    'prefix.py',source.replace(b'VALUE = 1',change.encode()),write=['prefix.py'])
+                assert [m['role'] for m in wire[:5]]==['system','user','assistant','tool','user']
+                assert wire[3]['tool_call_id']=='sky_controller_prefill_0' and 'VALUE = 1' in wire[3]['content']
+                prefixes.append(wire)
+            assert prefixes[0][:4]==prefixes[1][:4] and prefixes[0][4:]!=prefixes[1][4:]
+            action=('write',{'path':'answer.txt','content':'OK','complete':True})
+            # A read-only grant also works and must reflect a new snapshot.
+            source=source.replace(b'VALUE = 1',b'VALUE = 4')
+            (project/'prefix.py').write_bytes(source)
+            wire=prefix_request('prefix-read','Write OK in answer.txt.',action,'answer.txt',b'OK',
+                                read=['prefix.py'],create=['answer.txt'])
+            assert wire[3]['role']=='tool' and 'VALUE = 4' in wire[3]['content']
+            assert wire[:4]!=prefixes[0][:4] and 'VALUE = 1' not in wire[3]['content']
+            for case,scope in [('check-only',{'check_inputs':['prefix.py']}),('outside',{'read':['existing.md']})]:
+                wire=prefix_request('prefix-'+case,'Write OK in answer.txt.',action,'answer.txt',b'OK',
+                                    create=['answer.txt'],**scope)
+                assert all(m['role'] not in ('assistant','tool') for m in wire)
+                assert 'VALUE = 4' not in json.dumps(wire)
+            for case,source in [('oversize',b'x'*12001),('binary',b'abc\x00def'),('invalid',b'\xff')]:
+                (project/'prefix.py').write_bytes(source)
+                wire=prefix_request('prefix-'+case,'Write OK in answer.txt.',action,'answer.txt',b'OK',
+                                    read=['prefix.py'],create=['answer.txt'])
+                assert all(m['role'] not in ('assistant','tool') for m in wire)
+            report('source-prefix',stable=True,fresh=True,check_only_excluded=True,outside_excluded=True,
+                   nontext_and_oversize_skipped=True,original_intact=True)
         finally:
             end_fixture.set()
             proc.stdin.close()

@@ -30,6 +30,14 @@ impl Fixture {
         name: &str,
         value: &[u8],
     ) -> (Self, Tools<'static, 'static>) {
+        Self::with_check(parent, name, value, "pass")
+    }
+    fn with_check(
+        parent: &std::path::Path,
+        name: &str,
+        value: &[u8],
+        check: &str,
+    ) -> (Self, Tools<'static, 'static>) {
         let root = parent.join(format!(
             "sky-request-deadline-{}-{}",
             std::process::id(),
@@ -51,9 +59,9 @@ impl Fixture {
         let policy = sealed::parse_policy(&r#"{
                 "read":["value.py"],"write":["value.py"],
                 "commands":[{"id":"run_qa","argv":["python3","-I","-B","-c","pass"],"cwd":".","timeout":40}],
-                "checks":[{"id":"qa","argv":["python3","-I","-B","-c","pass"],"cwd":".","timeout":40}],
+                "checks":[{"id":"qa","argv":["python3","-I","-B","-c","CHECK_BODY"],"cwd":".","timeout":40}],
                 "budgets":{"model_calls":8,"tool_calls":40,"seconds":120,"context_chars":128000}
-            }"#.replace("value.py", name)).unwrap();
+            }"#.replace("value.py", name).replace("CHECK_BODY", check)).unwrap();
         let contract = json::stringify(&envelope::seal(&project, &draft, &policy).unwrap());
         let prepared =
             Prepared::open(&project, &contract, &policy, &fixture.0.join("run")).unwrap();
@@ -62,8 +70,11 @@ impl Fixture {
     }
 }
 
-#[test]
-fn resume_loop_allows_correction_after_denied_read() {
+fn resume_with_frames(
+    tools: &mut Tools,
+    budget: Duration,
+    frames: Vec<String>,
+) -> (crate::model_loop::Outcome, Vec<JsonValue>) {
     use crate::{
         model_client::{Client, Config},
         model_loop::{Limits, run_resume},
@@ -74,14 +85,12 @@ fn resume_loop_allows_correction_after_denied_read() {
         net::TcpListener,
         time::Instant,
     };
-    let (_f, mut tools) = Fixture::open();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
+    let expected = frames.len();
     let gateway = std::thread::spawn(move || {
-        for frame in [
-            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","id":"r","function":{"name":"read","arguments":"{\"path\":\"missing.py\"}"}}]},"finish_reason":"tool_calls"}]}"#,
-            r#"{"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}"#,
-        ] {
+        let mut requests = Vec::new();
+        for frame in frames {
             let (mut sock, _) = listener.accept().unwrap();
             let response = format!("data: {frame}\n\ndata: [DONE]\n\n");
             let mut request = Vec::new();
@@ -98,17 +107,20 @@ fn resume_loop_allows_correction_after_denied_read() {
                 .trim()
                 .parse()
                 .unwrap();
-            sock.read_exact(&mut vec![0; len]).unwrap();
+            let mut wire = vec![0; len];
+            sock.read_exact(&mut wire).unwrap();
+            requests.push(json::parse(std::str::from_utf8(&wire).unwrap()).unwrap());
             write!(sock,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",response.len(),response).unwrap();
         }
+        requests
     });
     let config=Config::parse(&format!(r#"{{"base_url":"http://127.0.0.1:{port}/v1","model":"fixture","api_key_env":"FIXTURE","max_output_tokens":400}}"#)).unwrap();
     let client = Client::with_credential(config, "only-fixture-secret-no-network".into()).unwrap();
     let cancel = AtomicBool::new(false);
-    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    let deadline = Instant::now() + budget;
     let nonce = [1; 32];
     let mut session = Resume::open(
-        &mut tools,
+        tools,
         Limits {
             max_turns: 5,
             max_tool_calls: 15,
@@ -124,7 +136,18 @@ fn resume_loop_allows_correction_after_denied_read() {
         xs.push(json::parse(r#"{"role":"user","content":"read the selected file"}"#).unwrap());
     }
     let result = run_resume(&client, msgs, &mut session, nonce, deadline, &cancel);
-    assert_eq!(result.turns.len(), 2, "{:?}", result.error);
+    assert_eq!(result.turns.len(), expected, "{:?}", result.error);
+    (result, gateway.join().unwrap())
+}
+
+#[test]
+fn resume_loop_allows_correction_after_denied_read() {
+    let (_f, mut tools) = Fixture::open();
+    let frames = vec![
+        r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","id":"r","function":{"name":"read","arguments":"{\"path\":\"missing.py\"}"}}]},"finish_reason":"tool_calls"}]}"#.into(),
+        r#"{"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}"#.into(),
+    ];
+    let (result, _) = resume_with_frames(&mut tools, Duration::from_secs(8), frames);
     assert_eq!(
         result.turns[0].tool_results[0]
             .get("code")
@@ -132,7 +155,36 @@ fn resume_loop_allows_correction_after_denied_read() {
         Some("DENIED")
     );
     assert_eq!(result.turns[1].finish_reason.as_deref(), Some("stop"));
-    gateway.join().unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn resume_retries_failed_completion_with_wire_only_feedback() {
+    let runtime = crate::beta_runtime::testing::Fixture::new();
+    let (_f, mut tools) =
+        Fixture::with_check(&runtime.runs(), "value.py", b"value = 0\n", "fixture-fail");
+    let frames = (1..=4).map(|i| {
+        r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","id":"verify-N","function":{"name":"code_verify","arguments":"{\"complete\":true}"}}]},"finish_reason":"tool_calls"}]}"#
+            .replace("verify-N", &format!("verify-{i}"))
+    }).collect();
+    let (result, requests) = resume_with_frames(&mut tools, Duration::from_secs(35), frames);
+    assert_eq!(result.error.as_deref(), Some("NO_VERIFY_PROGRESS"));
+    assert!(!json::stringify(&result.messages).contains("sky_notice"));
+    for (i, request) in requests.iter().enumerate() {
+        let messages = request.get("messages").unwrap().as_array().unwrap();
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m.get("role").and_then(JsonValue::as_str) == Some("user"))
+                .count(),
+            1
+        );
+        assert_eq!(json::stringify(request).contains("sky_notice"), i >= 2);
+        if i > 0 {
+            let previous = requests[i - 1].get("messages").unwrap().as_array().unwrap();
+            assert!(messages.starts_with(previous));
+        }
+    }
 }
 
 #[test]

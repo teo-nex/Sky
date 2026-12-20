@@ -59,6 +59,11 @@ fn failure_code<'a>(result: &'a Value, status: &str) -> Option<&'a str> {
         return Some("INCOMPLETE_SUBMISSION");
     }
     let code = get_str(result, "error_code")?;
+    // The local receipt keeps the precise code. The v1 relay accepts
+    // a closed set of aggregate error categories.
+    if code == sky::model_loop::NO_VERIFY_PROGRESS {
+        return Some("TOOL_FAILED");
+    }
     if matches!(
         code,
         "MODEL_HTTP_ERROR"
@@ -628,6 +633,14 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn verification_stalls_use_an_existing_v1_category() {
+        let result = obj(vec![("error_code", s("NO_VERIFY_PROGRESS"))]);
+        assert_eq!(failure_code(&result, "FAILED"), Some("TOOL_FAILED"));
+        assert!(ERRORS.contains(&"TOOL_FAILED"));
+        assert_eq!(get_str(&result, "error_code"), Some("NO_VERIFY_PROGRESS"));
     }
 
     #[test]

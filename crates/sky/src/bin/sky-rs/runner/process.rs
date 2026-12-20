@@ -201,6 +201,9 @@ fn spawn_worker(
             command.env(name, value);
         }
     }
+    if let Some(path) = &plan.prefix_read {
+        command.env("SKY_PREFIX_READ", path);
+    }
     command.env("SKY_RUN_EVENTS", events);
     if let Some(bridge) = bridge {
         command.env("SKY_WORKER_ROUTE_TOKEN", &bridge.token);

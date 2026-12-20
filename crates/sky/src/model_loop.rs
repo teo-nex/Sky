@@ -50,7 +50,7 @@ use history::*;
 pub use resume::run_resume;
 #[cfg(feature = "study-source-prefill-core")]
 #[path = "source_prefill.rs"]
-mod source_prefill;
+pub(crate) mod source_prefill;
 
 pub fn run(
     client: &Client,

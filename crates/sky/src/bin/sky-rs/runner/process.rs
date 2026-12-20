@@ -193,6 +193,7 @@ fn spawn_worker(
         "SystemRoot",
         "USERPROFILE",
         "SKY_STATUS_FILE",
+        "SKY_PREFIX_READ",
     ] {
         if name == key_env {
             continue;

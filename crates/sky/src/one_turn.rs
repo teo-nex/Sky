@@ -160,6 +160,10 @@ pub fn run_with_tool_limit(
         crate::model_economy::order_eager_tools(&mut tools_arg);
     }
     crate::model_wire::render_in_place(&mut wire_messages);
+    #[cfg(feature = "study-source-prefill-core")]
+    if let Ok(path) = std::env::var("SKY_PREFIX_READ") {
+        crate::model_loop::source_prefill::prefix_view(&mut wire_messages, &path);
+    }
     crate::model_names::rename_messages(&mut wire_messages);
     let wire_tools = crate::model_names::tools(&tools_arg);
     let mut rejected = None;

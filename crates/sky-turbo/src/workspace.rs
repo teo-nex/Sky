@@ -54,6 +54,104 @@ fn copy_declared_file(
     fs::write(&dst, data).map_err(|e| map_io("write", &dst, e))
 }
 
+#[cfg(unix)]
+fn overlay_readonly_siblings(
+    project_dir: &Path,
+    candidate_dir: &Path,
+    cur_rel: &Path,
+    write_set: &HashSet<String>,
+    write_ancestors: &HashSet<String>,
+) {
+    const OVERLAY_SKIP: &[&str] = &[
+        ".git",
+        ".hg",
+        ".svn",
+        "target",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        ".sky-turbo",
+        ".sky",
+        ".blood",
+    ];
+    let src_dir = if cur_rel.as_os_str().is_empty() {
+        project_dir.to_path_buf()
+    } else {
+        project_dir.join(cur_rel)
+    };
+    let dst_dir = if cur_rel.as_os_str().is_empty() {
+        candidate_dir.to_path_buf()
+    } else {
+        candidate_dir.join(cur_rel)
+    };
+    let Ok(entries) = fs::read_dir(&src_dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if OVERLAY_SKIP.contains(&name_str)
+            || name_str.starts_with(".env")
+            || name_str.starts_with(".sky")
+        {
+            continue;
+        }
+        let child_rel = if cur_rel.as_os_str().is_empty() {
+            PathBuf::from(name_str)
+        } else {
+            cur_rel.join(name_str)
+        };
+        let child_rel_str = child_rel.to_string_lossy().replace('\\', "/");
+        if write_set.contains(&child_rel_str) {
+            continue;
+        }
+        let src_path = entry.path();
+        let dst_path = dst_dir.join(name_str);
+        if write_ancestors.contains(&child_rel_str) && src_path.is_dir() {
+            let _ = fs::create_dir_all(&dst_path);
+            overlay_readonly_siblings(
+                project_dir,
+                candidate_dir,
+                &child_rel,
+                write_set,
+                write_ancestors,
+            );
+        } else if !dst_path.exists() && dst_path.symlink_metadata().is_err() {
+            let _ = std::os::unix::fs::symlink(&src_path, &dst_path);
+        }
+    }
+}
+
+fn should_enable_project_overlay(project_dir: &Path, contract: &Contract) -> bool {
+    if contract.scope_dir.is_some() {
+        return true;
+    }
+    const MARKERS: &[&str] = &[
+        "pyproject.toml",
+        "setup.py",
+        "Cargo.toml",
+        "go.mod",
+        "package.json",
+        "Makefile",
+    ];
+    if MARKERS.iter().any(|m| project_dir.join(m).is_file()) {
+        return true;
+    }
+    // Also detect Python packages (__init__.py in parent dir of any write path)
+    for rel in &contract.write_paths {
+        if let Some(parent) = Path::new(rel).parent()
+            && !parent.as_os_str().is_empty()
+            && project_dir.join(parent).join("__init__.py").is_file()
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn prepare_workspace(contract: &Contract, runs_root: &Path) -> SkyResult<Workspace> {
     let candidate_dir = runs_root.join(&contract.request_id).join("candidate");
     if candidate_dir.exists() {
@@ -77,6 +175,39 @@ pub fn prepare_workspace(contract: &Contract, runs_root: &Path) -> SkyResult<Wor
     }
     for rel in &contract.create_paths {
         ensure_parent_dir(&candidate_dir.join(rel))?;
+    }
+
+    // Sparse O(depth) read-only symlink overlay for real multi-file repos so checks
+    // (pytest/python imports/cargo/go/npm) can import untouched sibling modules with
+    // zero copy overhead while write/create paths remain 100% isolated copies.
+    #[cfg(unix)]
+    if should_enable_project_overlay(&project_dir, contract) {
+        let mut write_set = HashSet::new();
+        let mut write_ancestors = HashSet::new();
+        for rel in contract
+            .write_paths
+            .iter()
+            .chain(contract.create_paths.iter())
+            .chain(contract.read_paths.iter())
+            .chain(contract.check_inputs.iter())
+        {
+            write_set.insert(rel.clone());
+            let mut cur = Path::new(rel).parent();
+            while let Some(p) = cur {
+                if p.as_os_str().is_empty() {
+                    break;
+                }
+                write_ancestors.insert(p.to_string_lossy().replace('\\', "/"));
+                cur = p.parent();
+            }
+        }
+        overlay_readonly_siblings(
+            &project_dir,
+            &candidate_dir,
+            Path::new(""),
+            &write_set,
+            &write_ancestors,
+        );
     }
 
     Ok(Workspace {
@@ -178,6 +309,46 @@ pub fn write_scoped(ws: &Workspace, rel: &str, content: &str) -> SkyResult<usize
     Ok(bytes.len())
 }
 
+fn try_unique_trimmed_replace(existing: &str, target: &str, replacement: &str) -> Option<String> {
+    let target_lines: Vec<&str> = target.lines().map(str::trim).collect();
+    if target_lines.is_empty() {
+        return None;
+    }
+    let orig_lines: Vec<&str> = existing.lines().collect();
+    if target_lines.len() > orig_lines.len() {
+        return None;
+    }
+    let mut match_pos: Option<usize> = None;
+    for i in 0..=orig_lines.len() - target_lines.len() {
+        let all_match = target_lines
+            .iter()
+            .enumerate()
+            .all(|(k, tl)| orig_lines[i + k].trim() == *tl);
+        if all_match {
+            if match_pos.is_some() {
+                return None; // Ambiguous (>=2 matches): fail closed
+            }
+            match_pos = Some(i);
+        }
+    }
+    let pos = match_pos?;
+    let mut out_lines: Vec<String> = Vec::with_capacity(orig_lines.len());
+    for line in &orig_lines[..pos] {
+        out_lines.push((*line).to_string());
+    }
+    for line in replacement.lines() {
+        out_lines.push(line.to_string());
+    }
+    for line in &orig_lines[pos + target_lines.len()..] {
+        out_lines.push((*line).to_string());
+    }
+    let mut joined = out_lines.join("\n");
+    if existing.ends_with('\n') {
+        joined.push('\n');
+    }
+    Some(joined)
+}
+
 pub fn edit_scoped(ws: &Workspace, rel: &str, target: &str, replacement: &str) -> SkyResult<usize> {
     validate_rel_path(rel)?;
     if !(is_write_allowed(&ws.contract, rel) || is_create_allowed(&ws.contract, rel)) {
@@ -193,12 +364,15 @@ pub fn edit_scoped(ws: &Workspace, rel: &str, target: &str, replacement: &str) -
     }
     let full = ws.candidate_dir.join(rel);
     let existing = fs::read_to_string(&full).map_err(|e| map_io("read_text", &full, e))?;
-    if !existing.contains(target) {
+    let updated = if existing.contains(target) {
+        existing.replace(target, replacement)
+    } else if let Some(fuzzy) = try_unique_trimmed_replace(&existing, target, replacement) {
+        fuzzy
+    } else {
         return Err(SkyError::NotFound(format!(
             "edit target not found in '{rel}'"
         )));
-    }
-    let updated = existing.replace(target, replacement);
+    };
     write_scoped(ws, rel, &updated)
 }
 
@@ -207,7 +381,7 @@ pub fn collect_changed_files(ws: &Workspace) -> SkyResult<Vec<String>> {
     for rel in &ws.contract.write_paths {
         let orig = fs::read(ws.project_dir.join(rel)).unwrap_or_default();
         let cand = fs::read(ws.candidate_dir.join(rel)).unwrap_or_default();
-        if sha256_hex(&orig) != sha256_hex(&cand) {
+        if orig != cand {
             changed.push(rel.clone());
         }
     }

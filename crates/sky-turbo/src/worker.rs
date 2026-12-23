@@ -2,7 +2,10 @@ use crate::checks::{
     all_checks_passed, run_all_checks_parallel, run_all_checks_sequential, run_checks_cached,
     run_compute_python,
 };
-use crate::compress::{PREFILL_WRITE_MAX_BYTES, compress_to_skeleton, distill_check_output};
+use crate::compress::{
+    PREFILL_WRITE_MAX_BYTES, compress_focused_write_file, compress_to_skeleton,
+    distill_check_output,
+};
 use crate::contract::validate_contract;
 use crate::provider::{ChatMessage, ModelGateway, ToolCall};
 use crate::store::{lookup_task_cache, save_receipt, store_task_cache};
@@ -11,7 +14,7 @@ use crate::types::{
     UsageSummary,
 };
 use crate::workspace::{
-    Workspace, build_unified_diff, build_verified_artifact, collect_changed_files,
+    Workspace, apply_candidate, build_unified_diff, build_verified_artifact, collect_changed_files,
     compute_apply_token, edit_scoped, fingerprint_scope_files, prepare_workspace, read_scoped,
     task_cache_key, write_scoped,
 };
@@ -31,10 +34,10 @@ pub fn now_ns() -> u64 {
 /// KV prompt caches hit across consecutive tasks in the same session.
 fn build_system_prompt(turbo_mode: bool) -> &'static str {
     if turbo_mode {
-        "Sky-Turbo bounded worker. Scope, checks, and prefilled files are in the user message (large read-only files are skeletons).\n\
-         - For code/SQL/text edits: call `batch_edit_verify` once (edits + verifies + auto-finishes in 1 turn).\n\
-         - For math, DP, combinatorics, or data aggregation: ALWAYS call `compute_and_verify` with a short Python 3 script that prints ONLY the exact required output to stdout and pass `path` — never do multi-step arithmetic or DP in your head.\n\
-         - Stay strictly within declared write/create paths."
+        "Sky-Turbo worker. Files/hunks are prefilled in user msg.\n\
+         - Code/SQL/text edits: call `batch_edit_verify` once (edits+checks+auto-finish).\n\
+         - Math/DP/combinatorics/aggregation: ALWAYS call `compute_and_verify` with Python 3 printing ONLY exact output to stdout + `path`.\n\
+         - Stay strictly inside declared write/create paths."
     } else {
         "You are a Sky bounded worker. Complete the task using only declared files and checks."
     }
@@ -81,8 +84,13 @@ pub fn build_initial_user_message(ws: &Workspace) -> String {
                 }
                 out.push('\n');
             } else {
-                out.push_str(&format!("--- WRITE SKELETON: {rel} ---\n"));
-                out.push_str(&compress_to_skeleton(rel, &txt));
+                out.push_str(&format!("--- WRITE FOCUSED: {rel} ---\n"));
+                out.push_str(&compress_focused_write_file(
+                    rel,
+                    &txt,
+                    ws.contract.query.as_deref(),
+                    &ws.contract.task,
+                ));
                 out.push('\n');
             }
         }
@@ -447,6 +455,56 @@ fn execute_worker_tool(ws: &Workspace, tc: &ToolCall, db_path: &Path) -> ToolExe
     }
 }
 
+fn resolve_contract(contract: &Contract) -> Contract {
+    let mut effective = contract.clone();
+    // Zero-search delegation: resolve write/read/check_inputs locally from scope_dir + query
+    if let Some(scope_dir) = effective.scope_dir.clone()
+        && effective.write_paths.is_empty()
+        && effective.create_paths.is_empty()
+    {
+        let (w, r, ci) = crate::context::resolve_zero_search_scope(
+            Path::new(&effective.project),
+            &scope_dir,
+            effective.query.as_deref(),
+            &effective.task,
+            2,
+        );
+        effective.write_paths = w;
+        for p in r {
+            if !effective.read_paths.contains(&p) {
+                effective.read_paths.push(p);
+            }
+        }
+        for p in ci {
+            if !effective.check_inputs.contains(&p) {
+                effective.check_inputs.push(p);
+            }
+        }
+    }
+    if effective.auto_context && !effective.write_paths.is_empty() {
+        let extra = crate::context::discover_auto_context(
+            Path::new(&effective.project),
+            &effective.write_paths,
+            &effective.read_paths,
+            8,
+        );
+        effective.read_paths.extend(extra);
+    }
+    // Auto-detect real project test command when checks are omitted or auto_checks=true
+    if effective.checks.is_empty() || effective.auto_checks {
+        let detected = crate::context::detect_project_checks(
+            Path::new(&effective.project),
+            &effective.check_inputs,
+        );
+        for cmd in detected {
+            if !effective.checks.contains(&cmd) {
+                effective.checks.push(cmd);
+            }
+        }
+    }
+    effective
+}
+
 pub fn execute_delegation<G: ModelGateway>(
     contract: &Contract,
     provider: &ProviderConfig,
@@ -454,52 +512,7 @@ pub fn execute_delegation<G: ModelGateway>(
     db_path: &Path,
     gateway: &G,
 ) -> SkyResult<Receipt> {
-    let mut effective_contract = contract.clone();
-    // Zero-search delegation: resolve write/read/check_inputs locally from scope_dir + query
-    if let Some(scope_dir) = effective_contract.scope_dir.clone()
-        && effective_contract.write_paths.is_empty()
-        && effective_contract.create_paths.is_empty()
-    {
-        let (w, r, ci) = crate::context::resolve_zero_search_scope(
-            Path::new(&effective_contract.project),
-            &scope_dir,
-            effective_contract.query.as_deref(),
-            &effective_contract.task,
-            2,
-        );
-        effective_contract.write_paths = w;
-        for p in r {
-            if !effective_contract.read_paths.contains(&p) {
-                effective_contract.read_paths.push(p);
-            }
-        }
-        for p in ci {
-            if !effective_contract.check_inputs.contains(&p) {
-                effective_contract.check_inputs.push(p);
-            }
-        }
-    }
-    if effective_contract.auto_context && !effective_contract.write_paths.is_empty() {
-        let extra = crate::context::discover_auto_context(
-            Path::new(&effective_contract.project),
-            &effective_contract.write_paths,
-            &effective_contract.read_paths,
-            8,
-        );
-        effective_contract.read_paths.extend(extra);
-    }
-    // Auto-detect real project test command when checks are omitted or auto_checks=true
-    if effective_contract.checks.is_empty() || effective_contract.auto_checks {
-        let detected = crate::context::detect_project_checks(
-            Path::new(&effective_contract.project),
-            &effective_contract.check_inputs,
-        );
-        for cmd in detected {
-            if !effective_contract.checks.contains(&cmd) {
-                effective_contract.checks.push(cmd);
-            }
-        }
-    }
+    let effective_contract = resolve_contract(contract);
     validate_contract(&effective_contract)?;
     let contract = &effective_contract;
     let started_ns = now_ns();
@@ -517,12 +530,29 @@ pub fn execute_delegation<G: ModelGateway>(
             check_cache_hits: cached.checks.len() as u64,
             ..UsageSummary::default()
         };
+        let mut applied_files = Vec::new();
+        if contract.auto_apply {
+            let cand_dir = Path::new(&cached.candidate_dir);
+            let proj_dir = Path::new(&contract.project);
+            for rel in &cached.changed_files {
+                if let Ok(data) = fs::read(cand_dir.join(rel)) {
+                    let dst = proj_dir.join(rel);
+                    if let Some(p) = dst.parent() {
+                        let _ = fs::create_dir_all(p);
+                    }
+                    if fs::write(&dst, data).is_ok() {
+                        applied_files.push(rel.clone());
+                    }
+                }
+            }
+        }
         let hit_receipt = Receipt {
             request_id: contract.request_id.clone(),
             project: contract.project.clone(),
             state: "SUCCEEDED".into(),
             candidate_dir: cached.candidate_dir,
             changed_files: cached.changed_files,
+            applied_files,
             checks: cached.checks,
             usage: hit_usage,
             verified_artifact: cached.verified_artifact,
@@ -545,6 +575,7 @@ pub fn execute_delegation<G: ModelGateway>(
         state: "RUNNING".into(),
         candidate_dir: candidate_dir.display().to_string(),
         changed_files: Vec::new(),
+        applied_files: Vec::new(),
         checks: Vec::new(),
         usage: UsageSummary::default(),
         verified_artifact: None,
@@ -565,6 +596,7 @@ pub fn execute_delegation<G: ModelGateway>(
         content: build_initial_user_message(&ws),
         tool_call_id: None,
         tool_calls: Vec::new(),
+        reasoning_items: Vec::new(),
     }];
     let mut usage = UsageSummary::default();
     let mut final_summary = String::new();
@@ -616,6 +648,7 @@ pub fn execute_delegation<G: ModelGateway>(
             content: turn_resp.content.clone(),
             tool_call_id: None,
             tool_calls: turn_resp.tool_calls.clone(),
+            reasoning_items: turn_resp.reasoning_items.clone(),
         });
 
         if turn_resp.tool_calls.is_empty() {
@@ -632,6 +665,7 @@ pub fn execute_delegation<G: ModelGateway>(
                 content: outcome.output,
                 tool_call_id: Some(tc.id.clone()),
                 tool_calls: Vec::new(),
+                reasoning_items: Vec::new(),
             });
             if let Some(vc) = outcome.verified_checks {
                 fused_checks = Some(vc);
@@ -666,17 +700,22 @@ pub fn execute_delegation<G: ModelGateway>(
     } else {
         "FAILED"
     };
-    let (unified_diff, apply_token) = if state == "SUCCEEDED" {
-        let diff = build_unified_diff(&ws, &changed_files, 8192);
-        let tok = compute_apply_token(
-            &ws.contract.project,
-            &ws.contract.request_id,
-            &ws.candidate_dir,
-            &changed_files,
-        );
-        (Some(diff), Some(tok))
+    let (unified_diff, apply_token, applied_files) = if state == "SUCCEEDED" {
+        let diff = build_unified_diff(&ws, &changed_files, 4096);
+        if ws.contract.auto_apply {
+            let applied = apply_candidate(&ws)?;
+            (Some(diff), None, applied)
+        } else {
+            let tok = compute_apply_token(
+                &ws.contract.project,
+                &ws.contract.request_id,
+                &ws.candidate_dir,
+                &changed_files,
+            );
+            (Some(diff), Some(tok), Vec::new())
+        }
     } else {
-        (None, None)
+        (None, None, Vec::new())
     };
     let final_err_code = worker_err_code.or_else(|| {
         if !passed {
@@ -700,6 +739,7 @@ pub fn execute_delegation<G: ModelGateway>(
         state: state.into(),
         candidate_dir: ws.candidate_dir.display().to_string(),
         changed_files,
+        applied_files,
         checks,
         usage,
         verified_artifact,
@@ -732,8 +772,9 @@ pub fn execute_delegation_batch<G: ModelGateway + Sync>(
             "batch must contain 1..=8 tasks".into(),
         ));
     }
+    let resolved: Vec<Contract> = contracts.iter().map(resolve_contract).collect();
     let mut claimed = std::collections::HashSet::new();
-    for c in contracts {
+    for c in &resolved {
         for p in c.write_paths.iter().chain(c.create_paths.iter()) {
             let key = format!("{}::{}", c.project, crate::contract::security_name_fold(p));
             if !claimed.insert(key) {
@@ -744,7 +785,7 @@ pub fn execute_delegation_batch<G: ModelGateway + Sync>(
         }
     }
     std::thread::scope(|s| {
-        let handles: Vec<_> = contracts
+        let handles: Vec<_> = resolved
             .iter()
             .map(|c| s.spawn(move || execute_delegation(c, provider, runs_root, db_path, gateway)))
             .collect();

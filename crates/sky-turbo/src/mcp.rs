@@ -1,8 +1,9 @@
+use crate::compress::distill_check_output;
 use crate::provider::ModelGateway;
 use crate::store::{cancel_run, load_receipt};
 use crate::types::{
     Contract, DEFAULT_CHECK_TIMEOUT_MS, DEFAULT_MAX_CONTEXT_BYTES, DEFAULT_MAX_OUTPUT_TOKENS,
-    DEFAULT_MAX_TURNS, ProviderConfig, SKY_TURBO_VERSION,
+    DEFAULT_MAX_TURNS, ProviderConfig, Receipt, SKY_TURBO_VERSION,
 };
 use crate::worker::{execute_delegation, execute_delegation_batch, now_ns};
 use crate::workspace::apply_verified_receipt;
@@ -22,6 +23,62 @@ fn mcp_tool_text(text: String, is_error: bool) -> Value {
         "content": [{"type": "text", "text": text}],
         "isError": is_error
     })
+}
+
+fn format_mcp_receipt(rec: &Receipt) -> Value {
+    let compact_checks: Vec<Value> = rec
+        .checks
+        .iter()
+        .map(|c| {
+            if c.passed {
+                json!({"id": c.id, "passed": true, "ms": c.elapsed_ms})
+            } else {
+                json!({
+                    "id": c.id,
+                    "passed": false,
+                    "exit": c.exit_code,
+                    "error": distill_check_output(&c.stdout, &c.stderr)
+                })
+            }
+        })
+        .collect();
+    let mut obj = serde_json::Map::new();
+    obj.insert("request_id".into(), json!(rec.request_id));
+    obj.insert("state".into(), json!(rec.state));
+    obj.insert("changed_files".into(), json!(rec.changed_files));
+    if !rec.applied_files.is_empty() {
+        obj.insert("applied_files".into(), json!(rec.applied_files));
+    }
+    obj.insert("checks".into(), Value::Array(compact_checks));
+    obj.insert(
+        "usage".into(),
+        json!({
+            "turns": rec.usage.turns,
+            "in": rec.usage.input_tokens,
+            "cached": rec.usage.cached_input_tokens,
+            "out": rec.usage.output_tokens,
+            "cache_hit": rec.usage.cache_hit
+        }),
+    );
+    if let Some(diff) = &rec.unified_diff {
+        obj.insert("unified_diff".into(), json!(diff));
+    }
+    if let Some(tok) = &rec.apply_token {
+        obj.insert("apply_token".into(), json!(tok));
+    }
+    if let Some(art) = &rec.verified_artifact {
+        obj.insert("verified_artifact".into(), json!(art));
+    }
+    if !rec.summary.is_empty() {
+        obj.insert("summary".into(), json!(rec.summary));
+    }
+    if let Some(code) = &rec.error_code {
+        obj.insert("error_code".into(), json!(code));
+    }
+    if let Some(msg) = &rec.error_message {
+        obj.insert("error_message".into(), json!(msg));
+    }
+    Value::Object(obj)
 }
 
 fn str_array(args: &Value, key: &str) -> Vec<String> {
@@ -109,6 +166,10 @@ fn parse_delegate_contract(args: &Value) -> Contract {
             .get("auto_checks")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        auto_apply: args
+            .get("auto_apply")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     }
 }
 
@@ -117,7 +178,7 @@ fn tools_list() -> Value {
         "tools": [
             {
                 "name": "sky_delegate",
-                "description": "Delegate a bounded task to a scoped Sky-Turbo worker and return a verified candidate receipt.",
+                "description": "Delegate bounded edit/compute task to Sky-Turbo worker; returns verified diff + apply_token (or auto-applies).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -130,17 +191,18 @@ fn tools_list() -> Value {
                         "create": {"type": "array", "items": {"type": "string"}},
                         "checks": {"type": "array", "items": {"type": "string"}},
                         "return_file": {"type": "string"},
-                        "scope_dir": {"type": "string", "description": "Zero-search scope directory (e.g. '.' or 'src') to auto-resolve write/read/test files locally with 0 parent search turns"},
-                        "query": {"type": "string", "description": "Optional symbol or keyword for zero-search scope resolution"},
-                        "auto_checks": {"type": "boolean", "description": "Auto-detect project test command (unittest/pytest/cargo/go/npm)"},
-                        "auto_context": {"type": "boolean", "description": "Auto-include 1-hop imported files as read context"}
+                        "scope_dir": {"type": "string"},
+                        "query": {"type": "string"},
+                        "auto_checks": {"type": "boolean"},
+                        "auto_context": {"type": "boolean"},
+                        "auto_apply": {"type": "boolean"}
                     },
                     "required": ["project", "request_id", "task"]
                 }
             },
             {
                 "name": "sky_delegate_batch",
-                "description": "Execute 1..=8 non-overlapping bounded tasks in parallel and return all verified receipts + inline unified diffs in one turn.",
+                "description": "Run 1..=8 non-overlapping tasks in parallel.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -151,7 +213,7 @@ fn tools_list() -> Value {
             },
             {
                 "name": "sky_apply",
-                "description": "Apply a verified SUCCEEDED candidate back to the source project using its apply_token (0 extra read turns after reviewing inline unified_diff).",
+                "description": "Apply verified candidate via apply_token.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -164,7 +226,7 @@ fn tools_list() -> Value {
             },
             {
                 "name": "sky_result",
-                "description": "Retrieve the persisted receipt for a delegated request after disconnect.",
+                "description": "Get receipt for request_id.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -176,7 +238,7 @@ fn tools_list() -> Value {
             },
             {
                 "name": "sky_status",
-                "description": "Check current run state and token usage for a delegated request.",
+                "description": "Check run state and usage.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -188,7 +250,7 @@ fn tools_list() -> Value {
             },
             {
                 "name": "sky_cancel",
-                "description": "Request cancellation of a running delegated task.",
+                "description": "Cancel running task.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -200,7 +262,7 @@ fn tools_list() -> Value {
             },
             {
                 "name": "sky_policy",
-                "description": "Report active Sky-Turbo runtime policy and capabilities.",
+                "description": "Report runtime policy.",
                 "inputSchema": {"type": "object", "properties": {}}
             }
         ]
@@ -257,7 +319,7 @@ pub fn handle_mcp_line<G: ModelGateway + Sync>(
                     let reply = match execute_delegation(&contract, provider, runs_root, db_path, gateway) {
                         Ok(rec) => {
                             let is_err = rec.state != "SUCCEEDED";
-                            mcp_tool_text(serde_json::to_string(&rec).unwrap_or_default(), is_err)
+                            mcp_tool_text(format_mcp_receipt(&rec).to_string(), is_err)
                         }
                         Err(e) => mcp_tool_text(
                             json!({"error": e.code(), "message": e.to_string()}).to_string(),
@@ -277,7 +339,8 @@ pub fn handle_mcp_line<G: ModelGateway + Sync>(
                     ) {
                         Ok(recs) => {
                             let any_err = recs.iter().any(|r| r.state != "SUCCEEDED");
-                            mcp_tool_text(serde_json::to_string(&recs).unwrap_or_default(), any_err)
+                            let compact: Vec<Value> = recs.iter().map(format_mcp_receipt).collect();
+                            mcp_tool_text(Value::Array(compact).to_string(), any_err)
                         }
                         Err(e) => mcp_tool_text(
                             json!({"error": e.code(), "message": e.to_string()}).to_string(),

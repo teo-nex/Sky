@@ -32,6 +32,8 @@ pub struct ChatMessage {
     pub tool_call_id: Option<String>,
     #[serde(default)]
     pub tool_calls: Vec<ToolCall>,
+    #[serde(default)]
+    pub reasoning_items: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +49,8 @@ pub struct ModelTurnResponse {
     pub tool_calls: Vec<ToolCall>,
     pub finish_reason: String,
     pub usage: TokenUsage,
+    #[serde(default)]
+    pub reasoning_items: Vec<Value>,
 }
 
 pub trait ModelGateway {
@@ -207,120 +211,152 @@ impl ModelGateway for MeteredGateway {
 }
 
 fn openai_tools(turbo_mode: bool) -> Value {
-    let mut tools = Vec::new();
     if turbo_mode {
-        tools.push(json!({
-            "type": "function",
-            "function": {
-                "name": "batch_edit_verify",
-                "description": "Apply 1..N edits/writes atomically and immediately run all checks in parallel. Auto-finishes if all checks pass.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "edits": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "path": {"type": "string"},
-                                    "target": {"type": "string"},
-                                    "replacement": {"type": "string"},
-                                    "content": {"type": "string"}
-                                },
-                                "required": ["path"]
-                            }
+        // Minimal 4-tool set in turbo_mode: saves ~250 schema tokens/turn and structurally
+        // prevents multi-turn edit -> run_checks -> finish chains.
+        return json!([
+            {
+                "type": "function",
+                "function": {
+                    "name": "batch_edit_verify",
+                    "description": "Apply 1..N edits/writes and run checks. Auto-finishes on pass.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "edits": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "path": {"type": "string"},
+                                        "target": {"type": "string"},
+                                        "replacement": {"type": "string"},
+                                        "content": {"type": "string"}
+                                    },
+                                    "required": ["path"]
+                                }
+                            },
+                            "summary": {"type": "string"}
                         },
-                        "summary": {"type": "string"}
-                    },
-                    "required": ["edits"]
+                        "required": ["edits"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "compute_and_verify",
+                    "description": "Run Python 3 script, write stdout to path, run checks. Auto-finishes on pass.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "code": {"type": "string"},
+                            "path": {"type": "string"},
+                            "summary": {"type": "string"}
+                        },
+                        "required": ["code"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "code_read",
+                    "description": "Read scoped file lines [start..end].",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "start": {"type": "integer"},
+                            "end": {"type": "integer"}
+                        },
+                        "required": ["path"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "finish",
+                    "description": "Finish with summary.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"summary": {"type": "string"}},
+                        "required": ["summary"]
+                    }
                 }
             }
-        }));
-        tools.push(json!({
+        ]);
+    }
+    json!([
+        {
             "type": "function",
             "function": {
-                "name": "compute_and_verify",
-                "description": "Run a Python 3 script to compute exact answers (DP, math, JSON/data aggregation), write stdout directly to target path, and immediately run all checks. Auto-finishes if checks pass.",
+                "name": "code_read",
+                "description": "Read a scoped file line range or hex page",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "code": {"type": "string", "description": "Python 3 script whose stdout is the exact file content"},
-                        "path": {"type": "string", "description": "Declared write/create file path to write stdout into (optional: omit to only inspect stdout)"},
-                        "summary": {"type": "string"}
+                        "path": {"type": "string"},
+                        "start": {"type": "integer"},
+                        "end": {"type": "integer"}
                     },
-                    "required": ["code"]
+                    "required": ["path"]
                 }
             }
-        }));
-    }
-    tools.push(json!({
-        "type": "function",
-        "function": {
-            "name": "code_read",
-            "description": "Read a scoped file line range or hex page",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string"},
-                    "start": {"type": "integer"},
-                    "end": {"type": "integer"}
-                },
-                "required": ["path"]
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "code_write",
+                "description": "Write full content to a declared write/create file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"}
+                    },
+                    "required": ["path", "content"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "code_edit",
+                "description": "Replace exact target substring in a declared write file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "target": {"type": "string"},
+                        "replacement": {"type": "string"}
+                    },
+                    "required": ["path", "target", "replacement"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_checks",
+                "description": "Run contract verification checks",
+                "parameters": {"type": "object", "properties": {}}
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "finish",
+                "description": "Complete the task with a brief summary",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"summary": {"type": "string"}},
+                    "required": ["summary"]
+                }
             }
         }
-    }));
-    tools.push(json!({
-        "type": "function",
-        "function": {
-            "name": "code_write",
-            "description": "Write full content to a declared write/create file",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string"},
-                    "content": {"type": "string"}
-                },
-                "required": ["path", "content"]
-            }
-        }
-    }));
-    tools.push(json!({
-        "type": "function",
-        "function": {
-            "name": "code_edit",
-            "description": "Replace exact target substring in a declared write file",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string"},
-                    "target": {"type": "string"},
-                    "replacement": {"type": "string"}
-                },
-                "required": ["path", "target", "replacement"]
-            }
-        }
-    }));
-    tools.push(json!({
-        "type": "function",
-        "function": {
-            "name": "run_checks",
-            "description": "Run contract verification checks",
-            "parameters": {"type": "object", "properties": {}}
-        }
-    }));
-    tools.push(json!({
-        "type": "function",
-        "function": {
-            "name": "finish",
-            "description": "Complete the task with a brief summary",
-            "parameters": {
-                "type": "object",
-                "properties": {"summary": {"type": "string"}},
-                "required": ["summary"]
-            }
-        }
-    }));
-    Value::Array(tools)
+    ])
 }
 
 pub fn encode_openai_request(
@@ -481,6 +517,7 @@ pub fn parse_openai_response(raw: &str) -> SkyResult<ModelTurnResponse> {
             tool_calls,
             finish_reason,
             usage,
+            reasoning_items: Vec::new(),
         });
     }
 
@@ -539,6 +576,7 @@ pub fn parse_openai_response(raw: &str) -> SkyResult<ModelTurnResponse> {
         tool_calls,
         finish_reason,
         usage,
+        reasoning_items: Vec::new(),
     })
 }
 
@@ -639,6 +677,7 @@ pub fn parse_anthropic_response(raw: &str) -> SkyResult<ModelTurnResponse> {
         tool_calls,
         finish_reason,
         usage,
+        reasoning_items: Vec::new(),
     })
 }
 

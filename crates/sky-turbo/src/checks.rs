@@ -44,6 +44,7 @@ fn run_process_with_timeout(
     };
 
     let mut timed_out = false;
+    let mut poll_ms = 1u64;
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st,
@@ -57,7 +58,8 @@ fn run_process_with_timeout(
                         .wait()
                         .map_err(|e| SkyError::Io(format!("wait after kill: {e}")))?;
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(poll_ms));
+                poll_ms = (poll_ms * 2).min(5);
             }
             Err(e) => return Err(SkyError::Io(format!("try_wait: {e}"))),
         }
@@ -94,7 +96,7 @@ pub fn run_check(
         c.arg("-c").arg(command);
         c
     };
-    cmd.current_dir(cwd);
+    cmd.current_dir(cwd).env("PYTHONDONTWRITEBYTECODE", "1");
 
     let (exit_code, timed_out, elapsed_ms, stdout, stderr) =
         run_process_with_timeout(cmd, timeout_ms)?;
@@ -132,7 +134,7 @@ pub fn run_compute_python(
         c.arg("-B").arg("-c").arg(code);
         c
     };
-    cmd.current_dir(cwd);
+    cmd.current_dir(cwd).env("PYTHONDONTWRITEBYTECODE", "1");
     let (exit_code, timed_out, elapsed_ms, stdout, stderr) =
         run_process_with_timeout(cmd, timeout_ms)?;
     Ok((!timed_out && exit_code == 0, stdout, stderr, elapsed_ms))

@@ -110,6 +110,8 @@ pub struct Contract {
     pub query: Option<String>,
     #[serde(default)]
     pub auto_checks: bool,
+    #[serde(default)]
+    pub auto_apply: bool,
 }
 
 fn default_max_turns() -> usize {
@@ -151,6 +153,7 @@ impl Default for Contract {
             scope_dir: None,
             query: None,
             auto_checks: false,
+            auto_apply: false,
         }
     }
 }
@@ -232,15 +235,20 @@ pub struct Receipt {
     pub state: String,
     pub candidate_dir: String,
     pub changed_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_files: Vec<String>,
     pub checks: Vec<CheckResult>,
     pub usage: UsageSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_artifact: Option<VerifiedArtifact>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unified_diff: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply_token: Option<String>,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
     pub created_at_ns: u64,
     pub updated_at_ns: u64,

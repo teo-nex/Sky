@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn shared_http_agent() -> &'static ureq::Agent {
@@ -19,7 +19,7 @@ fn shared_http_agent() -> &'static ureq::Agent {
 }
 
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
-const CHATGPT_TOKEN_URL: &str = "https://chatgpt.com/api/accounts/oauth/token";
+const CHATGPT_TOKEN_URL: &str = "https://auth.openai.com/api/accounts/oauth/token";
 const TOOL_NAMESPACE: &str = "sky";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,8 +45,19 @@ pub fn session_file_path(base_dir: &Path) -> PathBuf {
 }
 
 /// Loads a ChatGPT OAuth access token from `<base_dir>/auth/chatgpt.json`,
-/// automatically refreshing via `refresh_token` if within 90s of expiry.
+/// cached in memory until within 90s of expiry and auto-refreshed via `refresh_token`.
 pub fn load_chatgpt_access_token(base_dir: &Path) -> SkyResult<String> {
+    static CACHE: OnceLock<Mutex<Option<(PathBuf, String, i64)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let now = now_epoch_secs();
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_dir, tok, exp)) = guard.as_ref()
+        && cached_dir == base_dir
+        && *exp > now + 90
+    {
+        return Ok(tok.clone());
+    }
+
     let path = session_file_path(base_dir);
     let raw = fs::read_to_string(&path).map_err(|e| {
         SkyError::Provider(format!(
@@ -57,7 +68,14 @@ pub fn load_chatgpt_access_token(base_dir: &Path) -> SkyResult<String> {
     let mut sess: ChatGptSessionFile = serde_json::from_str(&raw)
         .map_err(|e| SkyError::Provider(format!("corrupt chatgpt.json: {e}")))?;
 
-    if sess.expires_at > now_epoch_secs() + 90 {
+    if sess.expires_at > now + 90 {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((
+                base_dir.to_path_buf(),
+                sess.access_token.clone(),
+                sess.expires_at,
+            ));
+        }
         return Ok(sess.access_token);
     }
 
@@ -76,6 +94,7 @@ pub fn load_chatgpt_access_token(base_dir: &Path) -> SkyResult<String> {
             ("grant_type", "refresh_token"),
             ("client_id", &client_id),
             ("refresh_token", &sess.refresh_token),
+            ("resource", OPENAI_API_BASE),
         ])
         .map_err(|e| SkyError::Provider(format!("ChatGPT token refresh failed: {e}")))?;
     let body: Value = serde_json::from_str(
@@ -103,6 +122,13 @@ pub fn load_chatgpt_access_token(base_dir: &Path) -> SkyResult<String> {
     sess.expires_at = now_epoch_secs() + expires_in;
     if let Ok(updated) = serde_json::to_string_pretty(&sess) {
         let _ = fs::write(&path, updated);
+    }
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((
+            base_dir.to_path_buf(),
+            sess.access_token.clone(),
+            sess.expires_at,
+        ));
     }
     Ok(sess.access_token)
 }
@@ -139,6 +165,9 @@ pub fn call_chatgpt_responses(
                 "output": m.content
             }));
             continue;
+        }
+        for r_item in &m.reasoning_items {
+            inputs.push(r_item.clone());
         }
         if !m.content.is_empty() {
             let role = if m.role == "system" {
@@ -263,9 +292,13 @@ pub fn parse_responses_sse<R: BufRead>(reader: R) -> SkyResult<ModelTurnResponse
 
     let mut content = String::new();
     let mut tool_calls = Vec::new();
+    let mut reasoning_items = Vec::new();
     if let Some(output) = resp.get("output").and_then(Value::as_array) {
         for item in output {
             match item.get("type").and_then(Value::as_str) {
+                Some("reasoning") => {
+                    reasoning_items.push(item.clone());
+                }
                 Some("message") => {
                     if let Some(parts) = item.get("content").and_then(Value::as_array) {
                         for part in parts {
@@ -332,5 +365,6 @@ pub fn parse_responses_sse<R: BufRead>(reader: R) -> SkyResult<ModelTurnResponse
         tool_calls,
         finish_reason,
         usage,
+        reasoning_items,
     })
 }

@@ -54,6 +54,9 @@ fn load_provider_for_base(base_dir: &Path) -> ProviderConfig {
         if let Some(u) = v.get("base_url").and_then(|x| x.as_str()) {
             cfg.base_url = u.to_string();
         }
+        if let Some(k) = v.get("api_key").and_then(|x| x.as_str()) {
+            cfg.api_key = k.to_string();
+        }
         if let Some(r) = v.get("reasoning_effort").and_then(|x| x.as_str()) {
             cfg.reasoning_effort = r.to_string();
         }
@@ -145,12 +148,18 @@ fn run_doctor(base_dir: &Path, db_path: &Path, provider: &ProviderConfig) -> Exi
 
 fn run_setup(args: &[String], base_dir: &Path) -> ExitCode {
     let mut from_dir = String::new();
+    let mut provider = "chatgpt".to_string();
+    let mut base_url = String::new();
+    let mut api_key = String::new();
     let mut model = "gpt-6-luna".to_string();
     let mut reasoning_effort = "high".to_string();
     let mut i = 1;
     while i + 1 < args.len() {
         match args[i].as_str() {
             "--chatgpt-from" => from_dir = args[i + 1].clone(),
+            "--provider" => provider = args[i + 1].clone(),
+            "--base-url" => base_url = args[i + 1].clone(),
+            "--api-key" => api_key = args[i + 1].clone(),
             "--model" => model = args[i + 1].clone(),
             "--reasoning-effort" => reasoning_effort = args[i + 1].clone(),
             _ => {}
@@ -172,12 +181,18 @@ fn run_setup(args: &[String], base_dir: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let cfg = json!({
-        "provider": "chatgpt",
+    let mut cfg = json!({
+        "provider": provider,
         "model": model,
         "reasoning_effort": reasoning_effort,
         "max_output_tokens": 12000
     });
+    if !base_url.is_empty() {
+        cfg["base_url"] = json!(base_url);
+    }
+    if !api_key.is_empty() {
+        cfg["api_key"] = json!(api_key);
+    }
     if let Err(e) = std::fs::write(
         base_dir.join("config.json"),
         serde_json::to_string_pretty(&cfg).unwrap(),
@@ -187,7 +202,7 @@ fn run_setup(args: &[String], base_dir: &Path) -> ExitCode {
     }
     println!(
         "{}",
-        json!({"ok": true, "base": base_dir.display().to_string(), "provider": "chatgpt", "model": model, "reasoning_effort": reasoning_effort})
+        json!({"ok": true, "base": base_dir.display().to_string(), "provider": provider, "model": model, "reasoning_effort": reasoning_effort})
     );
     ExitCode::SUCCESS
 }
@@ -621,14 +636,14 @@ mod tests {
         )
         .unwrap();
         let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
-        let rec: crate::types::Receipt =
+        let rec: serde_json::Value =
             serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(rec.state, "SUCCEEDED");
-        let diff = rec.unified_diff.as_deref().unwrap();
+        assert_eq!(rec["state"].as_str().unwrap(), "SUCCEEDED");
+        let diff = rec["unified_diff"].as_str().unwrap();
         assert!(diff.contains("--- a/billing.py"));
         assert!(diff.contains("-    return price * qty + 1"));
         assert!(diff.contains("+    return price * qty"));
-        let token = rec.apply_token.as_deref().unwrap();
+        let token = rec["apply_token"].as_str().unwrap();
 
         // Source untouched before sky_apply
         assert!(
@@ -666,6 +681,70 @@ mod tests {
                 .contains("+ 1")
         );
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn focused_hunk_prefill_and_auto_apply_work_on_large_package() {
+        let base = std::env::temp_dir().join(format!("sky-turbo-focus-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let proj = base.join("project");
+        let runs = base.join("runs");
+        let db = base.join("sky.db");
+        fs::create_dir_all(proj.join("pkg")).unwrap();
+        fs::write(proj.join("pkg/__init__.py"), "from .mod_a import helper\n").unwrap();
+        fs::write(proj.join("pkg/mod_a.py"), "def helper(): return 7\n").unwrap();
+        // > 9 KiB file so focused hunk extractor activates
+        let mut big = String::new();
+        for i in 0..300 {
+            big.push_str(&format!("def pad_{i}():\n    return {i}\n\n"));
+        }
+        big.push_str(
+            "def target_fn(x):\n    from pkg import helper\n    return x + helper() + 1\n",
+        );
+        fs::write(proj.join("pkg/big.py"), &big).unwrap();
+
+        let focused = crate::compress::compress_focused_write_file(
+            "pkg/big.py",
+            &big,
+            Some("target_fn"),
+            "fix target_fn",
+        );
+        assert!(focused.contains("def target_fn(x):"));
+        assert!(focused.contains("return x + helper() + 1"));
+        assert!(focused.len() < big.len());
+
+        let gw = ScriptedGateway::new(vec![ModelTurnResponse {
+            content: "Fixing target_fn".into(),
+            tool_calls: vec![ToolCall {
+                id: "f1".into(),
+                name: "batch_edit_verify".into(),
+                arguments_json: r#"{"edits":[{"path":"pkg/big.py","target":"return x + helper() + 1","replacement":"return x + helper()"}],"summary":"fixed"}"#.into(),
+            }],
+            finish_reason: "tool_calls".into(),
+            ..ModelTurnResponse::default()
+        }]);
+        let c = Contract {
+            project: proj.display().to_string(),
+            request_id: "focus-auto-1".into(),
+            task: "Fix target_fn".into(),
+            scope_dir: Some("pkg".into()),
+            query: Some("target_fn".into()),
+            checks: vec![
+                r#"python3 -B -c "from pkg.big import target_fn; assert target_fn(5) == 12""#
+                    .into(),
+            ],
+            auto_apply: true,
+            ..Contract::default()
+        };
+        let rec = execute_delegation(&c, &ProviderConfig::default(), &runs, &db, &gw).unwrap();
+        assert_eq!(rec.state, "SUCCEEDED");
+        assert_eq!(rec.applied_files, vec!["pkg/big.py".to_string()]);
+        assert!(
+            fs::read_to_string(proj.join("pkg/big.py"))
+                .unwrap()
+                .contains("return x + helper()\n")
+        );
         let _ = fs::remove_dir_all(&base);
     }
 }

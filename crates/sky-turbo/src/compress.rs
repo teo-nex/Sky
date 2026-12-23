@@ -1,5 +1,7 @@
 pub const SKELETON_THRESHOLD_BYTES: usize = 1500;
+pub const SKELETON_MAX_BYTES: usize = 1200;
 pub const PREFILL_WRITE_MAX_BYTES: usize = 8192;
+pub const FOCUSED_HUNK_MAX_BYTES: usize = 4096;
 pub const PREFILL_SMALL_TASK_MAX_BYTES: usize = 16_384;
 pub const DISTILL_MAX_BYTES: usize = 1200;
 
@@ -93,21 +95,32 @@ pub fn compress_to_skeleton(rel: &str, text: &str) -> String {
 
     let mut skipped = 0usize;
     let mut kept = 0usize;
+    let mut truncated_at: Option<usize> = None;
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
         let indent_ok = !line.starts_with("        ");
         if indent_ok && is_signature_line(trimmed) {
+            let entry = format!("{}| {}\n", i + 1, line);
+            if out.len() + entry.len() > SKELETON_MAX_BYTES {
+                truncated_at = Some(i);
+                break;
+            }
             if skipped > 0 {
                 out.push_str(&format!("  ... ({skipped} lines omitted)\n"));
                 skipped = 0;
             }
-            out.push_str(&format!("{}| {}\n", i + 1, line));
+            out.push_str(&entry);
             kept += 1;
         } else {
             skipped += 1;
         }
     }
-    if skipped > 0 {
+    if let Some(pos) = truncated_at {
+        out.push_str(&format!(
+            "  ... ({} lines omitted; skeleton capped at {SKELETON_MAX_BYTES}B)\n",
+            total.saturating_sub(pos)
+        ));
+    } else if skipped > 0 {
         out.push_str(&format!("  ... ({skipped} lines omitted)\n"));
     }
     if kept == 0 {
@@ -124,6 +137,167 @@ pub fn compress_to_skeleton(rel: &str, text: &str) -> String {
                 out.push_str(&format!("{}| {}\n", i + 1, line));
             }
         }
+    }
+    out
+}
+
+fn extract_focus_tokens(query: Option<&str>, task: &str) -> (Vec<String>, Vec<String>) {
+    let mut primary = Vec::new();
+    if let Some(q) = query {
+        let ql = q.trim().to_ascii_lowercase();
+        if ql.len() >= 3 {
+            primary.push(ql);
+        }
+        for tok in q.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            let tl = tok.to_ascii_lowercase();
+            if tl.len() >= 3 && !primary.contains(&tl) {
+                primary.push(tl);
+            }
+        }
+    }
+    let mut secondary = Vec::new();
+    for tok in task.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        if tok.len() < 4 {
+            continue;
+        }
+        let lower = tok.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "that"
+                | "this"
+                | "with"
+                | "from"
+                | "when"
+                | "should"
+                | "return"
+                | "make"
+                | "pass"
+                | "into"
+                | "only"
+                | "file"
+                | "code"
+                | "test"
+                | "tests"
+                | "function"
+                | "check"
+                | "checks"
+                | "passes"
+                | "handling"
+                | "stopped"
+        ) {
+            continue;
+        }
+        // Strongly favor identifiers (snake_case or camelCase)
+        let is_ident = tok.contains('_')
+            || (tok.chars().any(|c| c.is_lowercase()) && tok.chars().any(|c| c.is_uppercase()));
+        if is_ident || tok.len() >= 6 {
+            if !primary.contains(&lower) && !secondary.contains(&lower) {
+                secondary.push(lower);
+            }
+        }
+    }
+    (primary, secondary)
+}
+
+/// For large writable files (> `PREFILL_WRITE_MAX_BYTES`), extracts line-numbered focused hunks
+/// around `query` / task identifier matches (capped to `PREFILL_WRITE_MAX_BYTES`), enabling
+/// 1-turn edits even on 50-100 KiB files. Falls back to structural skeleton if nothing matches.
+pub fn compress_focused_write_file(
+    rel: &str,
+    text: &str,
+    query: Option<&str>,
+    task: &str,
+) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let total = lines.len();
+    if text.len() <= PREFILL_WRITE_MAX_BYTES {
+        let mut out = String::with_capacity(text.len() + total * 6);
+        for (i, line) in lines.iter().enumerate() {
+            out.push_str(&format!("{}| {}\n", i + 1, line));
+        }
+        return out;
+    }
+
+    let (primary, secondary) = extract_focus_tokens(query, task);
+    let mut hit_lines: Vec<usize> = Vec::new();
+
+    if !primary.is_empty() {
+        for (i, line) in lines.iter().enumerate() {
+            let lower = line.to_ascii_lowercase();
+            if primary.iter().any(|p| lower.contains(p)) {
+                hit_lines.push(i);
+            }
+        }
+    }
+    if hit_lines.is_empty() && !secondary.is_empty() {
+        for (i, line) in lines.iter().enumerate() {
+            let lower = line.to_ascii_lowercase();
+            if secondary.iter().any(|s| lower.contains(s)) {
+                hit_lines.push(i);
+            }
+        }
+    }
+
+    if hit_lines.is_empty() {
+        return compress_to_skeleton(rel, text);
+    }
+
+    // Prioritize definition lines first (top 2 defs or top 3 general hits), merging compact windows.
+    let def_hits: Vec<usize> = hit_lines
+        .iter()
+        .copied()
+        .filter(|&i| is_signature_line(lines[i].trim()))
+        .collect();
+    let chosen: Vec<usize> = if !def_hits.is_empty() {
+        def_hits.into_iter().take(2).collect()
+    } else {
+        hit_lines.into_iter().take(3).collect()
+    };
+
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for h in chosen {
+        let s = h.saturating_sub(5);
+        let e = (h + 55).min(total);
+        ranges.push((s, e));
+    }
+    ranges.sort_by_key(|r| r.0);
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (s, e) in ranges {
+        if let Some(last) = merged.last_mut()
+            && s <= last.1 + 5
+        {
+            last.1 = last.1.max(e);
+        } else {
+            merged.push((s, e));
+        }
+    }
+
+    let mut out = String::with_capacity(FOCUSED_HUNK_MAX_BYTES.min(text.len()) + 256);
+    out.push_str(&format!(
+        "[focused hunks of {rel} ({total} lines, {} bytes) — call code_read(path, start, end) for omitted lines]\n",
+        text.len()
+    ));
+
+    let mut cursor = 0usize;
+    for (s, e) in merged {
+        if s > cursor {
+            out.push_str(&format!("  ... ({} lines omitted)\n", s - cursor));
+        }
+        for i in s..e {
+            let entry = format!("{}| {}\n", i + 1, lines[i]);
+            if out.len() + entry.len() > FOCUSED_HUNK_MAX_BYTES {
+                out.push_str(&format!(
+                    "  ... ({} lines remaining)\n",
+                    total.saturating_sub(i)
+                ));
+                return out;
+            }
+            out.push_str(&entry);
+            cursor = i + 1;
+        }
+    }
+    if cursor < total {
+        out.push_str(&format!("  ... ({} lines omitted)\n", total - cursor));
     }
     out
 }

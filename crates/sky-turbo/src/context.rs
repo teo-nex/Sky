@@ -113,6 +113,25 @@ fn extract_keywords(query: Option<&str>, task: &str) -> Vec<String> {
     kws
 }
 
+fn has_symbol_definition(lower_text: &str, sym: &str) -> bool {
+    let patterns = [
+        format!("def {sym}("),
+        format!("def {sym} "),
+        format!("class {sym}("),
+        format!("class {sym}:"),
+        format!("class {sym} "),
+        format!("fn {sym}("),
+        format!("fn {sym}<"),
+        format!("func {sym}("),
+        format!("function {sym}("),
+        format!("struct {sym} "),
+        format!("struct {sym}{{"),
+        format!("trait {sym} "),
+        format!("enum {sym} "),
+    ];
+    patterns.iter().any(|p| lower_text.contains(p))
+}
+
 /// Zero-search local scope resolution: given `scope_dir` + optional `query`/symptom,
 /// ranks local project files in < 5ms (0 LLM tokens) and returns `(write_paths, read_paths, check_inputs)`.
 pub fn resolve_zero_search_scope(
@@ -128,7 +147,7 @@ pub fn resolve_zero_search_scope(
         project_dir.join(scope_dir.trim_matches('/'))
     };
     let mut all_files = Vec::new();
-    walk_project_files(project_dir, &start_dir, &mut all_files, 256);
+    walk_project_files(project_dir, &start_dir, &mut all_files, 4096);
 
     let kws = extract_keywords(query, task);
     let mut scored_src: Vec<(usize, String)> = Vec::new();
@@ -145,6 +164,9 @@ pub fn resolve_zero_search_scope(
             && !q.is_empty()
         {
             let ql = q.to_ascii_lowercase();
+            if has_symbol_definition(&lower_text, &ql) {
+                score += 150;
+            }
             if lower_rel.contains(&ql) {
                 score += 50;
             }
@@ -153,6 +175,9 @@ pub fn resolve_zero_search_scope(
             }
         }
         for kw in &kws {
+            if has_symbol_definition(&lower_text, kw) {
+                score += 60;
+            }
             if lower_rel.contains(kw) {
                 score += 15;
             }
@@ -170,13 +195,23 @@ pub fn resolve_zero_search_scope(
     }
 
     scored_src.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let dominant_single = scored_src.len() >= 2
+        && scored_src[0].0 >= 100
+        && scored_src[0].0 >= scored_src[1].0.saturating_mul(2);
+    let take_writes = if dominant_single {
+        1
+    } else {
+        max_writes.max(1)
+    };
+
     let write_paths: Vec<String> = scored_src
-        .into_iter()
-        .take(max_writes.max(1))
-        .map(|(_, p)| p)
+        .iter()
+        .take(take_writes)
+        .map(|(_, p)| p.clone())
         .collect();
 
-    let read_paths = discover_auto_context(project_dir, &write_paths, &check_inputs, 6);
+    let max_reads = if dominant_single { 2 } else { 4 };
+    let read_paths = discover_auto_context(project_dir, &write_paths, &check_inputs, max_reads);
     check_inputs.truncate(8);
     (write_paths, read_paths, check_inputs)
 }

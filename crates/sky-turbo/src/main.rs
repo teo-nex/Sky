@@ -1,3 +1,4 @@
+mod ast_edit;
 mod bench;
 mod chatgpt;
 mod checks;
@@ -8,6 +9,7 @@ mod mcp;
 mod provider;
 mod store;
 mod types;
+mod warm_py;
 mod worker;
 mod workspace;
 
@@ -745,6 +747,63 @@ mod tests {
                 .unwrap()
                 .contains("return x + helper()\n")
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ast_symbol_and_line_edits_work_for_python_and_rust() {
+        let py = "def keep():\n    return 1\n\ndef buggy(\n    x,\n):\n    return x + 1\n\ndef after():\n    return 2\n";
+        let fixed_py = crate::ast_edit::replace_symbol_block(
+            "mod.py",
+            py,
+            "buggy",
+            "def buggy(x):\n    return x\n",
+        )
+        .unwrap();
+        assert!(fixed_py.contains("def keep():"));
+        assert!(fixed_py.contains("def buggy(x):\n    return x\n"));
+        assert!(fixed_py.contains("def after():"));
+        assert!(!fixed_py.contains("x + 1"));
+
+        let rs = "pub fn a() -> i32 {\n    let s = \"}\"; // fake brace\n    1 + 1\n}\npub fn b() -> i32 { 2 }\n";
+        let fixed_rs =
+            crate::ast_edit::replace_symbol_block("lib.rs", rs, "a", "pub fn a() -> i32 { 42 }")
+                .unwrap();
+        assert!(fixed_rs.contains("pub fn a() -> i32 { 42 }"));
+        assert!(fixed_rs.contains("pub fn b() -> i32 { 2 }"));
+
+        let line_ed = crate::ast_edit::replace_line_range(py, 7, 7, "    return x * 2").unwrap();
+        assert!(line_ed.contains("return x * 2"));
+    }
+
+    #[test]
+    fn warm_python_daemon_executes_and_isolates_modules() {
+        let parsed = crate::warm_py::parse_inline_python_check(
+            r#"PYTHONPATH=src python3 -B -c "import sys; print(1+1)""#,
+        )
+        .unwrap();
+        assert_eq!(parsed.0, "src");
+        assert_eq!(parsed.1, "import sys; print(1+1)");
+        assert!(crate::warm_py::parse_inline_python_check("python3 -c 'print(1)' | cat").is_none());
+
+        let base = std::env::temp_dir().join(format!("sky-turbo-warm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("mymod.py"), "VAL = 1\n").unwrap();
+
+        let (c1, _, o1, _) =
+            crate::warm_py::run_warm_python("import mymod; print(mymod.VAL)", &base, "").unwrap();
+        assert_eq!(c1, 0);
+        assert_eq!(o1.trim(), "1");
+
+        // Update file on disk and verify sys.modules was cleaned (fresh import sees VAL = 2!)
+        fs::write(base.join("mymod.py"), "VAL = 2\n").unwrap();
+        let (c2, ms2, o2, _) =
+            crate::warm_py::run_warm_python("import mymod; print(mymod.VAL)", &base, "").unwrap();
+        assert_eq!(c2, 0);
+        assert_eq!(o2.trim(), "2");
+        assert!(ms2 < 50, "warm python call should be fast, took {ms2}ms");
+
         let _ = fs::remove_dir_all(&base);
     }
 }

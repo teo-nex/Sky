@@ -83,6 +83,24 @@ pub fn run_check(
     timeout_ms: u64,
     enable_sandbox: bool,
 ) -> SkyResult<CheckResult> {
+    // Fast path: pre-warmed persistent Python 3 daemon (~1-3ms vs ~75ms cold interpreter spawn)
+    if !enable_sandbox
+        && let Some((pypath, code)) = crate::warm_py::parse_inline_python_check(command)
+        && let Ok((exit_code, elapsed_ms, stdout, stderr)) =
+            crate::warm_py::run_warm_python(&code, cwd, &pypath)
+    {
+        return Ok(CheckResult {
+            id: id.to_string(),
+            command: command.to_string(),
+            exit_code,
+            passed: exit_code == 0,
+            timed_out: false,
+            elapsed_ms,
+            stdout,
+            stderr,
+        });
+    }
+
     let mut cmd = if enable_sandbox && cfg!(target_os = "macos") {
         let mut c = Command::new("/usr/bin/sandbox-exec");
         c.arg("-p")
@@ -120,6 +138,12 @@ pub fn run_compute_python(
     timeout_ms: u64,
     enable_sandbox: bool,
 ) -> SkyResult<(bool, String, String, u64)> {
+    if !enable_sandbox
+        && let Ok((exit_code, elapsed_ms, stdout, stderr)) =
+            crate::warm_py::run_warm_python(code, cwd, "")
+    {
+        return Ok((exit_code == 0, stdout, stderr, elapsed_ms));
+    }
     let mut cmd = if enable_sandbox && cfg!(target_os = "macos") {
         let mut c = Command::new("/usr/bin/sandbox-exec");
         c.arg("-p")

@@ -376,6 +376,46 @@ pub fn edit_scoped(ws: &Workspace, rel: &str, target: &str, replacement: &str) -
     write_scoped(ws, rel, &updated)
 }
 
+pub fn edit_symbol_scoped(
+    ws: &Workspace,
+    rel: &str,
+    symbol: &str,
+    replacement: &str,
+) -> SkyResult<usize> {
+    validate_rel_path(rel)?;
+    if !(is_write_allowed(&ws.contract, rel) || is_create_allowed(&ws.contract, rel)) {
+        return Err(SkyError::ScopeViolation {
+            path: rel.into(),
+            message: "path is outside write/create scope".into(),
+        });
+    }
+    let full = ws.candidate_dir.join(rel);
+    let existing = fs::read_to_string(&full).map_err(|e| map_io("read_text", &full, e))?;
+    let updated = crate::ast_edit::replace_symbol_block(rel, &existing, symbol, replacement)?;
+    write_scoped(ws, rel, &updated)
+}
+
+pub fn edit_lines_scoped(
+    ws: &Workspace,
+    rel: &str,
+    line_start: usize,
+    line_end: usize,
+    replacement: &str,
+) -> SkyResult<usize> {
+    validate_rel_path(rel)?;
+    if !(is_write_allowed(&ws.contract, rel) || is_create_allowed(&ws.contract, rel)) {
+        return Err(SkyError::ScopeViolation {
+            path: rel.into(),
+            message: "path is outside write/create scope".into(),
+        });
+    }
+    let full = ws.candidate_dir.join(rel);
+    let existing = fs::read_to_string(&full).map_err(|e| map_io("read_text", &full, e))?;
+    let updated =
+        crate::ast_edit::replace_line_range(&existing, line_start, line_end, replacement)?;
+    write_scoped(ws, rel, &updated)
+}
+
 pub fn collect_changed_files(ws: &Workspace) -> SkyResult<Vec<String>> {
     let mut changed = Vec::new();
     for rel in &ws.contract.write_paths {

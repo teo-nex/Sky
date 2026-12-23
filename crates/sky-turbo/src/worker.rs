@@ -15,8 +15,8 @@ use crate::types::{
 };
 use crate::workspace::{
     Workspace, apply_candidate, build_unified_diff, build_verified_artifact, collect_changed_files,
-    compute_apply_token, edit_scoped, fingerprint_scope_files, prepare_workspace, read_scoped,
-    task_cache_key, write_scoped,
+    compute_apply_token, edit_lines_scoped, edit_scoped, edit_symbol_scoped,
+    fingerprint_scope_files, prepare_workspace, read_scoped, task_cache_key, write_scoped,
 };
 use serde_json::Value;
 use std::fs;
@@ -203,6 +203,25 @@ fn execute_batch_edit_verify(ws: &Workspace, args: &Value, db_path: &Path) -> To
         let path = edit.get("path").and_then(Value::as_str).unwrap_or("");
         let res = if let Some(content) = edit.get("content").and_then(Value::as_str) {
             write_scoped(ws, path, content)
+        } else if let Some(symbol) = edit
+            .get("symbol")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            let replacement = edit
+                .get("replacement")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            edit_symbol_scoped(ws, path, symbol, replacement)
+        } else if let (Some(ls), Some(le)) = (
+            edit.get("line_start").and_then(Value::as_u64),
+            edit.get("line_end").and_then(Value::as_u64),
+        ) {
+            let replacement = edit
+                .get("replacement")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            edit_lines_scoped(ws, path, ls as usize, le as usize, replacement)
         } else {
             let target = edit.get("target").and_then(Value::as_str).unwrap_or("");
             let replacement = edit

@@ -229,6 +229,9 @@ fn openai_tools(turbo_mode: bool) -> Value {
                                     "type": "object",
                                     "properties": {
                                         "path": {"type": "string"},
+                                        "symbol": {"type": "string"},
+                                        "line_start": {"type": "integer"},
+                                        "line_end": {"type": "integer"},
                                         "target": {"type": "string"},
                                         "replacement": {"type": "string"},
                                         "content": {"type": "string"}

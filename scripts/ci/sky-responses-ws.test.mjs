@@ -178,7 +178,7 @@ test("changes turn headers on reuse and distinguishes caller and server JSON err
   try {
     const url = await listen(local);
     const send = (headers, text = JSON.stringify(body)) => fetch(url+"/responses", {
-      method:"POST", headers:{authorization:"Bearer fixture",...headers}, body:text,
+      method:"POST", headers:{authorization:"Bearer fixture",...headers}, body:text, signal:AbortSignal.timeout(3000),
     });
     for (const turn of ["first","second",undefined]) {
       const response = await send(turn ? {"x-codex-turn-metadata":turn} : {});
@@ -195,5 +195,10 @@ test("changes turn headers on reuse and distinguishes caller and server JSON err
     assert.equal(server.status, 502);
     assert.equal((await server.json()).error.code, "upstream_invalid_json");
     assert.equal(seen.length, 4);
+    // The upstream socket stays open after cancellation. SSE must still end.
+    frame = JSON.stringify({type:"response.cancelled",response:{status:"cancelled"}});
+    const cancelled = await send({});
+    assert.equal(cancelled.status, 200);
+    assert.equal(await cancelled.text(), "event: response.cancelled\ndata: "+frame+"\n\n");
   } finally { await stop(local); globalThis.WebSocket = original; }
 });

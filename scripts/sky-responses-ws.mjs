@@ -143,7 +143,7 @@ class Upstream {
             if (!res.headersSent) res.writeHead(200,{"content-type":"text/event-stream","cache-control":"no-store"});
             res.write("event: "+event.type+"\ndata: "+compactArguments(text)+"\n\n");
             if (event.type === "response.completed") { this.history.complete(request,event.response);resolve(); }
-            else if (["response.failed","response.incomplete","error"].includes(event.type)) reject(Error("ws_response_failed"));
+            else if (["response.failed","response.incomplete","response.cancelled","error"].includes(event.type)) reject(Error("ws_response_failed"));
           } catch (e) {reject(e);}
         };
         try {this.socket.send(JSON.stringify(request.frame));} catch (e) {reject(e);}

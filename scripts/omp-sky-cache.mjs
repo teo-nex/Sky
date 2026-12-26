@@ -32,7 +32,8 @@ async function completed(response) {
   const reader = response.clone().body?.getReader();
   if (!reader) return false;
   const decoder = new TextDecoder();
-  let bytes = 0, pending = "";
+  let bytes = 0, pending = "", afterCR = false;
+  const data = [];
   const timer = setTimeout(() => { reader.cancel().catch(() => {}); }, 90_000);
   timer.unref?.();
   try {
@@ -43,14 +44,27 @@ async function completed(response) {
       if (bytes > 2_000_000) return false;
       pending += decoder.decode(value, { stream: true });
       let newline;
-      while ((newline = pending.indexOf("\n")) !== -1) {
-        const line = pending.slice(0, newline).trimEnd();
+      while ((newline = pending.search(/[\r\n]/)) !== -1) {
+        const line = pending.slice(0, newline);
+        const cr = pending[newline] === "\r";
         pending = pending.slice(newline + 1);
-        if (!line.startsWith("data:")) continue;
+        // A CRLF split across chunks still ends just one line.
+        const pairedLF = afterCR && !cr && !line;
+        afterCR = cr;
+        if (pairedLF) continue;
+        if (line) {
+          if (line === "data") data.push("");
+          else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+          continue;
+        }
+        // Dispatch only on an empty line. EOF never commits a pending event.
+        if (!data.length) continue;
+        const payload = data.join("\n");
+        data.length = 0;
         let event;
-        try { event = JSON.parse(line.slice(5)); } catch { continue; }
-        if (event.type === "response.completed") return event.response?.status === "completed";
-        if (["response.failed", "response.incomplete", "error"].includes(event.type)) return false;
+        try { event = JSON.parse(payload); } catch { continue; }
+        if (event?.type === "response.completed") return event.response?.status === "completed";
+        if (["response.failed", "response.incomplete", "error"].includes(event?.type)) return false;
       }
     }
   } finally {

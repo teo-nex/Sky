@@ -9,7 +9,7 @@ const user = { role: "user", content: "Review this source." };
 const call = { type: "function_call", name: "sky_policy" };
 const result = { type: "function_call_output", output: "scope" };
 
-function fixture() {
+function fixture(chunks) {
   let sent;
   let completed = true;
   let responseHint = "provider-hint";
@@ -18,7 +18,13 @@ function fixture() {
     const type = completed ? "response.completed" : "response.failed";
     const status = completed ? "completed" : "failed";
     const event = JSON.stringify({ type, response: { status } });
-    return new Response(`data: ${event}\n\n`, {
+    const wire = chunks ? new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+        controller.close();
+      }
+    }) : `data: ${event}\n\n`;
+    return new Response(wire, {
       headers: { "content-type": "text/event-stream", ...(responseHint && { "x-codex-turn-state": responseHint }) }
     });
   }, base, model);
@@ -144,5 +150,24 @@ test("only reuses a tool turn hint with unchanged reasoning settings", async () 
     await f.send([user], before ? { reasoning: { effort: before } } : {});
     const next = await f.send([user, call], after ? { reasoning: { effort: after } } : {});
     assert.equal(next.headers.has("x-codex-turn-state"), reuse);
+  }
+});
+
+test("uses complete SSE events across lines, CRLF boundaries and chunks", async () => {
+  const start = 'data: {"type":"response.completed",';
+  const end = '"response":{"status":"completed"}}';
+  for (const [parts, reuse] of [
+    [[start + "\n", ": comment\n", "data: " + end + "\n\n"], true],
+    [[start + "\r", "\ndata: " + end + "\r", "\n\r", "\n"], true],
+    [[start + "\rdata:" + end + "\r\r"], true],
+    [[start + end + "\n"], false],
+    [[start + end + "\r", "\n"], false],
+    [[start + end + "\ndata: extra\n\n"], false],
+    [['data: {"type":"response.failed"}\n\n', start + end + "\n\n"], false],
+  ]) {
+    const f = fixture(parts);
+    await f.send([user]);
+    const next = await f.send([user, call]);
+    assert.equal(next.headers.has("x-codex-turn-state"), reuse, JSON.stringify(parts));
   }
 });

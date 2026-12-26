@@ -71,6 +71,14 @@ class PrepareTests(unittest.TestCase):
             self.assertIn(("merge-base", SHA, SHA), calls)
             diff.assert_called_once_with(Path(tmp), SHA, SHA, review.DEFAULT_MAX_BYTES)
 
+    def test_checkout_name_preserves_trailing_space(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "project "
+            fake = self.fake_git(str(root) + "\n", [])
+            with patch.object(review, "git", side_effect=fake), patch.object(review, "diff_bytes", return_value=b"patch") as diff:
+                review.prepare(1, SHA, Path(tmp) / "out", root=root)
+            diff.assert_called_once_with(root, SHA, SHA, review.DEFAULT_MAX_BYTES)
+
     def test_mocks_reject_bad_sha_dirty_checkout_and_mergebase(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "out"

@@ -81,7 +81,7 @@ def prepare(pr_number, expected_sha, output, max_bytes=DEFAULT_MAX_BYTES, root=N
     top = git(root, "rev-parse", "--show-toplevel")
     if top.returncode:
         raise ValueError("run this from a trusted Git checkout")
-    root = Path(top.stdout.decode().strip())
+    root = Path(os.fsdecode(top.stdout.removesuffix(b"\n")))
     status = git(root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
     if status.returncode or status.stdout:
         raise ValueError("checkout must be clean, including untracked files")

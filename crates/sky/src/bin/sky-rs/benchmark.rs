@@ -73,15 +73,22 @@ fn usage(log: &Path, successful: bool) -> Result<JsonValue, String> {
             Some("turn.failed") => clean = false,
             Some("turn.completed") => {
                 completed += 1;
-                if let Some(raw) = row.get("usage") {
-                    match sky::usage::Counts::from_provider(raw).evidence() {
-                        "reported" => reported += 1,
-                        "estimated" => estimated += 1,
-                        _ => {}
-                    }
+                let Some(raw) = row.get("usage") else {
+                    continue;
+                };
+                let usage = sky::usage::Counts::from_provider(raw);
+                match usage.evidence() {
+                    "reported" => reported += 1,
+                    "estimated" => estimated += 1,
+                    _ => {}
                 }
-                for (i, k) in TOKENS.iter().enumerate() {
-                    if let Some(n) = nested(&row, &["usage", *k]).and_then(JsonValue::as_u64) {
+                // Follow TOKENS order. Count only validated provider fields, including
+                // the cache subset check, before adding across turns.
+                for (i, token) in [usage.input, usage.output, usage.cached]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if let Some(n) = token {
                         known[i] = known[i].checked_add(n).ok_or("Token count overflow")?;
                         counts[i] += 1;
                     }
@@ -675,5 +682,74 @@ mod audit_grading_tests {
             fs::create_dir(dir.path().join("artifacts")).unwrap();
             assert!(!exact_fixture(dir.path(), b"value", git_project));
         }
+    }
+}
+
+#[cfg(test)]
+mod benchmark_usage_tests {
+    use super::*;
+    #[test]
+    fn benchmark_validates_cache_per_turn_before_aggregation() {
+        let temp = util::TempDir::new().unwrap();
+        let log = temp.path().join("codex.events.jsonl");
+        let read = |rows: &[&str]| {
+            let events=rows.iter().map(|u|format!("{{\"type\":\"turn.started\"}}\n{{\"type\":\"turn.completed\",\"usage\":{u}}}\n")).collect::<String>();
+            fs::write(&log, events).unwrap();
+            usage(&log, true).unwrap()
+        };
+        let invalid = r#"{"input_tokens":10,"output_tokens":2,"cached_input_tokens":50}"#;
+        let normal = r#"{"input_tokens":100,"output_tokens":3,"cached_input_tokens":50}"#;
+        let all_cached = r#"{"input_tokens":10,"output_tokens":2,"cached_input_tokens":10}"#;
+        let counts = read(&[invalid]);
+        assert_eq!(counts.get("cached_input_tokens"), Some(&JsonValue::Null));
+        assert!(nested(&counts, &["known_tokens", "cached_input_tokens"]).is_none());
+        assert_eq!(
+            counts.get("input_tokens").and_then(JsonValue::as_u64),
+            Some(10)
+        );
+        assert_eq!(
+            counts.get("output_tokens").and_then(JsonValue::as_u64),
+            Some(2)
+        );
+
+        // The sum of both raw cache counters would be <= the sum of input.
+        // Per-turn validation must still discard the impossible observation.
+        let mixed = read(&[invalid, normal]);
+        assert_eq!(mixed.get("cached_input_tokens"), Some(&JsonValue::Null));
+        assert_eq!(
+            nested(&mixed, &["known_tokens", "cached_input_tokens"]).and_then(JsonValue::as_u64),
+            Some(50)
+        );
+        assert_eq!(
+            mixed.get("input_tokens").and_then(JsonValue::as_u64),
+            Some(110)
+        );
+        assert_eq!(
+            mixed.get("output_tokens").and_then(JsonValue::as_u64),
+            Some(5)
+        );
+
+        let valid = read(&[normal, all_cached]);
+        assert_eq!(
+            valid.get("cached_input_tokens").and_then(JsonValue::as_u64),
+            Some(60)
+        );
+        let aliases = read(&[
+            r#"{"prompt_tokens":12,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":5}}"#,
+        ]);
+        assert_eq!(
+            aliases
+                .get("cached_input_tokens")
+                .and_then(JsonValue::as_u64),
+            Some(5)
+        );
+        assert_eq!(
+            aliases.get("input_tokens").and_then(JsonValue::as_u64),
+            Some(12)
+        );
+        assert_eq!(
+            aliases.get("output_tokens").and_then(JsonValue::as_u64),
+            Some(4)
+        );
     }
 }

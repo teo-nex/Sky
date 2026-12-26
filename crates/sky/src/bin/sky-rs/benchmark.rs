@@ -40,7 +40,16 @@ fn usage(log: &Path, successful: bool) -> Result<JsonValue, String> {
     let mut reader = BufReader::new(File::open(log).map_err(|_| "Missing Codex events")?);
     let (mut started, mut completed, mut clean) = (0, 0, successful);
     let (mut reported, mut estimated) = (0, 0);
-    let (mut counts, mut known) = ([0; 3], [0u64; 3]);
+    const FIELDS: [&str; 6] = [
+        "input_tokens",
+        "output_tokens",
+        "cached_input_tokens",
+        "cache_write_tokens",
+        "cache_write_30m_tokens",
+        "cache_write_12h_tokens",
+    ];
+    let (mut counts, mut known) = ([0; FIELDS.len()], [0u64; FIELDS.len()]);
+    let mut inconsistent_cache = 0u64;
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -73,15 +82,28 @@ fn usage(log: &Path, successful: bool) -> Result<JsonValue, String> {
             Some("turn.failed") => clean = false,
             Some("turn.completed") => {
                 completed += 1;
-                if let Some(raw) = row.get("usage") {
-                    match sky::usage::Counts::from_provider(raw).evidence() {
-                        "reported" => reported += 1,
-                        "estimated" => estimated += 1,
-                        _ => {}
-                    }
+                let Some(raw) = row.get("usage") else {
+                    continue;
+                };
+                // Validate each turn before aggregation. Later input can mask
+                // a cache hit count greater than the input on an earlier turn.
+                let normalized = sky::usage::Counts::from_provider(raw);
+                match normalized.evidence() {
+                    "reported" => reported += 1,
+                    "estimated" => estimated += 1,
+                    _ => {}
                 }
-                for (i, k) in TOKENS.iter().enumerate() {
-                    if let Some(n) = nested(&row, &["usage", *k]).and_then(JsonValue::as_u64) {
+                inconsistent_cache += u64::from(normalized.inconsistent_cache);
+                let values = [
+                    normalized.input,
+                    normalized.output,
+                    normalized.cached,
+                    normalized.writes,
+                    normalized.writes_30m,
+                    normalized.writes_12h,
+                ];
+                for (i, value) in values.into_iter().enumerate() {
+                    if let Some(n) = value {
                         known[i] = known[i].checked_add(n).ok_or("Token count overflow")?;
                         counts[i] += 1;
                     }
@@ -96,7 +118,7 @@ fn usage(log: &Path, successful: bool) -> Result<JsonValue, String> {
     let mut token_fields = Vec::new();
     let mut input_is_number = false;
     let mut output_is_number = false;
-    for (i, k) in TOKENS.iter().enumerate() {
+    for (i, k) in FIELDS.iter().enumerate() {
         if counts[i] > 0 {
             util::set_field(&mut known_tokens, k, util::n(known[i]));
         }
@@ -112,7 +134,7 @@ fn usage(log: &Path, successful: bool) -> Result<JsonValue, String> {
         }
         token_fields.push((*k, value));
     }
-    let state = if input_is_number && output_is_number {
+    let state = if input_is_number && output_is_number && inconsistent_cache == 0 {
         "complete"
     } else if counts.iter().any(|n| *n > 0) {
         "partial"
@@ -133,6 +155,9 @@ fn usage(log: &Path, successful: bool) -> Result<JsonValue, String> {
         ("known_tokens", known_tokens),
         ("usage_evidence", util::s(evidence)),
     ];
+    if inconsistent_cache > 0 {
+        fields.push(("inconsistent_cache_attempts", util::n(inconsistent_cache)));
+    }
     fields.extend(token_fields);
     fields.push(("state", util::s(state)));
     Ok(util::obj(fields))
@@ -521,6 +546,44 @@ mod audit_grading_tests {
             Some(&JsonValue::Null)
         );
         assert_eq!(legacy.get("provider_selected"), Some(&JsonValue::Null));
+    }
+
+    #[test]
+    fn parent_cache_validation_and_write_coverage_are_per_turn() {
+        let temp = util::TempDir::new().unwrap();
+        let log = temp.path().join("codex.events.jsonl");
+        let second = r#"{"type":"turn.completed","usage":{"input_tokens":500,"cached_input_tokens":0,"output_tokens":20}}"#;
+        for hits in [40, 140] {
+            let first = format!(
+                r#"{{"type":"turn.completed","usage":{{"input_tokens":100,"cached_input_tokens":{hits},"output_tokens":20,"cache_write_tokens":9,"cache_write_30m_tokens":5,"cache_write_12h_tokens":4}}}}"#
+            );
+            fs::write(&log, format!("{first}\n{second}\n")).unwrap();
+            let counts = usage(&log, true).unwrap();
+            assert_eq!(measured_tokens(Some(&counts), "input_tokens"), Some(600));
+            assert_eq!(measured_tokens(Some(&counts), "output_tokens"), Some(40));
+            for (field, n) in [
+                ("cache_write_tokens", 9),
+                ("cache_write_30m_tokens", 5),
+                ("cache_write_12h_tokens", 4),
+            ] {
+                assert_eq!(counts.get(field), Some(&JsonValue::Null));
+                assert_eq!(
+                    nested(&counts, &["known_tokens", field]).and_then(JsonValue::as_u64),
+                    Some(n)
+                );
+            }
+            if hits == 140 {
+                assert_eq!(counts.get("inconsistent_cache_attempts"), Some(&util::n(1)));
+                assert_eq!(counts.get("cached_input_tokens"), Some(&JsonValue::Null));
+                assert_eq!(counts.get("state"), Some(&util::s("partial")));
+            } else {
+                assert_eq!(
+                    measured_tokens(Some(&counts), "cached_input_tokens"),
+                    Some(40)
+                );
+                assert!(counts.get("inconsistent_cache_attempts").is_none());
+            }
+        }
     }
 
     #[test]

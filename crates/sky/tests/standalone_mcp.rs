@@ -331,7 +331,21 @@ fn submitted_job_with_nested_input_survives_eof_after_ack() {
         submitted.get("state").and_then(JsonValue::as_str),
         Some("RUNNING")
     );
-    // The provider cannot reply until after the client disconnects.
+    // Closing stdin only queues EOF. Wait for the first server to release
+    // its exclusive policy lock before starting another one. Keep the
+    // provider blocked meanwhile to prove the worker really detaches.
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "submit server exited with {status}");
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "submit server did not exit while the worker awaited the provider"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     let model = thread::spawn(move || {
         for turn in 0..2 {
             answer_turn(listener.accept().unwrap().0, turn);
@@ -354,7 +368,6 @@ fn submitted_job_with_nested_input_survives_eof_after_ack() {
             _ => panic!("unexpected terminal status: {status:?}"),
         }
     }
-    assert!(child.wait().unwrap().success());
     model.join().unwrap();
 }
 

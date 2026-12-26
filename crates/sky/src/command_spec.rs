@@ -360,6 +360,44 @@ fn resolve_executable(
     }
 }
 
+/// Check ordinary tool names with the same trusted resolver used at launch.
+/// Python has a separate installation-specific interpreter and validation.
+#[cfg(target_os = "macos")]
+pub fn unavailable_native_check(rows: &[PolicyRow]) -> Option<&PolicyRow> {
+    let toolchain = find_rust_toolchain();
+    rows.iter().find(|row| {
+        !crate::builtin_check::supported(&row.argv)
+            && row.argv.first().is_some_and(|name| {
+                name != "python3"
+                    && !name.is_empty()
+                    && !name.contains(['/', '\\'])
+                    && resolve_executable(name, toolchain.as_ref()).is_err()
+            })
+    })
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_preflight_matches_launch_without_executing_checks() {
+    let row = |args: &[&str]| PolicyRow {
+        id: "acceptance".into(),
+        cwd: ".".into(),
+        timeout: 1,
+        argv: args.iter().map(|s| s.to_string()).collect(),
+    };
+    let rows = [
+        row(&["sky-file-check", "markdown", "output.md"]),
+        row(&["python3", "-B", "test.py"]),
+        row(&["test", "-f", "output.md"]),
+        row(&["sky-absent-fixture-cmd"]),
+    ];
+    assert!(unavailable_native_check(&rows[..3]).is_none());
+    assert!(std::ptr::eq(
+        unavailable_native_check(&rows).unwrap(),
+        &rows[3]
+    ));
+}
+
 pub fn prepare(row: &PolicyRow, paths: &CommandPaths) -> Result<Plan, String> {
     #[cfg(not(target_os = "macos"))]
     {

@@ -554,10 +554,35 @@ fn worker_usage_counts_route_attempts_and_omits_unmeasured_known_tokens() {
 }
 
 #[test]
+fn protocol_diagnostic_keeps_utf8_code_without_accepting_arbitrary_digits() {
+    let temp = super::util::TempDir::new().unwrap();
+    let path = temp.path().join("worker.stderr");
+    for reason in ["INVALID_UTF8", "CANARY_1234", "raw upstream text"] {
+        fs::write(
+            &path,
+            format!(
+                r#"{{"event":"model_protocol_failure","stage":"sse_decode","reason":"{reason}"}}"#
+            ),
+        )
+        .unwrap();
+        let (_, telemetry) = worker_observations(&path, Some("PROTOCOL_ERROR"), |_| {});
+        let observed = telemetry
+            .get("diagnostic")
+            .and_then(|d| d.get("reason"))
+            .and_then(JsonValue::as_str);
+        assert_eq!(observed, (reason == "INVALID_UTF8").then_some(reason));
+    }
+}
+
+#[test]
 fn http_diagnostic_records_only_valid_numeric_status() {
     let temp = super::util::TempDir::new().unwrap();
     let path = temp.path().join("worker.stderr");
     for (status, error) in [
+        (401, "MODEL_AUTH_ERROR"),
+        (429, "MODEL_RATE_LIMITED"),
+        (502, "MODEL_PROVIDER_UNAVAILABLE"),
+        (504, "MODEL_PROVIDER_UNAVAILABLE"),
         (404, "MODEL_HTTP_ERROR"),
         (413, "MODEL_HTTP_ERROR"),
         (422, "MODEL_HTTP_ERROR"),

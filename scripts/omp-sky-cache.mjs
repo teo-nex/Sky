@@ -69,7 +69,16 @@ export function wrapSkyFetch(original, base, allowedModel, prepare = body => bod
       return original(input, init);
     }
     let body;
-    try { body = JSON.parse(init.body); } catch { return original(input, init); }
+    // Re-encoding an unsafe integer can silently change tool arguments or schemas.
+    try {
+      body = JSON.parse(init.body, (_key, value) => {
+        if (typeof value === "number" && (!Number.isFinite(value) ||
+            (Number.isInteger(value) && !Number.isSafeInteger(value)))) {
+          throw new RangeError("Cannot safely rewrite this request");
+        }
+        return value;
+      });
+    } catch { return original(input, init); }
     if (body?.model !== allowedModel || !Array.isArray(body.input) || !Array.isArray(body.tools) ||
         !body.tools.length || body.stream !== true || body.previous_response_id || body.conversation ||
         body.store === true || body.background || body.input.some(item => item?.type === "item_reference")) {

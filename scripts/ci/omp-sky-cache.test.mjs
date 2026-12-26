@@ -119,3 +119,20 @@ test("evicting a session drops the hint but preserves its cache key", async () =
   assert.equal(resumed.body.prompt_cache_key, first.body.prompt_cache_key);
   assert(!resumed.headers.has("x-codex-turn-state"));
 });
+
+test("passes unsafe numeric literals through byte-for-byte", async () => {
+  const fetch = wrapSkyFetch(async (_url, init) => ({ ...init, headers: new Headers() }), base, model);
+  for (const number of ["9007199254740993", "-9007199254740993", "1e400", "9007199254740991"]) {
+    const body = JSON.stringify({ model, input: [user], tools: [{ parameters: { enum: ["id"] } }],
+      stream: true, prompt_cache_key: "thread" }).replace('"id"', number);
+    const sent = await fetch(base + "/responses", {
+      method: "POST", headers: { authorization: "Bearer fixture" }, body
+    });
+    if (number === "9007199254740991") {
+      assert.notEqual(sent.body, body);
+      assert.equal(JSON.parse(sent.body).tools[0].parameters.enum[0], Number.MAX_SAFE_INTEGER);
+    } else {
+      assert.equal(sent.body, body);
+    }
+  }
+});

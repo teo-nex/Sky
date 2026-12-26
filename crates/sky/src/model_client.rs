@@ -29,10 +29,10 @@ fn protocol_failure(stage: &str, reason: &str) -> String {
 }
 
 fn map_stream_turn_error(error: &str) -> String {
-    if error == "MODEL_ERROR" {
-        ERR_MODEL_PROVIDER_ERROR.to_string()
-    } else {
-        protocol_failure("stream_event", error)
+    match error {
+        ERR_MODEL_AUTH_ERROR | ERR_MODEL_RATE_LIMITED => error.to_string(),
+        "MODEL_ERROR" => ERR_MODEL_PROVIDER_ERROR.to_string(),
+        _ => protocol_failure("stream_event", error),
     }
 }
 

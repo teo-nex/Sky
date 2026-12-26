@@ -915,14 +915,9 @@ impl Conversation {
                             .or_else(|| msg.get("code").and_then(JsonValue::as_str));
                         return Err(match code {
                             Some("model_cooldown") if self.loopback_responses => 429,
-                            Some("invalid_api_key") => 401,
-                            Some(
-                                "rate_limit_exceeded"
-                                | "insufficient_quota"
-                                | "subscription_sharing_usage_limit_exceeded",
-                            ) => 429,
-                            Some("subscription_sharing_usage_unavailable") => 403,
-                            _ => 502,
+                            _ => code
+                                .and_then(sky::stream_turn::provider_error_status)
+                                .unwrap_or(502),
                         });
                     }
                     _ => {

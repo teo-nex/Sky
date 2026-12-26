@@ -136,3 +136,13 @@ test("passes unsafe numeric literals through byte-for-byte", async () => {
     }
   }
 });
+
+test("only reuses a tool turn hint with unchanged reasoning settings", async () => {
+  for (const [before, after, reuse] of [["low", "low", true], ["low", "high", false],
+    [undefined, "low", false], ["high", undefined, false]]) {
+    const f = fixture();
+    await f.send([user], before ? { reasoning: { effort: before } } : {});
+    const next = await f.send([user, call], after ? { reasoning: { effort: after } } : {});
+    assert.equal(next.headers.has("x-codex-turn-state"), reuse);
+  }
+});

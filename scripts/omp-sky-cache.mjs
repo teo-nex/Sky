@@ -106,7 +106,7 @@ export function wrapSkyFetch(original, base, allowedModel, prepare = body => bod
     const old = s.previous;
     s.previous = undefined;
     const heads = body.input.map(item => hash(JSON.stringify(item)));
-    const contract = hash(JSON.stringify([body.instructions, body.tools, body.tool_choice, body.model]));
+    const contract = hash(JSON.stringify([body.instructions, body.tools, body.tool_choice, body.model, body.reasoning]));
     const appended = old && old.contract === contract && old.until > now &&
       heads.length > old.heads.length && old.heads.every((h,i) => h === heads[i]) &&
       body.input.slice(old.heads.length).every(item =>

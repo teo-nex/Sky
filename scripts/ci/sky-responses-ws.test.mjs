@@ -27,6 +27,22 @@ test("continues only an exact completed history with the same model-facing setti
   assert.equal(s.prepare({...body,input:[user,output,next]}).reuse,false);
 });
 
+test("never continue a reply with an unfinished function call even when replay omits its status",()=>{
+  const call = {type:"function_call",name:"policy",call_id:"t",arguments:"{}"};
+  const result = {type:"function_call_output",call_id:"t",output:"OK"};
+  for (const status of ["incomplete","failed","in_progress",null,"completed",undefined]) {
+    const s = new Continuation();
+    const item = status === undefined ? call : {...call,status};
+    s.complete(s.prepare(body),{...reply,output:[output,item]});
+    const input = [user,output,call,result];
+    const request = s.prepare({...body,input});
+    const complete = status === undefined || status === "completed";
+    assert.equal(request.reuse,complete);
+    assert.deepEqual(request.frame.input,complete ? [result] : input);
+    assert.equal(request.frame.previous_response_id,complete ? reply.id : undefined);
+  }
+});
+
 async function listen(server) {
   server.listen(0,"127.0.0.1");
   await once(server,"listening");

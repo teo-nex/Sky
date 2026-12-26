@@ -68,7 +68,9 @@ export class Continuation {
   }
   complete(request, response) {
     if (response?.status === "completed" && typeof response.id === "string" && response.id &&
-        Array.isArray(response.output) && response.output.length) {
+        Array.isArray(response.output) && response.output.length &&
+        !response.output.some(item => item?.type === "function_call" &&
+          Object.hasOwn(item, "status") && item.status !== "completed")) {
       this.previous = { id: response.id, contract: request.key, heads: request.heads,
         outputs: response.output.map(item => ({ exact: signature(item), tool: toolProjection(item) })) };
     }

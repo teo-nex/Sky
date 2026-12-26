@@ -151,6 +151,14 @@ class PrepareTests(unittest.TestCase):
             self.assertEqual(output.stat().st_mode & 0o777, 0o600)
             assert_refs_removed()
 
+            git("config", "diff.noprefix", "true", cwd=repo)
+            without_prefix = base / "noprefix.diff"
+            review.prepare(17, pr_sha, without_prefix, root=repo)
+            self.assertIn(b"diff --git a/file.txt b/file.txt", without_prefix.read_bytes())
+            self.assertEqual(without_prefix.read_bytes(), output.read_bytes())
+            git("apply", "--check", str(without_prefix), cwd=repo)
+            assert_refs_removed()
+
             overflow = base / "overflow.diff"
             with self.assertRaisesRegex(ValueError, "exceeds"):
                 review.prepare(17, pr_sha, overflow, max_bytes=1, root=repo)

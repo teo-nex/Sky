@@ -95,6 +95,50 @@ fn a_disappeared_configured_python_is_reported_by_path() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn native_python_probe_checks_the_configured_path_before_resolving_symlinks() {
+    let temp = util::TempDir::new().unwrap();
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let python = bin.join("python3");
+    std::os::unix::fs::symlink("/usr/bin/true", &python).unwrap();
+    let rows = [sky::sealed::PolicyRow {
+        id: "check".into(),
+        cwd: ".".into(),
+        timeout: 1,
+        argv: vec!["python3".into()],
+    }];
+    let unavailable =
+        || sky::command_spec::unavailable_native_check(&rows, Some(&python)).is_some();
+    assert!(!unavailable());
+    fs::write(temp.path().join("pyvenv.cfg"), b"").unwrap();
+    assert!(unavailable());
+}
+
+#[test]
+fn stale_python_does_not_block_unrelated_checks() {
+    let temp = util::TempDir::new().unwrap();
+    let runtime = temp.path().join("runtime");
+    fs::create_dir(&runtime).unwrap();
+    fs::write(
+        runtime.join("python.path"),
+        temp.path().join("missing-python").to_str().unwrap(),
+    )
+    .unwrap();
+    let mut checks = vec![
+        vec![
+            "sky-file-check".into(),
+            "markdown".into(),
+            "report.md".into(),
+        ],
+        vec!["test".into(), "-s".into(), "python3".into()],
+    ];
+    assert_eq!(python_for_checks(temp.path(), &checks), Ok(None));
+    checks.push(vec!["python3".into(), "-B".into(), "validate.py".into()]);
+    assert!(python_for_checks(temp.path(), &checks).is_err());
+}
+
 #[test]
 fn host_checks_require_python_shape() {
     let ok = vec![

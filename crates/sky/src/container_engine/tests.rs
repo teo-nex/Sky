@@ -395,12 +395,12 @@ fn image_lookup_does_not_infer_absence_from_an_engine_failure() {
     }
     assert_eq!(
         image_inspection_failure(b"Error response from daemon: No such image: private"),
-        "Pinned image not installed"
+        "Image not installed"
     );
     for message in ["", "Permission denied: private"] {
         assert_eq!(
             image_inspection_failure(message.as_bytes()),
-            "Cannot inspect the pinned OCI image"
+            "Cannot inspect the OCI image"
         );
     }
 }

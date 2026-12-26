@@ -97,6 +97,10 @@ impl Run<'_> {
                         #[cfg(target_os = "macos")]
                         return Ok(sky::command_spec::unavailable_native_check(
                             &docs.policy.checks,
+                            process::python_for_checks(base, &self.plan.commands)
+                                .ok()
+                                .flatten()
+                                .as_deref(),
                         ));
                         #[cfg(not(target_os = "macos"))]
                         return Ok(None);
@@ -129,7 +133,9 @@ impl Run<'_> {
                     );
                     util::set_field(&mut result, "check_id", s(&row.id));
                     util::set_field(&mut result, "executable", s(&row.argv[0]));
-                    let hint = if engine == Engine::NativeMacos {
+                    let hint = if engine == Engine::NativeMacos && row.argv[0] == "python3" {
+                        "Check the configured Python interpreter. The native sandbox requires an executable system or Homebrew Python outside a virtual environment. Restore it or configure a new installation."
+                    } else if engine == Engine::NativeMacos {
                         "The native sandbox cannot resolve this check. Verify the tool basename and availability in the trusted macOS tool directories. Keep the required check intact."
                     } else {
                         MISSING_TOOL_HINT
@@ -181,7 +187,7 @@ impl Run<'_> {
                                 } else {
                                     "Check the configured local engine and its socket from the MCP launch environment, then run sky-rs doctor."
                                 }
-                            } else if reason == "Pinned image not installed" {
+                            } else if reason == "Image not installed" {
                                 "Restore the pinned check image and run sky-rs verify-image with the same image and required checks."
                             } else {
                                 "Run sky-rs doctor and verify the configured OCI engine and image."

@@ -329,7 +329,7 @@ fn args(a: &[&str]) -> Vec<String> {
 
 // A stopped Docker Desktop daemon and an absent image can have the same
 // exit status. Never return engine stderr (it may contain private paths).
-fn image_inspection_failure(stderr: &[u8]) -> &'static str {
+pub fn image_inspection_failure(stderr: &[u8]) -> &'static str {
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     if text.contains("cannot connect to the docker daemon")
         || text.contains("error during connect")
@@ -338,9 +338,9 @@ fn image_inspection_failure(stderr: &[u8]) -> &'static str {
     {
         "Cannot connect to the configured OCI engine"
     } else if text.contains("no such image:") || text.contains("image not known") {
-        "Pinned image not installed"
+        "Image not installed"
     } else {
-        "Cannot inspect the pinned OCI image"
+        "Cannot inspect the OCI image"
     }
 }
 

@@ -313,7 +313,7 @@ impl Run<'_> {
                 .get("worker_telemetry")
                 .and_then(|v| v.get("diagnostic"));
             // Accept only the check/tool pair declared by this sealed contract.
-            if let Some(row) = docs.policy.checks.iter().find(|row| {
+            let sealed_check = docs.policy.checks.iter().find(|row| {
                 diagnostic
                     .and_then(|v| v.get("check_id"))
                     .and_then(JsonValue::as_str)
@@ -322,11 +322,18 @@ impl Run<'_> {
                         .and_then(|v| v.get("executable"))
                         .and_then(JsonValue::as_str)
                         == row.argv.first().map(String::as_str)
-            }) {
+            });
+            if let Some(row) = sealed_check {
                 util::set_field(&mut result, "check_id", s(&row.id));
                 util::set_field(&mut result, "executable", s(&row.argv[0]));
             }
-            util::set_field(&mut result, "next_step", s(MISSING_TOOL_HINT));
+            util::set_field(
+                &mut result,
+                "next_step",
+                s(missing_tool_hint(
+                    sealed_check.and_then(|row| row.argv.first().map(String::as_str)),
+                )),
+            );
         }
         if ok
             && apply_error.is_none()

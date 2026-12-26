@@ -48,7 +48,23 @@ pub(super) fn cancellable_preflight<T>(
     }
 }
 
-pub(super) const MISSING_TOOL_HINT: &str = "Put prose acceptance criteria in task. Each checks item must start with an executable available in the check environment. If the command is correct, configure an image containing that tool.";
+pub(super) fn missing_tool_hint(executable: Option<&str>) -> String {
+    let toolchain = match executable {
+        Some("node" | "nodejs" | "npm" | "npx") => {
+            Some("Node.js (including the requested executable)")
+        }
+        Some("cargo" | "rustc") => Some("Rust toolchain"),
+        Some("go") => Some("Go toolchain"),
+        Some("python" | "python3") => Some("Python"),
+        _ => None,
+    };
+    match toolchain {
+        Some(toolchain) => format!(
+            "Provision the {toolchain} in the check environment, then rerun the original checks unchanged. For Docker/Podman, verify-image with --check only validates the image; it never installs tools."
+        ),
+        None => "Put prose acceptance criteria in task. Each checks item must start with an executable available in the check environment. If the command is correct, configure an image containing that tool.".into(),
+    }
+}
 
 impl Run<'_> {
     pub(super) fn preflight(&self, docs: &contract::Documents) -> Result<Option<Outcome>, String> {
@@ -124,7 +140,11 @@ impl Run<'_> {
                     );
                     util::set_field(&mut result, "check_id", s(&row.id));
                     util::set_field(&mut result, "executable", s(&row.argv[0]));
-                    util::set_field(&mut result, "next_step", s(MISSING_TOOL_HINT));
+                    util::set_field(
+                        &mut result,
+                        "next_step",
+                        s(missing_tool_hint(row.argv.first().map(String::as_str))),
+                    );
                     run_event(
                         trace,
                         "check_executable_missing",
@@ -185,5 +205,42 @@ impl Run<'_> {
         }
 
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod missing_tool_hint_tests {
+    use super::missing_tool_hint;
+
+    #[test]
+    fn known_toolchains_have_actionable_guidance() {
+        for (executable, toolchain) in [
+            ("node", "Node.js"),
+            ("nodejs", "Node.js"),
+            ("npm", "Node.js"),
+            ("npx", "Node.js"),
+            ("cargo", "Rust toolchain"),
+            ("rustc", "Rust toolchain"),
+            ("go", "Go toolchain"),
+            ("python", "Python"),
+            ("python3", "Python"),
+        ] {
+            let hint = missing_tool_hint(Some(executable));
+            assert!(hint.contains(toolchain));
+            assert!(hint.contains("original checks unchanged"));
+            assert!(hint.contains("verify-image with --check only validates the image"));
+            assert!(hint.contains("never installs tools"));
+        }
+    }
+
+    #[test]
+    fn unknown_or_missing_executable_uses_generic_hint() {
+        let generic = missing_tool_hint(None);
+        assert_eq!(
+            missing_tool_hint(Some("untrusted arbitrary input")),
+            generic
+        );
+        assert!(generic.contains("prose acceptance criteria"));
+        assert!(!generic.contains("untrusted arbitrary input"));
     }
 }

@@ -638,6 +638,35 @@ fn registered_worker_verifies_a_candidate_and_rejects_changed_pins() {
         reply.get("evidence_directory")
     );
     assert!(failed.get("verified_artifact").is_none() && failed.get("final").is_none());
+    let status = parsed_receipt(fixed_call(entry, "sky_status", r#"{"request_id":"first"}"#));
+    let result = parsed_receipt(fixed_call(entry, "sky_result", r#"{"request_id":"first"}"#));
+    for invalid in [
+        &failed,
+        &status,
+        &result,
+        result.get("final").unwrap().get("result").unwrap(),
+    ] {
+        assert_eq!(
+            invalid.get("status").and_then(JsonValue::as_str),
+            Some("FAILED")
+        );
+        assert_eq!(
+            invalid.get("error_code").and_then(JsonValue::as_str),
+            Some("CANDIDATE_INVALIDATED")
+        );
+        for key in ["model", "model_source"] {
+            assert_eq!(invalid.get(key), Some(reply.get(key).unwrap()));
+        }
+        for key in [
+            "candidate",
+            "checks",
+            "verified_artifact",
+            "candidate_revision",
+        ] {
+            assert!(invalid.get(key).is_none());
+        }
+    }
+    assert_eq!(failed.get("usage"), reply.get("usage"));
 
     assert_eq!(
         fs::read(candidate.join("build/rules.md")).unwrap(),

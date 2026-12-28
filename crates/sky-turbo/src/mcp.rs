@@ -103,6 +103,7 @@ fn tools_list() -> Value {
                         "auto_context": {"type": "boolean"},
                         "enable_cache": {"type": "boolean"},
                         "enable_sandbox": {"type": "boolean"},
+                        "profile": {"type": "string", "enum": ["checked-edit"], "description": "One explicit small text output, explicit checks, enforced sandbox, no discovery or auto-apply."},
                         "turbo_mode": {"type": "boolean"},
                         "max_turns": {"type": "integer","minimum":1,"maximum":64},
                         "max_output_tokens": {"type": "integer","minimum":1,"maximum":64000},

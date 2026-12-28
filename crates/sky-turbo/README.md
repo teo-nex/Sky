@@ -30,6 +30,24 @@ If you set `CARGO_TARGET_DIR`, use its `release/sky-turbo` instead. On macOS and
 
 On other POSIX systems, Turbo refuses delegation by default. Use `SKY_TURBO_TRUSTED_HOST=1` only in a disposable, isolated environment where you accept execution of shell checks and model-generated Python with host access. The switch also disables the default sandbox on macOS. The optional `SKY_TURBO_WARM_PYTHON=1` keeps a Python process for trusted inline checks only. Avoid that option for tests requiring fresh interpreter state.
 
+## Checked Edit (experimental)
+
+Use `--profile checked-edit` for a small, self-contained code change when a trusted caller already knows the target, complete inputs and an executable acceptance check. For example, a maintainer can supply a module, its specification and a fixed regression suite. The CLI can run this job directly with the configured worker. A caller using a model to prepare or interpret the job still pays for that model.
+
+```sh
+"$TURBO" run --profile checked-edit --project "$PWD" \
+  --request-id adapter-01 --task "Implement the adapter specification in adapter.py" \
+  --read SPEC.md --write adapter.py --check-input test_adapter.py \
+  --check 'python3 -B -m unittest test_adapter'
+```
+
+For MCP, add `"profile": "checked-edit"` to one `sky_delegate` request. Use one serial job at a time. In either interface the caller must approve the check commands, the assignment and the source files for the configured provider. Keep check commands free of private data. The worker receives those commands and the full text of the existing target and read inputs. Check-only files are omitted from the prompt. If any are present, check output is withheld from the repair turn. Use a separate grader outside the candidate for genuinely hidden tests.
+
+* Declare exactly one `write` or `create` path. The worker can only submit its complete replacement as `submit_file(content)`. The host binds the path, stages the candidate and runs the checks. A failed check permits one correction. No additional model call summarizes a successful check.
+* The source budget is 16 KiB total of UTF-8 text without NUL bytes. Escaping, instructions and retained messages also count toward the 32 KiB context limit. Output is capped at 4,096 tokens across at most two calls. Smaller caller limits still apply. Oversize input fails before inference. Use ordinary delegation for large files, exploration or multi-file edits.
+* This profile requires a sandbox and explicit checks. Discovery, batches, non-Turbo mode and auto-apply are rejected. Local task and check caches are off. Provider prefix caching is independent. macOS uses Seatbelt. Windows requires Docker Desktop. Linux currently refuses this profile even in trusted-host mode.
+* Inspect the receipt, checks and diff before applying a candidate. A passing receipt certifies only the supplied checks. Missing or invalid submissions fail without escalating to another model. Use a fresh request ID per job and recover a lost reply by the original ID.
+
 ## Using full inputs with Turbo
 
 Turbo recommends one `batch_edit_verify` for ordinary edits and one `compute_and_verify` for calculations. A short reminder about SQL or citations appears only when the task or a text preview signals that it is relevant. These hints leave the tool permissions and verification policy unchanged.

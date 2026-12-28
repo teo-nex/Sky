@@ -1,6 +1,7 @@
 mod ast_edit;
 mod bench;
 mod chatgpt;
+mod checked_edit;
 mod checks;
 mod compress;
 mod context;
@@ -144,7 +145,7 @@ fn print_help() {
            doctor [--base DIR]            Check store, sandbox and provider settings (JSON)\n\
            setup --chatgpt-from DIR [--model M] [--reasoning-effort E]\n\
            agent-config [--codex]         Print drop-in MCP config for Codex / stdio clients\n\
-           run --project DIR --request-id ID --task TEXT [--write F] [--create F] [--read F] [--check-input F] --check CMD [--return-file F] [--apply] [--sandbox] [--auto-context] [--base DIR] [--no-turbo] [--no-cache]\n\
+           run [--profile checked-edit] --project DIR --request-id ID --task TEXT [--write F] [--create F] [--read F] [--check-input F] --check CMD [--return-file F] [--apply] [--sandbox] [--auto-context] [--base DIR] [--no-turbo] [--no-cache]\n\
            serve [--base DIR]             Run stdio JSON-RPC 2.0 MCP server\n\
            receipt --project DIR --request-id ID\n\
            list [--limit N]\n\
@@ -426,6 +427,9 @@ fn run_delegate_cli(
             flag if i + 1 < args.len() => {
                 let val = args[i + 1].clone();
                 match flag {
+                    "--profile" if val == "checked-edit" && contract.profile.is_none() => {
+                        contract.profile = Some(crate::types::Profile::CheckedEdit);
+                    }
                     "--project" => contract.project = val,
                     "--request-id" => contract.request_id = val,
                     "--task" => contract.task = val,

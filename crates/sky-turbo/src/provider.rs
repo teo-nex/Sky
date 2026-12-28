@@ -96,7 +96,7 @@ pub trait ModelGateway {
         system_prompt: &str,
         messages: &[ChatMessage],
         max_output_tokens: u64,
-        turbo_mode: bool,
+        tool_set: ToolSet,
     ) -> SkyResult<ModelTurnResponse>;
 }
 
@@ -142,7 +142,7 @@ impl ModelGateway for HttpGateway {
         system_prompt: &str,
         messages: &[ChatMessage],
         max_output_tokens: u64,
-        turbo_mode: bool,
+        tool_set: ToolSet,
     ) -> SkyResult<ModelTurnResponse> {
         validate_endpoint(config)?;
         if config.kind != "chatgpt" && config.api_key.is_empty() {
@@ -156,7 +156,7 @@ impl ModelGateway for HttpGateway {
             &config.prompt_cache_key
         };
         if config.kind == "chatgpt" {
-            let tools = openai_tools(turbo_mode);
+            let tools = openai_tools(tool_set);
             crate::chatgpt::call_chatgpt_responses(
                 config,
                 system_prompt,
@@ -166,20 +166,14 @@ impl ModelGateway for HttpGateway {
                 cache_key,
             )
         } else if config.kind == "anthropic" {
-            call_anthropic(
-                config,
-                system_prompt,
-                messages,
-                max_output_tokens,
-                turbo_mode,
-            )
+            call_anthropic(config, system_prompt, messages, max_output_tokens, tool_set)
         } else {
             call_openai(
                 config,
                 system_prompt,
                 messages,
                 max_output_tokens,
-                turbo_mode,
+                tool_set,
                 cache_key,
             )
         }
@@ -209,7 +203,7 @@ impl ModelGateway for ScriptedGateway {
         _system_prompt: &str,
         _messages: &[ChatMessage],
         _max_output_tokens: u64,
-        _turbo_mode: bool,
+        _tool_set: ToolSet,
     ) -> SkyResult<ModelTurnResponse> {
         let cur = self.idx.fetch_add(1, Ordering::SeqCst);
         self.replies.get(cur).cloned().ok_or_else(|| {
@@ -243,7 +237,7 @@ impl ModelGateway for MeteredGateway {
         system_prompt: &str,
         messages: &[ChatMessage],
         _max_output_tokens: u64,
-        _turbo_mode: bool,
+        _tool_set: ToolSet,
     ) -> SkyResult<ModelTurnResponse> {
         let mut serialized = String::with_capacity(2048);
         serialized.push_str(system_prompt);
@@ -292,8 +286,26 @@ impl ModelGateway for MeteredGateway {
     }
 }
 
-fn openai_tools(turbo_mode: bool) -> Value {
-    if turbo_mode {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolSet {
+    Standard,
+    Turbo,
+    CheckedEdit,
+}
+
+fn openai_tools(tool_set: ToolSet) -> Value {
+    if tool_set == ToolSet::CheckedEdit {
+        return json!([{
+            "type":"function",
+            "function":{
+                "name":"submit_file",
+                "description":"Replace the declared output and run all checks. Pass finishes.",
+                "parameters":{"type":"object","properties":{"content":{"type":"string"}},
+                    "required":["content"],"additionalProperties":false}
+            }
+        }]);
+    }
+    if tool_set == ToolSet::Turbo {
         // Minimal 4-tool set in turbo_mode: saves ~250 schema tokens/turn and structurally
         // prevents multi-turn edit -> run_checks -> finish chains.
         return json!([
@@ -449,7 +461,7 @@ pub fn encode_openai_request(
     system_prompt: &str,
     messages: &[ChatMessage],
     max_output_tokens: u64,
-    turbo_mode: bool,
+    tool_set: ToolSet,
     cache_key: &str,
 ) -> Value {
     let mut wire_msgs = vec![json!({"role": "system", "content": system_prompt})];
@@ -485,7 +497,7 @@ pub fn encode_openai_request(
         "model": config.model,
         "max_tokens": max_output_tokens,
         "prompt_cache_key": key,
-        "tools": openai_tools(turbo_mode),
+        "tools": openai_tools(tool_set),
         "messages": wire_msgs,
     });
     if !config.reasoning_effort.is_empty() {
@@ -701,7 +713,7 @@ fn call_openai(
     system_prompt: &str,
     messages: &[ChatMessage],
     max_output_tokens: u64,
-    turbo_mode: bool,
+    tool_set: ToolSet,
     cache_key: &str,
 ) -> SkyResult<ModelTurnResponse> {
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
@@ -710,7 +722,7 @@ fn call_openai(
         system_prompt,
         messages,
         max_output_tokens,
-        turbo_mode,
+        tool_set,
         cache_key,
     );
     let agent = shared_agent();
@@ -815,7 +827,7 @@ fn anthropic_payload(
     system_prompt: &str,
     messages: &[ChatMessage],
     max_output_tokens: u64,
-    turbo_mode: bool,
+    tool_set: ToolSet,
 ) -> SkyResult<Value> {
     let mut wire = Vec::new();
     for m in messages {
@@ -838,7 +850,7 @@ fn anthropic_payload(
             wire.push(json!({"role":m.role,"content":blocks}));
         }
     }
-    let schema = openai_tools(turbo_mode);
+    let schema = openai_tools(tool_set);
     let tools: Vec<_> = schema
         .as_array()
         .into_iter()
@@ -861,16 +873,10 @@ fn call_anthropic(
     system_prompt: &str,
     messages: &[ChatMessage],
     max_output_tokens: u64,
-    turbo_mode: bool,
+    tool_set: ToolSet,
 ) -> SkyResult<ModelTurnResponse> {
     let url = format!("{}/messages", config.base_url.trim_end_matches('/'));
-    let payload = anthropic_payload(
-        config,
-        system_prompt,
-        messages,
-        max_output_tokens,
-        turbo_mode,
-    )?;
+    let payload = anthropic_payload(config, system_prompt, messages, max_output_tokens, tool_set)?;
     let agent = shared_agent();
     let resp = agent
         .post(&url)
@@ -890,7 +896,7 @@ fn call_anthropic(
 
 #[test]
 fn fused_tools_do_not_require_or_request_a_summary() {
-    let tools = openai_tools(true);
+    let tools = openai_tools(ToolSet::Turbo);
     let list = tools.as_array().unwrap();
     assert_eq!(list.len(), 4);
     for t in &list[..2] {

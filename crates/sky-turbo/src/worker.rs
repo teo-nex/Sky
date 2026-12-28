@@ -6,7 +6,7 @@ use crate::compress::{
     PREFILL_WRITE_MAX_BYTES, compress_focused_write_file, distill_check_output, prefill_read,
 };
 use crate::contract::{validate_contract, validate_request};
-use crate::provider::{ChatMessage, ModelGateway, ToolCall};
+use crate::provider::{ChatMessage, ModelGateway, ToolCall, ToolSet};
 use crate::store::{lookup_task_cache, save_receipt, store_task_cache};
 use crate::types::{
     CheckResult, Contract, DEFAULT_COMPUTE_TIMEOUT_MS, ProviderConfig, Receipt, SkyResult,
@@ -291,7 +291,11 @@ fn execute_batch_edit_verify(ws: &Workspace, args: &Value, db_path: &Path) -> To
     match run_verification_for_ws(ws, db_path) {
         Ok((checks, hits)) => {
             let passed = all_checks_passed(&checks);
-            let diag = format_checks_for_worker(&checks, ws.contract.turbo_mode);
+            let diag = if ws.contract.profile.is_some() && !ws.contract.check_inputs.is_empty() {
+                String::new()
+            } else {
+                format_checks_for_worker(&checks, ws.contract.turbo_mode)
+            };
             if passed {
                 ToolExecOutcome {
                     effect: ToolEffect::Wrote,
@@ -503,7 +507,11 @@ fn execute_worker_tool(ws: &Workspace, tc: &ToolCall, db_path: &Path) -> ToolExe
 
 fn resolve_contract(contract: &Contract) -> SkyResult<Contract> {
     validate_request(contract)?;
-    crate::checks::use_sandbox(contract.enable_sandbox)?;
+    let mut effective = contract.clone();
+    if effective.profile.is_some() {
+        crate::checked_edit::resolve(&mut effective)?;
+    }
+    crate::checks::use_sandbox(effective.enable_sandbox)?;
     let root = Path::new(&contract.project);
     #[cfg(windows)]
     let _root =
@@ -525,7 +533,6 @@ fn resolve_contract(contract: &Contract) -> SkyResult<Contract> {
     {
         safe_file(root, rel)?;
     }
-    let mut effective = contract.clone();
     // Zero-search delegation: resolve write/read/check_inputs locally from scope_dir + query
     if let Some(scope_dir) = effective.scope_dir.clone()
         && effective.write_paths.is_empty()
@@ -666,10 +673,26 @@ fn execute_resolved<G: ModelGateway>(
         if let Some(hit) = &cached {
             restore_cached(&ws, hit)?;
         }
-        let system_prompt = build_system_prompt(ws.contract.turbo_mode);
+        let (system_prompt, user_message, tool_set) = if contract.profile.is_some() {
+            (
+                crate::checked_edit::PROMPT,
+                crate::checked_edit::message(&ws)?,
+                ToolSet::CheckedEdit,
+            )
+        } else {
+            (
+                build_system_prompt(contract.turbo_mode),
+                build_initial_user_message(&ws),
+                if contract.turbo_mode {
+                    ToolSet::Turbo
+                } else {
+                    ToolSet::Standard
+                },
+            )
+        };
         let mut messages = vec![ChatMessage {
             role: "user".into(),
-            content: build_initial_user_message(&ws),
+            content: user_message,
             tool_call_id: None,
             tool_calls: Vec::new(),
             reasoning_items: Vec::new(),
@@ -691,7 +714,7 @@ fn execute_resolved<G: ModelGateway>(
 
         let mut ctx_bytes = system_prompt.len();
         let mut counted = 0;
-        for _ in 0..ws.contract.max_turns {
+        'turns: for turn in 0..ws.contract.max_turns {
             if done {
                 break;
             }
@@ -718,7 +741,7 @@ fn execute_resolved<G: ModelGateway>(
                 system_prompt,
                 &messages,
                 max_out.saturating_sub(usage.output_tokens),
-                ws.contract.turbo_mode,
+                tool_set,
             ) {
                 Ok(r) => r,
                 Err(e) => {
@@ -776,6 +799,11 @@ fn execute_resolved<G: ModelGateway>(
                 reasoning_items: turn_resp.reasoning_items.clone(),
             });
 
+            if tool_set == ToolSet::CheckedEdit && turn_resp.tool_calls.len() != 1 {
+                worker_err_code = Some("INCOMPLETE_SUBMISSION".into());
+                worker_err_msg = Some("expected a single submit_file call".into());
+                break;
+            }
             if turn_resp.tool_calls.is_empty() {
                 done = true;
                 final_summary = turn_resp.content;
@@ -785,7 +813,22 @@ fn execute_resolved<G: ModelGateway>(
             for (index, tc) in turn_resp.tool_calls.iter().enumerate() {
                 ensure_active()?;
                 usage.tool_calls += 1;
-                let outcome = execute_worker_tool(&ws, tc, db_path);
+                let outcome = if tool_set == ToolSet::CheckedEdit {
+                    let Some(edit) = crate::checked_edit::submission(contract, tc) else {
+                        worker_err_code = Some("INVALID_SUBMISSION".into());
+                        worker_err_msg = Some("expected submit_file with content only".into());
+                        break 'turns;
+                    };
+                    execute_batch_edit_verify(&ws, &edit, db_path)
+                } else {
+                    execute_worker_tool(&ws, tc, db_path)
+                };
+                if tool_set == ToolSet::CheckedEdit && matches!(outcome.effect, ToolEffect::Failed)
+                {
+                    worker_err_code = Some("TOOL_FAILED".into());
+                    worker_err_msg = Some("could not stage or verify the submitted file".into());
+                    break 'turns;
+                }
                 usage.check_cache_hits += outcome.check_cache_hits;
                 // A successful inspection cannot repair an earlier failed edit.
                 match outcome.effect {
@@ -805,7 +848,12 @@ fn execute_resolved<G: ModelGateway>(
                     tool_calls: Vec::new(),
                     reasoning_items: Vec::new(),
                 });
-                if outcome.finished {
+                // The last attempted correction has a definitive check result.
+                // Keep it in the receipt instead of replacing it with TURN_LIMIT.
+                let last_submission = tool_set == ToolSet::CheckedEdit
+                    && turn + 1 == contract.max_turns
+                    && fused_checks.is_some();
+                if outcome.finished || last_submission {
                     final_summary = outcome.summary;
                     done = true;
                     if index + 1 != turn_resp.tool_calls.len() {
@@ -972,6 +1020,11 @@ pub fn execute_delegation_batch<G: ModelGateway + Sync>(
     if contracts.is_empty() || contracts.len() > 8 {
         return Err(crate::types::SkyError::InvalidContract(
             "batch must contain 1..=8 tasks".into(),
+        ));
+    }
+    if contracts.iter().any(|c| c.profile.is_some()) {
+        return Err(crate::types::SkyError::InvalidContract(
+            "checked-edit requires a single delegation".into(),
         ));
     }
     let resolved: Vec<Contract> = contracts

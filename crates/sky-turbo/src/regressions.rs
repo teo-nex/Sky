@@ -933,7 +933,7 @@ fn cancellation_during_inference_prevents_writes_and_retains_usage() {
             _: &str,
             _: &[crate::provider::ChatMessage],
             _: u64,
-            _: bool,
+            _: crate::provider::ToolSet,
         ) -> SkyResult<ModelTurnResponse> {
             assert!(crate::store::cancel_run(
                 self.1,
@@ -1235,4 +1235,171 @@ fn failed_responses_keep_supplied_usage_and_never_execute_an_edit() {
     }
     let raw = br#"data: {"type":"response.failed","response":{"status":"failed"}}"#;
     assert!(crate::chatgpt::parse_responses_sse(&raw[..]).is_err());
+}
+
+#[test]
+fn checked_edit_needs_an_explicit_plan_and_keeps_tighter_limits() {
+    let f = Fixture::new();
+    let mut c = f.contract("bounded");
+    assert!(serde_json::to_value(&c).unwrap().get("profile").is_none());
+    c.profile = Some(crate::types::Profile::CheckedEdit);
+    let base = serde_json::to_value(&c).unwrap();
+    assert_eq!(base["profile"], "checked-edit");
+    for (key, val) in [
+        ("auto_apply", serde_json::json!(true)),
+        ("auto_checks", serde_json::json!(true)),
+        ("auto_context", serde_json::json!(true)),
+        ("scope_dir", serde_json::json!(".")),
+        ("query", serde_json::json!("file")),
+        ("turbo_mode", serde_json::json!(false)),
+        ("write_paths", serde_json::json!([])),
+        ("create_paths", serde_json::json!(["second"])),
+        ("checks", serde_json::json!([])),
+    ] {
+        let mut invalid = base.clone();
+        invalid[key] = val;
+        let mut altered = serde_json::from_value(invalid).unwrap();
+        assert!(crate::checked_edit::resolve(&mut altered).is_err(), "{key}");
+    }
+    let mut unknown = base;
+    unknown["profile"] = serde_json::json!("unknown");
+    assert!(serde_json::from_value::<Contract>(unknown).is_err());
+    assert!(
+        execute_delegation_batch(
+            std::slice::from_ref(&c),
+            &ProviderConfig::default(),
+            &f.root.join("runs"),
+            &f.root.join("db"),
+            &ScriptedGateway::new(vec![])
+        )
+        .is_err()
+    );
+    let mut low = c.clone();
+    low.max_turns = 1;
+    low.max_output_tokens = 111;
+    low.max_context_bytes = 222;
+    crate::checked_edit::resolve(&mut low).unwrap();
+    assert_eq!(
+        (low.max_turns, low.max_output_tokens, low.max_context_bytes),
+        (1, 111, 222)
+    );
+    crate::checked_edit::resolve(&mut c).unwrap();
+    assert!(c.enable_sandbox && !c.enable_cache);
+    assert_eq!(
+        (c.max_turns, c.max_output_tokens, c.max_context_bytes),
+        (2, 4096, 32768)
+    );
+}
+
+#[test]
+fn checked_edit_includes_whole_sources_or_refuses_before_inference() {
+    let f = Fixture::new();
+    let mut c = f.contract("complete");
+    c.profile = Some(crate::types::Profile::CheckedEdit);
+    c.check_inputs.push("oracle.txt".into());
+    fs::write(f.project.join("oracle.txt"), "restricted contents").unwrap();
+    c.read_paths.push("info.txt".into());
+    let text = "δ".repeat(8189);
+    fs::write(f.project.join("info.txt"), &text).unwrap();
+    let ws = prepare_workspace(&c, &f.root.join("runs")).unwrap();
+    let msg = crate::checked_edit::message(&ws).unwrap();
+    assert!(!msg.contains("restricted contents"));
+    let obj: serde_json::Value = serde_json::from_str(&msg).unwrap();
+    assert_eq!(obj["files"]["info.txt"], text);
+    assert_eq!(obj["files"]["source.txt"], "before");
+    fs::write(ws.candidate_dir.join("info.txt"), format!("{text}x")).unwrap();
+    assert!(crate::checked_edit::message(&ws).is_err());
+    for bad in [b"n\0ul".as_slice(), b"\xff"] {
+        fs::write(ws.candidate_dir.join("info.txt"), bad).unwrap();
+        assert!(crate::checked_edit::message(&ws).is_err());
+    }
+}
+
+#[test]
+fn checked_edit_binds_only_the_declared_file() {
+    let mut c = Fixture::new().contract("submit");
+    c.create_paths = vec!["new.txt".into()];
+    c.write_paths.clear();
+    let submit = |name: &str, args: &str| {
+        crate::checked_edit::submission(
+            &c,
+            &ToolCall {
+                id: "1".into(),
+                name: name.into(),
+                arguments_json: args.into(),
+            },
+        )
+    };
+    let good = r#"{"content":"ok"}"#;
+    assert_eq!(
+        submit("submit_file", good).unwrap()["edits"][0]["path"],
+        "new.txt"
+    );
+    assert!(submit("compute_and_verify", good).is_none());
+    for arg in [
+        r#"{"content":"a","path":"x"}"#,
+        r#"{"content":"a","content":"b"}"#,
+        r#"{"content":1}"#,
+        r#"{"content":"\u0000"}"#,
+        "{}",
+    ] {
+        assert!(submit("submit_file", arg).is_none());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn checked_edit_repairs_only_failed_checks_and_never_applies() {
+    let f = Fixture::new();
+    let submit = |content: &str| ModelTurnResponse {
+        tool_calls: vec![ToolCall {
+            id: content.into(),
+            name: "submit_file".into(),
+            arguments_json: serde_json::json!({"content":content}).to_string(),
+        }],
+        ..Default::default()
+    };
+    let mut duplicate = submit("after");
+    duplicate
+        .tool_calls
+        .push(submit("extra").tool_calls.pop().unwrap());
+    let mut other = submit("after");
+    other.tool_calls[0].name = "finish".into();
+    for (id, answers, passes, turns) in [
+        ("repair", vec![submit("wrong"), submit("after")], true, 2),
+        ("again", vec![submit("after")], true, 1),
+        ("duplicate", vec![duplicate], false, 1),
+        ("unexpected", vec![other, submit("after")], false, 1),
+        ("empty", vec![ModelTurnResponse::default()], false, 1),
+        (
+            "limit",
+            vec![submit("bad"), submit("bad2"), submit("after")],
+            false,
+            2,
+        ),
+    ] {
+        let mut c = f.contract(id);
+        c.profile = Some(crate::types::Profile::CheckedEdit);
+        let r = execute_delegation(
+            &c,
+            &ProviderConfig::default(),
+            &f.root.join("runs"),
+            &f.root.join("db"),
+            &ScriptedGateway::new(answers),
+        )
+        .unwrap();
+        assert_eq!(r.state == "SUCCEEDED", passes, "{id}");
+        assert_eq!(r.apply_token.is_some(), passes);
+        assert!(!r.usage.cache_hit);
+        assert_eq!(r.usage.turns, turns);
+        if id == "limit" {
+            assert_eq!(r.error_code.as_deref(), Some("CHECK_FAILED"));
+            assert_eq!(r.checks.len(), 1);
+            assert!(!r.checks[0].passed);
+        }
+        assert_eq!(
+            fs::read_to_string(f.project.join("source.txt")).unwrap(),
+            "before"
+        );
+    }
 }

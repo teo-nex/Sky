@@ -71,9 +71,17 @@ impl std::error::Error for SkyError {}
 
 pub type SkyResult<T> = Result<T, SkyError>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Profile {
+    CheckedEdit,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Contract {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Profile>,
     pub project: String,
     pub request_id: String,
     pub task: String,
@@ -134,6 +142,7 @@ fn default_true() -> bool {
 impl Default for Contract {
     fn default() -> Self {
         Self {
+            profile: None,
             project: String::new(),
             request_id: String::new(),
             task: String::new(),

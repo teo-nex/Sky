@@ -21,6 +21,8 @@ class Provider(BaseHTTPRequestHandler):
         self.server.calls.append((self.path, self.headers.get("Authorization"), payload))
         args = {"edits": [{"path": "source.txt", "content": "after"}]}
         function = {"name": "batch_edit_verify", "arguments": json.dumps(args)}
+        if payload["tools"][0]["function"]["name"] == "submit_file":
+            function = {"name": "submit_file", "arguments": json.dumps({"content": "reviewed"})}
         call = {"id": "call-1", "type": "function", "function": function}
         reply = {
             "choices": [{"message": {"role": "assistant", "tool_calls": [call]}}],
@@ -124,6 +126,8 @@ def exercise(exe, root, server, *, offline=False):
             assert not server.calls and source.read_text() == "before"
         else:
             verify_delivery(tool, args, source, server, base)
+            if sys.platform == "darwin":
+                verify_checked_edit(cli, tool, args, source, server)
     finally:
         proc.stdin.close()
         try:
@@ -133,6 +137,30 @@ def exercise(exe, root, server, *, offline=False):
             proc.wait()
         proc.stdout.close()
     assert proc.returncode == 0
+
+
+def verify_checked_edit(cli, tool, args, source, server):
+    check = 'test "$(cat source.txt)" = reviewed'
+    plan = dict(args, request_id="checked", profile="checked-edit", task="Set the target to reviewed",
+                checks=[check])
+    before = len(server.calls)
+    for invalid in (dict(auto_apply=True), dict(checks=[]), dict(auto_context=True)):
+        tool("sky_delegate", dict(plan, **invalid), error=True)
+    assert len(server.calls) == before
+    mcp = tool("sky_delegate", plan)
+    direct = cli("run", "--profile", "checked-edit", "--project", source.parent,
+                 "--request-id", "single", "--write", source.name, "--task", plan["task"],
+                 "--check", check, "--check-input", "check.txt")
+    assert len(server.calls) == before + 2
+    for receipt in (mcp, direct):
+        assert receipt["state"] == "SUCCEEDED" and receipt["checks"][0]["passed"]
+        assert receipt["changed_files"] == [source.name] and not receipt["usage"]["cache_hit"]
+    for _, _, payload in server.calls[before:]:
+        only, = payload["tools"]
+        assert only["function"]["name"] == "submit_file"
+        assert list(only["function"]["parameters"]["properties"]) == ["content"]
+        assert "check-only-canary" not in json.dumps(payload)
+    assert source.read_text() == "after"
 
 
 def verify_delivery(tool, args, source, server, base):
@@ -171,4 +199,4 @@ if __name__ == "__main__":
         finally:
             server.shutdown()
     print("Windows refused delegation before the provider call." if offline else
-          "Turbo MCP passed. Two verified candidates, one fixture request and one apply.")
+          "Turbo MCP passed. Verified delivery, caching and explicit apply.")

@@ -31,7 +31,7 @@ Your agent can bring Sky in midway through a bigger task, even for one typo on a
 | `$sky-doctor` | Find out why the check won’t start and show me the first step to fix it. |
 | `$sky-info` | How do I connect Sky to my project? |
 
-**[Inside Sky 6.0.0](docs/SKY-6.0.0.md)** · Downloads run Classic. Upgrades keep your configured response limit. Experimental [Turbo](crates/sky-turbo/README.md) builds separately.
+**[Inside Sky 6.0.0](docs/SKY-6.0.0.md)** · Downloads run Classic. Upgrades keep your configured response limit.
 
 ## What can I give Sky?
 

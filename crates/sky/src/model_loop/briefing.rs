@@ -440,7 +440,7 @@ pub(super) fn compile_briefing_messages(
             .iter()
             .any(|p| p.ends_with(".md") || p.ends_with(".txt") || p.ends_with(".json"))
     {
-        // As in Turbo, keep the initial hint short. The optional tool's
+        // Keep the initial hint short. The optional tool's
         // schema already carries formula syntax, type rules and examples.
         if economy.brief && economy.lazy_tools {
             system_instructions.push_str("\nFor JSON array calculations, load code_compute via code_tools. Use the original path (including a final array in .md/.txt), even for partial previews. Use the computed result. Use foldmap for dynamic programming.");

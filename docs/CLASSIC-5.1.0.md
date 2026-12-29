@@ -4,7 +4,7 @@
 
 > Historical development snapshot. The current [Sky 6 build and installation instructions](SKY-6.0.0.md) supersede the examples below.
 
-This branch builds the standard Sky worker and MCP server as a single **sky-rs** executable. It contains no Turbo engine. The package reports version `0.1.0-beta.5.1.0`. Keep your current installation while testing this candidate.
+This branch builds the standard Sky worker and MCP server as a single **sky-rs** executable. The package reports version `0.1.0-beta.5.1.0`. Keep your current installation while testing this candidate.
 
 ## Changes you can verify
 
@@ -35,7 +35,7 @@ For a side-by-side upgrade, keep the old prefix. Configure and check the new ins
 
 > Архивная версия для разработки. [Сборка и установка Sky 6](SKY-6.0.0.md#русский).
 
-Ветка собирает обычный воркер Sky и MCP-сервер в один бинарник **sky-rs** версии `0.1.0-beta.5.1.0`. Движок Turbo развивается отдельно. На время проверки сохраните текущую установку.
+Ветка собирает обычный воркер Sky и MCP-сервер в один бинарник **sky-rs** версии `0.1.0-beta.5.1.0`. На время проверки сохраните текущую установку.
 
 - **Чтение файлов.** В первом запросе воркер может получить ограниченный фрагмент исходников. Явно выбранный префикс имеет приоритет. Файлы, выданные только для проверок, остаются недоступны модели.
 - **Проверки.** Sky различает отсутствие нужной команды и проверку, которая завершилась с ошибкой без вывода. Если проверка обязательна, воркер не может обойти её командой завершения задачи.

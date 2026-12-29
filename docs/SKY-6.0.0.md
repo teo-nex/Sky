@@ -2,7 +2,7 @@
 
 [Русский](#русский)
 
-**Classic is the default.** The standard package still installs `sky-rs`. Existing MCP registrations continue to use it. [Turbo](../crates/sky-turbo/README.md) is a separate experimental CLI and MCP server. Neither engine switches to the other automatically.
+**Sky 6.0.0 ships with Classic.** The standard package installs `sky-rs`. Existing MCP registrations continue to use it.
 
 [Download Classic and verify the checksum](sky-rs-port.md#build-and-install) · [Upgrade from 5.0.10](sky-rs-port.md#upgrade-from-5010) · [Platform checks](PLATFORMS.md)
 
@@ -23,7 +23,7 @@ Thanks to [tohumi](https://github.com/teo-nex/Sky/pull/102) for the worker prefi
 
 ## Output budget
 
-New setups allow **24,000 output tokens**, up from 12,000. Classic applies the limit per response, including reasoning. Turbo shares it across all turns of a task and uses the lower of the task and provider limits. Longer responses can take more time and cost more. Existing configurations keep their saved limits.
+New setups allow **24,000 output tokens**, up from 12,000. Classic applies the limit per response, including reasoning. Longer responses can take more time and cost more. Existing configurations keep their saved limits.
 
 For an existing Classic installation, use `sky-rs config --max-output-tokens 24000`. The [supported range](sky-rs-port.md#output-budget-and-output_limit) is 1–64,000. Antigravity controls its own limit.
 
@@ -40,7 +40,7 @@ cargo test --locked --manifest-path crates/sky/Cargo.toml --features standalone-
 cargo build --locked --release --manifest-path crates/sky/Cargo.toml --features standalone-client --bin sky-rs
 ~~~
 
-The package version is `0.1.0-beta.6.0.0`. For Turbo, use the [separate build and offline tests](../crates/sky-turbo/README.md#build-and-inspect). Credit to [tohumi](https://github.com/teo-nex/Sky/pull/103) for the original engine. [Compact E16](https://github.com/teo-nex/Sky/pull/122) adds a revised implementation. Sky 6 also covers cancel-before-start, failed streams and wrapped JSON results.
+The package version is `0.1.0-beta.6.0.0`. The history of the separate experimental engine is available in [tohumi’s original contribution](https://github.com/teo-nex/Sky/pull/103) and the [follow-up changes](https://github.com/teo-nex/Sky/pull/122).
 
 Earlier benchmarks apply to the builds named in those reports. Measure both agents, retries, cache reads and elapsed time on identical tasks before drawing conclusions about 6.0.0. See [benchmark methodology](BENCHMARKS.md).
 
@@ -48,7 +48,7 @@ Earlier benchmarks apply to the builds named in those reports. Measure both agen
 
 [Установка и сверка контрольной суммы](QUICKSTART.ru.md) · [Переход с 5.0.10](QUICKSTART.ru.md#переход-с-5010) · [Проверки по платформам](PLATFORMS.md)
 
-**По умолчанию работает Classic.** Обычный пакет устанавливает `sky-rs`. Существующее подключение MCP продолжает работать через него. [Turbo](../crates/sky-turbo/README.md) собирается отдельно. Автоматического переключения между движками нет.
+**В архивы Sky 6.0.0 входит Classic.** Установщик ставит `sky-rs`. Существующее подключение MCP продолжает работать через него.
 
 - **Sky Auto** включён по умолчанию в Codex. После регистрации проверьте `sky-info-hook` в `/hooks`. Хук напоминает агенту подключать Sky по мере уточнения задачи. Решение принимает агент. Для разового отказа скажите «без Ская». Для кода, ревью PR, расчёта расходов, диагностики и справки доступны [пять навыков](../README.ru.md#пять-команд-для-codex).
 - Команда `sky-rs telemetry diagnose --days 7` показывает локальные ошибки по кодам и попыткам вызова модели. [Телеметрия](TELEMETRY.ru.md) включена по умолчанию. Отключите её при установке флагом `--no-telemetry` или позже командой `sky-rs telemetry off`. Новая разбивка добавляет только счётчики.
@@ -59,9 +59,10 @@ Earlier benchmarks apply to the builds named in those reports. Measure both agen
 - В коротком режиме с отложенной загрузкой инструментов подробные примеры вычислений приходят вместе с инструментом. В первом запросе остаётся указание считать по исходным данным.
 - Пример проверки ответа без Python — `sky-file-check json result.json total:integer,items:array,meta:object`. Sky проверит, что в файле ровно один объект, а поля и их типы совпадают. Лишние и повторяющиеся ключи, массив вокруг объекта и текст после ответа вызовут ошибку. Значения и вложенные поля проверяйте отдельным тестом.
 - [Изменения Classic](CLASSIC-5.1.0.md#русский) охватывают повторы запросов, отмену до применения правок, учёт кеша и [восстановление телеметрии](TELEMETRY.ru.md). В список исходников Go можно включать `token.go`. На Windows можно выбрать дистрибутив WSL2 для Docker.
-- В экспериментальный Turbo вошли [Compact E16](https://github.com/teo-nex/Sky/pull/122), отмена заданий до первого обращения к модели и проверка типов полей JSON. За исходный движок спасибо [tohumi](https://github.com/teo-nex/Sky/pull/103).
 
-**Лимит выхода для новых установок вырос с 12 000 до 24 000 токенов.** В Classic это лимит одного ответа вместе с рассуждениями. В Turbo он действует на всю задачу. Turbo выбирает меньшее из двух значений в настройках провайдера и в задании. Длинные ответы могут увеличить время и стоимость работы.
+История отдельного экспериментального движка сохранилась в [исходном PR от tohumi](https://github.com/teo-nex/Sky/pull/103) и [последующих изменениях](https://github.com/teo-nex/Sky/pull/122).
+
+**Лимит выхода для новых установок вырос с 12 000 до 24 000 токенов.** В Classic это лимит одного ответа вместе с рассуждениями. Длинные ответы могут увеличить время и стоимость работы.
 
 При обновлении сохраняется прежнее значение. Для установленного Classic задайте новый лимит командой `sky-rs config --max-output-tokens 24000`. Допустимый диапазон от 1 до 64 000. Antigravity управляет своим лимитом самостоятельно.
 

@@ -9,8 +9,6 @@ permissions:
 env:
   SKY_TELEMETRY: "off"
 jobs:
-  turbo:
-    uses: ./.github/workflows/sky-turbo.yml
   build:
     timeout-minutes: 20
     strategy:

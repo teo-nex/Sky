@@ -477,7 +477,7 @@ pub(super) fn compile_briefing_messages(
     }
     let guidance = economy.guidance();
     #[cfg(feature = "study-atomic-edits")]
-    system_instructions.push_str("\nWrite only to write_scope. Leave denied inputs intact. Combine same-file replacements in one code_change action:batch_replace with path, new:null and edits:[{old,new},...]. Each old must match uniquely in order. All edits are validated before writing. Use separate calls in one response for distinct files. For a truncated read, copy the continuation arguments exactly.");
+    system_instructions.push_str("\nWrite only to write_scope. Leave denied inputs intact. Combine same-file replacements in one code_change action:batch_replace with path, new:null and edits:[{old,new},...]. Each old must match once in order. For repeated text add before (unchanged immediate prefix) to that edit. The batch is atomic. Use separate calls in one response for distinct files. For a truncated read, copy the continuation arguments exactly.");
     if !guidance.is_empty() {
         system_instructions.push('\n');
         system_instructions.push_str(&guidance);

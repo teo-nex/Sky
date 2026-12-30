@@ -92,8 +92,12 @@ def main():
                             assert hint.startswith(f'Batch edit {failed_index} rejected:') and reason in hint, hint
                             assert 'including earlier staged edits' in hint, hint
                             assert 'STAGED_PRIVATE' not in hint and 'BROKEN_PRIVATE' not in hint
-                            tool, arguments = 'edit', dict(action='batch_replace', path='a.txt',
-                                                          edits=[dict(old='OLD', new='GOOD')])
+                            retry = [dict(old='OLD', new='GOOD')]
+                            if name == 'staged_ambiguity':
+                                assert 'before' in hint
+                                retry = [dict(old='OLD', new='GOOGOO'),
+                                         dict(before='GOO', old='GOO', new='D')]
+                            tool, arguments = 'edit', dict(action='batch_replace', path='a.txt', edits=retry)
                     elif step == 3 and not args.feature_disabled:
                         assert candidate.read_bytes() == original.replace(b'OLD', b'GOOD')
                     else:

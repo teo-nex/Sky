@@ -71,8 +71,24 @@ pub fn available_space(path: &Path) -> Result<u64, String> {
     }
 }
 
+pub fn validate_task(task: &str) -> Result<(), String> {
+    let count = task.chars().count();
+    if count > MAX_TASK_CHARS {
+        return Err(format!(
+            "Task must contain 1-{MAX_TASK_CHARS} Unicode characters. Received {count}. Shorten by at least {} characters or move the full spec to a read-only input and reference it in the task.",
+            count - MAX_TASK_CHARS
+        ));
+    }
+    if task.trim().is_empty() || task.contains('\0') {
+        return Err(format!(
+            "Task must contain 1-{MAX_TASK_CHARS} Unicode characters of nonblank text, without NUL"
+        ));
+    }
+    Ok(())
+}
+
 pub fn valid_task(task: &str) -> bool {
-    !task.trim().is_empty() && task.chars().count() <= MAX_TASK_CHARS && !task.contains('\0')
+    validate_task(task).is_ok()
 }
 
 pub const VERIFY_CANDIDATE: &str = "When the full candidate is ready, call code_verify with complete=true. \

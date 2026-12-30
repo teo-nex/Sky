@@ -1094,6 +1094,11 @@ fn session_reports_invalid_inputs_before_starting_a_worker() {
     for (index, (scope, checks, expected)) in [
         (
             r#""write":["input.md"]"#,
+            r#"["cargo test","sky-file-check exists CANARY"]"#,
+            "Invalid acceptance check 2: Invalid built-in sky-file-check",
+        ),
+        (
+            r#""write":["input.md"]"#,
             r#"["cargo test","python3 'oops"]"#,
             "Invalid acceptance check 2:",
         ),
@@ -1132,7 +1137,20 @@ fn session_reports_invalid_inputs_before_starting_a_worker() {
             .as_str()
             .unwrap();
         assert!(message.contains(expected), "{message}");
+        assert!(!message.contains("CANARY") && !message.contains("CHECK_EXECUTABLE_MISSING"));
     }
+    let long_task = "界".repeat(1024);
+    let call = format!(
+        r#"{{"name":"sky_delegate","arguments":{{"project":{project_json},"request_id":"long-task","task":"{long_task}","read":["input.md"],"write":["input.md"],"checks":["cargo test"]}}}}"#
+    );
+    let reply = client.rpc(100, "tools/call", &call);
+    assert_eq!(
+        reply.get("isError").and_then(JsonValue::as_bool),
+        Some(true)
+    );
+    let message = json::stringify(&reply);
+    assert!(message.contains("1024") && message.contains("24 characters"));
+    assert!(!message.contains('界'));
     client.close();
     assert_eq!(
         fs::read_to_string(project.join("input.md")).unwrap(),

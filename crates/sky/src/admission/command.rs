@@ -90,12 +90,39 @@ pub fn parse_command(text: &str) -> Result<Vec<String>, String> {
     if bin == "python" {
         *bin = "python3".to_string();
     }
+    if bin == "sky-file-check" && !crate::builtin_check::supported(&argv) {
+        return Err("Invalid built-in sky-file-check. Use sky-file-check markdown FILE, sky-file-check json FILE key:string,count:integer or sky-file-check sha256 FILE HASH (64 hex digits). For code behavior, use a focused project test.".into());
+    }
     Ok(argv)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reserved_file_checks_get_syntax_help_without_echoing_arguments() {
+        for check in [
+            "sky-file-check",
+            "sky-file-check exists CANARY",
+            "sky-file-check markdown CANARY extra",
+            "sky-file-check json CANARY broken",
+            "sky-file-check sha256 CANARY abc",
+        ] {
+            let error = parse_command(check).unwrap_err();
+            for mode in ["markdown", "json", "sha256"] {
+                assert!(error.contains(mode));
+            }
+            assert!(!error.contains("CANARY"));
+        }
+        assert_eq!(
+            parse_command("sky-file-check markdown 'a b.md'").unwrap()[2],
+            "a b.md"
+        );
+        assert!(parse_command("sky-file-check json data.json total:integer,items:array").is_ok());
+        assert!(parse_command(&format!("sky-file-check sha256 file {}", "a".repeat(64))).is_ok());
+        assert!(parse_command("node --test tests/math.js").is_ok());
+    }
 
     #[test]
     fn distinguishes_environment_prefixes_from_arguments() {

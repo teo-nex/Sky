@@ -83,6 +83,7 @@ pub(super) fn repeated_invalid_compute(turns: &[one_turn::Outcome]) -> Option<&'
         .rev()
         .flat_map(|t| t.tool_calls.iter().zip(&t.tool_results).rev());
     let mut failures = 0;
+    let mut work_limits = 0;
     for (index, (call, result)) in calls.take(8).enumerate() {
         if result.get("ok").and_then(JsonValue::as_bool) == Some(true)
             && matches!(
@@ -97,11 +98,17 @@ pub(super) fn repeated_invalid_compute(turns: &[one_turn::Outcome]) -> Option<&'
             && result.get("code").and_then(JsonValue::as_str) == Some("INVALID_ARGUMENTS")
         {
             failures += 1;
+            if crate::model_compute::work_limit(result.get("message").and_then(JsonValue::as_str)) {
+                work_limits += 1;
+            }
         } else if index == 0 {
             return None;
         }
     }
     match failures {
+        2 | 4 if failures == work_limits => Some(
+            "Repeated calculations reached a work limit. Reduce the number of intermediate rows or loop iterations. Filter or aggregate before joining, precompute repeated terms, or split the calculation into smaller independent parts. Each call starts fresh. Reserve calls for editing and verification.",
+        ),
         2 => Some(
             "Repeated invalid code_compute calls. Check its schema and the last error. Each call starts fresh. Try a single small expression with a granted input or use the existing evidence and move on. Reserve calls for editing and verification.",
         ),
@@ -312,6 +319,36 @@ mod tests {
         assert_eq!(
             check_after_investigation(&[attempt("code_change", true)]),
             None
+        );
+    }
+
+    #[test]
+    fn repeated_work_limits_require_less_work_not_a_schema_change() {
+        let limited = || {
+            let mut t = attempt("code_compute", false);
+            let JsonValue::Object(fields) = &mut t.tool_results[0] else {
+                unreachable!()
+            };
+            fields.push((
+                "message".into(),
+                JsonValue::String("Calculation exceeds 100000 evaluation steps.".into()),
+            ));
+            t
+        };
+        let invalid = || attempt("code_compute", false);
+        assert!(
+            repeated_invalid_compute(&[limited(), limited()])
+                .unwrap()
+                .contains("work limit")
+        );
+        assert!(
+            !repeated_invalid_compute(&[limited(), invalid()])
+                .unwrap()
+                .contains("work limit")
+        );
+        assert!(
+            repeated_invalid_compute(&[limited(), attempt("code_compute", true), limited()])
+                .is_none()
         );
     }
 

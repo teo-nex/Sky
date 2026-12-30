@@ -9,6 +9,10 @@ import sys
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens")
 PRICES = ("input", "cached", "output")
+INCOMPLETE_FLAGS = (
+    "unmetered_calls", "unknown_usage_attempts", "inconsistent_cache_attempts",
+    "inconsistent_cache", "unknown_cache", "estimated", "estimated_attempts",
+)
 MILLION = Decimal(1_000_000)
 
 
@@ -40,7 +44,12 @@ def native_pair(report):
         if side == "sky":
             entries.append(row(arm.get("worker_usage"), worker, "worker"))
         result[side] = dict(accepted=arm["accepted"], seconds=arm["seconds"], usage=entries)
+        result[side].update({flag: arm[flag] for flag in INCOMPLETE_FLAGS if flag in arm})
     return result
+
+
+def incomplete(row):
+    return any(row.get(k) for k in INCOMPLETE_FLAGS)
 
 
 def charge(row, rate):
@@ -55,14 +64,19 @@ def charge(row, rate):
     if (row.get("state", "complete") != "complete" or row.get("usage_evidence", "reported") != "reported"
             or row.get("estimated") or row.get("estimated_attempts")):
         return None, "incomplete or estimated usage"
-    missing = ("unmetered_calls", "unknown_usage_attempts", "inconsistent_cache_attempts", "unknown_cache")
-    if any(row.get(k) for k in missing):
+    if incomplete(row):
         return None, "unmetered requests or missing cache coverage"
     if None in counts:
         return None, "missing " + ", ".join(k for k in FIELDS if row.get(k) is None)
-    if "usage_counts" in row:
-        n = row["observed_attempts"]
-        if type(n) is not int or n <= 0 or any(row["usage_counts"].get(k) != n for k in FIELDS):
+    uncached = row.get("uncached_input_tokens")
+    if uncached is not None and (type(uncached) is not int or uncached != total - cached):
+        return None, "inconsistent input partition"
+    if "usage_counts" in row or "observed_attempts" in row:
+        n = row.get("observed_attempts")
+        coverage = row.get("usage_counts", {})
+        if (type(n) is not int or n <= 0 or
+                any(type(v) is not int or v != n for v in [row.get("reported_attempts", n),
+                    *(coverage.get(k) for k in FIELDS if "usage_counts" in row)])):
             return None, "partial counter coverage"
     known = row.get("known_tokens")
     known = known if isinstance(known, dict) else {}
@@ -97,7 +111,7 @@ def summarize(pairs, side, rates):
             raise ValueError("accepted must be true or false")
         accepted += int(attempt["accepted"])
         seconds += decimal(attempt["seconds"])
-        if attempt.get("unmetered_calls") or attempt.get("unknown_cache"):
+        if incomplete(attempt):
             problems.append(f"{pair['id']}: requests without complete usage")
         roles = set()
         for row in attempt["usage"]:

@@ -185,9 +185,6 @@ pub(super) fn worker_observations(
 /// the two series. A missing receipt is an unknown counter, including on 5xx.
 pub(super) fn run_usage(run: &Path, response: &JsonValue, attempts: u64) -> JsonValue {
     let primary = worker_usage(response, attempts);
-    if primary.get("state").and_then(JsonValue::as_str) == Some("complete") {
-        return primary;
-    }
     let Ok(file) = fs::File::open(run.join("events.jsonl")) else {
         return primary;
     };
@@ -243,6 +240,13 @@ pub(super) fn run_usage(run: &Path, response: &JsonValue, attempts: u64) -> Json
             .and_then(JsonValue::as_array)
             .map_or(0, |v| v.len() as u64),
     );
+    // A final transcript can omit an interrupted request. Check dispatch
+    // coverage first, while retaining direct counters for matching series.
+    if primary.get("state").and_then(JsonValue::as_str) == Some("complete")
+        && primary.get("observed_attempts").and_then(JsonValue::as_u64) == Some(observed)
+    {
+        return primary;
+    }
     let aggregate = |turns| worker_usage(&obj(vec![("turns", JsonValue::Array(turns))]), observed);
     let mut best = worker_usage(response, observed);
     // Compare independent receipts as whole series. This cannot double count
@@ -284,11 +288,7 @@ pub(super) fn worker_usage(response: &JsonValue, observed_attempts: u64) -> Json
                 continue;
             };
             let normalized = sky::usage::Counts::from_provider(usage);
-            // The Responses event already omitted an invalid hit count.
-            // Retain its reason when recovering a failed turn from the log.
-            let invalid = normalized.inconsistent_cache
-                || usage.get("inconsistent_cache").and_then(JsonValue::as_bool) == Some(true);
-            inconsistent_cache += u64::from(invalid);
+            inconsistent_cache += u64::from(normalized.inconsistent_cache);
             match normalized.evidence() {
                 "estimated" => estimated += 1,
                 "reported" => reported += 1,

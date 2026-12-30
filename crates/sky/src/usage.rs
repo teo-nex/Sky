@@ -35,11 +35,12 @@ impl Counts {
         };
         let input = count("prompt_tokens").or_else(|| count("input_tokens"));
         let hits = [
-            detail(
-                "prompt_tokens_details",
-                "input_tokens_details",
-                "cached_tokens",
-            ),
+            raw.get("prompt_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(JsonValue::as_u64),
+            raw.get("input_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(JsonValue::as_u64),
             count("prompt_cache_hit_tokens"),
             count("cached_input_tokens"),
             count("cached_tokens"),
@@ -49,14 +50,16 @@ impl Counts {
         // These aliases report hits within the prompt total. Separate cache
         // reads (e.g. cache_read_input_tokens) are not aliases. Without a
         // total keep the existing precedence and never infer missing hits.
-        let inconsistent_cache = input.is_some_and(|total| {
-            hits.iter()
-                .flatten()
-                .any(|&v| v > total || Some(v) != cached)
-                || misses.is_some_and(|m| {
-                    m > total || cached.is_some_and(|c| total.checked_sub(m) != Some(c))
-                })
-        });
+        let inconsistent_cache = raw.get("inconsistent_cache").and_then(JsonValue::as_bool)
+            == Some(true)
+            || input.is_some_and(|total| {
+                hits.iter()
+                    .flatten()
+                    .any(|&v| v > total || Some(v) != cached)
+                    || misses.is_some_and(|m| {
+                        m > total || cached.is_some_and(|c| total.checked_sub(m) != Some(c))
+                    })
+            });
         let cached = cached.filter(|_| !inconsistent_cache);
         let writes_by_ttl = |key| {
             ["input_tokens_details", "prompt_tokens_details"]
@@ -150,6 +153,21 @@ mod tests {
         let misses =
             crate::json::parse(r#"{"prompt_tokens":10,"prompt_cache_miss_tokens":20}"#).unwrap();
         assert!(Counts::from_provider(&misses).inconsistent_cache);
+    }
+
+    #[test]
+    fn both_nested_hit_counts_are_checked_before_billing() {
+        for (total, second, conflict) in [
+            ("", 7, false),
+            (r#""input_tokens":10,"#, 3, false),
+            (r#""input_tokens":10,"#, 7, true),
+            (r#""input_tokens":10,"#, 11, true),
+        ] {
+            let raw = crate::json::parse(&format!(r#"{{{total}"prompt_tokens_details":{{"cached_tokens":3}},"input_tokens_details":{{"cached_tokens":{second}}}}}"#)).unwrap();
+            let counts = Counts::from_provider(&raw);
+            assert_eq!(counts.inconsistent_cache, conflict);
+            assert_eq!(counts.cached, (!conflict).then_some(3));
+        }
     }
 
     #[test]

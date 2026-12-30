@@ -493,6 +493,24 @@ fn late_patch_failure_keeps_original_bytes_and_freshness() {
 
 #[cfg(feature = "study-atomic-edits")]
 #[test]
+fn leading_lf_in_atomic_crlf_edits() {
+    let mut f = Fixture::new();
+    let sha = f.read();
+    let original = f.bytes();
+    let (_, failed) = f.batch("a.txt", &sha, &[("\n界🦀", "\nA\nB"), ("absent", "BROKEN")]);
+    assert_eq!(code(&failed), Some("PATCH_NOT_UNIQUE"));
+    assert_eq!(f.bytes(), original);
+    let (_, value) = f.batch("a.txt", &sha, &[("\n界🦀", "\nA\nB"), ("A\r\nB", "joined")]);
+    assert_eq!(value.get("ok"), Some(&J::Bool(true)), "{value:?}");
+    assert_eq!(f.bytes(), "OLD\r\njoined\r\n".as_bytes());
+    assert_eq!(
+        value.get("sha256").and_then(J::as_str),
+        Some(sky::sha256::hex(&f.bytes()).as_str())
+    );
+}
+
+#[cfg(feature = "study-atomic-edits")]
+#[test]
 fn late_failure_identifies_sequential_edit_and_survives_public_history() {
     let mut f = Fixture::new();
     let sha = f.read();

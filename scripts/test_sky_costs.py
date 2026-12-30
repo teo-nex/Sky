@@ -49,6 +49,29 @@ class Prices(unittest.TestCase):
                     self.assertIsNone(result["sky"]["estimated_usd"])
                     self.assertTrue(result["sky"]["missing"])
 
+    def test_conflicting_cache_or_incomplete_attempts_block_savings(self):
+        for marker in (dict(inconsistent_cache=True), dict(uncached_input_tokens=51),
+                       dict(reported_attempts=1), dict(usage_counts=dict.fromkeys(FIELDS, 2.0))):
+            with self.subTest(marker=marker):
+                data = receipt()
+                data["codex_sky"]["worker_usage"].update(marker)
+                self.assertIsNone(price(data)["saved_usd"])
+        for flag in ("inconsistent_cache_attempts", "unknown_usage_attempts", "estimated_attempts"):
+            pair = native_pair(receipt())
+            pair["sky"][flag] = 1
+            self.assertIsNone(price({"pairs": [pair]})["sky"]["estimated_usd"])
+
+    def test_outer_arm_incomplete_flags_block_savings(self):
+        for arm, side in (("codex", "solo"), ("codex_sky", "sky")):
+            for marker in (dict(unmetered_calls=1), dict(unknown_cache=True)):
+                with self.subTest(arm=arm, marker=marker):
+                    data = receipt()
+                    data[arm].update(marker)
+                    result = price(data)
+                    self.assertIsNone(result[side]["estimated_usd"])
+                    self.assertIsNone(result["saved_usd"])
+                    self.assertTrue(result[side]["missing"])
+
     def test_native_inclusive_input_and_reasoning(self):
         result = price(receipt())
         self.assertEqual(result["solo"]["estimated_usd"], D(".000896"))

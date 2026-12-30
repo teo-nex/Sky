@@ -28,6 +28,7 @@ type EvalResult<T> = Result<T, Cow<'static, str>>;
 const SYNTAX: &str = "Invalid formula. Use name=expression; ...; final_expression.";
 const MISSING_DATA: &str = "The variable data is not bound. Include the granted file path in this code_compute call. Each call starts with fresh variables.";
 const TYPE: &str = "Invalid value, index, function, or number of arguments.";
+const ASSIGNMENT: &str = "assignment_cost(matrix) needs a square list of 1 to 11 rows of signed 64-bit integers. Use assignment_cost(data) with a granted file containing the matrix.";
 const MATH: &str = "Integer overflow or division by zero.";
 const LIMIT: &str = "Calculation exceeds the size, depth, or operation limit.";
 const INPUT: &str =
@@ -71,6 +72,7 @@ const EMPTY_PATH: &str = "Omit path for standalone calculations. Otherwise suppl
 const MESSAGES: &[&str] = &[
     SYNTAX,
     TYPE,
+    ASSIGNMENT,
     MISSING_DATA,
     MATH,
     LIMIT,
@@ -119,6 +121,13 @@ const MESSAGES: &[&str] = &[
     input::TRAILING_ARRAY,
     input::RECORDS,
 ];
+
+pub(crate) fn work_limit(message: Option<&str>) -> bool {
+    matches!(
+        message,
+        Some(OP_LIMIT | CELL_LIMIT | VECTOR_LIMIT | sql::WORK)
+    )
+}
 
 pub(crate) fn trusted_hint(message: Option<&str>) -> Option<&str> {
     let message = message?;
@@ -299,6 +308,47 @@ impl Budget {
         self.cells = self.cells.checked_sub(n + 1).ok_or(CELL_LIMIT)?;
         Ok(())
     }
+}
+
+// dp[mask] is the minimum cost of assigning the first popcount(mask)
+// rows to exactly those columns. Every subset is reachable in a dense
+// matrix. At most 11 i64 entries are summed, so the i128 sum is exact.
+fn assignment_cost(matrix: &Value, budget: &mut Budget) -> R<Value> {
+    const MAX_SIDE: usize = 11;
+    let rows = matrix.list().map_err(|_| ASSIGNMENT)?;
+    let n = rows.len();
+    if !(1..=MAX_SIDE).contains(&n) {
+        return Err(ASSIGNMENT);
+    }
+    let states = 1usize << n;
+    budget.charge(n * n + states * n)?;
+    let mut costs = [[0_i64; MAX_SIDE]; MAX_SIDE];
+    for (row, entries) in rows.iter().zip(&mut costs) {
+        let row = row.list().map_err(|_| ASSIGNMENT)?;
+        if row.len() != n {
+            return Err(ASSIGNMENT);
+        }
+        for (value, entry) in row.iter().zip(entries) {
+            let Value::Int(amount) = value else {
+                return Err(ASSIGNMENT);
+            };
+            *entry = i64::try_from(*amount).map_err(|_| ASSIGNMENT)?;
+        }
+    }
+    budget.cells(states)?;
+    let mut dp = vec![i128::MAX; states];
+    dp[0] = 0;
+    for mask in 0..states - 1 {
+        let row = &costs[mask.count_ones() as usize];
+        for (col, &cost) in row[..n].iter().enumerate() {
+            let bit = 1 << col;
+            if mask & bit == 0 {
+                let next = mask | bit;
+                dp[next] = dp[next].min(dp[mask] + i128::from(cost));
+            }
+        }
+    }
+    Ok(Value::Int(dp[states - 1]))
 }
 
 fn list(items: Vec<Value>) -> R<Value> {
@@ -686,6 +736,11 @@ impl Eval<'_, '_> {
                     let b = self.eval(*b, frame, d)?.int()?;
                     Ok(Value::Int(a ^ b))
                 }
+                ("assignment_cost", [v]) => {
+                    let matrix = self.eval(*v, frame, d)?;
+                    Ok(assignment_cost(&matrix, self.budget)?)
+                }
+                ("assignment_cost", _) => Err(ASSIGNMENT.into()),
                 ("len", [v]) => Ok(Value::Int(self.eval(*v, frame, d)?.list()?.len() as i128)),
                 ("zeros", [size]) => {
                     let size = self.eval(*size, frame, d)?.int()?;
@@ -1425,3 +1480,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "model_compute_matching_tests.rs"]
+mod matching_tests;

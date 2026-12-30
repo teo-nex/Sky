@@ -280,6 +280,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return output["additionalContext"]
     auto = context("продолжи")
     assert auto.startswith("Sky Auto") and len(auto) < 400
+    assert "project tests" in auto and "unchanged work" in auto
     assert context("Sky user-prompt-marker") == auto + "\nSky (sky-info skill)\n" + body
     for text in ("Review this PR", "fix CANARY", "исправь опечатку на сайте", "разберись",
                  "запускай тесты", "blue sky", "design a 3D logo", "Skype"):

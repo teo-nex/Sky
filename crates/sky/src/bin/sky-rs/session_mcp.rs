@@ -327,7 +327,7 @@ fn tools(base: &Path, grants: &SessionGrants, client: sky::mcp_server::ClientGui
                                 (
                                     "description",
                                     util::s(
-                                        "One executable command per string (argv with POSIX quoting, no .git or VAR=value prefix). Container checks use tools in the pinned image. If rg is missing, verify grep is installed and equivalent for the required check before using it.",
+                                        "One executable command per string (POSIX quoting, no .git or VAR=value prefix). Use tools in the pinned image. Substitute grep for rg only if available and equivalent. Prefer a focused project test for code. Use check_inputs for fixtures. sky-file-check supports only markdown FILE, json FILE key:type or sha256 FILE HASH.",
                                     ),
                                 ),
                             ]),

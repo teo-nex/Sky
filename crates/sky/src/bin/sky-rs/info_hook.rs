@@ -62,12 +62,12 @@ fn mentions_sky(prompt: &str) -> bool {
     false
 }
 
-const AUTO: &str = "Sky Auto. After discovery and at each new step, use sky_delegate for each authorized, checkable subtask, even a website typo. Respect opt-outs and data permissions. Answer simple questions directly. Keep architecture, decisions and acceptance with the parent. Design, images and 3D need explicit assignment to Sky. Separate independent text or code.";
+const AUTO: &str = "Sky Auto. After discovery and at each new step, use sky_delegate for authorized, checkable work, even a website typo. Respect opt-outs and data permissions. Answer simple questions directly. Parent owns architecture, decisions and acceptance. Design, images and 3D need explicit assignment to Sky. Separate independent code or text. Prefer project tests. Reuse passed checks on unchanged work.";
 const ASK: &str =
     "Sky Ask. Identify checkable work as it emerges. Obtain user approval before delegation.";
 const MANUAL: &str = "Sky Manual. Delegate only work explicitly assigned to Sky by the user.";
 const BOUNDS: &str = "Parent owns architecture, decisions and acceptance. Design, images and 3D need explicit assignment to Sky. Respect opt-outs and data permissions.";
-const PROCEDURE: &str = "When delegating, call sky_delegate once per scope with exact inputs, outputs and focused checks. Await SUCCEEDED without polling. Reuse passed checks and inspect the relevant diff. Expand review for risk, coverage gaps or requirements. Never auto-apply.";
+const PROCEDURE: &str = "Call sky_delegate once per scope with exact paths. For code, prefer a focused project test with fixtures in check_inputs. Await SUCCEEDED without polling. Inspect scope, checks and relevant diff. Reuse passed checks on unchanged work. Expand for risk, coverage gaps or requirements. Never auto-apply.";
 
 fn mode() -> &'static str {
     match std::env::var("SKY_DELEGATION")

@@ -138,6 +138,23 @@ fn stale_write_recovery_reaches_the_worker_and_preserves_old_receipts() {
 }
 
 #[test]
+fn stale_change_recovery_reaches_the_worker_and_preserves_old_receipts() {
+    let mut call = call("code_change");
+    call.arguments =
+        json::parse(r#"{"action":"replace","path":"x.py","old":"a","new":"b"}"#).unwrap();
+    let raw = failure("STALE_READ", "external details");
+    let projected = project(&call, &raw, &[], 128000).unwrap();
+    let message = projected.get("message").and_then(J::as_str).unwrap();
+    assert!(message.contains("Read the current file") && message.contains("sha256"));
+    assert!(!message.contains("external details"));
+    let messages = history(&call, &projected);
+    validate_public_history(&messages, &[], 128000).unwrap();
+    assert!(json::stringify(&crate::model_wire::render(&messages)).contains(message));
+    let legacy = json::parse(r#"{"code":"STALE_READ","id":"recovery-1","ok":false}"#).unwrap();
+    validate_public_history(&history(&call, &legacy), &[], 128000).unwrap();
+}
+
+#[test]
 fn stale_read_hint_survives_projection_history_and_outbound_render() {
     let mut call = call("code_read");
     call.arguments = json::parse(&format!(

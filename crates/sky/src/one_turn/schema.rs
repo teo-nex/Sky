@@ -205,7 +205,7 @@ pub fn tool_schema() -> JsonValue {
     "type": "function",
     "function": {
       "name": "code_compute",
-      "description": "3D rotations without a path: orient3([forward xyz],[up xyz]) maps local -Z and +Y to the chosen direction and projected up, returning quaternion xyzw. rotate3([xyzw],[xyz]) applies one. For floating-point math omit path and use a SQLite SELECT or WITH query (sqrt, trig in radians, atan2(y,x), degrees, radians, pow). For CSV/TSV or JSON object arrays use path and a SQLite SELECT or WITH query on table data. Window functions and non-recursive CTEs only. Supply path on each call that uses data. Bindings do not persist across calls. CSV infers integer columns. JSON preserves strings, integers, nulls and boolean 0/1. rowid follows input order. A .md/.txt path loads the final JSON array after a colon, equals sign or line break. Return small integer or identifier columns, ordered if needed. Use the resulting rows when writing the output. Alternatively use exact i128 formulas. Statements use ; return the last. name=expr binds at statement start. Compare == != < <= > >= (= inside expressions). Lists [a,b], 0-based indexing, + - * / % (truncate), pow(a,n) n=0..127, xor(a,b) (no bitwise operators; for bit i of nonnegative x use x/pow(2,i)%2), if(c,t,f), range(n) or range(start,n) excludes n (0<=start<=n<=2048), zeros(n), len/sum/min/max(list), min(a,b,...), max(a,b,...), set(list,i,v). map(list,expr) binds x,i. map(list,name,expr) binds only name, preserving outer x,i,acc. Use a fresh name, not x,i,acc,data; fold(list,init,expr) binds acc,x,i. foldmap(rows,vector,expr) evaluates expr for one cell i at a time per row x, always using the previous vector acc; e.g. foldmap(data,zeros(4),acc[i]+x[i]) sums four columns. Use for dynamic programming with bounded states. let(name,value,body) captures an outer value. Never mix SQL and formulas. For JSON objects and nested arrays use formulas, e.g. sum(data.items) or sum(map(data,x[0])). Granted JSON/header CSV/TSV becomes data; row.field or row[key]. Numeric strings compare as integers.",
+      "description": "3D rotations without a path: orient3([forward xyz],[up xyz]) maps local -Z and +Y to the chosen direction and projected up, returning quaternion xyzw. rotate3([xyzw],[xyz]) applies one. For floating-point math omit path and use a SQLite SELECT or WITH query (sqrt, trig in radians, atan2(y,x), degrees, radians, pow). For CSV/TSV or JSON object arrays use path and a SQLite SELECT or WITH query on table data. Window functions and non-recursive CTEs only. Supply path on each call that uses data. Bindings do not persist across calls. CSV infers integer columns. JSON preserves strings, integers, nulls and boolean 0/1. rowid follows input order. A .md/.txt path loads the final JSON array after a colon, equals sign or line break. Return small integer or identifier columns, ordered if needed. Use the resulting rows when writing the output. Alternatively use exact i128 formulas. assignment_cost(matrix) computes the minimum total for a one-to-one row/column assignment on a square 1..11 matrix of signed 64-bit integers. For a matrix in a granted file, supply path and expr assignment_cost(data). Statements use ; return the last. name=expr binds at statement start. Compare == != < <= > >= (= inside expressions). Lists [a,b], 0-based indexing, + - * / % (truncate), pow(a,n) n=0..127, xor(a,b) (no bitwise operators; for bit i of nonnegative x use x/pow(2,i)%2), if(c,t,f), range(n) or range(start,n) excludes n (0<=start<=n<=2048), zeros(n), len/sum/min/max(list), min(a,b,...), max(a,b,...), set(list,i,v). map(list,expr) binds x,i. map(list,name,expr) binds only name, preserving outer x,i,acc. Use a fresh name, not x,i,acc,data; fold(list,init,expr) binds acc,x,i. foldmap(rows,vector,expr) evaluates expr for one cell i at a time per row x, always using the previous vector acc; e.g. foldmap(data,zeros(4),acc[i]+x[i]) sums four columns. Use for dynamic programming with bounded states. let(name,value,body) captures an outer value. Never mix SQL and formulas. For JSON objects and nested arrays use formulas, e.g. sum(data.items) or sum(map(data,x[0])). Granted JSON/header CSV/TSV becomes data; row.field or row[key]. Numeric strings compare as integers.",
       "parameters": {
         "type":"object","additionalProperties":false,
         "properties":{"expr":{"type":"string","maxLength":4096},"path":{"type":"string"}},
@@ -322,4 +322,39 @@ pub fn tool_schema_with_ui(browser: bool, computer: bool) -> JsonValue {
         }
     }
     schema
+}
+
+#[test]
+fn specialized_edit_help_survives_eager_and_lazy_tool_projection() {
+    let mut schema = tool_schema_with_ui(false, false);
+    let public = crate::model_names::tools(&schema);
+    assert!(!json::stringify(&public).contains("gltf_track"));
+    assert!(json::stringify(&public).contains("assignment_cost(data)"));
+    advertise_edit_actions(&mut schema, &["gltf_track"], crate::gltf_track::GUIDANCE);
+    let lazy = crate::model_economy::tools(&schema, &JsonValue::Array(vec![]));
+    for tools in [schema, lazy] {
+        let wire = crate::model_names::tools(&tools);
+        let fun = wire
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool.get("function"))
+            .find(|f| f.get("name").and_then(JsonValue::as_str) == Some("edit"))
+            .unwrap();
+        let desc = fun.get("description").unwrap().as_str().unwrap();
+        assert!(desc.contains(crate::gltf_track::GUIDANCE));
+        let params = fun.get("parameters").unwrap();
+        let required = params.get("required").unwrap().as_array().unwrap();
+        assert!(required.iter().all(|v| v.as_str() != Some("old")));
+        let action = params.get("properties").unwrap().get("action").unwrap();
+        assert!(
+            action
+                .get("enum")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("gltf_track"))
+        );
+    }
 }

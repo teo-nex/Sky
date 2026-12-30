@@ -41,27 +41,9 @@ pub fn dispatch(session: &mut Session, id: &str, args: &JsonValue) -> JsonValue 
             Ok(value) => value,
             Err(code) => return error_response(Some(id), code),
         };
-        let path = match mutation.get("path").and_then(JsonValue::as_str) {
-            Some(path) => path,
-            None => return error_response(Some(id), INVALID_ARGUMENTS),
-        };
-        // Exact scope before IO. mutate repeats live freshness and atomic-write
-        // checks after this additional caller-supplied precondition is met.
-        if !session.state.can_write(path) {
-            return error_response(Some(id), DENIED);
-        }
-        match session.state.read(path) {
-            Ok(Some(snapshot)) if snapshot.sha256 == expected => {}
-            Ok(Some(_)) => return error_response(Some(id), STALE_READ),
-            Ok(None) => return error_response(Some(id), FILE_NOT_FOUND),
-            Err(_) => {
-                session.gate.close();
-                return error_response(Some(id), INTEGRITY_ERROR);
-            }
-        }
-        return mutate(session, id, &mutation, false, false);
+        return mutate(session, id, &mutation, MutationMode::Change(Some(expected)));
     }
-    mutate(session, id, args, false, false)
+    mutate(session, id, args, MutationMode::Change(None))
 }
 
 #[cfg(feature = "study-atomic-edits")]
@@ -113,7 +95,7 @@ fn dispatch_batch(session: &mut Session, id: &str, args: &JsonValue) -> JsonValu
     ]);
     // A validated batch names each exact old fragment and deliberately may
     // replace the whole file with empty bytes. It is not a bare empty write.
-    let mut receipt = mutate(session, id, &write, true, false);
+    let mut receipt = mutate(session, id, &write, MutationMode::Batch(&snapshot.sha256));
     if receipt.get("ok").and_then(JsonValue::as_bool) == Some(true)
         && let JsonValue::Object(fields) = &mut receipt
         && let Some((_, action)) = fields.iter_mut().find(|(key, _)| key == "action")
@@ -144,16 +126,36 @@ pub fn dispatch_write(session: &mut Session, id: &str, args: &JsonValue) -> Json
         ("path".into(), JsonValue::String(path.into())),
         ("new".into(), JsonValue::String(content.into())),
     ]);
-    mutate(session, id, &mutation, true, true)
+    mutate(session, id, &mutation, MutationMode::Write)
 }
 
-fn mutate(
-    session: &mut Session,
-    id: &str,
-    args: &JsonValue,
-    whole_write: bool,
-    guard_empty_write: bool,
-) -> JsonValue {
+#[derive(Clone, Copy)]
+enum MutationMode<'a> {
+    Change(Option<&'a str>),
+    Write,
+    #[cfg(feature = "study-atomic-edits")]
+    Batch(&'a str),
+}
+
+impl MutationMode<'_> {
+    // Check the same snapshot used to select create vs replace. Staged
+    // replacements must never create a file if the original disappeared.
+    fn check_snapshot(self, actual: Option<&str>) -> Result<(), &'static str> {
+        let expected = match self {
+            Self::Write | Self::Change(None) => return Ok(()),
+            Self::Change(Some(hash)) => hash,
+            #[cfg(feature = "study-atomic-edits")]
+            Self::Batch(hash) => hash,
+        };
+        match actual {
+            Some(hash) if hash == expected => Ok(()),
+            Some(_) => Err(STALE_READ),
+            None => Err(FILE_NOT_FOUND),
+        }
+    }
+}
+
+fn mutate(session: &mut Session, id: &str, args: &JsonValue, mode: MutationMode<'_>) -> JsonValue {
     let map = match args.as_object() {
         Some(m) => m,
         None => return error_response(Some(id), INVALID_ARGUMENTS),
@@ -221,6 +223,12 @@ fn mutate(
         }
     };
 
+    if let Err(code) =
+        mode.check_snapshot(current_snap_opt.as_ref().map(|snap| snap.sha256.as_str()))
+    {
+        return error_response(Some(id), code);
+    }
+
     enum CheckedMutation {
         Create(Vec<u8>),
         Replace(Vec<u8>, String),
@@ -228,7 +236,7 @@ fn mutate(
     }
 
     let mutation = match action.as_str() {
-        "write" if whole_write => {
+        "write" if !matches!(mode, MutationMode::Change(_)) => {
             let bytes = match create_bytes(&new_val) {
                 Ok(bytes) => bytes,
                 Err(error) => return error_response(Some(id), map_patch_error(&error)),
@@ -239,7 +247,10 @@ fn mutate(
                         Some(hash) if hash == &snapshot.sha256 => {}
                         _ => return error_response(Some(id), STALE_READ),
                     }
-                    if guard_empty_write && bytes.is_empty() && !snapshot.bytes.is_empty() {
+                    if matches!(mode, MutationMode::Write)
+                        && bytes.is_empty()
+                        && !snapshot.bytes.is_empty()
+                    {
                         let mut response = error_response(Some(id), INVALID_ARGUMENTS);
                         if let JsonValue::Object(fields) = &mut response
                             && let Some((_, message)) =
@@ -462,4 +473,18 @@ fn map_patch_error(e: &str) -> &'static str {
         ERR_INVALID_ARGUMENTS => INVALID_ARGUMENTS,
         _ => INVALID_ARGUMENTS,
     }
+}
+
+#[cfg(all(test, feature = "study-atomic-edits"))]
+#[test]
+fn staged_edits_require_the_original_snapshot_at_commit() {
+    for mode in [
+        MutationMode::Batch("prior"),
+        MutationMode::Change(Some("prior")),
+    ] {
+        assert_eq!(mode.check_snapshot(None), Err(FILE_NOT_FOUND));
+        assert_eq!(mode.check_snapshot(Some("other")), Err(STALE_READ));
+        assert_eq!(mode.check_snapshot(Some("prior")), Ok(()));
+    }
+    assert_eq!(MutationMode::Write.check_snapshot(None), Ok(()));
 }

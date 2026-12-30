@@ -7,6 +7,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 
 pub(crate) const FORM: &str = "gltf_track expects new as a JSON string containing node (index), property (translation, scale or rotation), mode (absolute, or offset from rest for translation), times (increasing seconds), values (one vector per time), and optional interpolation (LINEAR or STEP). Read the current .gltf first. Matrix nodes are unsupported.";
 
+// Model-facing example only for sessions with a writable glTF asset.
+pub(crate) const GUIDANCE: &str = r#"For a new glTF transform track, read the scene then use action gltf_track, path and new. Omit old and edits. The tool builds embedded buffers, views and accessors itself. Example new (serialize as a JSON string): {"node":0,"property":"translation","mode":"offset","times":[0,1],"values":[[0,0,0],[0,1,0]]}. Adapt node, times and vectors to the task. Use absolute mode for rotations and scales."#;
+
 fn object(entries: &[(&str, J)]) -> J {
     J::Object(
         entries
@@ -34,9 +37,11 @@ fn append(doc: &mut J, key: &str, values: Vec<J>) -> Option<usize> {
     }
 }
 
-fn finite(v: &J) -> Option<f32> {
-    let n = v.as_f64()? as f32;
-    n.is_finite().then_some(n)
+// Keep the source precision for offset math, while rejecting operands
+// that cannot be represented as finite glTF FLOAT components.
+fn component(v: &J) -> Option<f64> {
+    let n = v.as_f64()?;
+    (n as f32).is_finite().then_some(n)
 }
 
 pub(crate) fn apply(bytes: &[u8], spec: &str) -> Option<Vec<u8>> {
@@ -81,7 +86,7 @@ pub(crate) fn apply(bytes: &[u8], spec: &str) -> Option<Vec<u8>> {
                     return None;
                 }
                 for (b, v) in base.iter_mut().zip(xyz) {
-                    *b = finite(v)?;
+                    *b = component(v)?;
                 }
             }
         }
@@ -94,7 +99,10 @@ pub(crate) fn apply(bytes: &[u8], spec: &str) -> Option<Vec<u8>> {
     if !(1..=256).contains(&count) || samples.len() != count {
         return None;
     }
-    let times = times.iter().map(finite).collect::<Option<Vec<_>>>()?;
+    let times = times
+        .iter()
+        .map(|t| component(t).map(|n| n as f32))
+        .collect::<Option<Vec<_>>>()?;
     if times[0] < 0.0 || times.windows(2).any(|p| p[0] >= p[1]) {
         return None;
     }
@@ -110,7 +118,7 @@ pub(crate) fn apply(bytes: &[u8], spec: &str) -> Option<Vec<u8>> {
         }
         let mut length_squared = 0.0;
         for (coordinate, rest) in v.iter().zip(&base) {
-            let value = finite(coordinate)? + rest;
+            let value = (component(coordinate)? + rest) as f32;
             if !value.is_finite() {
                 return None;
             }
@@ -182,7 +190,9 @@ pub(crate) fn apply(bytes: &[u8], spec: &str) -> Option<Vec<u8>> {
         ])],
     )?;
     let mut out = json::stringify(&doc).into_bytes();
-    if bytes.ends_with(b"\n") {
+    if bytes.ends_with(b"\r\n") {
+        out.extend_from_slice(b"\r\n");
+    } else if bytes.ends_with(b"\n") {
         out.push(b'\n');
     }
     (out.len() <= crate::patch_text::MAX_BYTES).then_some(out)
@@ -218,6 +228,32 @@ mod tests {
             let old = doc.get(key).unwrap().as_array().unwrap();
             assert!(next.get(key).unwrap().as_array().unwrap().starts_with(old));
         }
+    }
+
+    #[test]
+    fn preserves_terminal_line_ending() {
+        for ending in ["", "\n", "\r\n"] {
+            let input = [DOC, ending.as_bytes()].concat();
+            let out = apply(&input, TRACK).unwrap();
+            assert!(out.ends_with(format!("}}{ending}").as_bytes()));
+        }
+    }
+
+    #[test]
+    fn translation_rounds_only_after_adding_the_offset() {
+        let doc = br#"{"asset":{"version":"2.0"},"nodes":[{},{"translation":[16777217,2,7]}]}"#;
+        let spec = TRACK.replace("[1,3,-2]", "[-16777216,3,-2]");
+        let out = apply(doc, &spec).unwrap();
+        let data = json::parse(std::str::from_utf8(&out).unwrap()).unwrap();
+        let buffer = &data.get("buffers").unwrap().as_array().unwrap()[0];
+        let uri = buffer.get("uri").unwrap().as_str().unwrap();
+        let packed = STANDARD.decode(uri.split_once(',').unwrap().1).unwrap();
+        assert_eq!(&packed[20..24], &1.0_f32.to_le_bytes());
+        assert!(apply(doc, &TRACK.replace("[1,3,-2]", "[1e60,3,-2]")).is_none());
+        let big = std::str::from_utf8(doc)
+            .unwrap()
+            .replace("16777217", "3e38");
+        assert!(apply(big.as_bytes(), &TRACK.replace("[1,3,-2]", "[3e38,3,-2]")).is_none());
     }
 
     #[test]

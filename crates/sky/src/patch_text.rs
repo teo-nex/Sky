@@ -18,7 +18,8 @@ pub(crate) const REPLACE_EMPTY: &str =
 pub(crate) const REPLACE_NOT_FOUND: &str = "Replace rejected: old was not found (zero matches). No bytes changed; the read is still fresh. Copy old exactly, including whitespace and quotes, or use the whole-file write tool.";
 pub(crate) const REPLACE_AMBIGUOUS: &str = "Replace rejected: old matched more than once, including overlapping matches. No bytes changed; the read is still fresh. Include enough surrounding source to identify exactly one occurrence.";
 
-/// Preserve exact edits. Only retry an unmatched LF snippet in a uniformly CRLF file.
+/// Adapt LF snippets only in uniformly CRLF files. A leading LF can
+/// match the second byte of CRLF, so even an exact hit can split a line ending.
 fn crlf_needle(text: &str, old: &str) -> Option<String> {
     if !old.contains('\n') || old.contains('\r') || old.len() > text.len() {
         return None;
@@ -69,7 +70,7 @@ pub fn replace(bytes: &[u8], old: &str, new: &str) -> Result<Vec<u8>, String> {
     let first = text.find(old);
     let needle;
     let replacement;
-    let (old, new, first) = if first.is_none()
+    let (old, new, first) = if (first.is_none() || old.starts_with('\n'))
         && let Some(adapted) = crlf_needle(text, old)
     {
         needle = adapted;
@@ -170,6 +171,33 @@ mod tests {
         assert!(replace(b"a\r\nb\nc", "a\nb", "x").is_err());
         assert_eq!(
             replace(b"a\r\nb", "a\nb", &"\n".repeat(MAX_BYTES / 2 + 1)).unwrap_err(),
+            ERR_SIZE_LIMIT
+        );
+    }
+
+    #[test]
+    fn leading_lf_in_a_crlf_file_matches_the_whole_separator() {
+        let input = "α\r\nβ\r\n".as_bytes();
+        assert_eq!(replace(input, "\nβ", "").unwrap(), "α\r\n".as_bytes());
+        for new in ["\na\nb", "\r\na\r\nb"] {
+            assert_eq!(
+                replace(input, "\nβ", new).unwrap(),
+                "α\r\na\r\nb\r\n".as_bytes()
+            );
+        }
+        assert_eq!(replace(b"a\r\nb", "\n", " + ").unwrap(), b"a + b");
+        assert_eq!(replace(b"a\r\nb\nc", "\nc", "\nd").unwrap(), b"a\r\nb\nd");
+        assert_eq!(replace(b"a\r\nb", "\r\nb", "\nc").unwrap(), b"a\nc");
+    }
+
+    #[test]
+    fn leading_lf_normalization_still_checks_uniqueness_and_final_size() {
+        assert_eq!(
+            replace(b"a\r\nb\r\nb", "\nb", "").unwrap_err(),
+            ERR_PATCH_NOT_UNIQUE
+        );
+        assert_eq!(
+            replace(b"a\r\nb", "\nb", &"\n".repeat(MAX_BYTES / 2)).unwrap_err(),
             ERR_SIZE_LIMIT
         );
     }

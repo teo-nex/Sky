@@ -132,7 +132,7 @@ pub(crate) fn run_with_notices(
         .iter()
         .any(|p| p.ends_with(".gltf"))
     {
-        advertise_edit_actions(&mut tools_arg, &["gltf_track"], "");
+        advertise_edit_actions(&mut tools_arg, &["gltf_track"], crate::gltf_track::GUIDANCE);
     }
     if tools
         .prepared()

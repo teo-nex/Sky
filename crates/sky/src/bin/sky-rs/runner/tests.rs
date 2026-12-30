@@ -6,6 +6,37 @@ use super::*;
 use super::{acceptance::*, finish::*, inputs::*, preflight::*, process::*, usage::*};
 
 #[test]
+fn unfinished_dispatch_prevents_complete_usage_even_with_a_final_turn() {
+    let temp = util::TempDir::new().unwrap();
+    let direct = util::parse_json(
+        r#"{"turns":[{"usage":{"input_tokens":42,"output_tokens":5,"cached_input_tokens":3}}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("events.jsonl"),
+        concat!(r#"{"event":"responses_prefix","request":2}"#, "\n"),
+    )
+    .unwrap();
+    let got = run_usage(temp.path(), &direct, 1);
+    assert_eq!(got.get("observed_attempts"), Some(&n(2)));
+    assert_eq!(got.get("state"), Some(&s("partial")));
+    assert_eq!(got.get("input_tokens"), Some(&JsonValue::Null));
+    assert_eq!(
+        got.get("known_tokens").unwrap().get("input_tokens"),
+        Some(&n(42))
+    );
+}
+
+#[test]
+fn explicit_cache_conflict_survives_normalization() {
+    let response = util::parse_json(r#"{"turns":[{"usage":{"input_tokens":20,"output_tokens":5,"cached_input_tokens":5,"inconsistent_cache":true}}]}"#).unwrap();
+    let got = worker_usage(&response, 1);
+    assert_eq!(got.get("cached_input_tokens"), Some(&JsonValue::Null));
+    assert_eq!(got.get("input_tokens"), Some(&n(20)));
+    assert_eq!(got.get("inconsistent_cache_attempts"), Some(&n(1)));
+}
+
+#[test]
 fn failed_responses_retain_inconsistent_cache_evidence_once() {
     let temp = util::TempDir::new().unwrap();
     let row = r#"{"event":"responses_usage","request":1,"status":502,"input_tokens":100,"output_tokens":5,"cached_input_tokens":null,"inconsistent_cache":true,"usage_evidence":"reported"}"#;

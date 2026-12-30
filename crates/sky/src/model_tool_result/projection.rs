@@ -47,6 +47,7 @@ pub(super) fn trusted_error_hint(
     match (call.name.as_str(), code) {
         ("code_read" | "code_search", "INVALID_UTF8") => Some(crate::tool_text::INVALID_UTF8_MESSAGE),
         ("code_read", "STALE_READ") => Some(crate::tool_text::STALE_CURSOR_MESSAGE),
+        ("code_change", "STALE_READ") => Some("No edit was applied. Read the current file and reconcile the edit with its contents. If supplying sha256, use the new read receipt."),
         ("code_write", "STALE_READ") => Some("No bytes were written. Read the current file first. If the intended replacement still fits its contents, retry the same content. Reconcile any intervening changes before writing."),
         ("code_read" | "code_search", "DENIED") => Some(crate::tool_text::DENIED_READ_MESSAGE),
         ("code_write", "INVALID_ARGUMENTS")

@@ -443,13 +443,14 @@ pub(super) fn compile_briefing_messages(
         // As in Turbo, keep the initial hint short. The optional tool's
         // schema already carries formula syntax, type rules and examples.
         if economy.brief && economy.lazy_tools {
-            system_instructions.push_str("\nFor JSON array calculations, load code_compute via code_tools. Use the original path (including a final array in .md/.txt), even for partial previews. Use the computed result. Use foldmap for dynamic programming.");
+            system_instructions.push_str("\nFor JSON array calculations, load code_compute via code_tools. Use the original path (including a final array in .md/.txt), even for partial previews. Use the computed result. For minimum-cost one-to-one assignment, use assignment_cost(data) on a square integer matrix up to 11x11. Use foldmap for other dynamic programming.");
         } else {
             system_instructions.push_str(concat!(
             "\nWhen the answer requires calculations over a JSON array, use code_compute on the original granted path before writing. ",
             "It reads the final JSON array in a .md or .txt brief directly, even beyond a truncated preview. ",
             "For flat objects use a SQLite SELECT over data. JSON null is SQL NULL, booleans are 0/1 and rowid is input order. ",
             "For lists use integer formulas on data. map(list,expr) rebinds x and i. Use map(list,name,expr) to preserve them. ",
+            "For minimum-cost one-to-one assignment on a square integer matrix of side 1 to 11, use assignment_cost(data) with the matrix file path. ",
             "For dynamic programming use foldmap(rows,initial_vector,cell_expression) instead of enumerating subsets. ",
             "Each row x updates every index i simultaneously from previous vector acc. Include index zero when sizing the state. ",
             "For example foldmap(data,zeros(3),acc[i]+x[i]) sums three columns. range(n) is limited to 2048. ",
@@ -458,9 +459,9 @@ pub(super) fn compile_briefing_messages(
         }
     }
     if draft.write_scope.iter().any(|path| path.ends_with(".gltf")) {
-        system_instructions.push_str("\nFor a new glTF transform animation, use code_change action gltf_track on the current scene. ");
+        system_instructions.push_str("\nFor a new glTF transform animation, call code_change with action gltf_track on the current scene. Supply path and new, omit old and edits. Keep the existing buffers intact. The action creates and packs its own binary data automatically. ");
         system_instructions.push_str(crate::gltf_track::FORM);
-        system_instructions.push_str("\nFor 3D rotations code_compute supports orient3([forward xyz],[up xyz]) and rotate3([quaternion xyzw],[vector xyz]), expressed in the same frame. When creating embedded float buffers, code_compute expr pack_f32le([numbers]) returns exact little-endian base64 and byte_length. Copy both into the data URI and buffer declaration.");
+        system_instructions.push_str("\nFor 3D rotations code_compute supports orient3([forward xyz],[up xyz]) and rotate3([quaternion xyzw],[vector xyz]), expressed in the same frame. For transform tracks, pass the numeric keyframes directly to gltf_track.");
     }
     if !implementation || table_task.is_some() {
         system_instructions.push_str("\nFor multi-step numerical results, verify the value with code_compute or an independent calculation before writing. For fractional or trigonometric math use a SQLite SELECT without a path. Test the requested property from the proposed values, independently of the formula used to generate them.");

@@ -597,3 +597,33 @@ fn wide_code_scopes_prioritize_relevant_symbols_without_narrowing_the_contract()
     task.write_scope = vec!["review.md".into()];
     assert!(!json::stringify(&compile(&task)).contains("Locate exact symbols"));
 }
+
+#[test]
+fn bundled_tools_guide_structured_edits_without_suggesting_manual_buffers() {
+    let mut task = draft();
+    task.inputs.push("assets/item.gltf".into());
+    task.write_scope = vec!["assets/item.gltf".into()];
+    for brief in [true, false] {
+        let policy = crate::model_economy::Policy {
+            brief,
+            lazy_tools: brief,
+            ..Default::default()
+        };
+        let result = compile_briefing_messages(&task, &J::Array(vec![]), false, &policy);
+        let system = result.as_array().unwrap()[0]
+            .get("content")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert!(system.contains("gltf_track") && system.contains("omit old"));
+        assert!(!system.contains("Copy both into the data URI"));
+    }
+    let plain = compile_briefing_messages(&draft(), &J::Array(vec![]), false, &Default::default());
+    let system = plain.as_array().unwrap()[0]
+        .get("content")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert!(!system.contains("gltf_track"));
+    assert!(system.contains("assignment_cost(data)"));
+}

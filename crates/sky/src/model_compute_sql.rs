@@ -34,10 +34,15 @@ const MAX_COLS: usize = 64;
 
 pub(super) fn is_query(expr: &str) -> bool {
     let text = expr.trim_start();
-    let Some((word, rest)) = text.split_once(char::is_whitespace) else {
-        return false;
-    };
+    // SQLite permits punctuation directly after SELECT. Preserve worksheet
+    // bindings such as select=2 and never split a longer identifier.
+    let end = text
+        .bytes()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'$')
+        .count();
+    let (word, rest) = text.split_at(end);
     (word.eq_ignore_ascii_case("SELECT") || word.eq_ignore_ascii_case("WITH"))
+        && rest.as_bytes().first().is_some_and(u8::is_ascii)
         && !rest.trim_start().starts_with('=')
 }
 
@@ -224,19 +229,30 @@ fn register_math(db: &Connection) -> rusqlite::Result<()> {
         ("degrees", f64::to_degrees),
     ];
     for &(name, op) in unary {
-        db.create_scalar_function(name, 1, flags, move |ctx| Ok(op(ctx.get(0)?)))?;
+        db.create_scalar_function(name, 1, flags, move |ctx| {
+            Ok(ctx.get::<Option<f64>>(0)?.map(op))
+        })?;
     }
     db.create_scalar_function("atan2", 2, flags, |ctx| {
-        Ok(f64::atan2(ctx.get(0)?, ctx.get(1)?))
+        Ok(ctx
+            .get::<Option<f64>>(0)?
+            .zip(ctx.get::<Option<f64>>(1)?)
+            .map(|(a, b)| f64::atan2(a, b)))
     })?;
     db.create_scalar_function("pow", 2, flags, |ctx| {
-        Ok(f64::powf(ctx.get(0)?, ctx.get(1)?))
+        Ok(ctx
+            .get::<Option<f64>>(0)?
+            .zip(ctx.get::<Option<f64>>(1)?)
+            .map(|(a, b)| f64::powf(a, b)))
     })?;
     db.create_scalar_function("pi", 0, flags, |_| Ok(std::f64::consts::PI))
 }
 
 pub(super) fn query(expr: &str, source: Option<(&str, &[u8])>, budget: &mut Budget) -> R<J> {
     let mut db = Connection::open_in_memory().map_err(sql_error)?;
+    // A misspelled quoted column must never turn into a constant string.
+    db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DQS_DML, false)
+        .map_err(sql_error)?;
     db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF;")
         .map_err(sql_error)?;
     register_math(&db).map_err(sql_error)?;
@@ -339,6 +355,54 @@ mod tests {
             &mut Budget::new(),
         )
     }
+    #[test]
+    fn misspelled_quoted_headers_are_not_literal_values() {
+        assert_eq!(run(r#"SELECT "typo" FROM data"#), Err(QUERY_FIELDS));
+        assert_eq!(
+            json::stringify(&run(r#"SELECT "key",'tag' FROM data LIMIT 1"#).unwrap()),
+            r#"[["007","tag"]]"#
+        );
+    }
+
+    #[test]
+    fn compact_sql_respects_keyword_boundaries_and_formula_bindings() {
+        for expr in [
+            "SeLeCt(1+2)",
+            "SELECT* FROM data",
+            "select-3",
+            "SELECT'abc'",
+            "SELECT\n1",
+        ] {
+            assert!(is_query(expr), "{expr}");
+            assert!(run(expr).is_ok(), "{expr}");
+        }
+        for expr in [
+            "selection + 4",
+            "with_id + 4",
+            "select = 1; select",
+            "with=2;with",
+            "select == 1",
+        ] {
+            assert!(!is_query(expr), "{expr}");
+        }
+    }
+
+    #[test]
+    fn table_math_propagates_nulls_for_optional_fields() {
+        let q = "SELECT CAST(sqrt(n) AS INTEGER), CAST(pow(n,2) AS INTEGER), CAST(atan2(0,n) AS INTEGER), CAST(pow(2,n) AS INTEGER) FROM data ORDER BY rowid";
+        let rows = query(
+            q,
+            Some(("sample.json", br#"[{"n":null},{"n":4}]"#)),
+            &mut Budget::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            json::stringify(&rows),
+            "[[null,null,null,null],[2,16,0,16]]"
+        );
+        assert!(valid_rows(&rows, false));
+    }
+
     #[test]
     fn rejected_recursive_cte_does_not_suggest_supplying_a_file() {
         let q = "with RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM t WHERE n<4) SELECT n FROM t";

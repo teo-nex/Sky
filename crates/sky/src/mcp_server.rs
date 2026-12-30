@@ -254,11 +254,7 @@ fn submission_from_arguments(
             lines.push(format!("{}. {}", i + 1, text.trim()));
         }
         let task = lines.join("\n");
-        if !valid_task(&task) {
-            return Err(format!(
-                "Task must contain 1–{MAX_TASK_CHARS} Unicode characters of nonblank text, without NUL"
-            ));
-        }
+        crate::admission::validate_task(&task)?;
         return Ok((ident, task, compact));
     }
     if rows.len() != expected_fields || !rows.iter().any(|(k, _)| k == "task") {
@@ -281,11 +277,7 @@ fn submit_job(
     if !valid_request_id(ident) {
         return Err("Invalid request identity".into());
     }
-    if !valid_task(task) {
-        return Err(format!(
-            "Task must contain 1–{MAX_TASK_CHARS} Unicode characters of nonblank text, without NUL"
-        ));
-    }
+    crate::admission::validate_task(task)?;
     for job in guard.jobs.values_mut().filter(|j| j.worker_owned) {
         refresh_final_from_disk(job);
     }

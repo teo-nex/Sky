@@ -15,7 +15,10 @@ pub const ERR_INVALID_ARGUMENTS: &str = "INVALID_ARGUMENTS";
 
 pub(crate) const REPLACE_EMPTY: &str =
     "Replace rejected: old is empty. Use a nonempty exact source substring.";
-pub(crate) const REPLACE_NOT_FOUND: &str = "Replace rejected: old was not found (zero matches). No bytes changed; the read is still fresh. Copy old exactly, including whitespace and quotes, or use the whole-file write tool.";
+pub(crate) const REPLACE_NOT_FOUND: &str = "Replace rejected: old was not found (zero matches). No bytes changed. The read is still fresh. Copy old exactly, including whitespace and quotes. Exclude line-number labels.";
+#[cfg(feature = "study-atomic-edits")]
+pub(crate) const REPLACE_AMBIGUOUS: &str = "Replace rejected: old matched more than once, including overlapping matches. No bytes changed. The read is still fresh. Retry as batch_replace with new:null and one edit containing before, old and new. Use the exact unchanged prefix immediately before old to select one match.";
+#[cfg(not(feature = "study-atomic-edits"))]
 pub(crate) const REPLACE_AMBIGUOUS: &str = "Replace rejected: old matched more than once, including overlapping matches. No bytes changed; the read is still fresh. Include enough surrounding source to identify exactly one occurrence.";
 
 /// Preserve exact edits. Only retry an unmatched LF snippet in a uniformly CRLF file.

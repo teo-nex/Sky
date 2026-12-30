@@ -257,7 +257,12 @@ mod tests {
             properties.get("new").unwrap().get("type"),
             Some(&json::parse(r#"["string","null"]"#).unwrap())
         );
-        assert!(properties.get("edits").is_some());
+        let entry = properties.get("edits").unwrap().get("items").unwrap();
+        assert!(entry.get("properties").unwrap().get("before").is_some());
+        assert_eq!(
+            entry.get("required"),
+            Some(&json::parse(r#"["old","new"]"#).unwrap())
+        );
         assert!(properties.get("sha256").is_none());
         let complete = properties
             .get("complete")
@@ -293,7 +298,7 @@ mod tests {
         );
         let mut actual = turn(&["edit"]);
         actual.tool_calls[0].arguments = json::parse(
-            r#"{"action":"batch_replace","path":"a","edits":[{"old":"A","new":"B"}],"complete":true}"#).unwrap();
+            r#"{"action":"batch_replace","path":"a","edits":[{"before":"prefix","old":"A","new":"B"}],"complete":true}"#).unwrap();
         restore(&mut actual, &schema).unwrap();
         assert_eq!(actual.tool_calls.len(), 2);
         assert_eq!(actual.tool_calls[0].name, "code_change");

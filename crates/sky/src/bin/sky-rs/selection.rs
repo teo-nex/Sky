@@ -13,7 +13,7 @@ use std::path::Path;
 use sky::native_fs::{FileSnapshot, Root};
 
 use sky::admission::{self, excluded_component, is_media_file};
-pub use sky::admission::{MAX_TASK_CHARS, parse_command, validate_input};
+pub use sky::admission::{MAX_TASK_CHARS, parse_command, validate_input, validate_task};
 pub use sky::candidate_delivery::{MAX_FILE, MAX_FILES, MAX_TOTAL};
 
 /// Launcher-local Unicode casefold completion for the security projection.
@@ -562,16 +562,6 @@ pub fn validate_scope(
     Ok(Scope { creates, writable })
 }
 
-/// Splits a check with POSIX shell quoting rules, matching `shlex.split`.
-pub fn validate_task(task: &str) -> Result<(), String> {
-    if !sky::admission::valid_task(task) {
-        return Err(format!(
-            "Task must contain 1-{MAX_TASK_CHARS} Unicode characters of nonblank text, without NUL"
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -739,6 +729,9 @@ mod tests {
     fn task_is_bounded() {
         assert!(validate_task("write OK").is_ok());
         assert!(validate_task("   ").is_err());
-        assert!(validate_task(&"x".repeat(1001)).is_err());
+        assert!(validate_task(&"界".repeat(1000)).is_ok());
+        let error = validate_task(&"界".repeat(1024)).unwrap_err();
+        assert!(error.contains("1024") && error.contains("24 characters"));
+        assert!(!error.contains('界'));
     }
 }

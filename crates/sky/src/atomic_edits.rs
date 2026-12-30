@@ -9,7 +9,13 @@ use crate::{
 pub struct Batch<'a> {
     pub path: &'a str,
     pub sha256: Option<&'a str>,
-    pub edits: Vec<(&'a str, &'a str)>,
+    pub edits: Vec<Edit<'a>>,
+}
+
+pub struct Edit<'a> {
+    before: Option<&'a str>,
+    old: &'a str,
+    new: &'a str,
 }
 
 /// A single replace/delete may use the same current receipt hash advertised by
@@ -102,9 +108,16 @@ pub fn parse(args: &J) -> Result<Batch<'_>, &'static str> {
     }
     let mut edits = Vec::new();
     for value in values {
-        if !exact(value, &["old", "new"]) {
-            return Err(ERR_INVALID_ARGUMENTS);
-        }
+        let before = match value.get("before") {
+            Some(context) if exact(value, &["before", "old", "new"]) => Some(
+                context
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or(ERR_INVALID_ARGUMENTS)?,
+            ),
+            None if exact(value, &["old", "new"]) => None,
+            _ => return Err(ERR_INVALID_ARGUMENTS),
+        };
         let old = value
             .get("old")
             .and_then(J::as_str)
@@ -116,7 +129,7 @@ pub fn parse(args: &J) -> Result<Batch<'_>, &'static str> {
         if old.is_empty() {
             return Err(ERR_INVALID_ARGUMENTS);
         }
-        edits.push((old, new));
+        edits.push(Edit { before, old, new });
     }
     Ok(Batch {
         path,
@@ -140,8 +153,16 @@ const AMBIGUOUS: &str = "old matched more than once, including overlapping match
 const EMPTY: &str = "old is empty";
 
 fn failure_message(index: usize, reason: &str) -> String {
+    let advice = match reason {
+        AMBIGUOUS => {
+            "Add or extend before with the unchanged immediate prefix so before + old matches once."
+        }
+        _ => {
+            "Copy the exact nonempty old and any before prefix at this step, excluding line-number labels."
+        }
+    };
     format!(
-        "Batch edit {index} rejected: {reason}. No bytes from this batch were written, including earlier staged edits; the original read/write receipt is still fresh. Correct this edit using an exact, nonempty, unique source substring at its sequential step, or use the whole-file write tool."
+        "Batch edit {index} rejected: {reason}. No bytes from this batch were written, including earlier staged edits. The read/write receipt is still fresh. {advice} Retry the full batch."
     )
 }
 
@@ -163,7 +184,17 @@ pub(crate) fn trusted_failure_message(args: &J, message: Option<&str>) -> Option
 
 pub fn apply_detailed(bytes: &[u8], batch: &Batch<'_>) -> Result<Vec<u8>, ApplyFailure> {
     let mut result = bytes.to_vec();
-    for (index, (old, new)) in batch.edits.iter().enumerate() {
+    for (index, edit) in batch.edits.iter().enumerate() {
+        // Match the context and target together under the same uniqueness,
+        // newline and size rules. Never fall back to an unqualified match.
+        let (needle, replacement);
+        let (old, new) = if let Some(before) = edit.before {
+            needle = format!("{before}{}", edit.old);
+            replacement = format!("{before}{}", edit.new);
+            (needle.as_str(), replacement.as_str())
+        } else {
+            (edit.old, edit.new)
+        };
         match patch_text::replace(&result, old, new) {
             Ok(changed) => result = changed,
             Err(code) => {
@@ -201,7 +232,7 @@ pub(crate) fn advertise(schema: &mut J) {
         for (key, value) in function {
             if key == "description" {
                 if let J::String(text) = value {
-                    text.push_str(" batch_replace: set new to null, omit old, and supply edits on one path. Each old must match once in order. All edits commit atomically.");
+                    text.push_str(" batch_replace: set new to null, omit old, and supply edits on one path. Each old (with optional before prefix) must match once in order. All edits commit atomically.");
                 }
             } else if key == "parameters" {
                 let J::Object(parameters) = value else {
@@ -230,7 +261,7 @@ pub(crate) fn advertise(schema: &mut J) {
                             }
                         }
                     }
-                    properties.push(("edits".into(), crate::json::parse(r#"{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","additionalProperties":false,"properties":{"old":{"type":"string","minLength":1},"new":{"type":"string"}},"required":["old","new"]}}"#).unwrap()));
+                    properties.push(("edits".into(), crate::json::parse(r#"{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","additionalProperties":false,"properties":{"before":{"type":"string","minLength":1,"description":"Exact unchanged text immediately preceding old. Use to distinguish repeated targets."},"old":{"type":"string","minLength":1},"new":{"type":"string"}},"required":["old","new"]}}"#).unwrap()));
                 }
             }
         }

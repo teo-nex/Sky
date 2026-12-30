@@ -448,6 +448,74 @@ fn null_outer_old_placeholder_is_not_a_patch_or_a_read_grant() {
 
 #[cfg(feature = "study-atomic-edits")]
 #[test]
+fn retry_repeated_text_with_exact_context_and_the_same_read() {
+    let mut f = Fixture::new();
+    let original = "fn α() {\r\n  todo!()\r\n}\r\nfn β() {\r\n  todo!()\r\n}\r\n";
+    fs::write(f.source.join("a.txt"), original).unwrap();
+    let sha = f.read();
+    let (call, v) = f.call(
+        "code_change",
+        single_args("replace", "a.txt", &sha, "todo!()", "first()"),
+    );
+    assert_eq!(code(&v), Some("PATCH_NOT_UNIQUE"));
+    let projected = model_tool_result::project(&call, &v, &["qa".into()], 192000).unwrap();
+    let hint = projected.get("message").and_then(J::as_str).unwrap();
+    assert!(hint.contains("batch_replace") && hint.contains("before") && !hint.contains("todo!()"));
+    assert_eq!(f.bytes(), original.as_bytes());
+
+    let args = json::parse(
+        r#"{"action":"batch_replace","path":"a.txt","new":null,"edits":[
+        {"before":"fn β() {\n  ","old":"todo!()","new":"second()"},
+        {"before":"  second","old":"()","new":"(42)"}
+    ]}"#,
+    )
+    .unwrap();
+    let (call, v) = f.call("code_change", args);
+    assert_eq!(v.get("ok"), Some(&J::Bool(true)), "{v:?}");
+    assert_eq!(
+        f.bytes(),
+        original
+            .replace("β() {\r\n  todo!()", "β() {\r\n  second(42)")
+            .as_bytes()
+    );
+    model_tool_result::validate(&call, &v, &["qa".into()], 192000).unwrap();
+    model_history::validate_resume_arguments(
+        "code_change",
+        &json::stringify(&call.arguments),
+        192000,
+    )
+    .unwrap();
+}
+
+#[cfg(feature = "study-atomic-edits")]
+#[test]
+fn context_is_required_when_supplied_and_never_weakens_atomicity() {
+    let mut f = Fixture::new();
+    let original = f.bytes();
+    f.read();
+    for (fields, expected) in [
+        (r#""before":"missing","old":"界""#, "PATCH_NOT_UNIQUE"),
+        (r#""before":"a","old":"aa""#, "PATCH_NOT_UNIQUE"),
+        (r#""before":"","old":"界""#, "INVALID_ARGUMENTS"),
+        (r#""before":null,"old":"界""#, "INVALID_ARGUMENTS"),
+        (r#""before":123,"old":"界""#, "INVALID_ARGUMENTS"),
+        (r#""before":"界","old":"""#, "INVALID_ARGUMENTS"),
+        (r#""before":"界","old":"🦀","extra":0"#, "INVALID_ARGUMENTS"),
+    ] {
+        let args = json::parse(&format!(
+            r#"{{"action":"batch_replace","path":"a.txt","edits":[
+            {{"old":"OLD","new":"aaaa"}},{{{fields},"new":"X"}}
+        ]}}"#
+        ))
+        .unwrap();
+        let (_, v) = f.call("code_change", args);
+        assert_eq!(code(&v), Some(expected), "{v:?}");
+        assert_eq!(f.bytes(), original);
+    }
+}
+
+#[cfg(feature = "study-atomic-edits")]
+#[test]
 fn batch_without_explicit_sha_still_requires_fresh_scoped_source() {
     let mut fixture = Fixture::new();
     let original = fixture.bytes();
